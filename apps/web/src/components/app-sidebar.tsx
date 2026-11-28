@@ -388,7 +388,12 @@ function InfrastructureNavigation({
   const showApps = destinations.some(
     (destination) => destination.to === "/infra/apps"
   )
-  if (!showRelays && !showServers && !showDatabases && !showApps) return null
+  const shown = [showRelays, showDatabases, showServers, showApps].filter(
+    Boolean
+  ).length
+  if (shown === 0) return null
+  // Alone, a tile has the row to itself, with room for its name.
+  const wide = shown === 1
 
   return (
     <SidebarGroup className="py-2">
@@ -399,6 +404,7 @@ function InfrastructureNavigation({
         >
           {showRelays ? (
             <InfrastructureTile
+              wide={wide}
               icon={<RelayKindIcon />}
               label="Relays"
               to="/infra/relays"
@@ -408,6 +414,7 @@ function InfrastructureNavigation({
           ) : null}
           {showDatabases ? (
             <InfrastructureTile
+              wide={wide}
               icon={<DatabaseKindIcon />}
               label="Databases"
               to="/infra/databases"
@@ -417,6 +424,7 @@ function InfrastructureNavigation({
           ) : null}
           {showServers ? (
             <InfrastructureTile
+              wide={wide}
               icon={<ServerKindIcon />}
               label="Game Servers"
               to="/infra/servers"
@@ -429,6 +437,7 @@ function InfrastructureNavigation({
           ) : null}
           {showApps ? (
             <InfrastructureTile
+              wide={wide}
               icon={<AppKindIcon />}
               label="Apps"
               to="/infra/apps"
@@ -447,11 +456,13 @@ function InfrastructureTile({
   icon,
   label,
   to,
+  wide,
 }: {
   children: React.ReactNode
   icon: React.ReactNode
   label: string
   to: "/infra/apps" | "/infra/databases" | "/infra/relays" | "/infra/servers"
+  wide: boolean
 }) {
   const { isMobile, state } = useSidebar()
   const collapsed = state === "collapsed" && !isMobile
@@ -459,19 +470,26 @@ function InfrastructureTile({
     <SidebarMenuItem className="min-w-0">
       <SidebarMenuButton
         asChild
-        // The active tile's accent line runs under it, where the sidebar's
-        // rows have theirs on the left; collapsed, the tiles stack as rows do.
-        className="h-9 justify-center gap-1.5 px-1 before:top-auto before:right-2 before:bottom-0 before:left-2 before:h-0.5 before:w-auto group-data-[collapsible=icon]:before:inset-y-1 group-data-[collapsible=icon]:before:right-auto group-data-[collapsible=icon]:before:left-0 group-data-[collapsible=icon]:before:h-auto group-data-[collapsible=icon]:before:w-0.5"
-        // Tiles show no name, so their tooltip shows open or collapsed.
+        // A wide tile is a row like the sidebar's others, its accent line on
+        // the left. Narrow ones have theirs under them, until the sidebar
+        // collapses and they stack as rows do.
+        className={
+          wide
+            ? "h-9"
+            : "h-9 justify-center gap-1.5 px-1 before:top-auto before:right-2 before:bottom-0 before:left-2 before:h-0.5 before:w-auto group-data-[collapsible=icon]:before:inset-y-1 group-data-[collapsible=icon]:before:right-auto group-data-[collapsible=icon]:before:left-0 group-data-[collapsible=icon]:before:h-auto group-data-[collapsible=icon]:before:w-0.5"
+        }
+        // Narrow tiles show no name, so their tooltip shows open or collapsed.
         tooltip={
-          isMobile
-            ? undefined
-            : {
-                children: label,
-                hidden: false,
-                side: collapsed ? "right" : "bottom",
-                sideOffset: 6,
-              }
+          wide
+            ? label
+            : isMobile
+              ? undefined
+              : {
+                  children: label,
+                  hidden: false,
+                  side: collapsed ? "right" : "bottom",
+                  sideOffset: 6,
+                }
         }
       >
         <Link
@@ -482,6 +500,11 @@ function InfrastructureTile({
           preload="intent"
         >
           {icon}
+          {wide ? (
+            <span className="flex-1 group-data-[collapsible=icon]:hidden">
+              {label}
+            </span>
+          ) : null}
           <span className="type-label text-sidebar-muted-foreground tabular-nums group-data-[active=true]/menu-button:text-primary-ink group-data-[collapsible=icon]:hidden">
             {children}
           </span>
