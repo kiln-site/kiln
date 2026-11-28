@@ -406,6 +406,15 @@ function InfrastructureNavigation({
               <RelayCount relayConfigured={relayConfigured} />
             </InfrastructureTile>
           ) : null}
+          {showDatabases ? (
+            <InfrastructureTile
+              icon={<DatabaseKindIcon />}
+              label="Databases"
+              to="/infra/databases"
+            >
+              <DatabaseCount relayConfigured={relayConfigured} />
+            </InfrastructureTile>
+          ) : null}
           {showServers ? (
             <InfrastructureTile
               icon={<ServerKindIcon />}
@@ -416,15 +425,6 @@ function InfrastructureNavigation({
                 initialSelectedInstance={initialSelectedInstance}
                 relayConfigured={relayConfigured}
               />
-            </InfrastructureTile>
-          ) : null}
-          {showDatabases ? (
-            <InfrastructureTile
-              icon={<DatabaseKindIcon />}
-              label="Databases"
-              to="/infra/databases"
-            >
-              <DatabaseCount relayConfigured={relayConfigured} />
             </InfrastructureTile>
           ) : null}
           {showApps ? (
