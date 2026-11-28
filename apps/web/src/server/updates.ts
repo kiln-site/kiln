@@ -159,6 +159,36 @@ export const getUpdateOverview = createServerFn({ method: "GET" }).handler(
   }
 )
 
+/**
+ * Whether Hearth, for an admin, or a Relay this person can update and
+ * Hearth reaches runs a release older than the newest Hearth knows, for the
+ * sidebar's update button. Like the overview it asks no Relay and never
+ * GitHub, and it answers only that, not the releases.
+ */
+export const getUpdateAvailable = createServerFn({ method: "GET" }).handler(
+  async () => {
+    const user = await requireUpdateAccess()
+    const [relays, connection] = await Promise.all([
+      updateRelaysForUser(user),
+      import("@/lib/relay-connection"),
+    ])
+    const { releases } = await runAppEffect(
+      "Updates.available",
+      storedKilnReleasesEffect()
+    )
+    if (isPlatformAdmin(user) && hearthBehindLatest(releases)) return true
+    return relays.some(
+      (relay) =>
+        connection.relayConnectionState(relay.id).status !== "unreachable" &&
+        compareLatestReleaseVersion(
+          connection.relayConnectionNode(relay.id)?.version ??
+            relay.nodeVersion,
+          releases
+        ) === 1
+    )
+  }
+)
+
 const updateOverviewEffect = Effect.fnUntraced(function* ({
   connection,
   platformAdmin,
