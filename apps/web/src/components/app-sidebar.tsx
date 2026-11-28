@@ -459,7 +459,9 @@ function InfrastructureTile({
     <SidebarMenuItem className="min-w-0">
       <SidebarMenuButton
         asChild
-        className="h-9 justify-center gap-1.5 px-1 before:hidden group-data-[collapsible=icon]:before:block data-active:bg-sidebar-accent group-data-[collapsible=icon]:data-active:bg-transparent"
+        // The active tile's accent line runs under it, where the sidebar's
+        // rows have theirs on the left; collapsed, the tiles stack as rows do.
+        className="h-9 justify-center gap-1.5 px-1 before:top-auto before:right-2 before:bottom-0 before:left-2 before:h-0.5 before:w-auto group-data-[collapsible=icon]:before:inset-y-1 group-data-[collapsible=icon]:before:right-auto group-data-[collapsible=icon]:before:left-0 group-data-[collapsible=icon]:before:h-auto group-data-[collapsible=icon]:before:w-0.5"
         // Tiles show no name, so their tooltip shows open or collapsed.
         tooltip={
           isMobile
