@@ -101,8 +101,10 @@ export const ToolbarSidebarTrigger = React.memo(
     return (
       <Tooltip>
         <TooltipTrigger asChild>
+          {/* Its icon sits midway between the header's edge and the divider
+              after it, at either of the headers' paddings. */}
           <SidebarTrigger
-            className="-mr-1.5 -ml-2.5 size-8 shrink-0 text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground"
+            className="-mr-1.5 -ml-0.5 size-8 shrink-0 text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground sm:-ml-2.5"
             aria-label="Toggle sidebar"
           />
         </TooltipTrigger>
