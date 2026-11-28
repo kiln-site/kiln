@@ -97,13 +97,9 @@ import {
   tunnelsQueryOptions,
   relaysQueryOptions,
   serverDirectoryQueryOptions,
-  updateOverviewQueryOptions,
+  updateAvailableQueryOptions,
 } from "@/lib/query-options"
-import {
-  compareLatestReleaseVersion,
-  kilnReleaseLabel,
-} from "@/lib/release-version"
-import type { UpdateOverview } from "@/server/updates"
+import { kilnReleaseLabel } from "@/lib/release-version"
 import {
   useInfraUpdateDialogStore,
   usePrefetchInfraUpdates,
@@ -274,41 +270,19 @@ function HeaderNotificationsBell() {
 
 // Shows only while a release is out that Hearth or a Relay this person can
 // update hasn't taken, and opens the updater over the infrastructure pages.
-// It reads the updater's own overview, so the dialog then opens on it.
 function HeaderUpdateButton({
   capabilities,
 }: {
   capabilities: NavigationAccessCapabilities
 }) {
   const { isMobile, state } = useSidebar()
-  const { data: available = false } = useQuery({
-    ...updateOverviewQueryOptions(),
-    // The overview only changes with a release or an update, and both
-    // refresh it; the updater keeps it fresher while open.
-    staleTime: 5 * 60_000,
-    select: selectUpdateAvailable,
-  })
+  const { data: available = false } = useQuery(updateAvailableQueryOptions())
   if (!available || (state === "collapsed" && !isMobile)) return null
   return (
     <UpdateAvailableButton
       capabilities={capabilities}
       tooltipHidden={isMobile}
     />
-  )
-}
-
-// Hearth is behind exactly when Relays wait for it, which only a release
-// build of Hearth ever is. Relays that aren't on a release, like development
-// builds, never are.
-function selectUpdateAvailable(overview: UpdateOverview): boolean {
-  return (
-    (overview.canUpdateHearth && overview.relaysWaitForHearth) ||
-    overview.relays.some(
-      (relay) =>
-        relay.reachable &&
-        compareLatestReleaseVersion(relay.currentVersion, overview.releases) ===
-          1
-    )
   )
 }
 

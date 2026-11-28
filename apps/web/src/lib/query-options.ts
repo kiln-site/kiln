@@ -105,6 +105,7 @@ import {
   getRelayRelease,
   getReleaseHistory,
   getUpdateEligibility,
+  getUpdateAvailable,
   getUpdateOverview,
 } from "@/server/updates"
 import { traceUpdaterWork } from "@/lib/updater-timing"
@@ -337,6 +338,7 @@ export const queryKeys = {
   updates: ["updates", "overview"] as const,
   updateEligibility: ["updates", "overview", "eligibility"] as const,
   latestReleases: ["updates", "overview", "latest-releases"] as const,
+  updateAvailable: ["updates", "overview", "available"] as const,
   releaseHistory: ["updates", "release-history"] as const,
   relayRelease: (relayId: string, version: string) =>
     ["updates", "relay", relayId, version] as const,
@@ -1069,6 +1071,18 @@ export function updateOverviewQueryOptions() {
     queryKey: queryKeys.updates,
     queryFn: () => traceUpdaterWork("overview", () => getUpdateOverview()),
     staleTime: 30_000,
+  })
+}
+
+// Whether anything this person can update is behind, for the sidebar's
+// update button. Under the overview's key, so the refresh after an update
+// reads it again.
+export function updateAvailableQueryOptions() {
+  return queryOptions({
+    ...systemUpdateOverviewRefetchPolicy,
+    queryKey: queryKeys.updateAvailable,
+    queryFn: () => getUpdateAvailable(),
+    staleTime: 5 * 60_000,
   })
 }
 
