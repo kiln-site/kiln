@@ -1076,12 +1076,15 @@ export function updateOverviewQueryOptions() {
 
 // Whether anything this person can update is behind, for the sidebar's
 // update button. Under the overview's key, so the refresh after an update
-// reads it again.
+// reads it again. Read again every few minutes while the tab is in view, so
+// a release Hearth finds, or an outdated Relay that connects, shows without
+// a reload; it reads only Hearth's database.
 export function updateAvailableQueryOptions() {
   return queryOptions({
     ...systemUpdateOverviewRefetchPolicy,
     queryKey: queryKeys.updateAvailable,
     queryFn: () => getUpdateAvailable(),
+    refetchInterval: 5 * 60_000,
     staleTime: 5 * 60_000,
   })
 }
