@@ -238,9 +238,7 @@ const updateOverviewEffect = Effect.fnUntraced(function* ({
         // The versions each component ran before, so the changelog can show
         // where it came from. Recording them is best effort.
         recordComponentVersionsEffect([
-          ...(platformAdmin
-            ? [{ key: "hearth", version: currentVersion }]
-            : []),
+          ...(platformAdmin ? [{ key: "hearth", version: currentVersion }] : []),
           ...relayRows.map((relay) => ({
             key: `relay:${relay.relayId}`,
             version: relay.currentVersion,
@@ -346,10 +344,7 @@ export const getUpdateEligibility = createServerFn({ method: "GET" }).handler(
                         pending: true as const,
                         relayId: relay.id,
                       }),
-                      onSome: (answer) => ({
-                        ...answer,
-                        pending: false as const,
-                      }),
+                      onSome: (answer) => ({ ...answer, pending: false as const }),
                     })
                   )
                 )
@@ -434,7 +429,9 @@ function awaitSharedAnswer<A>(key: string, run: () => Promise<A>) {
   })
 }
 
-export type UpdateEligibility = Awaited<ReturnType<typeof getUpdateEligibility>>
+export type UpdateEligibility = Awaited<
+  ReturnType<typeof getUpdateEligibility>
+>
 
 // Asks a Relay about its own container. One Hearth knows is away is shown
 // unavailable at once: it reconnects by itself, and asking would only wait
@@ -531,9 +528,7 @@ const findHearthTarget = Effect.fnUntraced(function* (
           candidates.map((relay) =>
             inspectOn(relay).pipe(
               Effect.flatMap((found) =>
-                found
-                  ? Effect.succeed(found)
-                  : Effect.fail("elsewhere" as const)
+                found ? Effect.succeed(found) : Effect.fail("elsewhere" as const)
               )
             )
           )
@@ -563,7 +558,8 @@ function inspectSystem(
   }).pipe(
     Effect.timeoutOrElse({
       duration: inspectTimeoutMs,
-      orElse: () => Effect.fail(new Error("The Relay didn't answer in time")),
+      orElse: () =>
+        Effect.fail(new Error("The Relay didn't answer in time")),
     }),
     Effect.map((result) => systemInspectionSchema.parse(result))
   )

@@ -296,10 +296,14 @@ const UpdateAvailableButton = React.memo(function UpdateAvailableButton({
   const router = useRouter()
   const store = useInfraUpdateDialogStore()
   const prefetch = usePrefetchInfraUpdates()
+  const { isMobile, setOpenMobile } = useSidebar()
   const openUpdater = React.useCallback(() => {
     // The updater closes away from the infrastructure pages, so it opens
     // over the one someone is on, or else over the first.
     if (router.state.location.pathname.startsWith("/infra/")) {
+      // Navigating closes the phone sidebar; staying doesn't, and its sheet
+      // would keep focus from the updater.
+      if (isMobile) setOpenMobile(false)
       store.open()
       return
     }
@@ -309,7 +313,7 @@ const UpdateAvailableButton = React.memo(function UpdateAvailableButton({
     void router.navigate({ to }).then(() => {
       store.open()
     })
-  }, [capabilities, router, store])
+  }, [capabilities, isMobile, router, setOpenMobile, store])
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -467,18 +471,21 @@ function InfrastructureTile({
         }
       >
         <Link
-          aria-label={label}
           to={to}
           activeOptions={{ exact: true, includeSearch: false }}
           activeProps={{ "data-active": true }}
           preload="intent"
         >
           {icon}
-          {wide ? (
-            <span className="flex-1 group-data-[collapsible=icon]:hidden">
-              {label}
-            </span>
-          ) : null}
+          {/* The name stays for screen readers where it isn't shown, and with
+              the count names the link, as "Databases 12". */}
+          <span
+            className={
+              wide ? "flex-1 group-data-[collapsible=icon]:sr-only" : "sr-only"
+            }
+          >
+            {label}
+          </span>
           <span className="type-label text-sidebar-muted-foreground tabular-nums group-data-[active=true]/menu-button:text-primary-ink group-data-[collapsible=icon]:hidden">
             {children}
           </span>

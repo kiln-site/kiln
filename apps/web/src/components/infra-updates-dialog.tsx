@@ -1444,6 +1444,15 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
       })
     }
   }, [latestTag, queryClient])
+  // The sidebar's update button reads what Hearth has, so whatever the check
+  // found shows there too.
+  React.useEffect(() => {
+    if (latestTag === undefined) return
+    void queryClient.invalidateQueries({
+      exact: true,
+      queryKey: queryKeys.updateAvailable,
+    })
+  }, [latestTag, queryClient])
   useUpdaterMilestone("targets", overview !== undefined)
   useUpdaterMilestone(
     "actions",
