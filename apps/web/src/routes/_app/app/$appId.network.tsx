@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { AppNetworkPage } from "@/components/app/app-network-page"
+import { AppNetworkPage } from "@/components/network/app-network"
 import { pageTitle } from "@/lib/page-title"
 import { requireAppDestinationAccess } from "@/lib/route-access"
 
