@@ -4,14 +4,18 @@ import { Clock, Effect } from "effect"
 import { Database } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 
-// The accounts on a source whose pushes deploy apps on their own. With none,
-// any push does. Each is named by its provider and the ID that provider
-// gives it, which outlives a rename; the login is how it read when added.
+// Whose pushes deploy a source's apps on their own: the accounts it trusts,
+// and its repositories' admins and maintainers when it allows them. With
+// neither, any push does. Each account is named by its provider and the ID
+// that provider gives it, which outlives a rename; the login is how it read
+// when added.
 
 /** Where a source's repositories live. GitHub is the only one so far. */
 export type SourceProvider = "github"
 
 export interface SourceTrustedAccount {
+  /** When it was trusted, in milliseconds. */
+  addedAt: number
   /** The provider's own ID for the account, as text. */
   id: string
   login: string
@@ -21,6 +25,7 @@ export interface SourceTrustedAccount {
 interface TrustedAccountRow extends RowDataPacket {
   account_id: string
   connection_id: string
+  created_at: number | string
   login: string
   provider: SourceProvider
 }
@@ -36,7 +41,7 @@ export const loadSourceTrustedAccountsEffect = Effect.fn(
   const database = yield* Database
   const rows = yield* database.queryRows<TrustedAccountRow>(
     "sources.trustedAccounts.load",
-    `SELECT connection_id, provider, account_id, login
+    `SELECT connection_id, provider, account_id, login, created_at
        FROM ${table()}
       ${connectionId === undefined ? "" : "WHERE connection_id = ?"}
       ORDER BY created_at, account_id`,
@@ -46,6 +51,7 @@ export const loadSourceTrustedAccountsEffect = Effect.fn(
   for (const row of rows) {
     const accounts = bySource.get(row.connection_id) ?? []
     accounts.push({
+      addedAt: Number(row.created_at),
       id: row.account_id,
       login: row.login,
       provider: row.provider,
@@ -59,7 +65,7 @@ export const loadSourceTrustedAccountsEffect = Effect.fn(
 export const insertSourceTrustedAccountEffect = Effect.fn(
   "sources.trustedAccounts.insert"
 )(function* (input: {
-  account: SourceTrustedAccount
+  account: Omit<SourceTrustedAccount, "addedAt">
   addedBy: string
   connectionId: string
 }) {
@@ -98,17 +104,16 @@ export const deleteSourceTrustedAccountEffect = Effect.fn(
   )
 })
 
-/**
- * Whether a push by this account deploys on its own: anyone's does while
- * the source trusts no one.
- */
-export function sourceTrustsAccount(
-  trusted: ReadonlyArray<SourceTrustedAccount>,
-  actor: { id: string; provider: SourceProvider } | null
-): boolean {
-  if (trusted.length === 0) return true
-  if (actor === null) return false
-  return trusted.some(
-    (account) => account.provider === actor.provider && account.id === actor.id
+/** Whether the source's repositories' maintainers deploy on push. */
+export const saveSourceTrustMaintainersEffect = Effect.fn(
+  "sources.trustMaintainers.save"
+)(function* (connectionId: string, trustMaintainers: boolean) {
+  const database = yield* Database
+  yield* database.execute(
+    "sources.trustMaintainers.save",
+    `UPDATE ${databaseTable("github_connection")}
+        SET trust_maintainers = ?
+      WHERE id = ?`,
+    [trustMaintainers, connectionId]
   )
-}
+})

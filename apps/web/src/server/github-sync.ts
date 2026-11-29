@@ -17,6 +17,7 @@ import {
   listGitHubRepositoriesHandler,
   removeSourceTrustedAccount,
   runSync,
+  setSourceTrustMaintainers,
   saveSync,
   startGitHubConnectionHandler,
 } from "@/server/github-sync.server"
@@ -100,6 +101,10 @@ const addTrustedAccountInputSchema = z.object({
   account: z.string().trim().min(1, "Enter a username").max(200),
   connectionId: connectionIdSchema,
 })
+const trustMaintainersInputSchema = z.object({
+  connectionId: connectionIdSchema,
+  enabled: z.boolean(),
+})
 const removeTrustedAccountInputSchema = z.object({
   connectionId: connectionIdSchema,
   id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
@@ -117,6 +122,9 @@ export type AddSourceTrustedAccountInput = z.infer<
 >
 export type RemoveSourceTrustedAccountInput = z.infer<
   typeof removeTrustedAccountInputSchema
+>
+export type SetSourceTrustMaintainersInput = z.infer<
+  typeof trustMaintainersInputSchema
 >
 
 export const getGitHubSyncOverview = createServerFn({ method: "GET" }).handler(
@@ -162,6 +170,16 @@ export const removeGitHubSourceTrustedAccount = createServerFn({
   .validator(removeTrustedAccountInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(removeSourceTrustedAccount, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const setGitHubSourceTrustMaintainers = createServerFn({
+  method: "POST",
+})
+  .validator(trustMaintainersInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(setSourceTrustMaintainers, data, {
       user: await requireEligibleResourceUser(),
     })
   )

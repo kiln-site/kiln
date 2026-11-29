@@ -42,6 +42,7 @@ import {
   deleteSourceTrustedAccountEffect,
   insertSourceTrustedAccountEffect,
   loadSourceTrustedAccountsEffect,
+  saveSourceTrustMaintainersEffect,
   type SourceTrustedAccount,
 } from "@/effect/source-trusted-accounts"
 import { listAppRecordsEffect } from "@/effect/managed-apps"
@@ -80,6 +81,7 @@ import type {
   GitHubFoldersInput,
   RemoveSourceTrustedAccountInput,
   SaveGitHubSyncInput,
+  SetSourceTrustMaintainersInput,
   StartGitHubConnectionInput,
 } from "@/server/github-sync"
 
@@ -127,6 +129,8 @@ export interface GitHubConnectionView {
    * push does.
    */
   trustedAccounts: ReadonlyArray<SourceTrustedAccount>
+  /** Its repositories' admins and maintainers deploy on push too. */
+  trustMaintainers: boolean
   webhookActive: boolean
 }
 
@@ -350,6 +354,7 @@ async function sourceViews(
     provider: "github",
     syncCount: syncCounts.get(connection.id) ?? 0,
     trustedAccounts: trustedAccounts.get(connection.id) ?? [],
+    trustMaintainers: connection.trustMaintainers,
     webhookActive: connection.webhookActive,
   }))
 }
@@ -542,7 +547,7 @@ export const addSourceTrustedAccount =
 async function addSourceTrustedAccountHandler(
   user: AuthenticatedUser,
   input: AddSourceTrustedAccountInput
-): Promise<SourceTrustedAccount> {
+): Promise<Omit<SourceTrustedAccount, "addedAt">> {
   const login = parseSourceAccountLogin("github", input.account)
   if (login === null) {
     throw new Error("Enter a GitHub username, like github.com/octocat")
@@ -558,7 +563,7 @@ async function addSourceTrustedAccountHandler(
       `${found.login} is an organization. Add the people who push instead`
     )
   }
-  const account: SourceTrustedAccount = {
+  const account: Omit<SourceTrustedAccount, "addedAt"> = {
     id: String(found.id),
     login: found.login,
     provider: "github",
@@ -595,6 +600,28 @@ export const removeSourceTrustedAccount =
         publishGitHubSyncChange()
         return { removed: true }
       }),
+    audit: ({ input }) => ({
+      id: input.connectionId,
+      kind: "github-connection",
+    }),
+  })
+
+export const setSourceTrustMaintainers =
+  operation<SetSourceTrustMaintainersInput>()({
+    name: "github.connection.trustMaintainers.set",
+    doing: "Changing this source's trusted accounts",
+    authorize: ({ input, user }) =>
+      signedIn(user).pipe(
+        Effect.flatMap((person) =>
+          promiseEffect(() => usableConnection(person, input.connectionId))
+        )
+      ),
+    locks: ({ input }) => [trustedAccountsLane(input.connectionId)],
+    run: ({ input }) =>
+      saveSourceTrustMaintainersEffect(input.connectionId, input.enabled).pipe(
+        Effect.tap(() => Effect.sync(publishGitHubSyncChange)),
+        Effect.as({ enabled: input.enabled })
+      ),
     audit: ({ input }) => ({
       id: input.connectionId,
       kind: "github-connection",

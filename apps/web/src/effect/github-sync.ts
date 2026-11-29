@@ -80,6 +80,11 @@ export interface GitHubConnection {
   /** Null until the app is installed on an account. */
   installation: GitHubInstallationRecord | null
   ownerUserId: string
+  /**
+   * The repository's admins and maintainers deploy on push, beside its
+   * trusted accounts.
+   */
+  trustMaintainers: boolean
   /** GitHub delivers pushes; otherwise Kiln polls for new commits. */
   webhookActive: boolean
 }
@@ -146,6 +151,7 @@ interface ConnectionRow extends RowDataPacket {
   owner_user_id: string
   repository_selection: "all" | "selected" | null
   suspended: boolean | number
+  trust_maintainers: boolean | number
   webhook_active: boolean | number
 }
 
@@ -177,7 +183,7 @@ interface SyncRow extends RowDataPacket {
 const connectionColumns = `id, owner_user_id, app_id, app_slug, app_name, app_url,
   app_owner_login, credentials_ciphertext, webhook_active, installation_id,
   account_login, account_type, account_avatar_url, repository_selection,
-  suspended, created_at`
+  suspended, trust_maintainers, created_at`
 
 const syncColumns = `id, connection_id, relay_id, resource_kind, resource_id,
   repository_id, repository, branch, source_path, target_path,
@@ -779,6 +785,7 @@ function publicConnection(row: ConnectionRow): GitHubConnection {
             suspended: Boolean(row.suspended),
           },
     ownerUserId: row.owner_user_id,
+    trustMaintainers: Boolean(row.trust_maintainers),
     webhookActive: Boolean(row.webhook_active),
   }
 }

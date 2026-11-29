@@ -123,6 +123,12 @@ const UserSchema = Schema.Struct({
   type: Schema.String,
 })
 
+// What an account may do in a repository: admin, maintain, write, triage,
+// read, or a custom role's name.
+const RepositoryPermissionSchema = Schema.Struct({
+  role_name: Schema.String,
+})
+
 // A push, merge, or other change to a branch, and who made it.
 const ActivitySchema = Schema.Struct({
   activity_type: Schema.String,
@@ -292,6 +298,19 @@ export const getGitHubUserEffect = Effect.fn("github.user.get")(function* (
     UserSchema,
     { token }
   )
+})
+
+/** The role an account has in a repository; "none" without one. */
+export const getGitHubRepositoryRoleEffect = Effect.fn(
+  "github.repository.role"
+)(function* (token: string, repository: string, login: string) {
+  const permission = yield* githubRequest(
+    "GET",
+    `/repos/${pathSegments(repository)}/collaborators/${encodeURIComponent(login)}/permission`,
+    RepositoryPermissionSchema,
+    { token }
+  )
+  return permission.role_name
 })
 
 /**

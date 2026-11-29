@@ -10,7 +10,6 @@ import {
   Building2,
   LoaderCircle,
   Plus,
-  ShieldOff,
   Trash2,
   User,
   X,
@@ -26,10 +25,12 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
+import { Switch } from "@workspace/ui/components/switch"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { GitHubMark } from "@/components/github-mark"
+import { RelativeTime } from "@/components/relative-time"
 import type { SourceTrustedAccount } from "@/effect/source-trusted-accounts"
 import { githubSourcesQueryOptions, queryKeys } from "@/lib/query-options"
 import {
@@ -41,6 +42,7 @@ import {
   addGitHubSourceTrustedAccount,
   deleteGitHubConnection,
   removeGitHubSourceTrustedAccount,
+  setGitHubSourceTrustMaintainers,
   startGitHubConnection,
 } from "@/server/github-sync"
 import type { GitHubConnectionView } from "@/server/github-sync.server"
@@ -243,8 +245,8 @@ export function DeleteSourceDialog({
 }
 
 /**
- * The accounts whose pushes deploy a source's apps on their own. Reads the
- * source from the list, so each change shows as soon as it lands.
+ * Whose pushes deploy a source's apps on their own. Reads the source from
+ * the list, so each change shows as soon as it lands.
  */
 export function TrustedAccountsDialog({
   sourceId,
@@ -264,10 +266,9 @@ export function TrustedAccountsDialog({
       addGitHubSourceTrustedAccount({
         data: { account, connectionId: sourceId },
       }),
-    onSuccess: async (account) => {
+    onSuccess: async () => {
       setEntry("")
       await invalidateSources(queryClient)
-      showToast({ message: `Trusted ${account.login}`, type: "success" })
     },
   })
   const remove = useMutation({
@@ -281,6 +282,13 @@ export function TrustedAccountsDialog({
       }),
     onSuccess: () => invalidateSources(queryClient),
   })
+  const maintainers = useMutation({
+    mutationFn: (enabled: boolean) =>
+      setGitHubSourceTrustMaintainers({
+        data: { connectionId: sourceId, enabled },
+      }),
+    onSuccess: () => invalidateSources(queryClient),
+  })
   // Deleted meanwhile, as from another tab.
   React.useEffect(() => {
     if (!source) onClose()
@@ -288,28 +296,28 @@ export function TrustedAccountsDialog({
   if (!source) return null
 
   const accounts = source.trustedAccounts
-  const name = source.installation?.accountLogin ?? source.appName
+  const trustMaintainers = maintainers.isPending
+    ? maintainers.variables
+    : source.trustMaintainers
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const account = entry.trim()
     if (account && !add.isPending) add.mutate(account)
   }
-  const error = add.error ?? remove.error
+  const error = add.error ?? remove.error ?? maintainers.error
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Trusted accounts</DialogTitle>
           <DialogDescription>
-            Apps that deploy on push from {name} deploy only what these accounts
-            push or merge. Anyone else&rsquo;s push is skipped. Deploying by
-            hand works for anyone who can manage the app.
+            Only their pushes deploy apps automatically.
           </DialogDescription>
         </DialogHeader>
         <form className="flex gap-2" onSubmit={submit}>
           <Input
-            aria-label="GitHub username"
+            aria-label="Account"
             autoComplete="off"
             autoFocus
             className="min-w-0 flex-1"
@@ -328,63 +336,98 @@ export function TrustedAccountsDialog({
             Add
           </Button>
         </form>
+        <div className="max-h-72 overflow-y-auto rounded-md border border-border/75 bg-background/35">
+          <table className="w-full table-fixed border-collapse">
+            <thead className="sticky top-0 z-10 bg-[color-mix(in_oklab,var(--surface-overlay)_92%,transparent)] backdrop-blur">
+              <tr className="type-technical-label text-left text-muted-foreground">
+                <th className="px-3 py-2 font-normal">Account</th>
+                <th className="w-32 px-3 py-2 font-normal">Added</th>
+                <th className="w-11 px-1 py-2">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/60 border-t border-border/60">
+              {accounts.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={3}
+                    className="type-support px-3 py-4 text-center text-muted-foreground"
+                  >
+                    {trustMaintainers
+                      ? "Only maintainers can deploy."
+                      : "Anyone's push deploys."}
+                  </td>
+                </tr>
+              ) : (
+                accounts.map((account) => (
+                  <tr key={`${account.provider}:${account.id}`}>
+                    <td className="px-3 py-2">
+                      <a
+                        className="flex min-w-0 items-center gap-2 text-xs font-medium hover:text-primary-ink"
+                        href={sourceAccountProfileUrl(
+                          account.provider,
+                          account.login
+                        )}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        <img
+                          alt=""
+                          className="size-5 shrink-0 rounded-full border bg-background"
+                          loading="lazy"
+                          src={sourceAccountAvatarUrl(
+                            account.provider,
+                            account.id
+                          )}
+                        />
+                        <span className="truncate">{account.login}</span>
+                      </a>
+                    </td>
+                    <td className="type-meta px-3 py-2 text-muted-foreground">
+                      <RelativeTime timestamp={account.addedAt} />
+                    </td>
+                    <td className="px-1 py-1 text-right">
+                      <Button
+                        aria-label={`Remove ${account.login}`}
+                        className="text-muted-foreground hover:text-destructive"
+                        disabled={remove.isPending}
+                        size="icon-sm"
+                        type="button"
+                        variant="ghost"
+                        onClick={() => remove.mutate(account)}
+                      >
+                        {remove.isPending &&
+                        remove.variables.provider === account.provider &&
+                        remove.variables.id === account.id ? (
+                          <LoaderCircle className="animate-spin" />
+                        ) : (
+                          <X />
+                        )}
+                      </Button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <label className="flex items-center justify-between gap-3 rounded-lg border p-3">
+          <span className="min-w-0">
+            <span className="block text-xs font-medium">
+              Always Trust Maintainers
+            </span>
+            <span className="type-support block text-muted-foreground">
+              Repository admins and maintainers can deploy too.
+            </span>
+          </span>
+          <Switch
+            checked={trustMaintainers}
+            disabled={maintainers.isPending}
+            onCheckedChange={(enabled) => maintainers.mutate(enabled)}
+          />
+        </label>
         {error ? <DialogError error={error} /> : null}
-        {accounts.length === 0 ? (
-          <div className="flex items-start gap-2.5 rounded-lg border border-dashed p-3">
-            <ShieldOff className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <p className="type-support text-muted-foreground">
-              No accounts yet, so any push to an app&rsquo;s branch deploys it.
-            </p>
-          </div>
-        ) : (
-          <ul className="divide-y rounded-lg border">
-            {accounts.map((account) => {
-              const removing =
-                remove.isPending &&
-                remove.variables.provider === account.provider &&
-                remove.variables.id === account.id
-              return (
-                <li
-                  key={`${account.provider}:${account.id}`}
-                  className="flex items-center gap-2.5 px-3 py-2"
-                >
-                  <img
-                    alt=""
-                    className="size-6 shrink-0 rounded-full border bg-background"
-                    loading="lazy"
-                    src={sourceAccountAvatarUrl(account.provider, account.id)}
-                  />
-                  <a
-                    className="min-w-0 flex-1 truncate text-xs font-medium hover:text-primary-ink"
-                    href={sourceAccountProfileUrl(
-                      account.provider,
-                      account.login
-                    )}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    {account.login}
-                  </a>
-                  <Button
-                    aria-label={`Stop trusting ${account.login}`}
-                    className="text-muted-foreground hover:text-destructive"
-                    disabled={remove.isPending}
-                    size="icon-sm"
-                    type="button"
-                    variant="ghost"
-                    onClick={() => remove.mutate(account)}
-                  >
-                    {removing ? (
-                      <LoaderCircle className="animate-spin" />
-                    ) : (
-                      <X />
-                    )}
-                  </Button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>
             Done

@@ -113,6 +113,14 @@ const github = vi.fn(async (input: RequestInfo | URL) => {
       sha: commit[1],
     })
   }
+  const role = /^\/repos\/octo\/site\/collaborators\/(.+)\/permission$/u.exec(
+    url.pathname
+  )
+  if (role) {
+    return Response.json({
+      role_name: role[1] === "keeper" ? "maintain" : "write",
+    })
+  }
   if (url.pathname === "/repos/octo/site/activity") {
     return Response.json(
       [...pushedBy].map(([after, actor]) => ({
@@ -507,6 +515,19 @@ describeMysql("App deployments", () => {
           const polled = yield* settled(tenth, "3".repeat(40))
           assert.strictEqual(polled.status, "skipped")
           assert.strictEqual(sentTo(tenth), 1)
+
+          // Trusting maintainers trusts a repository maintainer, not a writer.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `UPDATE \`${databaseTableName("github_connection")}\` SET trust_maintainers = 1`
+          )
+          yield* push("4".repeat(40), { id: "2", login: "mallory" })
+          assert.strictEqual(
+            (yield* settled(tenth, "4".repeat(40))).status,
+            "skipped"
+          )
+          yield* push("5".repeat(40), { id: "3", login: "keeper" })
+          yield* until(() => sentTo(tenth) === 2)
         }).pipe(TestClock.withLive),
       60_000
     )

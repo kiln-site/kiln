@@ -4,11 +4,11 @@ import { SqlClient } from "effect/sql"
 import type { Migration } from "@/effect/migrations"
 import { databaseTableName } from "@/lib/database-config"
 
-// The accounts on a source whose pushes deploy apps on their own. Each is
-// named by its provider and the ID that provider gives it, which outlives a
-// rename, so a source on another provider adds rows, not columns. A push by
-// anyone else is recorded as a skipped deployment. Both statements are safe
-// to run again.
+// The accounts on a source whose pushes deploy apps on their own, and
+// whether its repositories' maintainers do too. Each account is named by its
+// provider and the ID that provider gives it, which outlives a rename, so a
+// source on another provider adds rows, not columns. A push by anyone else
+// is recorded as a skipped deployment. Every statement is safe to run again.
 export const sourceTrustedAccounts: Migration = {
   id: 104,
   name: "source_trusted_accounts",
@@ -27,6 +27,15 @@ export const sourceTrustedAccounts: Migration = {
   PRIMARY KEY (\`connection_id\`,\`provider\`,\`account_id\`),
   CONSTRAINT \`${table}_connection_fk\` FOREIGN KEY (\`connection_id\`) REFERENCES \`${connection}\` (\`id\`) ON DELETE CASCADE
 )`)
+    const [maintainers] = yield* sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM information_schema.columns
+       WHERE table_schema = DATABASE() AND table_name = ${connection}
+         AND column_name = 'trust_maintainers'
+    `
+    if (Number(maintainers?.count ?? 0) === 0) {
+      yield* sql.unsafe(`ALTER TABLE \`${connection}\`
+        ADD COLUMN \`trust_maintainers\` tinyint(1) NOT NULL DEFAULT '0' AFTER \`suspended\``)
+    }
     yield* sql.unsafe(`ALTER TABLE \`${deployment}\`
       MODIFY \`status\` enum('running','succeeded','failed','unknown','skipped') NOT NULL`)
   }),

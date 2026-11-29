@@ -44,14 +44,12 @@ import { DatabaseError, ExternalServiceError } from "@/effect/errors"
 import {
   findGitHubBranchActorEffect,
   getGitHubCommitEffect,
+  getGitHubRepositoryRoleEffect,
   githubInstallationTokenEffect,
   githubRepositoryReadTokenEffect,
 } from "@/effect/github-api"
 import { loadGitHubConnectionCredentialEffect } from "@/effect/github-sync"
-import {
-  loadSourceTrustedAccountsEffect,
-  sourceTrustsAccount,
-} from "@/effect/source-trusted-accounts"
+import { loadSourceTrustedAccountsEffect } from "@/effect/source-trusted-accounts"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import {
   publishNotificationChange,
@@ -553,7 +551,7 @@ const githubCommit = Effect.fnUntraced(function* (
   // A push or poll deploys only what an account its source trusts pushed.
   const skipped =
     request.trigger === "push" || request.trigger === "poll"
-      ? yield* untrustedPush(source.connectionId, {
+      ? yield* untrustedPush(connection, {
           actor: request.pinned?.actor,
           branch: source.branch,
           repository: source.repository,
@@ -581,7 +579,7 @@ const githubCommit = Effect.fnUntraced(function* (
  * branch's head.
  */
 const untrustedPush = Effect.fnUntraced(function* (
-  connectionId: string,
+  connection: { id: string; trustMaintainers: boolean },
   push: {
     actor: PushActor | undefined
     branch: string
@@ -591,9 +589,10 @@ const untrustedPush = Effect.fnUntraced(function* (
   }
 ) {
   const trusted =
-    (yield* loadSourceTrustedAccountsEffect(connectionId)).get(connectionId) ??
-    []
-  if (trusted.length === 0) return null
+    (yield* loadSourceTrustedAccountsEffect(connection.id)).get(
+      connection.id
+    ) ?? []
+  if (trusted.length === 0 && !connection.trustMaintainers) return null
   const actor =
     push.actor ??
     Option.getOrNull(
@@ -609,9 +608,30 @@ const untrustedPush = Effect.fnUntraced(function* (
     return "GitHub didn't say who pushed this commit, so it wasn't deployed"
   }
   const id = String(actor.id)
-  if (sourceTrustsAccount(trusted, { id, provider: "github" })) return null
-  return `Pushed by ${actor.login}, who isn't a trusted account on this source`
+  if (
+    trusted.some(
+      (account) => account.provider === "github" && account.id === id
+    )
+  ) {
+    return null
+  }
+  if (
+    connection.trustMaintainers &&
+    maintainerRoles.has(
+      yield* getGitHubRepositoryRoleEffect(
+        push.token,
+        push.repository,
+        actor.login
+      )
+    )
+  ) {
+    return null
+  }
+  return `Pushed by ${actor.login}, who isn't trusted on this source`
 })
+
+// The repository roles "Always Trust Maintainers" trusts.
+const maintainerRoles = new Set(["admin", "maintain"])
 
 // A token that checks out only the app's repository, made as it's sent.
 const checkoutToken = Effect.fnUntraced(function* (
