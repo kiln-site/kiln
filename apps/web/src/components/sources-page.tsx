@@ -429,43 +429,60 @@ function TrustedAccountsCell({
   onDialog: (dialog: SourceDialog) => void
 }) {
   const accounts = source.trustedAccounts
-  const summary = trustedSummary(source)
+  const count = `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`
+  const avatars =
+    accounts.length > 0 ? (
+      <span className="flex shrink-0 -space-x-1.5">
+        {accounts.slice(0, 3).map((account) => (
+          <img
+            key={`${account.provider}:${account.id}`}
+            alt=""
+            className="size-4 rounded-full border bg-background"
+            loading="lazy"
+            src={sourceAccountAvatarUrl(account.provider, account.id)}
+          />
+        ))}
+      </span>
+    ) : null
+  const label = source.trustMaintainers
+    ? accounts.length > 0
+      ? `Maintainers and ${count}`
+      : "Maintainers"
+    : accounts.length > 0
+      ? count
+      : "Anyone"
   return (
     <button
       type="button"
-      aria-label={`Trusted accounts: ${summary}`}
-      className="type-meta inline-flex min-w-0 items-center gap-1.5 hover:text-primary-ink"
+      aria-label={`Trusted: ${label}`}
+      className="type-meta flex min-w-0 flex-col items-start gap-0.5 text-left hover:text-primary-ink"
       onClick={() => onDialog({ kind: "trusted", sourceId: source.id })}
     >
-      {accounts.length === 0 ? (
-        <Users className="size-3 shrink-0 text-muted-foreground" />
-      ) : (
-        <span className="flex shrink-0 -space-x-1.5">
-          {accounts.slice(0, 3).map((account) => (
-            <img
-              key={`${account.provider}:${account.id}`}
-              alt=""
-              className="size-4 rounded-full border bg-background"
-              loading="lazy"
-              src={sourceAccountAvatarUrl(account.provider, account.id)}
-            />
-          ))}
+      {source.trustMaintainers ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <ShieldCheck className="size-3 shrink-0 text-muted-foreground" />
+          <span className="truncate">Maintainers</span>
+        </span>
+      ) : null}
+      {accounts.length > 0 ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {avatars}
+          <span className="truncate">
+            {source.trustMaintainers
+              ? `+${count}`
+              : accounts.length === 1
+                ? accounts[0]!.login
+                : count}
+          </span>
+        </span>
+      ) : source.trustMaintainers ? null : (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <Users className="size-3 shrink-0 text-muted-foreground" />
+          <span className="truncate">Anyone</span>
         </span>
       )}
-      <span className="truncate">{summary}</span>
     </button>
   )
-}
-
-// Whose pushes deploy, in a few words.
-function trustedSummary(source: Source): string {
-  const accounts = source.trustedAccounts
-  const named =
-    accounts.length === 1 ? accounts[0]!.login : `${accounts.length} accounts`
-  if (source.trustMaintainers) {
-    return accounts.length === 0 ? "Maintainers" : `Maintainers + ${named}`
-  }
-  return accounts.length === 0 ? "Anyone" : named
 }
 
 function UsageCell({ source }: { source: Source }) {
