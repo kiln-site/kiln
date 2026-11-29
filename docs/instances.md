@@ -28,19 +28,19 @@ Cloudflare Tunnel) may follow. See [Tunnels](#tunnels).
 
 Every kind gets these from the platform.
 
-| Capability  | Target                                          | Today                                                                                                                                                |
-| ----------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Power       | Start, stop, restart and kill, for every kind   | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                             |
-| Deployments | One redeploy for every kind                     | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                             |
-| Limits      | One request and one permission for every kind   | Done for game servers, databases and Apps: one Relay request and one permission                                                                      |
-| Domains     | Every kind, automatic for an App's web services | One table of addresses, one reconcile and one Domains table for game servers, Apps and databases, tunnel names included                              |
-| Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                         |
-| Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                   |
-| Ports       | One list of taken ports and one Ports section   | Done for game servers and Apps: one list on the Relay and one Ports section. Each kind still saves its ports its own way                             |
-| Networking  | One page for every kind                         | A page per kind, on a few shared sections                                                                                                            |
-| Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                       |
-| Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                          |
-| Move        | Move and duplicate every kind but a tunnel      | Done for game servers, databases, Apps and volumes: one operation, dialog, toast and notification ([Moving and duplicating](resource-migrations.md)) |
+| Capability  | Target                                          | Today                                                                                                                                                    |
+| ----------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Power       | Start, stop, restart and kill, for every kind   | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                                 |
+| Deployments | One redeploy for every kind                     | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                                 |
+| Limits      | One request and one permission for every kind   | Done for game servers, databases and Apps: one Relay request and one permission                                                                          |
+| Domains     | Every kind, automatic for an App's web services | One table of addresses, one reconcile and one Routes table for game servers, Apps and databases, tunnel names included                                   |
+| Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                             |
+| Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                       |
+| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list on the Relay and one Port form. Each kind still saves its ports its own way                                     |
+| Networking  | One page for every kind                         | Done: one Routes table, one Add Route dialog and one rail of networks for game servers, Apps and databases. Each kind still saves its routes its own way |
+| Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                           |
+| Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                              |
+| Move        | Move and duplicate every kind but a tunnel      | Done for game servers, databases, Apps and volumes: one operation, dialog, toast and notification ([Moving and duplicating](resource-migrations.md))     |
 
 A Relay implements each in its own way: it can only be restarted, its
 deployments are its updates, and its files and its shell are the host's.
@@ -256,8 +256,9 @@ permissions of its own follow.
   away gateway's out; the cost is that one gateway away holds back a change
   for the whole tunnel, a removed alias included, until it's back. Keeping
   each gateway's last members in Hearth would lift that, if it matters. Built, with aliases added and removed through Hearth.
-- An instance's Network tab has a Tunnels section shaped like its Domains
-  table: each tunnel it is in, with its names, and connecting to another.
+- An instance's Network tab lists each tunnel it is in on its rail, and its
+  names there as rows of its Routes table; connecting to another is adding
+  its first name there.
 
 ### One primary address
 
@@ -344,7 +345,7 @@ On the components every instance's pages share. Built.
 
 - The one Add dialog has Tunnel, which browses the tunnel Bricks; beside the
   Brick, its name, first TLD and Tailscale login, and no Relay.
-- An instance's Network tab lists the tunnels it's in, with its names, and
+- An instance's Network tab lists the tunnels it's in on its rail, and
   connects it to any other: through the gateway on its Relay, or adding one,
   which needs the tunnel's Tailscale login.
 
@@ -599,7 +600,7 @@ from a tag or an image name today.
    do. An App or group Brick is installed from any catalog its installer
    sees, and a Brick goes by its ID after whose it is. Done.
 9. Domains for every kind. Done: a database's public domains are rows of
-   its Domains table, beside its tunnel names. Its first opens it to the
+   its Routes table, beside its tunnel names. Its first opens it to the
    internet at a port, through a gate that holds the port and serves each
    domain's certificate ([Public databases](relay-runtime.md#public-databases)), and
    deleting its last closes it. One that's open can't be moved, only closed

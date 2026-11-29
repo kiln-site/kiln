@@ -15,21 +15,29 @@ a game server's address always is, since players connect to it directly.
 
 ## On an instance's Network page
 
-Every instance's Network page has one **Domains** table: each name the
-instance holds and where it goes, a port or a redirect to another URL, and
-its names in the tunnels it's connected to, marked with Tailscale's. Each
-row is a web route, served through the Relay's proxy, and one of them is an
-App's primary domain (★), the one its header and lists show. A
-name nothing serves yet, such as a new App's own address, is a row too,
-which says so and offers to point it somewhere.
+Every instance's Network page is one **Routes** table, every way the
+instance is reached from outside as a row: each port it has open, each
+domain and where it goes, and its names in the tunnels it's connected to. Each row has its address to copy, what it goes
+to, whether Cloudflare proxies its record, and how it stands. Beside the
+table, a rail lists the networks it's on: its own, the databases it's
+connected to (or, for a database, what's connected to it), and its tunnels.
 
-A game server also has **Join address** above it: the addresses players
-type, which go straight to its game port and not through the proxy. Each
-shows what to type, its port left out when an SRV record carries it, and
-one is its primary (★).
+**Add route** opens one dialog for every kind, which asks first what is
+being added: a **Port**, a **Domain**, or a name in a **Tunnel**. A game
+server's opens on Port and an App's or a database's on Domain. What a
+domain goes to decides what it is:
 
-A database's Domains table lists its public domains and its names in the
-tunnels it's connected to. A database with a public domain is open to the
+- Into the container, it is a website: a web route, served over HTTPS
+  through the Relay's proxy. Another of the instance's websites makes it a
+  redirect there. One of an App's is its primary domain (★), the one its
+  header and lists show. A name nothing serves yet, such as a new App's own
+  address, is a row too, which says it points nowhere until it's edited.
+- To a game server's game port, it is a **join address**: what players
+  type, which goes straight to that port and not through the proxy. It
+  shows what to type, its port left out when an SRV record carries it, and
+  one is the game server's primary (★).
+
+A database's domains are its public domains. A database with a public domain is open to the
 internet and one without is closed: someone who may
 (`database.network.public-port.write`) adds its first, with the port it's
 reached at, to open it, renames and deletes them as an App's, and deletes
@@ -39,8 +47,8 @@ address; each has a record that points at the Relay and never goes
 through Cloudflare's proxy. The Relay's Traefik gets a certificate for
 each domain, as for an App's, and a gate on the port serves it, refusing
 clients that don't ask for TLS. A domain added while it's open works once
-its certificate comes. The table's header says where opening it stands and copies a
-connection URL that checks the certificate. It needs a Relay running
+its certificate comes. Each of its rows says where opening it stands, and
+the page copies a connection URL that checks the certificate. It needs a Relay running
 Kiln's Traefik.
 
 Either star is the instance's one primary address, which Hearth keeps in
@@ -207,11 +215,10 @@ App waits up to eight seconds for that, since Cloudflare is asked along the
 way; a route saved later than the App's containers shows, on a Relay behind
 someone else's proxy, as waiting for a deployment.
 
-An App that doesn't say has the address ready for a route. Its row in the
-Domains table offers one while it has none: each port its running services
-say they listen on that could be a website's, of any service, as a button
-that points the address at it. Ports of other protocols (a database's,
-SSH, 443) aren't offered. Nothing is routed until someone picks one: a port
+An App that doesn't say has the address ready for a route. Editing its row
+in the Routes table points it somewhere, starting on the first port its
+running services say they listen on that could be a website's. Ports of
+other protocols (a database's, SSH, 443) aren't offered. Nothing is routed until someone picks one: a port
 an image exposes says it listens there, not that it is a website or meant
 to be public, and several candidates, or a Compose project's services,
 can't be told apart from their ports. The ports come from what each
@@ -236,7 +243,7 @@ People with a game server's network permission can add, rename, and remove
 its join addresses on its Network page, and choose its primary one, under
 domains its owner or they themselves provide, or Kiln provides. A name they
 choose is refused the same way as a web route's. An App's generated address
-stays, as a row of its Domains table, until it is deleted there or the App
+stays, as a row of its Routes table, until it is deleted there or the App
 is; removing the route that serves it leaves the address pointing nowhere.
 
 ## Who holds a hostname
@@ -368,8 +375,8 @@ both a name under a domain. What differs is the domain's provider:
   away, each gateway records whether it has the latest, and the worker brings
   one that missed it up to date, never sending a file that leaves out an away
   gateway's members. The stopgap that undoes an alias whose DNS failed goes.
-- An instance's Network page shows its names in one Domains list, each
-  marked public or on a tunnel, with its provider's mark.
+- An instance's Network page shows its names in one Routes table, each
+  marked as a domain or a name in a tunnel.
 
 ### Who may use a domain
 
@@ -408,8 +415,9 @@ change.
    stopgap goes. Done.
 6. One Domains list: an instance's Network page lists its public and tunnel
    names together, marked by where they live. Done: a tunnel name is a row
-   with Tailscale's mark, reached on every port, and an App's can be its
-   primary there; the Tunnels section still connects and names them.
+   of the Routes table, reached on every port, and a game server's or an
+   App's can be its primary there. Add route's Tunnel form connects and
+   names them.
 
 Upgrading: migration 0087 moves each tunnel's TLDs into `domain` and stops
 if one is already a domain there, a vanity domain by the same name, rather
