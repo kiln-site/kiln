@@ -9,12 +9,20 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { writeTunnelDns } from "@/lib/tunnel-dns.server"
 import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertInstance, insertRelay, selectRows } from "@/test/seed"
+import {
+  insertGrant,
+  insertInstance,
+  insertRelay,
+  insertRows,
+  insertUser,
+  selectRows,
+} from "@/test/seed"
 
 import {
   addTunnelAliasOperation,
   connectTunnelOperation,
   pruneEmptyGateways,
+  renameTunnelMemberOperation,
   saveTunnelOperation,
   setPrimaryTunnelNameOperation,
 } from "./tunnels.server"
@@ -332,6 +340,16 @@ const saveDomains = (domains: Array<string>) =>
     )
   )
 
+// Its own name there, renamed, as its Network tab does.
+const rename = (memberId: string, label: string) =>
+  outcome(() =>
+    runOperationPromise(
+      renameTunnelMemberOperation,
+      { label, memberId: `instance:${memberId}`, relayId: relayOne, tunnelId },
+      { user: admin }
+    )
+  )
+
 const addAlias = (memberId: string, label: string, domain: string) =>
   outcome(() =>
     runOperationPromise(
@@ -593,6 +611,89 @@ describeMysql("a tunnel's gateways", () => {
           assert.sameMembers(
             (yield* nameRows).map(({ label }) => label),
             ["survival-cc", "survival-dd"]
+          )
+        })
+    )
+
+    // A rename changes the one name it's for, and never to a name another
+    // member has.
+    it.effect("renames one member's name, and not onto another's", () =>
+      Effect.gen(function* () {
+        yield* seed
+        assert.isNull(yield* connect(survival))
+        assert.isNull(yield* connect(creative))
+
+        assert.isNull(yield* rename(survival, "smp"))
+        assert.include(
+          (yield* rename(creative, "smp")) ?? "",
+          "already another member's name"
+        )
+
+        assert.sameDeepMembers(
+          (yield* nameRows).map(({ label, member_id }) => [member_id, label]),
+          [
+            [`instance:${survival}`, "smp"],
+            [`instance:${creative}`, "survival-dd"],
+          ]
+        )
+      })
+    )
+
+    // Renaming takes the permission on the member itself, held on the Relay
+    // it's connected on. Naming another Relay, where it's held, gets nowhere.
+    it.effect(
+      "renames for whoever may rename the member where it's connected, and nobody else",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          const person = (id: string, relayId: string) =>
+            Effect.gen(function* () {
+              yield* insertUser(id)
+              yield* insertGrant({
+                id,
+                relayId,
+                resourceId: relayId,
+                resourceType: "relay",
+                userId: id,
+              })
+              yield* insertRows("access_selection", {
+                access_id: id,
+                selection_kind: "permission",
+                selection_key: "instance.tunnel.rename",
+              })
+              return { ...admin, id, name: id, role: "user" } as const
+            })
+          const here = yield* person("renamer-one", relayOne)
+          const elsewhere = yield* person("renamer-two", relayTwo)
+          const renameAs = (user: AuthenticatedUser, relayId: string) =>
+            outcome(() =>
+              runOperationPromise(
+                renameTunnelMemberOperation,
+                {
+                  label: "smp",
+                  memberId: `instance:${survival}`,
+                  relayId,
+                  tunnelId,
+                },
+                { user }
+              )
+            )
+
+          assert.isNotNull(yield* renameAs(elsewhere, relayOne))
+          assert.include(
+            (yield* renameAs(elsewhere, relayTwo)) ?? "",
+            "isn't connected"
+          )
+          assert.deepEqual(
+            (yield* nameRows).map(({ label }) => label),
+            ["survival-cc"]
+          )
+
+          assert.isNull(yield* renameAs(here, relayOne))
+          assert.deepEqual(
+            (yield* nameRows).map(({ label }) => label),
+            ["smp"]
           )
         })
     )

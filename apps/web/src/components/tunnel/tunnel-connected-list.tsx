@@ -29,6 +29,7 @@ import {
 } from "@/components/instance-picker"
 import { ServerKindIcon } from "@/components/instance-kind-icon"
 import {
+  useCanRenameTunnelMember,
   useTunnelConnection,
   type TunnelBinding,
   type TunnelOverview,
@@ -117,6 +118,7 @@ const ConnectedRow = React.memo(function ConnectedRow({
   tunnel: TunnelOverview
   onDisconnect: (member: TunnelMemberListing) => void
 }) {
+  const canRename = useCanRenameTunnelMember(binding) && !tunnel.cleanup
   return (
     <li className="grid gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto] sm:items-center">
       <MemberLink member={member}>
@@ -139,6 +141,7 @@ const ConnectedRow = React.memo(function ConnectedRow({
         />
       </MemberLink>
       <TunnelMemberNames
+        canRename={canRename}
         canWrite={canWrite}
         memberId={binding.memberId}
         memberName={member.name}

@@ -85,6 +85,7 @@ export const accessPermissions = [
   "instance.files.chmod",
   "instance.logs.read",
   "instance.terminal",
+  "instance.tunnel.rename",
   "relay.update",
   "relay.pause",
   "relay.connections.read",
@@ -257,6 +258,7 @@ const permissionPlacement: Record<
   "instance.network.write": ["instance.network", "every"],
   "instance.network.public-port.write": ["instance.network", "instance"],
   "instance.terminal": ["instance.terminal", "every"],
+  "instance.tunnel.rename": ["instance.tunnel", "every"],
   "database.read": ["overview", "database"],
   "database.credentials.read": ["database.credentials", "database"],
   "database.credentials.rotate": ["database.credentials", "database"],
@@ -315,7 +317,8 @@ const relayScopeChildVisibility: Record<string, readonly AccessPermission[]> = {
  * routes, and an App's web routes; where an App is served is read with the
  * App itself. Power, deploying, resource limits, the terminal and reading
  * logs: a game server's, a database's and an App's. Sharing a log is a game
- * server's console's alone.
+ * server's console's alone. Its name in a tunnel: a game server's, a
+ * database's and an App's.
  */
 const everyInstanceBlocks: Record<
   string,
@@ -345,6 +348,10 @@ const everyInstanceBlocks: Record<
     reaches: ["instance.read", "database.read", "app.read"],
   },
   "instance.terminal": {
+    scopes: grantScopes,
+    reaches: ["instance.read", "database.read", "app.read"],
+  },
+  "instance.tunnel": {
     scopes: grantScopes,
     reaches: ["instance.read", "database.read", "app.read"],
   },
@@ -512,6 +519,11 @@ const permissionCopy: Record<
     label: "Open terminal",
     description:
       "Run a shell inside a game server's, database's, or App's container. An App's shell can reach the Relay's host.",
+  },
+  "instance.tunnel.rename": {
+    label: "Rename in tunnels",
+    description:
+      "Change the name it has in a tunnel it's connected to: a game server's, a database's, or an App's.",
   },
   "instance.network.read": {
     label: "View server network",
@@ -758,6 +770,7 @@ const blockLabels: Record<string, string> = {
   "instance.deploy": "Deployments",
   "instance.limits": "Resource limits",
   "instance.terminal": "Terminal",
+  "instance.tunnel": "Tunnels",
   "instance.console": "Console",
   "instance.files": "Files",
   "instance.logs": "Logs",

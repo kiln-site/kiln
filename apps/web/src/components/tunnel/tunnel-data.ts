@@ -1,12 +1,23 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
+import {
+  appTailscaleMember,
+  databaseTailscaleMember,
+  instanceTailscaleMember,
+} from "@workspace/contracts"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import type { IdentityStatusPresentation } from "@/components/identity-name"
 import { recoverPromise } from "@/effect/promise"
+import {
+  canAccessAppPermission,
+  canAccessDatabasePermission,
+  canAccessInstancePermission,
+} from "@/lib/navigation-destinations"
 import type { AccessPermission } from "@/lib/permissions"
 import {
+  accessCapabilitiesQueryOptions,
   queryKeys,
   tunnelsQueryOptions,
   tunnelBricksQueryOptions,
@@ -15,6 +26,7 @@ import {
   addTunnelAlias,
   connectToTunnel,
   removeTunnelAlias,
+  renameTunnelMember,
   saveTunnel,
   setPrimaryTunnelName,
   type GatewayOverview,
@@ -177,8 +189,6 @@ export function wholeName(name: Pick<TunnelMemberName, "domain" | "label">) {
 export interface TunnelChange {
   domains?: ReadonlyArray<string>
   name?: string
-  /** A member's generated name, renamed. */
-  rename?: { label: string; memberId: string }
 }
 
 export function tunnelSaveInput(
@@ -188,9 +198,6 @@ export function tunnelSaveInput(
   return {
     bindings: tunnel.bindings.map(({ enabled, memberId, relayId }) => ({
       enabled,
-      ...(change.rename?.memberId === memberId
-        ? { label: change.rename.label }
-        : {}),
       memberId,
       relayId,
     })),
@@ -229,9 +236,8 @@ export function useSetTunnels() {
 }
 
 /**
- * Saves a tunnel's settings: its name, its TLDs, or a generated name. Its
- * gateways apply it one Relay at a time, which takes a while, so a toast
- * follows it.
+ * Saves a tunnel's settings: its name or its TLDs. Its gateways apply it
+ * one Relay at a time, which takes a while, so a toast follows it.
  */
 export function useTunnelSave() {
   const queryClient = useQueryClient()
@@ -272,6 +278,95 @@ export function useTunnelSave() {
         duration: 8_000,
         id: toastId(tunnel.id),
         message: `${tunnel.name} wasn't changed`,
+        type: "error",
+      })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.tunnels })
+    },
+  })
+}
+
+/**
+ * Whether the viewer may rename a member in tunnels: whoever holds
+ * `instance.tunnel.rename` on the game server, App or database itself.
+ */
+export function useCanRenameTunnelMember(member: {
+  memberId: string
+  relayId: string
+}): boolean {
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+  if (!capabilities) return false
+  const { memberId, relayId } = member
+  const app = appTailscaleMember(memberId)
+  const databaseId = databaseTailscaleMember(memberId)
+  const permission = "instance.tunnel.rename"
+  if (app) {
+    return canAccessAppPermission(
+      capabilities,
+      { id: app.appId, relayId },
+      permission
+    )
+  }
+  if (databaseId) {
+    return canAccessDatabasePermission(
+      capabilities,
+      { id: databaseId, relayId },
+      permission
+    )
+  }
+  return canAccessInstancePermission(
+    capabilities,
+    { id: instanceTailscaleMember(memberId) ?? "", relayId },
+    permission
+  )
+}
+
+/** Renames the name a member was given as it connected. */
+export function useTunnelRename() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      label,
+      member,
+      tunnel,
+    }: {
+      label: string
+      member: Pick<TunnelMemberRef, "memberId" | "name" | "relayId">
+      tunnel: Pick<TunnelOverview, "domains" | "id" | "name">
+    }) =>
+      renameTunnelMember({
+        data: {
+          label,
+          memberId: member.memberId,
+          relayId: member.relayId,
+          tunnelId: tunnel.id,
+        },
+      }),
+    onMutate: ({ label, member, tunnel }) => {
+      showToast({
+        description: `Renaming ${member.name} to ${label}.${tunnel.domains[0]}`,
+        duration: Infinity,
+        id: toastId(tunnel.id),
+        message: tunnel.name,
+        type: "loading",
+      })
+    },
+    onSuccess: async (_done, { label, member, tunnel }) => {
+      // Read again as whoever renamed it may see the tunnels.
+      await queryClient.invalidateQueries({ queryKey: queryKeys.tunnels })
+      showToast({
+        description: `${member.name} is ${label}.${tunnel.domains[0]}`,
+        duration: 5_000,
+        id: toastId(tunnel.id),
+        message: tunnel.name,
+        type: "success",
+      })
+    },
+    onError: (cause, { member, tunnel }) => {
+      showToast({
+        description: errorMessage(cause),
+        duration: 8_000,
+        id: toastId(tunnel.id),
+        message: `${member.name} wasn't renamed`,
         type: "error",
       })
       void queryClient.invalidateQueries({ queryKey: queryKeys.tunnels })

@@ -300,6 +300,8 @@ permissions of its own follow.
   (`instance.network.write`, an App's `app.manage`, a database's
   `database.network.write`) and managing the tunnel. Kiln makes the
   gateway for it: there's no right of its own to put one on a Relay.
+  Renaming its name there takes `instance.tunnel.rename` on the instance
+  itself, with no say over the tunnel (`tunnel.rename`).
 - What every kind of instance has (power, deploying, logs, terminal) a
   gateway takes as its tunnel's owner may, or as a grant on its Relay
   reaches everything there (`requireGatewayPermission`). Acting on a whole
