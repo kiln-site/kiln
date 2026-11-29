@@ -487,6 +487,102 @@ async function connectTunnelHandler(
   })
 }
 
+export const tunnelRenameSchema = z.strictObject({
+  // Its own name's new label, under the tunnel's first TLD. Its aliases stay.
+  label: relayTailscaleSubdomainSchema,
+  // A game server, an App's service or a database (`tailscaleMemberIdSchema`).
+  memberId: tailscaleMemberIdSchema,
+  // The Relay it runs on, where whoever asks must hold the permission.
+  relayId: relayIdSchema,
+  tunnelId: tunnelIdSchema,
+})
+
+/**
+ * Renames the name a member was given as it connected: that one name, and
+ * nothing else of the tunnel. It takes `instance.tunnel.rename` on the
+ * member itself.
+ */
+export const renameTunnelMemberOperation = operation<
+  z.infer<typeof tunnelRenameSchema>
+>()({
+  name: "tunnel.rename",
+  doing: "Renaming it in this tunnel",
+  authorize: ({ input, user }) =>
+    signedIn(user).pipe(
+      Effect.tap((person) =>
+        promiseEffect(() => {
+          const app = appTailscaleMember(input.memberId)
+          const databaseId = databaseTailscaleMember(input.memberId)
+          return requireRelayPermission({
+            ...(app
+              ? { appId: app.appId }
+              : databaseId
+                ? { databaseId }
+                : { instanceId: instanceTailscaleMember(input.memberId) ?? "" }),
+            permission: "instance.tunnel.rename",
+            relayId: input.relayId,
+            user: person,
+          })
+        })
+      )
+    ),
+  locks: ({ input }) => [exclusive(tunnelSettingsKey(input.tunnelId))],
+  run: ({ context: user, input }) =>
+    promiseEffect(() => renameTunnelMemberHandler(user, input)),
+  audit: ({ input }) => ({ id: input.tunnelId, kind: "tunnel" }),
+})
+
+async function renameTunnelMemberHandler(
+  user: AuthenticatedUser,
+  input: z.infer<typeof tunnelRenameSchema>
+) {
+  const definition = (await loadTunnelDefinitions()).find(
+    ({ id }) => id === input.tunnelId
+  )
+  if (!definition) throw new Error("Tunnel not found")
+  // The permission was held on the Relay named, so that Relay's gateway is
+  // asked whether it's the one connecting this member.
+  const relay = (await listPersistedRelays()).find(
+    ({ enabled, id }) => enabled && id === input.relayId
+  )
+  if (!relay) throw new Error("Its Relay is unavailable")
+  const read = await loadGateways([relay])
+  requireCompleteGatewayList(read.unavailableRelays)
+  if (
+    !read.gateways.some(
+      (gateway) =>
+        gateway.tailnetId === input.tunnelId &&
+        gateway.bindings.some(({ memberId }) => memberId === input.memberId)
+    )
+  ) {
+    throw new Error("It isn't connected to this tunnel")
+  }
+  const domain = definition.domains[0]!
+  const names = await runAppEffect(
+    "tunnelNames.list",
+    listTunnelNamesEffect([input.tunnelId])
+  )
+  // A name is unique in its tunnel. One of its own aliases becomes its
+  // generated name.
+  if (
+    names.some(
+      (name) =>
+        name.memberId !== input.memberId &&
+        name.label === input.label &&
+        name.domain === domain
+    )
+  ) {
+    throw new Error(`${input.label}.${domain} is already another member's name`)
+  }
+  await runAppEffect(
+    "tunnelNames.rename",
+    setGeneratedTunnelNamesEffect(input.tunnelId, [
+      { domain, label: input.label, memberId: input.memberId },
+    ])
+  )
+  await serveNames(input.tunnelId, user.id)
+}
+
 async function saveTunnelHandler(
   subject: string,
   data: z.infer<typeof saveTunnelSchema>

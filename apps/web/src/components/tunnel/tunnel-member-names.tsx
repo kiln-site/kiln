@@ -28,7 +28,7 @@ import {
   namesOf,
   useMakeTunnelNamePrimary,
   useTunnelAliases,
-  useTunnelSave,
+  useTunnelRename,
   wholeName,
   type TunnelMemberName,
   type TunnelOverview,
@@ -41,11 +41,15 @@ import { notALoginField } from "@/lib/not-a-login-field"
 // depth under any of the tunnel's TLDs.
 
 export const TunnelMemberNames = React.memo(function TunnelMemberNames({
+  canRename,
   canWrite,
   memberId,
   memberName,
   tunnel,
 }: {
+  /** Whether the viewer may rename this member (`instance.tunnel.rename`). */
+  canRename: boolean
+  /** Whether the viewer manages the tunnel: its aliases and primaries. */
   canWrite: boolean
   memberId: string
   /** What the member is called, for the dialogs' titles. */
@@ -102,15 +106,17 @@ export const TunnelMemberNames = React.memo(function TunnelMemberNames({
             ) : null
           }
           action={
-            !canWrite ? null : name.generated ? (
-              <ChipButton
-                label={`Rename ${wholeName(name)}`}
-                tooltip="Rename"
-                onClick={() => setDialog("rename")}
-              >
-                <Pencil />
-              </ChipButton>
-            ) : (
+            name.generated ? (
+              canRename ? (
+                <ChipButton
+                  label={`Rename ${wholeName(name)}`}
+                  tooltip="Rename"
+                  onClick={() => setDialog("rename")}
+                >
+                  <Pencil />
+                </ChipButton>
+              ) : null
+            ) : !canWrite ? null : (
               <ChipButton
                 disabled={remove.isPending}
                 label={`Remove ${wholeName(name)}`}
@@ -250,10 +256,18 @@ function RenameDialog({
   onClose: () => void
 }) {
   const [label, setLabel] = React.useState(generated.label)
-  const save = useTunnelSave()
+  const save = useTunnelRename()
   const next = label.trim().toLowerCase()
   const domain = tunnel.domains[0] ?? generated.domain
-  const canSave = next.length > 0 && next !== generated.label && !save.isPending
+  // The Relay it's connected on, where renaming it is allowed or not.
+  const relayId = tunnel.bindings.find(
+    (binding) => binding.memberId === generated.memberId
+  )?.relayId
+  const canSave =
+    relayId !== undefined &&
+    next.length > 0 &&
+    next !== generated.label &&
+    !save.isPending
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-md">
@@ -264,11 +278,12 @@ function RenameDialog({
             if (!canSave) return
             save.mutate(
               {
-                change: {
-                  rename: { label: next, memberId: generated.memberId },
+                label: next,
+                member: {
+                  memberId: generated.memberId,
+                  name: memberName,
+                  relayId,
                 },
-                doing: `Renaming ${memberName} to ${next}.${domain}`,
-                done: `${memberName} is ${next}.${domain}`,
                 tunnel,
               },
               { onSuccess: onClose }

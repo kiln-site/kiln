@@ -30,6 +30,7 @@ import {
   removeTunnelAliasSchema,
   removeTunnelOperation,
   removeTunnelSchema,
+  renameTunnelMemberOperation,
   requireCompleteGatewayList,
   requireTailscaleAdministrator,
   saveTunnelOperation,
@@ -39,6 +40,7 @@ import {
   syncTailscaleIntegrationSchema,
   tunnelAliasSchema,
   tunnelConnectionSchema,
+  tunnelRenameSchema,
 } from "@/server/tunnels.server"
 
 export type {
@@ -213,6 +215,18 @@ export const connectToTunnel = createServerFn({ method: "POST" })
   .validator(tunnelConnectionSchema)
   .handler(async ({ data }) =>
     runOperationPromise(connectTunnelOperation, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+/**
+ * Renames the name a connected member was given as it connected. Its
+ * aliases stay. It takes `instance.tunnel.rename` on the member.
+ */
+export const renameTunnelMember = createServerFn({ method: "POST" })
+  .validator(tunnelRenameSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(renameTunnelMemberOperation, data, {
       user: await requireEligibleResourceUser(),
     })
   )

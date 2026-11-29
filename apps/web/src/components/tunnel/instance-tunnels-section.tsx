@@ -31,6 +31,7 @@ import { TunnelKindIcon } from "@/components/instance-kind-icon"
 import { StatusIndicator } from "@/components/status-indicator"
 import {
   gatewayStatus,
+  useCanRenameTunnelMember,
   useTunnelConnection,
   useTunnels,
   type TunnelMemberRef,
@@ -139,6 +140,7 @@ const ConnectedTunnel = React.memo(function ConnectedTunnel({
       candidate.relayId === member.relayId
   )
   const canWrite = tunnel.access.manage
+  const canRename = useCanRenameTunnelMember(member)
   return (
     <li className="grid gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto] sm:items-center">
       <div className="min-w-0">
@@ -157,6 +159,7 @@ const ConnectedTunnel = React.memo(function ConnectedTunnel({
         </p>
       </div>
       <TunnelMemberNames
+        canRename={canRename}
         canWrite={canWrite}
         memberId={member.memberId}
         memberName={member.name}
