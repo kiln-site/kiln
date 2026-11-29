@@ -266,7 +266,7 @@ connection they don't see as secure. Connections over the database's
 private network or a tunnel don't go through the gate.
 
 - **Certificates.** Hearth sends `database.public.write` with the names in
-  the database's Domains table and the port, which takes the client action
+  the database's Routes table and the port, which takes the client action
   `database.network.public-port.write`, never part of changing its
   networks. The Relay saves them, the one change that request makes; a port
   another container or public database has is refused first. Its loop then
@@ -324,7 +324,7 @@ private network or a tunnel don't go through the gate.
   public and kept, to close again. MySQL and MariaDB keep TLS until they're
   next deployed, and
   MySQL's and MariaDB's `root` stays local. Hearth closes it when its last
-  domain is deleted, from its Domains table or the Domains page, and lets
+  domain is deleted, from its Routes table or the Domains page, and lets
   its name go once the Relay has; deleting one of several sends the Relay
   the rest first. Deleting the database closes it first, then removes its
   TLS volume once its container is gone; one deleted while the Relay was down is forgotten on
