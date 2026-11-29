@@ -14,7 +14,6 @@ import {
   Globe2,
   KeyRound,
   LoaderCircle,
-  Plus,
   RefreshCw,
   Trash2,
 } from "lucide-react"
@@ -66,7 +65,6 @@ import {
 } from "@/lib/query-options"
 import {
   adoptWebHostnameRecord,
-  createInstanceDomain,
   deleteDomainConnection,
   discoverCloudflareDomains,
   releaseWebHostname,
@@ -78,112 +76,6 @@ import {
   type ResourceWebHostnames,
   type WebHostnameOverview,
 } from "@/server/domains"
-
-export function CreateDomainDialog({
-  domainCount,
-  domains,
-  onOpenChange,
-  server,
-}: {
-  /** How many domains already point at the game server. */
-  domainCount: number
-  domains: ReadonlyArray<VanityDomainChoice>
-  onOpenChange: (open: boolean) => void
-  server: { id: string; name: string; relayId: string }
-}) {
-  const queryClient = useQueryClient()
-  const [domain, setDomain] = React.useState(domains[0]?.domain ?? "")
-  const [vanityLabel, setVanityLabel] = React.useState("")
-  const [primary, setPrimary] = React.useState(false)
-  const label = vanityLabel.trim()
-  const parsed = label ? vanityLabelSchema.safeParse(label) : null
-  const create = useMutation({
-    mutationFn: () =>
-      createInstanceDomain({
-        data: {
-          domain,
-          instanceId: server.id,
-          primary,
-          relayId: server.relayId,
-          vanityLabel: parsed?.success ? parsed.data : undefined,
-        },
-      }),
-    // A failed create can leave a failed row to retry or delete.
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.domains.settings }),
-    onSuccess: (result) => {
-      showToast({ message: `Created ${result.address}`, type: "success" })
-      onOpenChange(false)
-    },
-  })
-
-  return (
-    <Dialog open onOpenChange={create.isPending ? undefined : onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>Add address</DialogTitle>
-          <DialogDescription>
-            An address players can join {server.name} with.
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault()
-            if (parsed?.success !== false) create.mutate()
-          }}
-        >
-          <VanityNameField
-            domain={domain}
-            domains={domains}
-            error={
-              parsed && !parsed.success
-                ? (parsed.error.issues[0]?.message ?? "Enter a vanity name")
-                : null
-            }
-            hint="Leave blank for a random name."
-            placeholder="generated"
-            value={vanityLabel}
-            onDomainChange={setDomain}
-            onValueChange={setVanityLabel}
-          />
-
-          {domainCount > 0 ? (
-            <PrimaryDomainSwitch
-              checked={primary}
-              serverName={server.name}
-              onCheckedChange={setPrimary}
-            />
-          ) : null}
-
-          {create.error ? <ConfigurationError error={create.error} /> : null}
-
-          <DialogFooter>
-            <Button
-              disabled={create.isPending}
-              type="button"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              disabled={create.isPending || parsed?.success === false}
-              type="submit"
-            >
-              {create.isPending ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <Plus />
-              )}
-              Add address
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
 
 function VanityNameField({
   autoFocus = false,

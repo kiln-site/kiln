@@ -39,26 +39,29 @@ export function certificatePresentation(
   }
 }
 
-/** Has the hostname's Relay check it again now, saying what it found. */
-export function useCheckWebCertificate(
-  resource: WebHostnameResourceRef,
-  hostname: string
-) {
+/**
+ * Has a hostname's Relay check it again now, saying what it found. Each
+ * kind of instance is asked about as what it is.
+ */
+export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
+  const { relayId, resourceId, resourceType } = resource
   const { isPending, mutate } = useMutation({
-    mutationFn: () =>
+    mutationFn: (hostname: string) =>
       checkWebCertificate({
         data:
-          resource.resourceType === "app"
-            ? { ...resource, hostname, resourceType: "app" }
-            : { ...resource, hostname, resourceType: "instance" },
+          resourceType === "app"
+            ? { hostname, relayId, resourceId, resourceType }
+            : resourceType === "database"
+              ? { hostname, relayId, resourceId, resourceType }
+              : { hostname, relayId, resourceId, resourceType },
       }),
-    onError: (cause) =>
+    onError: (cause, hostname) =>
       showToast({
         description: cause instanceof Error ? cause.message : String(cause),
         message: `Couldn't check ${hostname}`,
         type: "error",
       }),
-    onSuccess: ({ asked, certificate }) =>
+    onSuccess: ({ asked, certificate }, hostname) =>
       showToast(
         certificate === null
           ? { message: `${hostname} has its certificate`, type: "success" }
@@ -77,10 +80,7 @@ export function useCheckWebCertificate(
                 }
       ),
   })
-  return {
-    check: React.useCallback(() => mutate(), [mutate]),
-    checking: isPending,
-  }
+  return { check: mutate, checking: isPending }
 }
 
 /** A web route's certificate, while one of its names still waits on one. */
@@ -133,12 +133,12 @@ export const CertificateStatus = React.memo(function CertificateStatus({
   hostname: string
   resource: WebHostnameResourceRef
 }) {
-  const { check, checking } = useCheckWebCertificate(resource, hostname)
+  const { check, checking } = useCheckWebCertificate(resource)
   return (
     <StatusIndicator
       busy={checking}
       status={certificatePresentation(certificate, canChange)}
-      onActivate={canChange ? check : undefined}
+      onActivate={canChange ? () => check(hostname) : undefined}
     />
   )
 })

@@ -79,6 +79,7 @@ export const InstanceRouteFrame = React.memo(function InstanceRouteFrame({
       networkRead: can("instance.network.read"),
       networkPublicPortWrite: can("instance.network.public-port.write"),
       networkWrite: can("instance.network.write"),
+      tunnelRename: can("instance.tunnel.rename"),
       powerStart: can("instance.power.start"),
       powerRestart: can("instance.power.restart"),
       configurationRead: can("instance.configuration.read"),

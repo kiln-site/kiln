@@ -2,7 +2,9 @@ import type { ComponentType } from "react"
 import {
   Boxes,
   BoxesLinked,
+  Cable,
   Database,
+  Globe2,
   Group,
   HardDrive,
   RadioTower,
@@ -42,6 +44,26 @@ export function GroupKindIcon({ className, ...props }: LucideProps) {
   return (
     <Group
       className={cn(className, "text-amber-600 dark:text-amber-300")}
+      {...props}
+    />
+  )
+}
+
+// What an instance is reached at is no instance either: a domain, or a port
+// on its Relay. A tunnel's name takes the tunnel's own icon.
+export function DomainKindIcon({ className, ...props }: LucideProps) {
+  return (
+    <Globe2
+      className={cn(className, "text-[#9a7444] dark:text-[#ecd0a4]")}
+      {...props}
+    />
+  )
+}
+
+export function PortKindIcon({ className, ...props }: LucideProps) {
+  return (
+    <Cable
+      className={cn(className, "text-lime-700 dark:text-lime-300")}
       {...props}
     />
   )
