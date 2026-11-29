@@ -11,8 +11,10 @@ import {
   Plus,
   FolderSync,
   Rocket,
+  ShieldCheck,
   Trash2,
   UserRound,
+  Users,
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -52,6 +54,7 @@ import {
   type DataTableSearchStore,
 } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
+import { sourceAccountAvatarUrl } from "@/lib/source-accounts"
 import {
   githubSourceRepositoryCountQueryOptions,
   githubSourcesQueryOptions,
@@ -60,7 +63,10 @@ import type { GitHubConnectionView } from "@/server/github-sync.server"
 
 type Source = GitHubConnectionView
 
-type SourceDialog = { kind: "delete"; source: Source } | null
+type SourceDialog =
+  | { kind: "delete"; source: Source }
+  | { kind: "trusted"; sourceId: string }
+  | null
 
 // The dialogs load on first use; idle time warms them.
 const loadSourceDialogs = () => import("@/components/source-dialogs")
@@ -70,6 +76,11 @@ const AddSourceDialog = React.lazy(() =>
 const DeleteSourceDialog = React.lazy(() =>
   loadSourceDialogs().then((module) => ({
     default: module.DeleteSourceDialog,
+  }))
+)
+const TrustedAccountsDialog = React.lazy(() =>
+  loadSourceDialogs().then((module) => ({
+    default: module.TrustedAccountsDialog,
   }))
 )
 
@@ -157,6 +168,12 @@ export const SourcesPage = React.memo(function SourcesPage({
         {addOpen ? <AddSourceDialog onClose={closeAdd} /> : null}
         {dialog?.kind === "delete" ? (
           <DeleteSourceDialog source={dialog.source} onClose={closeDialog} />
+        ) : null}
+        {dialog?.kind === "trusted" ? (
+          <TrustedAccountsDialog
+            sourceId={dialog.sourceId}
+            onClose={closeDialog}
+          />
         ) : null}
       </React.Suspense>
     </WorkspacePage>
@@ -290,6 +307,17 @@ const SourcesTable = React.memo(function SourcesTable({
         cell: ({ row }) => <RepositoryCountCell source={row.original} />,
         meta: dataTableColumnMeta({ hideBelow: "md", width: "5.5rem" }),
       }),
+      sourceColumnHelper.accessor((row) => row.trustedAccounts.length, {
+        id: "trusted",
+        header: "Trusted",
+        sortFn: (left, right) =>
+          left.original.trustedAccounts.length -
+          right.original.trustedAccounts.length,
+        cell: ({ row }) => (
+          <TrustedAccountsCell source={row.original} onDialog={onDialog} />
+        ),
+        meta: dataTableColumnMeta({ hideBelow: "md", width: "9rem" }),
+      }),
       sourceColumnHelper.accessor((row) => row.syncCount, {
         id: "usage",
         header: "Used by",
@@ -306,7 +334,7 @@ const SourcesTable = React.memo(function SourcesTable({
           <SourceActions source={row.original} onDialog={onDialog} />
         ),
         meta: dataTableColumnMeta(
-          { width: "4.5rem" },
+          { width: "6.5rem" },
           { cellClassName: "px-1 sm:px-2", headerClassName: "px-1 sm:px-2" }
         ),
       }),
@@ -392,6 +420,71 @@ function RepositoryCountCell({ source }: { source: Source }) {
   )
 }
 
+// Whose pushes deploy: anyone's, or the trusted accounts', as their faces.
+function TrustedAccountsCell({
+  source,
+  onDialog,
+}: {
+  source: Source
+  onDialog: (dialog: SourceDialog) => void
+}) {
+  const accounts = source.trustedAccounts
+  const count = `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`
+  const avatars =
+    accounts.length > 0 ? (
+      <span className="flex shrink-0 -space-x-1.5">
+        {accounts.slice(0, 3).map((account) => (
+          <img
+            key={`${account.provider}:${account.id}`}
+            alt=""
+            className="size-4 rounded-full border bg-background"
+            loading="lazy"
+            src={sourceAccountAvatarUrl(account.provider, account.id)}
+          />
+        ))}
+      </span>
+    ) : null
+  const label = source.trustMaintainers
+    ? accounts.length > 0
+      ? `Maintainers and ${count}`
+      : "Maintainers"
+    : accounts.length > 0
+      ? count
+      : "Anyone"
+  return (
+    <button
+      type="button"
+      aria-label={`Trusted: ${label}`}
+      className="type-meta flex min-w-0 flex-col items-start gap-0.5 text-left hover:text-primary-ink"
+      onClick={() => onDialog({ kind: "trusted", sourceId: source.id })}
+    >
+      {source.trustMaintainers ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <ShieldCheck className="size-3 shrink-0 text-muted-foreground" />
+          <span className="truncate">Maintainers</span>
+        </span>
+      ) : null}
+      {accounts.length > 0 ? (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {avatars}
+          <span className="truncate">
+            {source.trustMaintainers
+              ? `+${count}`
+              : accounts.length === 1
+                ? accounts[0]!.login
+                : count}
+          </span>
+        </span>
+      ) : source.trustMaintainers ? null : (
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <Users className="size-3 shrink-0 text-muted-foreground" />
+          <span className="truncate">Anyone</span>
+        </span>
+      )}
+    </button>
+  )
+}
+
 function UsageCell({ source }: { source: Source }) {
   return (
     <span className="type-meta flex min-w-0 flex-col items-start gap-0.5">
@@ -425,6 +518,21 @@ const SourceActions = React.memo(function SourceActions({
   const name = source.installation?.accountLogin ?? source.appName
   return (
     <DataTableActionGroup>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label={`Trusted accounts for ${name}`}
+            className="text-muted-foreground hover:text-primary-ink"
+            size="icon-sm"
+            type="button"
+            variant="ghost"
+            onClick={() => onDialog({ kind: "trusted", sourceId: source.id })}
+          >
+            <ShieldCheck />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Trusted accounts</TooltipContent>
+      </Tooltip>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button

@@ -18,7 +18,12 @@ export type AppDeploymentTrigger =
   | "push"
   | "redeploy"
   | "update"
-export type AppDeploymentStatus = "failed" | "running" | "succeeded" | "unknown"
+export type AppDeploymentStatus =
+  | "failed"
+  | "running"
+  | "skipped"
+  | "succeeded"
+  | "unknown"
 /** A game server's first install, a reinstall, or a change of its Brick. */
 export type ServerDeploymentTrigger =
   | "brick"
@@ -363,7 +368,9 @@ export const insertServerDeploymentEffect = Effect.fn(
   yield* pruneDeploymentsEffect(record.kind, record.instanceId)
 })
 
-// The oldest past what each instance keeps.
+// The oldest past what each instance keeps, but never its latest success,
+// which says what it runs, nor its latest that wasn't skipped, which says
+// when that may have changed, however many pushes were skipped since.
 const pruneDeploymentsEffect = Effect.fnUntraced(function* (
   kind: DeploymentKind,
   instanceId: string
@@ -380,8 +387,26 @@ const pruneDeploymentsEffect = Effect.fnUntraced(function* (
              ORDER BY started_at DESC, id DESC
              LIMIT ${deploymentsKeptPerInstance}
           ) kept
+        )
+        AND id NOT IN (
+          SELECT id FROM (
+            SELECT id FROM ${deploymentTable()}
+             WHERE instance_kind = ? AND instance_id = ?
+               AND status = 'succeeded'
+             ORDER BY started_at DESC, id DESC
+             LIMIT 1
+          ) running
+        )
+        AND id NOT IN (
+          SELECT id FROM (
+            SELECT id FROM ${deploymentTable()}
+             WHERE instance_kind = ? AND instance_id = ?
+               AND status <> 'skipped'
+             ORDER BY started_at DESC, id DESC
+             LIMIT 1
+          ) attempted
         )`,
-    [kind, instanceId, kind, instanceId]
+    [kind, instanceId, kind, instanceId, kind, instanceId, kind, instanceId]
   )
 })
 
@@ -636,7 +661,8 @@ export const listDeploymentsEffect = Effect.fn("deployments.list")(
 /**
  * The app's latest deployment, its latest one that succeeded, and its
  * latest of a branch head rather than a commit deployed again, which is
- * what pushes and polls compare the head with.
+ * what pushes and polls compare the head with. A skipped push counts only
+ * as a head: nothing reached the Relay, so it isn't the latest deployment.
  */
 export const latestAppDeploymentsEffect = Effect.fn("apps.deployments.latest")(
   function* (appId: string) {
@@ -652,7 +678,7 @@ export const latestAppDeploymentsEffect = Effect.fn("apps.deployments.latest")(
         [appId]
       )
     const [[latest], [succeeded], [head]] = yield* Effect.all([
-      select(""),
+      select("AND status <> 'skipped'"),
       select("AND status = 'succeeded'"),
       select("AND `trigger` <> 'redeploy'"),
     ])
@@ -665,8 +691,8 @@ export const latestAppDeploymentsEffect = Effect.fn("apps.deployments.latest")(
 )
 
 /**
- * When an instance's newest deployment started, of any kind: what it runs
- * may have changed since anything found before then.
+ * When an instance's newest deployment started, of any kind but a skipped
+ * push: what it runs may have changed since anything found before then.
  */
 export const latestDeploymentStartedAtEffect = Effect.fn(
   "deployments.latestStartedAt"
@@ -678,6 +704,7 @@ export const latestDeploymentStartedAtEffect = Effect.fn(
     "deployments.latestStartedAt",
     `SELECT started_at FROM ${deploymentTable()}
       WHERE instance_kind = ? AND instance_id = ?
+        AND status <> 'skipped'
       ORDER BY started_at DESC, id DESC
       LIMIT 1`,
     [kind, instanceId]

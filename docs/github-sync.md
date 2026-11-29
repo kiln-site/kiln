@@ -32,6 +32,10 @@ and can use every connection.
 The app asks for repository contents (read and write) and metadata (read).
 Kiln only reads.
 
+A source's **trusted accounts** limit whose pushes deploy its apps; see
+[Trusted accounts](app-deployments.md#trusted-accounts). Syncs don't check
+them.
+
 ### Webhooks or polling
 
 GitHub only delivers webhooks to a public HTTPS address. When `KILN_URL` is

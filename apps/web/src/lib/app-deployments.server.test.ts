@@ -1,13 +1,16 @@
+import { generateKeyPairSync } from "node:crypto"
+
 import { assert, layer } from "@effect/vitest"
 import { Effect, Layer, Schedule } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import { afterAll, vi } from "vite-plus/test"
+import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import {
   finishAppDeploymentEffect,
   insertAppDeploymentEffect,
   latestAppDeploymentsEffect,
+  saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
 import {
   createAppRecordEffect,
@@ -15,6 +18,7 @@ import {
 } from "@/effect/managed-apps"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { betterAuthSecrets } from "@/lib/environment"
 import { databaseTableName } from "@/lib/database-config"
 import { operationsTablePrefix } from "@/operations/engine"
 import { readmitWaitingOperations } from "@/operations/durable"
@@ -22,6 +26,8 @@ import { loadOperation } from "@/operations/records"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, insertRows, insertUser } from "@/test/seed"
+
+import { encryptWithKeyring } from "../../keyring.mjs"
 
 // The Relay is the only fake: one deployment per app, refusing another
 // while it runs, as the Relay does, and an outcome journal by command ID.
@@ -85,7 +91,71 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 
-afterAll(() => disposeAppRuntime())
+// GitHub, for the one repository an App here deploys from: any ref names
+// itself as its commit, and the branch's activity says who made each head.
+const repositoryId = 99
+const pushedBy = vi.hoisted(
+  () => new Map<string, { id: number; login: string }>()
+)
+const github = vi.fn(async (input: RequestInfo | URL) => {
+  const url = new URL(input instanceof Request ? input.url : String(input))
+  if (url.pathname.endsWith("/access_tokens")) {
+    return Response.json({
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      token: "installation-token",
+    })
+  }
+  const commit = /^\/repos\/octo\/site\/commits\/(.+)$/u.exec(url.pathname)
+  if (commit) {
+    return Response.json({
+      author: null,
+      commit: { author: { name: "Someone" }, message: "Change" },
+      sha: commit[1],
+    })
+  }
+  const role = /^\/repos\/octo\/site\/collaborators\/(.+)\/permission$/u.exec(
+    url.pathname
+  )
+  if (role) {
+    // Account 3, "keeper", maintains the repository; everyone else writes.
+    return Response.json(
+      role[1] === "keeper"
+        ? { role_name: "maintain", user: { id: 3 } }
+        : {
+            role_name: "write",
+            user: { id: Number(role[1]!.replace("user-", "")) },
+          }
+    )
+  }
+  const user = /^\/user\/(\d+)$/u.exec(url.pathname)
+  if (user) {
+    return Response.json({
+      id: Number(user[1]),
+      login: user[1] === "3" ? "keeper" : `user-${user[1]}`,
+      type: "User",
+    })
+  }
+  if (url.pathname === "/repos/octo/site/activity") {
+    return Response.json(
+      [...pushedBy].map(([after, actor]) => ({
+        activity_type: "push",
+        actor,
+        after,
+      }))
+    )
+  }
+  return Response.json({ message: "Not Found" }, { status: 404 })
+})
+
+// Effect's fetch client keeps the first `fetch` it sees.
+beforeAll(() => {
+  vi.stubGlobal("fetch", github)
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+  return disposeAppRuntime()
+})
 
 const relayId = "0123456789ab"
 const first = "a".repeat(12)
@@ -97,6 +167,7 @@ const fifth = "e".repeat(12)
 const seventh = "7".repeat(12)
 const eighth = "8".repeat(12)
 const ninth = "9".repeat(12)
+const tenth = "f".repeat(12)
 
 function relayApp(id: string) {
   const deployment = relay.deployments.get(id)
@@ -180,6 +251,54 @@ const ended = (id: string) =>
     }),
     Effect.timeout("20 seconds")
   )
+
+// The app's newest deployment of a branch head, skipped ones included,
+// once the one of `sha` has ended.
+const settled = (appId: string, sha: string) =>
+  latestAppDeploymentsEffect(appId).pipe(
+    Effect.map(({ head }) => head),
+    Effect.repeat({
+      schedule: Schedule.spaced("100 millis"),
+      until: (latest) =>
+        latest?.commitSha === sha && latest.status !== "running",
+    }),
+    Effect.map((latest) => latest!),
+    Effect.timeout("20 seconds")
+  )
+
+const connectionId = "11111111-1111-4111-8111-111111111111"
+const insertGitHubConnection = Effect.suspend(() => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  return insertRows("github_connection", {
+    id: connectionId,
+    owner_user_id: "owner",
+    app_id: 4242,
+    app_slug: "kiln-test",
+    app_name: "Kiln test",
+    app_url: "https://github.com/apps/kiln-test",
+    app_owner_login: "octo",
+    client_id: "Iv1.test",
+    credentials_ciphertext: encryptWithKeyring(
+      JSON.stringify({
+        clientSecret: "client-secret",
+        privateKey: privateKey.export({ format: "pem", type: "pkcs1" }),
+        webhookSecret: null,
+      }),
+      betterAuthSecrets(),
+      "kiln-github-app-credentials"
+    ),
+    webhook_active: true,
+    installation_id: 777,
+    account_login: "octo",
+    account_type: "User",
+    repository_selection: "selected",
+    suspended: false,
+    // Turned on below, after the accounts alone are checked.
+    trust_maintainers: false,
+    created_at: 0,
+    updated_at: 0,
+  })
+})
 
 const sentTo = (appId: string) =>
   relay.sent.filter((sent) => sent === appId).length
@@ -325,6 +444,114 @@ describeMysql("App deployments", () => {
 
           yield* ask(ninth, "update", null, true)
           yield* until(() => sentTo(ninth) === 1)
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    // Deploy on push hands an App to whoever can push to its branch, so a
+    // source that trusts some accounts deploys only what they pushed: as a
+    // webhook names them, or as GitHub says when a poll finds the commit.
+    it.effect(
+      "deploy a push only from an account its source trusts",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          relay.deployments.clear()
+          relay.sent.length = 0
+          pushedBy.clear()
+          yield* insertRelay(relayId)
+          yield* insertUser("owner")
+          yield* insertRows("relay_database_connection_import", {
+            acknowledged_at: 0,
+            configs_cleared_at: 0,
+            relay_id: relayId,
+          })
+          yield* insertGitHubConnection
+          yield* insertRows("source_trusted_account", {
+            account_id: "1",
+            added_by: "owner",
+            connection_id: connectionId,
+            created_at: 0,
+            login: "trusted",
+            provider: "github",
+          })
+          yield* createAppRecordEffect({
+            appId: tenth,
+            createdBy: "owner",
+            name: "site",
+            relayId,
+          })
+          yield* updateAppConfigEffect(relayId, tenth, (config) => ({
+            ...config,
+            sourceType: "github",
+          }))
+          yield* saveAppGitHubSourceEffect({
+            appId: tenth,
+            autoDeploy: true,
+            branch: "main",
+            build: "dockerfile",
+            connectionId,
+            createdBy: "owner",
+            path: "Dockerfile",
+            repository: "octo/site",
+            repositoryId,
+          })
+          const { askAppDeploymentEffect, deployPushedAppsEffect } =
+            yield* Effect.promise(() => import("@/lib/app-deployments.server"))
+          const push = (sha: string, actor: { id: string; login: string }) =>
+            deployPushedAppsEffect({
+              actor,
+              branch: "main",
+              commitSha: sha,
+              connectionId,
+              repositoryId,
+            })
+
+          yield* push("1".repeat(40), { id: "2", login: "mallory" })
+          const skipped = yield* settled(tenth, "1".repeat(40))
+          assert.strictEqual(skipped.status, "skipped")
+          assert.match(skipped.error ?? "", /mallory/u)
+          assert.strictEqual(sentTo(tenth), 0)
+
+          yield* push("2".repeat(40), { id: "1", login: "trusted" })
+          yield* until(() => sentTo(tenth) === 1)
+          relay.deployments.set(tenth, {
+            ...relay.deployments.get(tenth)!,
+            state: "succeeded",
+          })
+          yield* settled(tenth, "2".repeat(40))
+
+          // A poll names no one, so GitHub says who pushed.
+          pushedBy.set("3".repeat(40), { id: 2, login: "mallory" })
+          yield* askAppDeploymentEffect({
+            appId: tenth,
+            commit: { sha: "3".repeat(40), source: `${repositoryId}/main` },
+            relayId,
+            trigger: "poll",
+          })
+          const polled = yield* settled(tenth, "3".repeat(40))
+          assert.strictEqual(polled.status, "skipped")
+          assert.strictEqual(sentTo(tenth), 1)
+
+          // Trusting maintainers trusts a repository maintainer, not a writer.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `UPDATE \`${databaseTableName("github_connection")}\` SET trust_maintainers = 1`
+          )
+          yield* push("4".repeat(40), { id: "2", login: "mallory" })
+          assert.strictEqual(
+            (yield* settled(tenth, "4".repeat(40))).status,
+            "skipped"
+          )
+          // A maintainer's login, pushed by another account, isn't theirs.
+          yield* push("6".repeat(40), { id: "9", login: "keeper" })
+          assert.strictEqual(
+            (yield* settled(tenth, "6".repeat(40))).status,
+            "skipped"
+          )
+          // The maintainer, renamed since, pushes the skipped head again.
+          yield* push("6".repeat(40), { id: "3", login: "old-keeper" })
+          yield* until(() => sentTo(tenth) === 2)
         }).pipe(TestClock.withLive),
       60_000
     )
@@ -513,6 +740,52 @@ describeMysql("App deployments", () => {
           yield* until(() => sentTo(third) === 1)
         }).pipe(TestClock.withLive),
       60_000
+    )
+
+    // An App keeps its 200 newest deployments, but never loses the latest
+    // that succeeded, which says what it runs: pushes skipped since, however
+    // many, don't push it out.
+    it.effect("keep an App's latest success past every skipped push", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertRelay(relayId)
+        yield* insertUser("owner")
+        yield* seedApp(first)
+        const record = (index: number, status: "skipped" | "succeeded") => ({
+          appId: first,
+          branch: "main",
+          commitAuthor: null,
+          commitMessage: null,
+          commitSha: index.toString(16).padStart(40, "0"),
+          error: null,
+          finishedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+          id: `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+          imageDigest: null,
+          relayDeploymentId: null,
+          relayId,
+          repository: "octo/site",
+          rolling: null,
+          sourceType: "github" as const,
+          startedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+          status,
+          trigger: "push" as const,
+          triggeredBy: null,
+        })
+
+        yield* insertAppDeploymentEffect(record(0, "succeeded"))
+        for (let index = 1; index <= 200; index++) {
+          yield* insertAppDeploymentEffect(record(index, "skipped"))
+        }
+
+        const { latest, succeeded } = yield* latestAppDeploymentsEffect(first)
+        assert.strictEqual(
+          succeeded?.commitSha,
+          record(0, "succeeded").commitSha
+        )
+        // Nothing skipped reached the Relay, so the success is still the
+        // latest deployment, which update checks compare with.
+        assert.strictEqual(latest?.commitSha, record(0, "succeeded").commitSha)
+      })
     )
 
     it.effect("won't read a deployment's log as another app's", () =>

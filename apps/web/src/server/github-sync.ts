@@ -5,6 +5,7 @@ import { z } from "zod"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
+  addSourceTrustedAccount,
   deleteConnection,
   deleteSync,
   getGitHubSourceRepositoryCountHandler,
@@ -14,7 +15,9 @@ import {
   listGitHubBranchesHandler,
   listGitHubFoldersHandler,
   listGitHubRepositoriesHandler,
+  removeSourceTrustedAccount,
   runSync,
+  setSourceTrustMaintainers,
   saveSync,
   startGitHubConnectionHandler,
 } from "@/server/github-sync.server"
@@ -93,12 +96,36 @@ const saveSyncInputSchema = z.object({
 
 const syncInputSchema = z.object({ id: syncIdSchema })
 
+// Parsed on the server, which looks the account up on the provider.
+const addTrustedAccountInputSchema = z.object({
+  account: z.string().trim().min(1, "Enter a username").max(200),
+  connectionId: connectionIdSchema,
+})
+const trustMaintainersInputSchema = z.object({
+  connectionId: connectionIdSchema,
+  enabled: z.boolean(),
+})
+const removeTrustedAccountInputSchema = z.object({
+  connectionId: connectionIdSchema,
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u),
+  provider: z.enum(["github"]),
+})
+
 export type StartGitHubConnectionInput = z.infer<
   typeof startConnectionInputSchema
 >
 export type GitHubBranchesInput = z.infer<typeof branchesInputSchema>
 export type GitHubFoldersInput = z.infer<typeof foldersInputSchema>
 export type SaveGitHubSyncInput = z.infer<typeof saveSyncInputSchema>
+export type AddSourceTrustedAccountInput = z.infer<
+  typeof addTrustedAccountInputSchema
+>
+export type RemoveSourceTrustedAccountInput = z.infer<
+  typeof removeTrustedAccountInputSchema
+>
+export type SetSourceTrustMaintainersInput = z.infer<
+  typeof trustMaintainersInputSchema
+>
 
 export const getGitHubSyncOverview = createServerFn({ method: "GET" }).handler(
   async () => getGitHubSyncOverviewHandler(await requireEligibleResourceUser())
@@ -125,6 +152,34 @@ export const deleteGitHubConnection = createServerFn({ method: "POST" })
   .validator(connectionInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(deleteConnection, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const addGitHubSourceTrustedAccount = createServerFn({ method: "POST" })
+  .validator(addTrustedAccountInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(addSourceTrustedAccount, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const removeGitHubSourceTrustedAccount = createServerFn({
+  method: "POST",
+})
+  .validator(removeTrustedAccountInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(removeSourceTrustedAccount, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+export const setGitHubSourceTrustMaintainers = createServerFn({
+  method: "POST",
+})
+  .validator(trustMaintainersInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(setSourceTrustMaintainers, data, {
       user: await requireEligibleResourceUser(),
     })
   )

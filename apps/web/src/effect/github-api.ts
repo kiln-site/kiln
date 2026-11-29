@@ -1,6 +1,6 @@
 import { createSign } from "node:crypto"
 
-import { Cause, Clock, Effect, Schedule, Schema } from "effect"
+import { Cause, Clock, Effect, Option, Schedule, Schema } from "effect"
 import {
   FetchHttpClient,
   HttpClient,
@@ -116,6 +116,29 @@ const FileContentSchema = Schema.Struct({
   type: Schema.Literal("file"),
 })
 
+const UserSchema = Schema.Struct({
+  avatar_url: Schema.optionalKey(Schema.String),
+  id: Schema.Number,
+  login: Schema.String,
+  type: Schema.String,
+})
+
+// What an account may do in a repository: admin, maintain, write, triage,
+// read, or a custom role's name.
+const RepositoryPermissionSchema = Schema.Struct({
+  role_name: Schema.String,
+  user: Schema.NullOr(Schema.Struct({ id: Schema.Number })),
+})
+
+// A push, merge, or other change to a branch, and who made it.
+const ActivitySchema = Schema.Struct({
+  activity_type: Schema.String,
+  actor: Schema.NullOr(
+    Schema.Struct({ id: Schema.Number, login: Schema.String })
+  ),
+  after: Schema.String,
+})
+
 const ErrorBodySchema = Schema.Struct({ message: Schema.String })
 const decodeErrorBody = Schema.decodeUnknownOption(ErrorBodySchema)
 
@@ -123,6 +146,7 @@ export type GitHubManifestConversion = typeof ManifestConversionSchema.Type
 export type GitHubInstallation = typeof InstallationSchema.Type
 export type GitHubRepository = typeof RepositorySchema.Type
 export type GitHubTree = typeof TreeSchema.Type
+export type GitHubUser = typeof UserSchema.Type
 
 export interface GitHubAppCredentials {
   appId: number
@@ -263,6 +287,74 @@ export const getGitHubCommitEffect = Effect.fn("github.commit.get")(function* (
     sha: commit.sha,
   }
 })
+
+/** A user or organization, by its login. */
+export const getGitHubUserEffect = Effect.fn("github.user.get")(function* (
+  token: string,
+  login: string
+) {
+  return yield* githubRequest(
+    "GET",
+    `/users/${encodeURIComponent(login)}`,
+    UserSchema,
+    { token }
+  )
+})
+
+/** A user or organization, by the ID it keeps across renames. */
+export const getGitHubUserByIdEffect = Effect.fn("github.user.getById")(
+  function* (token: string, id: string) {
+    return yield* githubRequest(
+      "GET",
+      `/user/${encodeURIComponent(id)}`,
+      UserSchema,
+      { token }
+    )
+  }
+)
+
+/**
+ * The role an account has in a repository, "none" without one, and the ID
+ * of the account its login names now, which a rename may have changed.
+ */
+export const getGitHubRepositoryRoleEffect = Effect.fn(
+  "github.repository.role"
+)(function* (token: string, repository: string, login: string) {
+  const permission = yield* githubRequest(
+    "GET",
+    `/repos/${pathSegments(repository)}/collaborators/${encodeURIComponent(login)}/permission`,
+    RepositoryPermissionSchema,
+    { token }
+  )
+  return { role: permission.role_name, userId: permission.user?.id ?? null }
+})
+
+/**
+ * Who made a commit its branch's head: the person who pushed it, merged
+ * the pull request that made it, or queued that merge. Only the branch's
+ * newest change counts, since a branch can return to a commit someone else
+ * made its head before; None until GitHub lists that change, and Some(null)
+ * when it names no one.
+ */
+export const findGitHubBranchActorEffect = Effect.fn("github.branch.actor")(
+  function* (token: string, repository: string, branch: string, sha: string) {
+    const [activity] = yield* githubRequest(
+      "GET",
+      `/repos/${pathSegments(repository)}/activity?ref=${encodeURIComponent(branch)}&per_page=1`,
+      Schema.Array(ActivitySchema),
+      { token }
+    )
+    return activity?.after === sha &&
+      activity.activity_type !== "branch_deletion"
+      ? Option.some(
+          activity.actor && {
+            id: activity.actor.id,
+            login: activity.actor.login,
+          }
+        )
+      : Option.none()
+  }
+)
 
 export function forgetGitHubInstallationToken(installationId: number) {
   installationTokens.delete(installationId)

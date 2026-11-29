@@ -13,6 +13,7 @@ import {
   getGitHubTreeEffect,
   githubAppManifest,
   githubInstallationTokenEffect,
+  getGitHubUserEffect,
   listGitHubBranchesEffect,
   listGitHubRepositoriesEffect,
   countGitHubRepositoriesEffect,
@@ -37,6 +38,13 @@ import {
   type GitHubSyncRun,
 } from "@/effect/github-sync"
 import { countAppGitHubSourcesEffect } from "@/effect/app-deployments"
+import {
+  deleteSourceTrustedAccountEffect,
+  insertSourceTrustedAccountEffect,
+  loadSourceTrustedAccountsEffect,
+  saveSourceTrustMaintainersEffect,
+  type SourceTrustedAccount,
+} from "@/effect/source-trusted-accounts"
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { promiseEffect } from "@/effect/promise"
@@ -65,11 +73,15 @@ import {
 import { listInstanceDirectoryEffect } from "@/lib/instance-directory"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { readLimitedText } from "@/lib/request-body"
+import { parseSourceAccountLogin } from "@/lib/source-accounts"
 import { requireEligibleResourceUser } from "@/server/auth"
 import type {
+  AddSourceTrustedAccountInput,
   GitHubBranchesInput,
   GitHubFoldersInput,
+  RemoveSourceTrustedAccountInput,
   SaveGitHubSyncInput,
+  SetSourceTrustMaintainersInput,
   StartGitHubConnectionInput,
 } from "@/server/github-sync"
 
@@ -112,6 +124,13 @@ export interface GitHubConnectionView {
   /** Where the source lives; GitHub is the only one so far. */
   provider: "github"
   syncCount: number
+  /**
+   * The accounts whose pushes deploy apps on their own; with none, anyone's
+   * push does.
+   */
+  trustedAccounts: ReadonlyArray<SourceTrustedAccount>
+  /** Its repositories' admins and maintainers deploy on push too. */
+  trustMaintainers: boolean
   webhookActive: boolean
 }
 
@@ -154,12 +173,12 @@ export async function getGitHubSyncOverviewHandler(user: AuthenticatedUser) {
 
   const allTargets: Array<GitHubSyncTarget> = [
     ...directory.map((record) => ({
-        id: record.id,
-        kind: "server" as const,
-        name: record.name,
-        relayId: record.relayId,
-        relayName: relayNames.get(record.relayId) ?? "",
-      })),
+      id: record.id,
+      kind: "server" as const,
+      name: record.name,
+      relayId: record.relayId,
+      relayName: relayNames.get(record.relayId) ?? "",
+    })),
     ...apps.map((app) => ({
       id: app.appId,
       kind: "app" as const,
@@ -286,6 +305,10 @@ async function sourceViews(
   const visible = connections.filter(
     (connection) => isPlatformAdmin(user) || connection.ownerUserId === user.id
   )
+  const trustedAccounts = await runAppEffect(
+    "sources.trustedAccounts.load",
+    loadSourceTrustedAccountsEffect()
+  )
   // Viewers see only their own sources unless they're administrators, who
   // may see every owner's details.
   const owners = await runAppEffect(
@@ -330,6 +353,8 @@ async function sourceViews(
         : (owners[index]?.ownerName ?? null),
     provider: "github",
     syncCount: syncCounts.get(connection.id) ?? 0,
+    trustedAccounts: trustedAccounts.get(connection.id) ?? [],
+    trustMaintainers: connection.trustMaintainers,
     webhookActive: connection.webhookActive,
   }))
 }
@@ -494,6 +519,117 @@ async function deleteGitHubConnectionHandler(
   )
   publishGitHubSyncChange()
   return { deleted: true }
+}
+
+// Holds the source's trusted accounts, so two changes don't cross.
+export const addSourceTrustedAccount =
+  operation<AddSourceTrustedAccountInput>()({
+    name: "github.connection.trustedAccount.add",
+    doing: "Changing this source's trusted accounts",
+    authorize: ({ input, user }) =>
+      signedIn(user).pipe(
+        Effect.flatMap((person) =>
+          promiseEffect(async () => {
+            await usableConnection(person, input.connectionId)
+            return person
+          })
+        )
+      ),
+    locks: ({ input }) => [trustedAccountsLane(input.connectionId)],
+    run: ({ context: user, input }) =>
+      promiseEffect(() => addSourceTrustedAccountHandler(user, input)),
+    audit: ({ input }) => ({
+      id: input.connectionId,
+      kind: "github-connection",
+    }),
+  })
+
+async function addSourceTrustedAccountHandler(
+  user: AuthenticatedUser,
+  input: AddSourceTrustedAccountInput
+): Promise<Omit<SourceTrustedAccount, "addedAt">> {
+  const login = parseSourceAccountLogin("github", input.account)
+  if (login === null) {
+    throw new Error("Enter a GitHub username, like github.com/octocat")
+  }
+  const token = await connectionToken(user, input.connectionId)
+  const found = await runAppEffect(
+    "github.user.get",
+    getGitHubUserEffect(token, login)
+  )
+  // An organization never pushes; its members do.
+  if (found.type === "Organization") {
+    throw new Error(
+      `${found.login} is an organization. Add the people who push instead`
+    )
+  }
+  const account: Omit<SourceTrustedAccount, "addedAt"> = {
+    id: String(found.id),
+    login: found.login,
+    provider: "github",
+  }
+  await runAppEffect(
+    "sources.trustedAccounts.insert",
+    insertSourceTrustedAccountEffect({
+      account,
+      addedBy: user.id,
+      connectionId: input.connectionId,
+    })
+  )
+  publishGitHubSyncChange()
+  return account
+}
+
+export const removeSourceTrustedAccount =
+  operation<RemoveSourceTrustedAccountInput>()({
+    name: "github.connection.trustedAccount.remove",
+    doing: "Changing this source's trusted accounts",
+    authorize: ({ input, user }) =>
+      signedIn(user).pipe(
+        Effect.flatMap((person) =>
+          promiseEffect(() => usableConnection(person, input.connectionId))
+        )
+      ),
+    locks: ({ input }) => [trustedAccountsLane(input.connectionId)],
+    run: ({ input }) =>
+      promiseEffect(async () => {
+        await runAppEffect(
+          "sources.trustedAccounts.delete",
+          deleteSourceTrustedAccountEffect(input)
+        )
+        publishGitHubSyncChange()
+        return { removed: true }
+      }),
+    audit: ({ input }) => ({
+      id: input.connectionId,
+      kind: "github-connection",
+    }),
+  })
+
+export const setSourceTrustMaintainers =
+  operation<SetSourceTrustMaintainersInput>()({
+    name: "github.connection.trustMaintainers.set",
+    doing: "Changing this source's trusted accounts",
+    authorize: ({ input, user }) =>
+      signedIn(user).pipe(
+        Effect.flatMap((person) =>
+          promiseEffect(() => usableConnection(person, input.connectionId))
+        )
+      ),
+    locks: ({ input }) => [trustedAccountsLane(input.connectionId)],
+    run: ({ input }) =>
+      saveSourceTrustMaintainersEffect(input.connectionId, input.enabled).pipe(
+        Effect.tap(() => Effect.sync(publishGitHubSyncChange)),
+        Effect.as({ enabled: input.enabled })
+      ),
+    audit: ({ input }) => ({
+      id: input.connectionId,
+      kind: "github-connection",
+    }),
+  })
+
+function trustedAccountsLane(connectionId: string) {
+  return exclusive(partKey(githubConnectionKey(connectionId), "trusted"))
 }
 
 export async function listGitHubRepositoriesHandler(data: {
@@ -887,6 +1023,10 @@ const PushEventSchema = Schema.Struct({
   deleted: Schema.optionalKey(Schema.Boolean),
   ref: Schema.String,
   repository: Schema.Struct({ id: Schema.Number }),
+  // Who pushed, or merged the pull request that pushed.
+  sender: Schema.optionalKey(
+    Schema.Struct({ id: Schema.Number, login: Schema.String })
+  ),
 })
 const InstallationEventSchema = Schema.Struct({
   action: Schema.String,
@@ -963,6 +1103,12 @@ export async function handleGitHubWebhook(request: Request): Promise<Response> {
         await runAppEffect(
           "github.webhook.deploy",
           deployPushedAppsEffect({
+            actor: push.value.sender
+              ? {
+                  id: String(push.value.sender.id),
+                  login: push.value.sender.login,
+                }
+              : null,
             branch,
             commitSha: push.value.after,
             connectionId: app.id,

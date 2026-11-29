@@ -12,6 +12,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  Option,
   Result,
   Schedule,
   Schema,
@@ -41,11 +42,15 @@ import {
 } from "@/effect/instance-updates"
 import { DatabaseError, ExternalServiceError } from "@/effect/errors"
 import {
+  findGitHubBranchActorEffect,
   getGitHubCommitEffect,
+  getGitHubRepositoryRoleEffect,
+  getGitHubUserByIdEffect,
   githubInstallationTokenEffect,
   githubRepositoryReadTokenEffect,
 } from "@/effect/github-api"
 import { loadGitHubConnectionCredentialEffect } from "@/effect/github-sync"
+import { loadSourceTrustPolicyEffect } from "@/effect/source-trusted-accounts"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import {
   publishNotificationChange,
@@ -107,9 +112,10 @@ export interface AppDeploymentRequest {
   commit?: string
   /**
    * The commit a push pinned, deployed while the app still deploys from the
-   * repository and branch it came from (`<repository ID>/<branch>`).
+   * repository and branch it came from (`<repository ID>/<branch>`), and
+   * who pushed it, when the push said.
    */
-  pinned?: { commitSha: string; source: string }
+  pinned?: { actor?: PushActor; commitSha: string; source: string }
   /** An image digest to deploy again, as a rollback of an image update. */
   imageDigest?: string
   /** Builds every layer afresh, ignoring Docker's build cache. */
@@ -118,6 +124,12 @@ export interface AppDeploymentRequest {
   trigger: AppDeploymentTrigger
   /** Who asked, for the record and the Relay's audit; null for automation. */
   userId: string | null
+}
+
+/** Who pushed a commit, as its source's provider names them. */
+export interface PushActor {
+  id: string
+  login: string
 }
 
 export function publishAppDeploymentChange(relayId: string): void {
@@ -228,9 +240,15 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
       : undefined
   if (github === null) return null
   // A commit deployed again, as a rollback, holds until a new one lands.
+  // One skipped before deploys once a trusted account pushes it again.
   if (github && automatic) {
     const { head } = yield* latestAppDeploymentsEffect(request.appId)
-    if (head?.commitSha === github.commit.sha) return null
+    if (
+      head?.commitSha === github.commit.sha &&
+      (head.status !== "skipped" || github.skipped)
+    ) {
+      return null
+    }
   }
   const plan: DeployPlan = {
     payload: {
@@ -265,8 +283,28 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
     token: github?.token ?? null,
     image: app.config.sourceType === "image" ? app.config.image : null,
   }
+  if (github?.skipped) {
+    yield* recordSkipped(plan, github.skipped)
+    return null
+  }
   return plan
 })
+
+// A push its source doesn't trust, recorded by the operation's ID as the
+// deployment it would have been, so the next poll of the same commit asks
+// nothing and recording it again changes nothing.
+const recordSkipped = (plan: DeployPlan, reason: string) =>
+  insertAppDeploymentEffect({
+    ...runningRecord(plan, null),
+    error: reason,
+    finishedAt: plan.record.startedAt,
+    status: "skipped",
+  }).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
+    Effect.tap(() =>
+      Effect.sync(() => publishAppDeploymentChange(plan.record.relayId))
+    )
+  )
 
 // The record of a planned deployment, as it runs.
 const runningRecord = (
@@ -508,13 +546,29 @@ const githubCommit = Effect.fnUntraced(function* (
   ) {
     return null
   }
+  const readToken = yield* githubInstallationTokenEffect(
+    credentials,
+    installation.id
+  )
   const commit = yield* getGitHubCommitEffect(
-    yield* githubInstallationTokenEffect(credentials, installation.id),
+    readToken,
     source.repository,
     request.commit ?? pinned ?? source.branch
   )
+  // A push or poll deploys only what an account its source trusts pushed.
+  const skipped =
+    request.trigger === "push" || request.trigger === "poll"
+      ? yield* untrustedPush(source.connectionId, {
+          actor: request.pinned?.actor,
+          branch: source.branch,
+          repository: source.repository,
+          sha: commit.sha,
+          token: readToken,
+        })
+      : null
   return {
     commit,
+    ...(skipped && { skipped }),
     source,
     token: {
       connectionId: source.connectionId,
@@ -523,6 +577,79 @@ const githubCommit = Effect.fnUntraced(function* (
     },
   }
 })
+
+/**
+ * Why a push or poll's commit doesn't deploy: its source trusts some
+ * accounts, and whoever pushed it isn't one, or GitHub couldn't say who did.
+ * Null while the source trusts no one, which deploys anyone's push. A
+ * webhook names the pusher; a poll asks GitHub who made the commit its
+ * branch's head.
+ */
+const untrustedPush = Effect.fnUntraced(function* (
+  connectionId: string,
+  push: {
+    actor: PushActor | undefined
+    branch: string
+    repository: string
+    sha: string
+    token: string
+  }
+) {
+  const policy = yield* loadSourceTrustPolicyEffect(connectionId)
+  if (policy.accounts.length === 0 && !policy.trustMaintainers) return null
+  // GitHub's activity can trail the branch by a moment, so a poll asks a
+  // few times before it gives up on knowing who pushed.
+  const actor =
+    push.actor ??
+    Option.getOrNull(
+      yield* findGitHubBranchActorEffect(
+        push.token,
+        push.repository,
+        push.branch,
+        push.sha
+      ).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced(activityRetryInterval),
+          times: activityRetries,
+          until: Option.isSome,
+        })
+      )
+    ) ??
+    null
+  if (actor === null) {
+    return "GitHub didn't say who pushed this commit, so it wasn't deployed"
+  }
+  const id = String(actor.id)
+  if (
+    policy.accounts.some(
+      (account) => account.provider === "github" && account.id === id
+    )
+  ) {
+    return null
+  }
+  // Asked by the login the account has now, which a rename since the push
+  // changed, and counted only for that account.
+  if (policy.trustMaintainers) {
+    const current = yield* getGitHubUserByIdEffect(push.token, id)
+    const member = yield* getGitHubRepositoryRoleEffect(
+      push.token,
+      push.repository,
+      current.login
+    )
+    if (String(member.userId) === id && maintainerRoles.has(member.role)) {
+      return null
+    }
+  }
+  return `Pushed by ${actor.login}, who isn't trusted on this source`
+})
+
+// How often, and how many more times, a poll asks GitHub who pushed a
+// commit its activity doesn't list yet.
+const activityRetryInterval = Duration.seconds(5)
+const activityRetries = 5
+
+// The repository roles "Always Trust Maintainers" trusts.
+const maintainerRoles = new Set(["admin", "maintain"])
 
 // A token that checks out only the app's repository, made as it's sent.
 const checkoutToken = Effect.fnUntraced(function* (
@@ -735,6 +862,14 @@ declare global {
 const pollFailures = (globalThis.kilnAppDeploymentPollFailures ??= new Map())
 
 const Pin = Schema.Struct({ source: Schema.String, value: Schema.String })
+// A push's commit also names who pushed it, when the push said.
+const CommitPin = Schema.Struct({
+  actor: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, login: Schema.String })
+  ),
+  source: Schema.String,
+  value: Schema.String,
+})
 
 // What's asked of an app: the newest ask's, once several join.
 const DeployInput = Schema.Struct({
@@ -746,7 +881,7 @@ const DeployInput = Schema.Struct({
    * ID>/<branch>`, or a redeploy's, and the repository it was of. Without
    * one, a GitHub app deploys its branch's newest.
    */
-  commit: Schema.optionalKey(Pin),
+  commit: Schema.optionalKey(CommitPin),
   /** A redeploy's digest, and the image it was of. */
   image: Schema.optionalKey(Pin),
   /**
@@ -1049,6 +1184,7 @@ const askedDeployment = (input: DeployInput) =>
           ...base,
           ...(input.commit && {
             pinned: {
+              ...(input.commit.actor && { actor: input.commit.actor }),
               commitSha: input.commit.value,
               source: input.commit.source,
             },
@@ -1477,7 +1613,8 @@ export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
     awaitProvisioning?: boolean
     /** An update that is a newer revision of its Brick, already saved. */
     brick?: boolean
-    commit?: { sha: string; source: string }
+    /** A push's also names who pushed it, when the push said. */
+    commit?: { actor?: PushActor; sha: string; source: string }
     image?: { digest: string; source: string }
     noCache?: boolean
     relayId: string
@@ -1491,7 +1628,11 @@ export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
         relayId: ask.relayId,
         trigger: ask.trigger,
         ...(ask.commit && {
-          commit: { source: ask.commit.source, value: ask.commit.sha },
+          commit: {
+            ...(ask.commit.actor && { actor: ask.commit.actor }),
+            source: ask.commit.source,
+            value: ask.commit.sha,
+          },
         }),
         ...(ask.image && {
           image: { source: ask.image.source, value: ask.image.digest },
@@ -1607,6 +1748,8 @@ if (import.meta.hot) import.meta.hot.dispose(() => stopAppDeploymentPolling())
 /** Queues deployments of the apps a push to this branch reaches. */
 export const deployPushedAppsEffect = Effect.fn("Apps.deploy.pushed")(
   function* (input: {
+    /** Who pushed, or merged what was pushed; null when GitHub didn't say. */
+    actor: PushActor | null
     branch: string
     /** The commit the push made its branch's head. */
     commitSha: string
@@ -1622,6 +1765,7 @@ export const deployPushedAppsEffect = Effect.fn("Apps.deploy.pushed")(
         yield* askAppDeploymentEffect({
           appId: source.appId,
           commit: {
+            ...(input.actor && { actor: input.actor }),
             sha: input.commitSha,
             source: `${input.repositoryId}/${input.branch}`,
           },
