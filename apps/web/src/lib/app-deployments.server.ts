@@ -45,6 +45,7 @@ import {
   findGitHubBranchActorEffect,
   getGitHubCommitEffect,
   getGitHubRepositoryRoleEffect,
+  getGitHubUserByIdEffect,
   githubInstallationTokenEffect,
   githubRepositoryReadTokenEffect,
 } from "@/effect/github-api"
@@ -239,9 +240,15 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
       : undefined
   if (github === null) return null
   // A commit deployed again, as a rollback, holds until a new one lands.
+  // One skipped before deploys once a trusted account pushes it again.
   if (github && automatic) {
     const { head } = yield* latestAppDeploymentsEffect(request.appId)
-    if (head?.commitSha === github.commit.sha) return null
+    if (
+      head?.commitSha === github.commit.sha &&
+      (head.status !== "skipped" || github.skipped)
+    ) {
+      return null
+    }
   }
   const plan: DeployPlan = {
     payload: {
@@ -620,13 +627,14 @@ const untrustedPush = Effect.fnUntraced(function* (
   ) {
     return null
   }
-  // Asked by login, so the answer counts only for the account that pushed:
-  // a login renamed since may now be someone else's.
+  // Asked by the login the account has now, which a rename since the push
+  // changed, and counted only for that account.
   if (policy.trustMaintainers) {
+    const current = yield* getGitHubUserByIdEffect(push.token, id)
     const member = yield* getGitHubRepositoryRoleEffect(
       push.token,
       push.repository,
-      actor.login
+      current.login
     )
     if (String(member.userId) === id && maintainerRoles.has(member.role)) {
       return null

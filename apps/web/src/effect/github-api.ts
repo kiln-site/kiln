@@ -301,6 +301,18 @@ export const getGitHubUserEffect = Effect.fn("github.user.get")(function* (
   )
 })
 
+/** A user or organization, by the ID it keeps across renames. */
+export const getGitHubUserByIdEffect = Effect.fn("github.user.getById")(
+  function* (token: string, id: string) {
+    return yield* githubRequest(
+      "GET",
+      `/user/${encodeURIComponent(id)}`,
+      UserSchema,
+      { token }
+    )
+  }
+)
+
 /**
  * The role an account has in a repository, "none" without one, and the ID
  * of the account its login names now, which a rename may have changed.

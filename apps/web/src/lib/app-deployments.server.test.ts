@@ -117,12 +117,23 @@ const github = vi.fn(async (input: RequestInfo | URL) => {
     url.pathname
   )
   if (role) {
-    // The login "keeper" is a maintainer's, account 3.
+    // Account 3, "keeper", maintains the repository; everyone else writes.
     return Response.json(
       role[1] === "keeper"
         ? { role_name: "maintain", user: { id: 3 } }
-        : { role_name: "write", user: { id: 2 } }
+        : {
+            role_name: "write",
+            user: { id: Number(role[1]!.replace("user-", "")) },
+          }
     )
+  }
+  const user = /^\/user\/(\d+)$/u.exec(url.pathname)
+  if (user) {
+    return Response.json({
+      id: Number(user[1]),
+      login: user[1] === "3" ? "keeper" : `user-${user[1]}`,
+      type: "User",
+    })
   }
   if (url.pathname === "/repos/octo/site/activity") {
     return Response.json(
@@ -241,10 +252,11 @@ const ended = (id: string) =>
     Effect.timeout("20 seconds")
   )
 
-// The app's newest deployment, once the one of `sha` has ended.
+// The app's newest deployment of a branch head, skipped ones included,
+// once the one of `sha` has ended.
 const settled = (appId: string, sha: string) =>
   latestAppDeploymentsEffect(appId).pipe(
-    Effect.map(({ latest }) => latest),
+    Effect.map(({ head }) => head),
     Effect.repeat({
       schedule: Schedule.spaced("100 millis"),
       until: (latest) =>
@@ -531,13 +543,14 @@ describeMysql("App deployments", () => {
             (yield* settled(tenth, "4".repeat(40))).status,
             "skipped"
           )
-          // A login renamed since the push names someone else now.
+          // A maintainer's login, pushed by another account, isn't theirs.
           yield* push("6".repeat(40), { id: "9", login: "keeper" })
           assert.strictEqual(
             (yield* settled(tenth, "6".repeat(40))).status,
             "skipped"
           )
-          yield* push("5".repeat(40), { id: "3", login: "keeper" })
+          // The maintainer, renamed since, pushes the skipped commit again.
+          yield* push("4".repeat(40), { id: "3", login: "old-keeper" })
           yield* until(() => sentTo(tenth) === 2)
         }).pipe(TestClock.withLive),
       60_000
@@ -764,11 +777,14 @@ describeMysql("App deployments", () => {
           yield* insertAppDeploymentEffect(record(index, "skipped"))
         }
 
-        const { succeeded } = yield* latestAppDeploymentsEffect(first)
+        const { latest, succeeded } = yield* latestAppDeploymentsEffect(first)
         assert.strictEqual(
           succeeded?.commitSha,
           record(0, "succeeded").commitSha
         )
+        // Nothing skipped reached the Relay, so the success is still the
+        // latest deployment, which update checks compare with.
+        assert.strictEqual(latest?.commitSha, record(0, "succeeded").commitSha)
       })
     )
 
