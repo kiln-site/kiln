@@ -7,6 +7,7 @@ import {
   type ResourceLimits,
 } from "@workspace/contracts"
 
+import { useAppHeld, type AppHeld } from "@/components/app/app-held"
 import {
   appContainers,
   appRelayAvailable,
@@ -46,15 +47,20 @@ export function AppLimitsDialog({
   const available = appRelayAvailable(app)
   const services = limitedServices(app, config).join("\n")
   const { serviceLimits } = config
+  const held = useAppHeld(app)
   const groups = React.useMemo<ReadonlyArray<ResourceLimitsGroup>>(() => {
     const names = services === "" ? [] : services.split("\n")
-    return names.map((name) => ({
-      fields: SERVICE_FIELDS,
-      key: name,
-      ...(names.length > 1 ? { label: name } : {}),
-      limits: { ...NO_RESOURCE_LIMITS, ...serviceLimits[name] },
-    }))
-  }, [serviceLimits, services])
+    return names.map((name) => {
+      const fields = held ? heldFields(held.limits, name) : noFields
+      return {
+        fields: SERVICE_FIELDS,
+        ...(held && fields.length > 0 ? { held: { by: held.by, fields } } : {}),
+        key: name,
+        ...(names.length > 1 ? { label: name } : {}),
+        limits: { ...NO_RESOURCE_LIMITS, ...serviceLimits[name] },
+      }
+    })
+  }, [held, serviceLimits, services])
   const save = React.useCallback(
     async (limits: Readonly<Record<string, ResourceLimits>>) => {
       await updateAppLimits({
@@ -64,10 +70,22 @@ export function AppLimitsDialog({
           serviceLimits: {
             ...serviceLimits,
             ...Object.fromEntries(
-              Object.entries(limits).map(([name, value]) => [
-                name,
-                { cpuMillis: value.cpuMillis, memoryBytes: value.memoryBytes },
-              ])
+              Object.entries(limits).map(([name, value]) => {
+                // A limit its Kiln file sets goes back as it was saved.
+                const fields = held ? heldFields(held.limits, name) : noFields
+                const saved = serviceLimits[name]
+                return [
+                  name,
+                  {
+                    cpuMillis: fields.includes("cpuCores")
+                      ? (saved?.cpuMillis ?? null)
+                      : value.cpuMillis,
+                    memoryBytes: fields.includes("memoryGiB")
+                      ? (saved?.memoryBytes ?? null)
+                      : value.memoryBytes,
+                  },
+                ]
+              })
             ),
           },
         },
@@ -79,7 +97,7 @@ export function AppLimitsDialog({
         }),
       ])
     },
-    [app.id, app.relayId, queryClient, serviceLimits]
+    [app.id, app.relayId, held, queryClient, serviceLimits]
   )
   return (
     <ResourceLimitsDialog
@@ -101,6 +119,23 @@ export function AppLimitsDialog({
       onOpenChange={onOpenChange}
       onSave={save}
     />
+  )
+}
+
+const noFields: ReadonlyArray<ResourceLimitField> = []
+
+// The limits of a service that its Kiln file sets, which names a lone
+// container's with no service at all.
+function heldFields(
+  limits: AppHeld["limits"],
+  service: string
+): ReadonlyArray<ResourceLimitField> {
+  const set = [
+    ...(limits[service] ?? []),
+    ...(service === APP_SERVICE ? (limits[""] ?? []) : []),
+  ]
+  return SERVICE_FIELDS.filter((field) =>
+    set.includes(field === "cpuCores" ? "cpu" : "memory")
   )
 }
 

@@ -8,8 +8,8 @@ things:
 - **The source** is where a Brick's files come from: nothing (an image), a
   Git repository, or an upload. It is chosen at install and is never written
   in the recipe, so one Dockerfile Brick serves every repository.
-- **The Kiln file** is a Brick with settings, kept in a repository. It isn't
-  built yet; `settings` is reserved for it (see [Settings](#settings)).
+- **The Kiln file** is a Brick with settings, kept in the repository it
+  deploys. See [The Kiln file](kiln-file.md).
 
 The format is defined once, in
 [`packages/contracts/src/brick-recipe.ts`](../../../packages/contracts/src/brick-recipe.ts).
@@ -36,7 +36,7 @@ The format describes every kind. Kiln reads them in stages.
 | `ready` by HTTP                  | Defined here; nothing runs it yet                                                                                     |
 | Ports that aren't `public`       | Defined here; not for game servers                                                                                    |
 | A raster icon                    | Defined here; SVG marks are shown                                                                                     |
-| `settings`                       | Reserved; refused until it is defined                                                                                 |
+| `settings`                       | Read from a [Kiln file](kiln-file.md); refused in a catalog's Brick                                                   |
 
 A Relay refuses a Brick that uses a part it doesn't run yet, and says which.
 Those parts are provisional (see the rules below).
@@ -656,10 +656,10 @@ Kiln's catalog has two: `umami`, and `wordpress`, which keeps its site in
 
 ## Settings
 
-`settings` is reserved for what Hearth holds for an instance: volumes,
-domains, limits, backups and schedules. It is what will make a recipe in a
-catalog and a Kiln file in a repository one format. Nothing defines it yet,
-so a Brick that has it is refused like any other unknown field.
+`settings` is what Hearth holds for an instance: its domains and limits so
+far, with backups and schedules to come. A [Kiln file](kiln-file.md) has it:
+an App's, in its repository. A Brick in a catalog that has it is refused
+like any other unknown field, until installing one applies them.
 
 ## Catalogs
 

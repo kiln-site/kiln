@@ -56,23 +56,31 @@ export function emptyGitHubSourceDraft(
   }
 }
 
-export function githubSourceDraftReady(draft: GitHubSourceDraft): boolean {
+/** Whether a repository and a branch of it are chosen. */
+export function githubSourceDraftChosen(draft: GitHubSourceDraft): boolean {
   return (
-    draft.connectionId !== "" &&
-    draft.repository !== "" &&
-    draft.branch !== "" &&
-    draft.path.trim() !== ""
+    draft.connectionId !== "" && draft.repository !== "" && draft.branch !== ""
   )
 }
 
+export function githubSourceDraftReady(draft: GitHubSourceDraft): boolean {
+  return githubSourceDraftChosen(draft) && draft.path.trim() !== ""
+}
+
 export function GitHubSourceFields({
+  children,
   draft,
   fixedBuild = false,
+  fixedPath = false,
   onChange,
 }: {
+  /** Under the repository and its branch, such as its Kiln file. */
+  children?: React.ReactNode
   draft: GitHubSourceDraft
   /** What it builds is already decided, as by its Brick, so isn't asked. */
   fixedBuild?: boolean
+  /** The file it builds is decided too, as by a Kiln file, so isn't asked. */
+  fixedPath?: boolean
   onChange: (draft: GitHubSourceDraft) => void
 }) {
   const sources = useQuery(githubSourcesQueryOptions())
@@ -191,7 +199,8 @@ export function GitHubSourceFields({
           </Select>
         </Field>
       </div>
-      {fixedBuild ? null : (
+      {children}
+      {fixedBuild || fixedPath ? null : (
         <div
           role="radiogroup"
           aria-label="Build"
@@ -231,24 +240,28 @@ export function GitHubSourceFields({
           ))}
         </div>
       )}
-      <Field
-        label={draft.build === "compose" ? "Compose file" : "Dockerfile"}
-        hint="From the repository's root"
-      >
-        <Input
-          className="font-mono"
-          placeholder={defaultPaths[draft.build]}
-          spellCheck={false}
-          autoComplete="off"
-          value={draft.path}
-          onChange={(event) => update({ path: event.currentTarget.value })}
-        />
-      </Field>
-      <p className="type-meta text-muted-foreground">
-        {draft.build === "compose"
-          ? "Paths in the file are relative to its folder."
-          : "Built with the whole repository as its context."}
-      </p>
+      {fixedPath ? null : (
+        <>
+          <Field
+            label={draft.build === "compose" ? "Compose file" : "Dockerfile"}
+            hint="From the repository's root"
+          >
+            <Input
+              className="font-mono"
+              placeholder={defaultPaths[draft.build]}
+              spellCheck={false}
+              autoComplete="off"
+              value={draft.path}
+              onChange={(event) => update({ path: event.currentTarget.value })}
+            />
+          </Field>
+          <p className="type-meta text-muted-foreground">
+            {draft.build === "compose"
+              ? "Paths in the file are relative to its folder."
+              : "Built with the whole repository as its context."}
+          </p>
+        </>
+      )}
       <SwitchRow
         checked={draft.autoDeploy}
         info={

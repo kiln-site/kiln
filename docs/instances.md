@@ -412,13 +412,16 @@ Every kind except a Relay comes from a Brick. Three things stay separate:
 - **The Brick** is the recipe: one instance, or a group of them.
 - **The source** is where its files come from: an image, a Git repository
   from a connected [source](github-sync.md), or an upload. It is chosen at
-  install, so GitHub is a source and never a kind of Brick. Picking a
-  repository installs the Kiln file in it, or else the generic Dockerfile or
-  Compose Brick.
-- **The Kiln file** is a Brick with settings, kept in a repository: volumes,
-  domains, limits, backups, schedules. Applied once at import, or tied so
-  that Git stays the source of truth. Not built; the format reserves
-  `settings` for it.
+  install, so GitHub is a source and never a kind of Brick. A repository
+  picked for the generic Dockerfile or Compose Brick offers the Kiln file in
+  it, when it has one.
+- **The Kiln file** is a Brick with settings, kept in the repository it
+  deploys (`kiln.yaml`): the folders an App keeps, the files it mounts, its
+  domains and its limits. It is used once, when the App is installed, or
+  followed, so every commit the App deploys is read again and what the file
+  sets is the file's. Built for one App; a group's, and backups and
+  schedules, are to come. See
+  [The Kiln file](../apps/bricks/docs/kiln-file.md).
 
 `kiln.brick/v2` (`apps/bricks/docs/brick-v2.md`) is the format:
 
@@ -520,11 +523,12 @@ when its network mode is `minecraft-backend`.
 The Brick picker still guesses its "Steam" category from a tag or an image
 name.
 
-Tied settings have four things to settle before they are built: secrets stay
-in Hearth and the file only names them; a push acts with the authority of
-whoever linked the repository, checked again each time; removing a database
-or a volume from the file detaches it and never deletes data; and a push
-that can't be applied leaves the last good state.
+A followed Kiln file keeps four rules: secrets stay in Hearth and the file
+only names them; it acts as the App's owner, as their account stands at
+each deployment, and whose pushes deploy at all is its source's
+[trusted accounts](app-deployments.md#trusted-accounts); a folder taken out
+of the file is unmounted and its volume never deleted; and a commit that
+can't be applied fails its deployment and leaves the App as it was.
 
 ### What other formats have that Bricks don't yet
 

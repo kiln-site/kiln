@@ -47,6 +47,7 @@ import {
   type MountDraft,
 } from "@/components/app/app-mount-drafts"
 import { appServices, type App } from "@/components/app/app-presentation"
+import { HeldMark } from "@/components/held-mark"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { VolumeCard, volumeCardMeta } from "@/components/volumes/volume-card"
 import {
@@ -392,6 +393,7 @@ export function AppVolumeDialog({
   deploying,
   editing,
   editingName,
+  held = null,
   onOpenChange,
   saved,
 }: {
@@ -402,6 +404,9 @@ export function AppVolumeDialog({
   editing: AppMount
   // What it's called, for those who can't list the Relay's volumes.
   editingName: string
+  // What keeps this folder on a volume, by name, such as the Kiln file its
+  // App follows. Which volume is still chosen here; the rest stays.
+  held?: string | null
   onOpenChange: (open: boolean) => void
   saved: ReadonlyArray<AppMount>
 }) {
@@ -418,15 +423,16 @@ export function AppVolumeDialog({
   const nextField = React.useRef<HTMLInputElement>(null)
   if (!draft) return null
   const volume = draftVolume(draft, mounts.choices)
-  // Whatever's chosen takes the place of what was, keeping the rest.
+  // Whatever's chosen takes the place of what was, keeping the rest. A
+  // held folder also keeps where it's mounted and that it's written to.
   const replace = (next: MountDraft) =>
     setDrafts([
       {
         ...next,
         id: draft.id,
-        readOnly: next.target ? next.readOnly : draft.readOnly,
+        readOnly: next.target && !held ? next.readOnly : draft.readOnly,
         service: draft.service,
-        target: next.target || draft.target,
+        target: (held ? "" : next.target) || draft.target,
       },
     ])
   return (
@@ -466,11 +472,21 @@ export function AppVolumeDialog({
               )
             }
             onCreate={(name) => replace(newDraft(mounts.volumeSource(name)))}
-            onFile={() => replace(newDraft({ content: "", type: "file" }))}
-            onHost={() => replace(newDraft({ path: "", type: "host" }))}
+            // A held folder stays on a volume.
+            onFile={
+              held
+                ? undefined
+                : () => replace(newDraft({ content: "", type: "file" }))
+            }
+            onHost={
+              held
+                ? undefined
+                : () => replace(newDraft({ path: "", type: "host" }))
+            }
             onSpecs={(specs) => {
               const [spec] = specs
-              if (spec) replace(mounts.fromSpec(spec))
+              if (spec && !(held && spec.kind === "host"))
+                replace(mounts.fromSpec(spec))
             }}
           >
             <MountSummary source={draft.source} volume={volume} />
@@ -479,6 +495,7 @@ export function AppVolumeDialog({
             appId={app.id}
             compose={compose}
             draft={draft}
+            held={held}
             services={compose ? appServices(app) : noServices}
             targetRef={nextField}
             volume={volume}
@@ -565,6 +582,7 @@ function MountDraftFields({
   appId,
   compose,
   draft,
+  held = null,
   onChange,
   services,
   targetRef,
@@ -573,6 +591,8 @@ function MountDraftFields({
   appId: string
   compose: boolean
   draft: MountDraft
+  // What holds where it's mounted and that it's written to, by name.
+  held?: string | null
   onChange: (change: (draft: MountDraft) => MountDraft) => void
   services: ReadonlyArray<string>
   // The first field left to fill in, to move focus to.
@@ -611,11 +631,13 @@ function MountDraftFields({
             : "The folder inside the app that keeps this data."
         }
         label="Mounted at"
+        mark={held ? <HeldMark by={held} /> : null}
       >
         <Input
           ref={source.type === "host" ? undefined : targetRef}
           autoFocus={source.type !== "host" && !draft.target}
           className="font-mono"
+          disabled={held !== null}
           placeholder={
             source.type === "file" ? "/etc/app/config.toml" : "/data"
           }
@@ -647,11 +669,13 @@ function MountDraftFields({
         <label className="flex items-center gap-2 text-xs">
           <Switch
             checked={draft.readOnly}
+            disabled={held !== null}
             onCheckedChange={(readOnly) =>
               onChange((current) => ({ ...current, readOnly }))
             }
           />
           Read-only
+          {held ? <HeldMark by={held} /> : null}
         </label>
         {compose ? (
           <ServiceSelect
@@ -845,14 +869,20 @@ function Field({
   children,
   hint,
   label,
+  mark,
 }: {
   children: React.ReactNode
   hint?: string | undefined
   label: string
+  // Beside the label, such as what holds the field as it is.
+  mark?: React.ReactNode
 }) {
   return (
     <label className="flex min-w-0 flex-col gap-1.5">
-      <span className="text-xs font-medium">{label}</span>
+      <span className="flex items-center gap-1.5 text-xs font-medium">
+        {label}
+        {mark}
+      </span>
       {children}
       {hint ? (
         <span className="text-xs text-muted-foreground">{hint}</span>

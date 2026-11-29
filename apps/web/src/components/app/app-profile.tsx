@@ -31,6 +31,11 @@ import {
 } from "@/components/app/app-config-dialogs"
 import { AppGitHubFileDialog } from "@/components/app/app-github-file-dialog"
 import {
+  AppKilnFileFollowButton,
+  AppKilnFileLine,
+  invalidateAppKilnFile,
+} from "@/components/app/app-kiln-file"
+import {
   appContainers,
   appRelayAvailable,
   appServices,
@@ -71,23 +76,38 @@ export function AppProfile({
 }) {
   const brick = useAppBrick(app, canManage)
   const follows = brick.state === "ready" ? brick.follows : undefined
+  const file = brick.state === "ready" ? brick.file : null
   const canRename = app.permissions.includes("app.manage")
   const editor = useAppIconEditor(app)
   return (
     <InstanceProfile
       brick={
-        brick.state === "ready" ? (
-          <AppBrickName deploys={brick.deploys} follows={brick.follows} />
-        ) : (
+        brick.state !== "ready" ? (
           <p className="mt-1 h-5 text-sm text-muted-foreground">…</p>
+        ) : file ? (
+          // An App that follows its Kiln file is the file's.
+          <AppKilnFileLine app={app} canManage={canManage} file={file} />
+        ) : (
+          <AppBrickName deploys={brick.deploys} follows={brick.follows} />
         )
       }
       brickAction={
         !canManage ? null : follows === undefined ? (
-          <AppBrickConfigureButton app={app} />
+          brick.state === "ready" && brick.canFollow ? (
+            <div className="flex shrink-0 items-center gap-1">
+              <AppKilnFileFollowButton app={app} />
+              <AppBrickConfigureButton app={app} />
+            </div>
+          ) : (
+            <AppBrickConfigureButton app={app} />
+          )
         ) : (
           // What it deploys is its Brick's to say while it follows one.
-          <AppBrickDetachButton app={app} brick={follows} />
+          <AppBrickDetachButton
+            app={app}
+            brick={follows}
+            file={file?.path ?? null}
+          />
         )
       }
       favorite={
@@ -156,19 +176,34 @@ function AppRenameButton({ app }: { app: App }) {
 }
 
 // Stops the App following its Brick, once that is confirmed: it can't be
-// undone.
-function AppBrickDetachButton({ app, brick }: { app: App; brick: string }) {
+// undone. One that follows its Kiln file can follow it again.
+function AppBrickDetachButton({
+  app,
+  brick,
+  file,
+}: {
+  app: App
+  brick: string
+  /** The Kiln file it follows, by its path, when that is its Brick. */
+  file: string | null
+}) {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = React.useState(false)
+  const action = file === null ? "Detach" : "Stop following"
   const detach = useMutation({
     mutationFn: () =>
       detachAppBrick({ data: { appId: app.id, relayId: app.relayId } }),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.apps.config(app.relayId, app.id),
-      })
+      await (file === null
+        ? queryClient.invalidateQueries({
+            queryKey: queryKeys.apps.config(app.relayId, app.id),
+          })
+        : invalidateAppKilnFile(queryClient, app))
       showToast({
-        message: `${app.name} detached from ${brick}`,
+        message:
+          file === null
+            ? `${app.name} detached from ${brick}`
+            : `${app.name} no longer follows ${file}`,
         type: "success",
       })
       setConfirming(false)
@@ -183,7 +218,7 @@ function AppBrickDetachButton({ app, brick }: { app: App; brick: string }) {
         onClick={() => setConfirming(true)}
       >
         <Unlink />
-        Detach
+        {action}
       </Button>
       {confirming ? (
         <Dialog
@@ -195,13 +230,25 @@ function AppBrickDetachButton({ app, brick }: { app: App; brick: string }) {
           <DialogContent className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle>
-                Detach {app.name} from {brick}?
+                {file === null
+                  ? `Detach ${app.name} from ${brick}?`
+                  : `Stop following ${file}?`}
               </DialogTitle>
               <DialogDescription>
-                It keeps running as it is, and what {brick} set becomes yours to
-                change: its image, its start command and its variables. It is no
-                longer offered {brick}&apos;s updates, and can&apos;t be
-                attached again.
+                {file === null ? (
+                  <>
+                    It keeps running as it is, and what {brick} set becomes
+                    yours to change: its image, its start command and its
+                    variables. It is no longer offered {brick}&apos;s updates,
+                    and can&apos;t be attached again.
+                  </>
+                ) : (
+                  <>
+                    {app.name} stays as it is, and everything {file} set becomes
+                    its owner&apos;s to change. Its deploys stop reading the
+                    file. It can follow the file again later.
+                  </>
+                )}
               </DialogDescription>
             </DialogHeader>
             {detach.error ? (
@@ -219,7 +266,7 @@ function AppBrickDetachButton({ app, brick }: { app: App; brick: string }) {
               <Button
                 disabled={detach.isPending}
                 type="button"
-                variant="destructive"
+                variant={file === null ? "destructive" : "default"}
                 onClick={() => detach.mutate()}
               >
                 {detach.isPending ? (
@@ -227,7 +274,7 @@ function AppBrickDetachButton({ app, brick }: { app: App; brick: string }) {
                 ) : (
                   <Unlink />
                 )}
-                Detach
+                {action}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -291,6 +338,10 @@ type Brick =
       deploys: AppBrickDeployType | undefined
       /** The Brick it follows, by name, for an App that follows one. */
       follows: string | undefined
+      /** The Kiln file it follows, when that is its Brick. */
+      file: { commit: string; path: string } | null
+      /** Whether it could follow its repository's Kiln file, and doesn't. */
+      canFollow: boolean
       facts: ReadonlyArray<BrickFact>
       state: "ready"
     }
@@ -395,6 +446,7 @@ function useAppBrick(app: App, canManage: boolean): Brick {
   if (config.isError) return { error: config.error.message, state: "error" }
   if (!config.data || !saved) return { state: "loading" }
   return {
+    canFollow: saved.sourceType === "github" && config.data.brick === null,
     deploys:
       saved.sourceType !== "github"
         ? saved.sourceType
@@ -406,6 +458,7 @@ function useAppBrick(app: App, canManage: boolean): Brick {
       saved.sourceType === "github"
         ? githubFacts(app, source)
         : dockerFacts(app, canManage, saved, carriedBy(config.data)),
+    file: config.data.brick?.file ?? null,
     follows: config.data.brick?.name,
     state: "ready",
   }

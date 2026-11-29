@@ -447,6 +447,25 @@ export const getGitHubTreeEffect = Effect.fn("github.tree.get")(function* (
   )
 })
 
+/**
+ * The files at the top of a repository, at a branch or commit, by name.
+ */
+export const listGitHubTopFilesEffect = Effect.fn("github.tree.top")(function* (
+  token: string,
+  repository: string,
+  ref: string
+) {
+  const top = yield* githubRequest(
+    "GET",
+    `/repos/${pathSegments(repository)}/git/trees/${encodeURIComponent(ref)}`,
+    TreeSchema,
+    { token }
+  )
+  return top.tree.flatMap((entry) =>
+    entry.type === "blob" ? [entry.path] : []
+  )
+})
+
 /** A file's bytes, by its blob SHA. */
 export const getGitHubBlobEffect = Effect.fn("github.blob.get")(function* (
   token: string,

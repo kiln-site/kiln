@@ -196,7 +196,9 @@ type DeployPlan = typeof DeployPlan.Type
 
 const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
   request: AppDeploymentRequest,
-  id: string
+  id: string,
+  /** Whether what runs it holds the App whole, as a move of it does. */
+  held: boolean
 ) {
   yield* Effect.annotateCurrentSpan({
     "app.id": request.appId,
@@ -241,26 +243,49 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
   if (github === null) return null
   // A commit deployed again, as a rollback, holds until a new one lands.
   // One skipped before deploys once a trusted account pushes it again.
-  if (github && automatic) {
-    const { head } = yield* latestAppDeploymentsEffect(request.appId)
-    if (
-      head?.commitSha === github.commit.sha &&
-      (head.status !== "skipped" || github.skipped)
-    ) {
-      return null
-    }
+  const head =
+    github && automatic
+      ? (yield* latestAppDeploymentsEffect(request.appId)).head
+      : null
+  if (
+    github &&
+    head?.commitSha === github.commit.sha &&
+    (head.status !== "skipped" || github.skipped)
+  ) {
+    return null
   }
+  // The Kiln file an App follows is read at the commit about to deploy,
+  // and what it says is the App's before anything is sent: a push its
+  // source doesn't trust changes no setting either.
+  // One that can't be read or applied fails this deployment, recorded
+  // against its commit below, so a poll says so once and asks no more.
+  const followed =
+    github && !github.skipped && app.brick?.file
+      ? yield* followKilnFile(request, github, held).pipe(
+          Effect.catch((cause) =>
+            cause instanceof DatabaseError
+              ? Effect.fail(cause)
+              : Effect.succeed({ failed: errorMessage(cause) })
+          )
+        )
+      : null
+  // What it builds, and from where, is the file's to say.
+  const built =
+    github && followed && "changes" in followed
+      ? ((yield* loadAppGitHubSourceEffect(request.appId)) ?? github.source)
+      : github?.source
   const plan: DeployPlan = {
     payload: {
       appId: request.appId,
-      ...(github && {
-        github: {
-          build: github.source.build,
-          commit: github.commit.sha,
-          path: github.source.path,
-          repository: github.source.repository,
-        },
-      }),
+      ...(github &&
+        built && {
+          github: {
+            build: built.build,
+            commit: github.commit.sha,
+            path: built.path,
+            repository: github.source.repository,
+          },
+        }),
       ...(imageDigest && { imageDigest }),
       name: app.name,
       ...(request.noCache && { noCache: true }),
@@ -287,8 +312,66 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
     yield* recordSkipped(plan, github.skipped)
     return null
   }
+  // A question its Kiln file asks has no answer yet: the commit waits for
+  // one, said once, and what runs stays as it is.
+  if (followed && "waiting" in followed) {
+    if (head?.commitSha !== github?.commit.sha) {
+      yield* recordSkipped(plan, followed.waiting)
+    }
+    return null
+  }
+  if (followed && "failed" in followed) {
+    yield* recordUnapplied(plan, followed.failed)
+    return null
+  }
   return plan
 })
+
+// A deployment whose Kiln file couldn't be applied, recorded as the one it
+// would have been, with its commit: nothing was sent, and the App is as it
+// was. Whoever can deploy it is told, as of any that failed.
+const recordUnapplied = (plan: DeployPlan, reason: string) =>
+  insertAppDeploymentEffect({
+    ...runningRecord(plan, null),
+    error: reason,
+    finishedAt: plan.record.startedAt,
+    status: "failed",
+  }).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
+    Effect.tap(() =>
+      Effect.sync(() => publishAppDeploymentChange(plan.record.relayId))
+    ),
+    Effect.andThen(
+      announceDeploymentEffect(runningRecord(plan, null), "failed")
+    )
+  )
+
+// Makes a followed App's configuration again from the Kiln file at the
+// commit it is about to deploy. Imported here, since the file's own
+// changes ask for deployments through this module.
+const followKilnFile = (
+  request: AppDeploymentRequest,
+  github: {
+    commit: { sha: string }
+    readToken: string
+    source: AppGitHubSource
+  },
+  held: boolean
+) =>
+  Effect.promise(() => import("@/server/kiln-file.server")).pipe(
+    Effect.flatMap(({ applyFollowedKilnFile }) =>
+      promiseEffect(() =>
+        applyFollowedKilnFile({
+          appId: request.appId,
+          commit: github.commit.sha,
+          held,
+          relayId: request.relayId,
+          repository: github.source.repository,
+          token: github.readToken,
+        })
+      )
+    )
+  )
 
 // A push its source doesn't trust, recorded by the operation's ID as the
 // deployment it would have been, so the next poll of the same commit asks
@@ -568,6 +651,8 @@ const githubCommit = Effect.fnUntraced(function* (
       : null
   return {
     commit,
+    // Read with, and never kept: a plan holds only what makes another.
+    readToken,
     ...(skipped && { skipped }),
     source,
     token: {
@@ -1081,7 +1166,9 @@ const awaitsDatabase = Effect.fnUntraced(function* (
 const takeTurn = (
   input: DeployInput,
   id: string,
-  unready: "gone" | "waiting" | null
+  unready: "gone" | "waiting" | null,
+  /** Whether what runs it holds the App whole, as a move of it does. */
+  held = false
 ) =>
   Effect.gen(function* () {
     // Its step run again, after it refused what was asked: refused still.
@@ -1125,7 +1212,7 @@ const takeTurn = (
       if (!decided) return null
       request = decided.request
       if (decided.refused) return yield* Effect.fail(decided.refused)
-      const plan = yield* prepareAppDeploymentEffect(request, id)
+      const plan = yield* prepareAppDeploymentEffect(request, id, held)
       if (plan && request.trigger === "poll") {
         pollFailures.delete(`${input.relayId}:${input.appId}`)
       }
@@ -1346,7 +1433,7 @@ export const deployHeldApp = (
     const plan = yield* Activity.make({
       name: named("plan"),
       success: Schema.NullOr(DeployPlan),
-      execute: takeTurn(input, ask.id, null),
+      execute: takeTurn(input, ask.id, null, true),
     })
     if (plan) yield* sendPlanned(input, plan, named)
   })

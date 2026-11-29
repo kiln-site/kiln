@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
   appBrickDeploy,
+  brickAnswers,
   brickInstallAnswers,
   brickInputs,
   groupBrickInstall,
@@ -19,6 +20,10 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
+  AddAppKilnFile,
+  type KilnFileChoice,
+} from "@/components/app/add-app-kiln-file"
+import {
   AppDatabaseFields,
   appDatabaseInput,
   noAppDatabase,
@@ -27,9 +32,16 @@ import {
 import {
   GitHubSourceFields,
   emptyGitHubSourceDraft,
+  githubSourceDraftChosen,
   githubSourceDraftReady,
   type GitHubSourceDraft,
 } from "@/components/app/app-github-source-fields"
+import {
+  KilnFileInputFields,
+  askedKilnFileInputs,
+  kilnFileAnswersProblem,
+  type KilnFileAnswers,
+} from "@/components/app/app-kiln-file-inputs"
 import type { AddableKind } from "@/components/brick-kinds"
 import {
   BrickRelayField,
@@ -44,11 +56,16 @@ import {
   updateBrickVariable,
 } from "@/lib/brick-variables"
 import { infraRelayOptionsQueryOptions } from "@/lib/infra-directory"
-import { appBricksQueryOptions, queryKeys } from "@/lib/query-options"
+import {
+  appBricksQueryOptions,
+  queryKeys,
+  repositoryKilnFileQueryOptions,
+} from "@/lib/query-options"
 import { useIdempotencyKey } from "@/lib/use-idempotency-key"
 import { saveAppGitHubSource } from "@/server/app-deployments"
 import { createApp } from "@/server/apps"
 import { createInstanceGroup } from "@/server/instance-groups"
+import { createKilnFileApp } from "@/server/kiln-file"
 
 const NO_RELAYS: ReadonlyArray<BrickRelayOption> = []
 
@@ -70,6 +87,11 @@ interface NewAppValues {
   /** The Brick it is installed from, by its source. */
   brick: string
   database: AppDatabaseDraft
+  /**
+   * Its repository's Kiln file, when it is made from that: followed or read
+   * once, with its answers. Its Brick and database aren't asked then.
+   */
+  kilnFile: { answers: KilnFileAnswers; mode: "follow" | "once" } | null
   name: string
   relayId: string
   /** Where a Brick that builds a file finds it. Null, it is written later. */
@@ -100,7 +122,29 @@ export const AddAppPane = React.memo(function AddAppPane({
   // Trying the same create again reuses its key, so it reuses its IDs.
   const idempotencyKeyFor = useIdempotencyKey()
   const create = useMutation({
-    mutationFn: async ({ database, repository, ...values }: NewAppValues) => {
+    mutationFn: async ({
+      database,
+      kilnFile,
+      repository,
+      ...values
+    }: NewAppValues) => {
+      // Its Kiln file says what it is, so that makes it and saves its source.
+      if (kilnFile && repository) {
+        const made = {
+          autoDeploy: repository.autoDeploy,
+          branch: repository.branch,
+          connectionId: repository.connectionId,
+          mode: kilnFile.mode,
+          name: values.name,
+          relayId: values.relayId,
+          repository: repository.repository,
+          variables: kilnFile.answers,
+        }
+        const created = await createKilnFileApp({
+          data: { ...made, idempotencyKey: idempotencyKeyFor(made) },
+        })
+        return { created, routeError: created.routeError, sourceError: null }
+      }
       const input = {
         ...values,
         database: appDatabaseInput(database, values.name),
@@ -108,7 +152,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       const created = await createApp({
         data: { ...input, idempotencyKey: idempotencyKeyFor(input) },
       })
-      if (!repository) return { created, sourceError: null }
+      if (!repository) return { created, routeError: null, sourceError: null }
       // The App exists by now; a source it can't save is set on its page.
       const sourceError = await recoverPromise(
         () =>
@@ -123,19 +167,28 @@ export const AddAppPane = React.memo(function AddAppPane({
           }).then(() => null),
         (cause) => (cause instanceof Error ? cause.message : String(cause))
       )
-      return { created, sourceError }
+      return { created, routeError: null, sourceError }
     },
-    onSuccess: async ({ created, sourceError }) => {
+    onSuccess: async ({ created, routeError, sourceError }, { kilnFile }) => {
       if (sourceError) {
         showToast({
           message: `App created, but its repository wasn't saved: ${sourceError}`,
           type: "error",
         })
-      } else if (created.deployError) {
-        showToast({
-          message: `App created, but it wasn't deployed: ${created.deployError}`,
-          type: "error",
-        })
+      } else {
+        // From a Kiln file, it can lack its domains and its deployment both.
+        if (routeError) {
+          showToast({
+            message: `App created, but its domains weren't routed: ${routeError}`,
+            type: "warning",
+          })
+        }
+        if (created.deployError) {
+          showToast({
+            message: `App created, but it wasn't deployed: ${created.deployError}`,
+            type: kilnFile ? "warning" : "error",
+          })
+        }
       }
       // The App's page resolves it from the directory, so the directory has
       // it before the page opens.
@@ -383,6 +436,10 @@ const fileSources = [
 ] as const
 type FileSource = (typeof fileSources)[number]["id"]
 
+const noKilnInputs: ReturnType<typeof askedKilnFileInputs> = []
+// As long as the name of an App made from a Kiln file may be.
+const KILN_FILE_APP_NAME_MAX_LENGTH = 64
+
 const fileNames: Record<Exclude<AppBrickDeployType, "image">, string> = {
   compose: "Compose file",
   dockerfile: "Dockerfile",
@@ -403,7 +460,8 @@ function NewAppForm({
   pending: boolean
   relays: ReadonlyArray<BrickRelayOption>
 }) {
-  const [name, setName] = React.useState("")
+  // Null until a name is typed: its Kiln file suggests one until then.
+  const [typedName, setName] = React.useState<string | null>(null)
   // The Relay chosen, and until one is, the first it can go on.
   const [chosenRelayId, setRelayId] = React.useState<string | null>(null)
   const relayId = chosenRelayId ?? relays[0]?.id ?? ""
@@ -432,6 +490,49 @@ function NewAppForm({
     emptyGitHubSourceDraft(file?.type, file?.path)
   )
   const fromRepository = builds !== null && fileSource === "repository"
+  // The Kiln file at the top of the branch chosen, if it has one.
+  const kilnFile = useQuery({
+    ...repositoryKilnFileQueryOptions(repository),
+    enabled: fromRepository && githubSourceDraftChosen(repository),
+  })
+  const preview = fromRepository ? (kilnFile.data ?? null) : null
+  const [kilnChoice, setKilnChoice] = React.useState<KilnFileChoice>("follow")
+  // One that can't be installed is only ever ignored.
+  const reads = preview?.problem === null ? preview.reads : null
+  const choice = reads ? kilnChoice : "ignore"
+  // What the file makes, while the App is to be made from it.
+  const kiln = choice === "ignore" ? null : reads
+  const kilnInputs = React.useMemo(
+    () => (reads ? askedKilnFileInputs(reads.inputs) : noKilnInputs),
+    [reads]
+  )
+  const kilnDefaults = React.useMemo(
+    () => brickAnswers(kilnInputs, {}),
+    [kilnInputs]
+  )
+  // The answers typed, kept only for the questions they were typed for.
+  const [typedAnswers, setTypedAnswers] = React.useState<{
+    inputs: typeof kilnInputs
+    values: KilnFileAnswers
+  } | null>(null)
+  const kilnAnswers =
+    typedAnswers?.inputs === kilnInputs ? typedAnswers.values : kilnDefaults
+  const answerKilnFile = React.useCallback(
+    (key: string, value: BrickVariableValue | undefined) =>
+      setTypedAnswers((current) => ({
+        inputs: kilnInputs,
+        values: updateBrickVariable(
+          current?.inputs === kilnInputs ? current.values : kilnDefaults,
+          key,
+          value
+        ),
+      })),
+    [kilnDefaults, kilnInputs]
+  )
+  const kilnProblem = kiln
+    ? kilnFileAnswersProblem(kilnInputs, kilnAnswers)
+    : null
+  const name = typedName ?? kiln?.name ?? ""
   const { compatible, connected } = useBrickRelayReady(relays, relayId, brick)
   const blocked =
     pending ||
@@ -440,9 +541,13 @@ function NewAppForm({
     !relayId ||
     !compatible ||
     !connected ||
-    installed === null ||
-    "problem" in installed ||
-    (fromRepository && !githubSourceDraftReady(repository))
+    // Until it's known whether the repository has a Kiln file to make it from.
+    kilnFile.isLoading ||
+    (kiln
+      ? kilnProblem !== null
+      : installed === null ||
+        "problem" in installed ||
+        (fromRepository && !githubSourceDraftReady(repository)))
   // Something goes out at once when its Brick has all it needs to deploy.
   const deploys = builds === null || fromRepository
 
@@ -457,6 +562,10 @@ function NewAppForm({
         onSubmit({
           brick: brick.source,
           database,
+          kilnFile:
+            kiln && choice !== "ignore"
+              ? { answers: kilnAnswers, mode: choice }
+              : null,
           name: name.trim(),
           relayId,
           repository: fromRepository ? repository : null,
@@ -468,14 +577,15 @@ function NewAppForm({
       <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
         <span>Name</span>
         <Input
-          maxLength={120}
+          maxLength={kiln ? KILN_FILE_APP_NAME_MAX_LENGTH : 120}
           placeholder="Website"
           disabled={pending}
           value={name}
           onChange={(event) => setName(event.currentTarget.value)}
         />
       </label>
-      {brick
+      {/* Its Kiln file asks its own questions, in place of its Brick's. */}
+      {brick && !kiln
         ? asked(brick).map((input) => (
             <BrickVariableField
               key={input.key}
@@ -525,8 +635,29 @@ function NewAppForm({
         <GitHubSourceFields
           draft={repository}
           fixedBuild
+          fixedPath={kiln !== null}
           onChange={setRepository}
-        />
+        >
+          {preview ? (
+            <AddAppKilnFile
+              choice={choice}
+              disabled={pending}
+              preview={preview}
+              onChoice={setKilnChoice}
+            />
+          ) : null}
+          {kiln ? (
+            <KilnFileInputFields
+              disabled={pending}
+              inputs={kilnInputs}
+              values={kilnAnswers}
+              onChange={answerKilnFile}
+            />
+          ) : null}
+          {kilnProblem ? (
+            <p className="text-xs text-muted-foreground">{kilnProblem}</p>
+          ) : null}
+        </GitHubSourceFields>
       ) : null}
       <BrickRelayField
         brick={brick}
@@ -539,7 +670,9 @@ function NewAppForm({
           setDatabase(noAppDatabase)
         }}
       />
-      {relayId ? (
+      {/* A Kiln file App starts with what its file names, which its
+          panel lists, its ports among them. */}
+      {relayId && !kiln ? (
         <AppDatabaseFields
           appName={name.trim()}
           draft={database}
@@ -549,7 +682,7 @@ function NewAppForm({
       ) : null}
       <PublishedPorts
         ports={
-          installed && "deploy" in installed
+          !kiln && installed && "deploy" in installed
             ? (installed.deploy.ports ?? noPorts)
             : noPorts
         }

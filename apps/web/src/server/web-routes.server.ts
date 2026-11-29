@@ -45,6 +45,12 @@ import {
 
 /** What saves a game server's routes, or an App's. */
 export type SaveWebRoutesInput = WebHostnameResource & {
+  /**
+   * Saved by the Kiln file an App follows, as its owner. Anyone else's save
+   * leaves the routes the file serves as they are. Never taken from a
+   * request.
+   */
+  byKilnFile?: true
   proxy?: WebHostnameProxyChange
   routes: ReadonlyArray<RelayInstanceWebRouteInput>
 }
@@ -136,9 +142,18 @@ export const saveWebRoutes = operation<SaveWebRoutesInput>()({
 
 async function saveWebRoutesHandler(
   user: AuthenticatedUser,
-  { proxy, routes, ...resource }: SaveWebRoutesInput
+  { byKilnFile, proxy, routes, ...resource }: SaveWebRoutesInput
 ) {
   const relay = await activeRelay(resource.relayId)
+  // A route its Kiln file serves is the file's: it would put it back.
+  if (resource.resourceType === "app" && !byKilnFile) {
+    const { refuseHeldRoutes } = await import("@/server/kiln-file.server")
+    await refuseHeldRoutes(
+      user,
+      { appId: resource.resourceId, relayId: resource.relayId },
+      routes
+    )
+  }
   const state = await saveClaimingWebRouteHostnames(
     user,
     resource,

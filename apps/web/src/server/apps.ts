@@ -20,6 +20,8 @@ import { z } from "zod"
 
 import {
   detachAppBrickEffect,
+  heldByAppBrick,
+  heldByBrickMessage,
   renameAppRecordEffect,
   updateAppConfigEffect,
 } from "@/effect/managed-apps"
@@ -53,9 +55,7 @@ import { resourceOperation } from "@/server/resource-operation.server"
 import { createAppFor } from "@/server/app-create.server"
 import { connectDatabase } from "@/server/database-connections.server"
 import { databaseRpc } from "@/server/managed-database-access"
-import {
-  runOperationPromise,
-} from "@/operations/operation"
+import { runOperationPromise } from "@/operations/operation"
 
 const appInputSchema = z.strictObject({
   appId: appIdSchema,
@@ -266,12 +266,20 @@ const changeAppLimits = resourceOperation({
   doing: "Changing this App's limits",
   permission: () => "instance.limits.write",
   run: async (user, data) => {
-    const { relay } = await authorizedAppFor(
+    const { app, relay } = await authorizedAppFor(
       user,
       data,
       "instance.limits.write"
     )
     const limits = { serviceLimits: data.serviceLimits }
+    // Before its Relay applies them: a limit its Kiln file sets is the
+    // file's, and one refused only once applied would run until then.
+    const held = app.brick
+      ? heldByAppBrick(app.config, { ...app.config, ...limits }, app.brick)
+      : null
+    if (held !== null && app.brick) {
+      throw new Error(heldByBrickMessage(held, app.brick))
+    }
     // Saved once the Relay applies them, so limits it refuses aren't used
     // by the next deployment, and into the config saved by then, so other
     // edits made meanwhile stay.

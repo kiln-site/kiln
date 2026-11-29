@@ -81,7 +81,11 @@ export async function getAppConfigHandler(
 ): Promise<{
   /** The Brick it follows, for an App that follows one. */
   brick:
-    | (Pick<AppBrickRecord, "member" | "name" | "revision"> & {
+    | (Pick<AppBrickRecord, "member" | "name" | "revision" | "volumes"> & {
+        /** The variables it set, by name; none for who can't manage it. */
+        environment: Array<string>
+        /** The Kiln file it follows, and what that set, when it is one. */
+        file: NonNullable<AppBrickRecord["file"]> | null
         /** Whether it carries the file the App runs, which is the Brick's. */
         written: boolean
       })
@@ -109,9 +113,18 @@ export async function getAppConfigHandler(
     // Not its answers, which can be secrets, nor where it came from.
     brick: app.brick
       ? {
+          // The names of the variables it set, which are its to change: a
+          // name is no secret, but it is part of the environment, which
+          // only those who manage the App read.
+          environment: canManage ? app.brick.environment : [],
+          // The Kiln file in its repository, when that is what it follows,
+          // and what the file set beyond what any Brick does.
+          file: app.brick.file ?? null,
           member: app.brick.member,
           name: app.brick.name,
           revision: app.brick.revision,
+          /** The folders it keeps, each on a volume. */
+          volumes: app.brick.volumes,
           written: app.brick.written ?? false,
         }
       : null,

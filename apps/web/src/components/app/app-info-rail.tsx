@@ -184,6 +184,14 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
           }
           deploying={app.deployment?.state === "running"}
           kind="environment"
+          notice={
+            data.held ? (
+              <p className="truncate" title={data.held.names.join(", ")}>
+                Set by {data.held.by}:{" "}
+                <span className="font-mono">{data.held.names.join(", ")}</span>
+              </p>
+            ) : undefined
+          }
           saved={data.environment}
           onOpenChange={setOpen}
         />
@@ -193,9 +201,15 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
 })
 
 function environmentSummary({
+  brick,
   config,
   environmentHidden,
 }: {
+  brick: {
+    environment: ReadonlyArray<string>
+    file: { path: string } | null
+    name: string
+  } | null
   config: { environment: string }
   environmentHidden: boolean
 }) {
@@ -203,7 +217,16 @@ function environmentSummary({
     const trimmed = line.trim()
     return trimmed && !trimmed.startsWith("#") && trimmed.includes("=")
   }).length
-  return { count, environment: config.environment, hidden: environmentHidden }
+  return {
+    count,
+    environment: config.environment,
+    // The variables its Brick or its Kiln file set, which stay as they are.
+    held:
+      brick && brick.environment.length > 0
+        ? { by: brick.file?.path ?? brick.name, names: brick.environment }
+        : null,
+    hidden: environmentHidden,
+  }
 }
 
 // Loaded on first click, so the rail doesn't carry it.

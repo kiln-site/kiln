@@ -30,6 +30,7 @@ export const BrickVariableField = React.memo(function BrickVariableField({
   disabled = false,
   name,
   definition,
+  placeholder,
   value,
   onChange,
 }: {
@@ -37,6 +38,8 @@ export const BrickVariableField = React.memo(function BrickVariableField({
   disabled?: boolean
   name: string
   definition: BrickInput
+  /** What an empty text field says, such as that its answer stays. */
+  placeholder?: string | undefined
   value: BrickVariableValue | undefined
   onChange: (value: BrickVariableValue | undefined) => void
 }) {
@@ -145,6 +148,7 @@ export const BrickVariableField = React.memo(function BrickVariableField({
           onBlur={(event) => onChange(event.currentTarget.value)}
           onChange={(event) => onChange(event.target.value)}
           {...length}
+          placeholder={placeholder}
           required={required}
           className="min-h-24 bg-input/18 font-mono text-xs md:text-xs"
         />
@@ -173,6 +177,7 @@ export const BrickVariableField = React.memo(function BrickVariableField({
           min={number ? definition.min : undefined}
           max={number ? definition.max : undefined}
           {...length}
+          placeholder={placeholder}
           required={required}
         />
       )}

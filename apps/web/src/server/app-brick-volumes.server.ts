@@ -50,6 +50,36 @@ export function brickVolumes(
   })
 }
 
+/**
+ * The volumes a Kiln file's folders are kept on. One it names is known by
+ * that name, so its folder can move and the volume it holds stays the same;
+ * one it doesn't is known by its folder, as any Brick's is.
+ */
+export function kilnVolumes(
+  app: { id: string; name: string },
+  volumes: ReadonlyArray<{ name?: string; path: string }>
+): Array<BrickVolume> {
+  return volumes.map((volume) => {
+    if (volume.name === undefined) {
+      return brickVolumes(app, [volume.path])[0]!
+    }
+    const room = Math.max(
+      0,
+      RELAY_VOLUME_NAME_MAX_LENGTH - volume.name.length - 1
+    )
+    return {
+      folder: volume.path,
+      // No folder is written this way, so a name never meets one.
+      id: createHash("sha1")
+        .update(`kiln.brick.volume\n${app.id}\n@${volume.name}`)
+        .digest("hex"),
+      name: `${app.name.slice(0, room)} ${volume.name}`
+        .trim()
+        .slice(0, RELAY_VOLUME_NAME_MAX_LENGTH),
+    }
+  })
+}
+
 /** What making them holds: each volume, by the ID it was given. */
 export const brickVolumeLocks = (
   relayId: string,

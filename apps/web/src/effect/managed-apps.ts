@@ -94,8 +94,32 @@ export const appBrickRecordSchema = z.strictObject({
    * It is the Brick's then, as an image is: a revision replaces it.
    */
   written: z.boolean().optional(),
+  /**
+   * When the Brick is the Kiln file in the App's own repository: where it
+   * is there, the commit the App's configuration was last made from, and
+   * what it set beyond what any Brick does. Each commit deployed is read
+   * again, so it has no revisions to be offered.
+   */
+  file: z
+    .strictObject({
+      /** Empty until a deployment has read it. */
+      commit: z.string().max(64),
+      /** The web routes it serves, each as its hostname and path. */
+      domains: z.array(z.string().max(600)).max(64).default([]),
+      /** The paths of its container it mounts a file at. */
+      files: z.array(z.string().max(512)).max(64).default([]),
+      /** The limits it sets, by service: `cpu`, `memory` or both. */
+      limits: z
+        .record(z.string(), z.array(z.enum(["cpu", "memory"])))
+        .default({}),
+      path: z.string().min(1).max(1_024),
+    })
+    .optional(),
 })
 export type AppBrickRecord = z.infer<typeof appBrickRecordSchema>
+
+/** What an App keeps of the Kiln file it follows. */
+export type AppKilnFileRecord = NonNullable<AppBrickRecord["file"]>
 
 export interface AppRecord {
   appId: string
@@ -114,6 +138,46 @@ export const listAppRecordsEffect = Effect.fn("apps.list")(function* () {
       ORDER BY name ASC, created_at ASC`
   )
   return rows.map(toRecord)
+})
+
+/**
+ * The Brick an App follows, without its configuration: null for one that
+ * follows none, or that is gone.
+ */
+export const loadAppBrickEffect = Effect.fn("apps.brick")(function* (
+  relayId: string,
+  appId: string
+) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    RowDataPacket & { brick_ciphertext: string | null }
+  >(
+    "app_brick",
+    `SELECT brick_ciphertext FROM ${databaseTable("app")}
+      WHERE relay_id = ? AND app_id = ?
+      LIMIT 1`,
+    [relayId, appId]
+  )
+  const row = rows.at(0)
+  return row ? yield* decryptBrickText(row.brick_ciphertext) : null
+})
+
+/** Whose an App is: no one's once their account is gone, or null. */
+export const loadAppOwnerIdEffect = Effect.fn("apps.owner")(function* (
+  relayId: string,
+  appId: string
+) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    RowDataPacket & { owner_id: string | null }
+  >(
+    "app_owner",
+    `SELECT owner_id FROM ${databaseTable("app")}
+      WHERE relay_id = ? AND app_id = ?
+      LIMIT 1`,
+    [relayId, appId]
+  )
+  return rows.at(0)?.owner_id ?? null
 })
 
 export const appNameExistsEffect = Effect.fn("apps.nameExists")(function* (
@@ -266,14 +330,19 @@ export const updateAppConfigEffect = (
     // What its Brick set stays as the Brick set it, for as long as the App
     // follows the Brick: the next revision would put it back anyway.
     const held = brick ? heldByAppBrick(config, next, brick) : null
-    return held === null
+    return held === null || brick === null
       ? Effect.succeed({ brick, config: next })
-      : Effect.fail(
-          new Error(
-            `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`
-          )
-        )
+      : Effect.fail(new Error(heldByBrickMessage(held, brick)))
   }).pipe(Effect.map(({ config }) => config))
+
+/** Why a change to what an App's Brick set is refused, for whoever made it. */
+export const heldByBrickMessage = (
+  held: string,
+  brick: Pick<AppBrickRecord, "file" | "name">
+) =>
+  brick.file
+    ? `${held} is set by ${brick.file.path} in its repository. Change it there, or stop following the file.`
+    : `${held} is set by its Brick, ${brick.name}. Detach it from the Brick to change it.`
 
 /**
  * What a change would alter that an App's Brick set, or null: what it
@@ -285,7 +354,7 @@ export const updateAppConfigEffect = (
 export function heldByAppBrick(
   saved: AppConfig,
   next: AppConfig,
-  brick: Pick<AppBrickRecord, "environment" | "volumes" | "written">
+  brick: Pick<AppBrickRecord, "environment" | "file" | "volumes" | "written">
 ): string | null {
   if (next.sourceType !== saved.sourceType) return "What it deploys"
   if (next.image !== saved.image) return "Its image"
@@ -311,6 +380,37 @@ export function heldByAppBrick(
         )
     )
     if (unkept !== undefined) return `The volume at ${unkept}`
+    // A file its Kiln file mounts is the file's, where it is and what it
+    // holds.
+    const mounted = (mounts: AppConfig["mounts"], target: string) =>
+      JSON.stringify(
+        mounts.find(
+          (mount) => mount.target === target && mount.source.type === "file"
+        ) ?? null
+      )
+    const rewritten = (brick.file?.files ?? []).find(
+      (target) => mounted(saved.mounts, target) !== mounted(next.mounts, target)
+    )
+    if (rewritten !== undefined) return `The file at ${rewritten}`
+  }
+  // The limits its Kiln file sets, each of the service it names. An image's
+  // or a Dockerfile's one container goes by no name there.
+  for (const [service, fields] of Object.entries(brick.file?.limits ?? {})) {
+    const key = service === "" ? APP_SERVICE : service
+    const before = saved.serviceLimits[key]
+    const after = next.serviceLimits[key]
+    if (
+      fields.includes("memory") &&
+      (before?.memoryBytes ?? null) !== (after?.memoryBytes ?? null)
+    ) {
+      return service === "" ? "Its memory limit" : `${service}'s memory limit`
+    }
+    if (
+      fields.includes("cpu") &&
+      (before?.cpuMillis ?? null) !== (after?.cpuMillis ?? null)
+    ) {
+      return service === "" ? "Its CPU limit" : `${service}'s CPU limit`
+    }
   }
   if (next.environment === saved.environment) return null
   const before = appEnvironmentVariables(saved.environment)
@@ -657,8 +757,10 @@ function encryptBrick(brick: AppBrickRecord) {
 }
 
 // The Brick an App follows, or null for one that follows none.
-function decryptBrick(row: AppConfigRow) {
-  const ciphertext = row.brick_ciphertext
+const decryptBrick = (row: AppConfigRow) =>
+  decryptBrickText(row.brick_ciphertext)
+
+function decryptBrickText(ciphertext: string | null | undefined) {
   if (ciphertext === null || ciphertext === undefined) {
     return Effect.succeed(null)
   }

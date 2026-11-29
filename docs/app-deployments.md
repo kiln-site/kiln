@@ -85,6 +85,31 @@ A trusted push deploys the branch as it is, commits pushed before it by
 anyone included. A skipped commit is the app's head, so polling doesn't ask
 about it again; the next push asks afresh.
 
+### The Kiln file
+
+A repository can say how Kiln runs it, in a
+[Kiln file](../apps/bricks/docs/kiln-file.md) at its top: what it builds,
+its variables, the folders it keeps and the files it mounts, its domains
+and its limits. Adding an App from a repository that has one offers it,
+used once or followed.
+
+An App that follows its file is made again from it at every deployment.
+When a deployment's turn comes and its commit is known, and after a push
+its source doesn't trust has been skipped, Hearth reads the file at that
+commit and saves what it says, as the App's owner, before anything is sent
+to the Relay. That is an operation of its own (`app.kilnFile.apply`),
+holding the App's configuration and DNS only while they are saved: the
+deployment holds the App's `#deploy` for as long as a build takes, and its
+owner goes on changing the rest of the App meanwhile. A deployment made as
+part of work that holds the App whole, as a move is, applies it under that.
+
+- A commit whose file asks a question nothing answers is recorded as
+  **Skipped**, naming it, once; answering on the App's page deploys it.
+- A file that is gone, can't be read, or can't be applied fails the
+  deployment, and the App stays as it was.
+- A commit deployed again from the Deployments list reads the file as it
+  was at that commit, so a rollback takes its settings back too.
+
 ## Image updates
 
 Every instance that runs an image by tag is checked for a newer one: an App

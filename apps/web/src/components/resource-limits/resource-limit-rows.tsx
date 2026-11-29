@@ -53,6 +53,12 @@ const ALL_FIELDS: ReadonlyArray<ResourceLimitField> = [
   "diskGiB",
 ]
 
+/** The limits something else sets, so they aren't changed here, and what. */
+export interface ResourceLimitsHeld {
+  readonly by: string
+  readonly fields: ReadonlyArray<ResourceLimitField>
+}
+
 const gibibytes = (bytes: number | null | undefined) =>
   bytes === null || bytes === undefined ? null : bytes / GIBIBYTE
 
@@ -64,6 +70,7 @@ export const ResourceLimitRows = React.memo(function ResourceLimitRows({
   diskFloorBytes = null,
   draft,
   fields = ALL_FIELDS,
+  held,
   invalid = null,
   loading = false,
   onChange,
@@ -75,6 +82,7 @@ export const ResourceLimitRows = React.memo(function ResourceLimitRows({
   diskFloorBytes?: number | null
   draft: ResourceLimitsDraft
   fields?: ReadonlyArray<ResourceLimitField>
+  held?: ResourceLimitsHeld | undefined
   /** The limit to flag, as the one that can't be saved. */
   invalid?: ResourceLimitField | null
   /** Whether `capacity` is on its way. */
@@ -93,6 +101,8 @@ export const ResourceLimitRows = React.memo(function ResourceLimitRows({
     }
   }, [onChange])
   const shared = { disabled, loading }
+  const heldBy = (field: ResourceLimitField) =>
+    held?.fields.includes(field) ? held.by : undefined
   return (
     <div className="grid gap-y-3">
       {fields.includes("memoryGiB") ? (
@@ -100,6 +110,7 @@ export const ResourceLimitRows = React.memo(function ResourceLimitRows({
           {...shared}
           assignable={gibibytes(capacity?.assignableMemoryBytes)}
           below={null}
+          heldBy={heldBy("memoryGiB")}
           invalid={invalid === "memoryGiB"}
           original={gibibytes(original.memoryBytes)}
           unit={MEMORY}
@@ -112,6 +123,7 @@ export const ResourceLimitRows = React.memo(function ResourceLimitRows({
           {...shared}
           assignable={capacity ? capacity.cores * CPU.scale : null}
           below={null}
+          heldBy={heldBy("cpuCores")}
           invalid={invalid === "cpuCores"}
           original={
             original.cpuMillis === null
@@ -128,6 +140,7 @@ export const ResourceLimitRows = React.memo(function ResourceLimitRows({
           {...shared}
           assignable={gibibytes(capacity?.assignableDiskBytes)}
           below={gibibytes(diskFloorBytes)}
+          heldBy={heldBy("diskGiB")}
           invalid={invalid === "diskGiB"}
           original={gibibytes(original.diskBytes)}
           unit={DISK}

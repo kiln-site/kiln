@@ -4,6 +4,7 @@ import { Input } from "@workspace/ui/components/input"
 import { Slider } from "@workspace/ui/components/slider"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { HeldMark } from "@/components/held-mark"
 import {
   limitAxis,
   NO_LIMIT_POSITION,
@@ -27,6 +28,7 @@ export const ResourceLimitSlider = React.memo(function ResourceLimitSlider({
   assignable,
   below,
   disabled,
+  heldBy,
   invalid,
   loading,
   onChange,
@@ -39,6 +41,8 @@ export const ResourceLimitSlider = React.memo(function ResourceLimitSlider({
   /** A value the limit can't go under, shaded red, such as the files. */
   below: number | null
   disabled: boolean
+  /** What sets this limit, by name, when it isn't changed here. */
+  heldBy?: string | undefined
   invalid: boolean
   /** Hides the slider until `assignable` arrives, so it doesn't jump. */
   loading: boolean
@@ -64,10 +68,12 @@ export const ResourceLimitSlider = React.memo(function ResourceLimitSlider({
   const stepFrom = value.limited ? (current ?? min) : null
   const sliderAt = axis.sliderAt(value.limited, current)
   const changed = value.limited ? current !== original : original !== null
+  const locked = disabled || heldBy !== undefined
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] items-start gap-x-3 gap-y-1 sm:grid-cols-[5rem_minmax(0,1fr)_5.5rem]">
       <ResourceLimitName
+        heldBy={heldBy}
         original={changed ? { value: original } : null}
         unit={unit}
       />
@@ -77,7 +83,7 @@ export const ResourceLimitSlider = React.memo(function ResourceLimitSlider({
           "order-3 col-span-2 pt-1.5 transition-opacity sm:order-2 sm:col-span-1",
           loading && "opacity-0"
         )}
-        disabled={disabled || loading}
+        disabled={locked || loading}
         marks={[
           original === null ? NO_LIMIT_POSITION : axis.position(original),
         ]}
@@ -105,7 +111,7 @@ export const ResourceLimitSlider = React.memo(function ResourceLimitSlider({
         }
       />
       <ResourceLimitInput
-        disabled={disabled}
+        disabled={locked}
         invalid={invalid}
         shown={shown}
         unit={unit}
@@ -119,15 +125,20 @@ export const ResourceLimitSlider = React.memo(function ResourceLimitSlider({
 
 // The limit's name, and what it was once changed.
 function ResourceLimitName({
+  heldBy,
   original,
   unit,
 }: {
+  heldBy: string | undefined
   original: { value: number | null } | null
   unit: ResourceLimitUnit
 }) {
   return (
     <div className="order-1 min-h-7 min-w-0">
-      <span className="type-label flex h-7 items-center">{unit.label}</span>
+      <span className="type-label flex h-7 items-center gap-1.5">
+        {unit.label}
+        {heldBy === undefined ? null : <HeldMark by={heldBy} />}
+      </span>
       {original ? (
         <span className="type-meta block whitespace-nowrap text-muted-foreground tabular-nums">
           was{" "}

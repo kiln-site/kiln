@@ -12,6 +12,7 @@ import type { AppPort } from "@workspace/contracts"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import { useAppRunsCompose } from "@/components/app/app-compose"
+import { useAppHeld } from "@/components/app/app-held"
 import {
   appAddresses,
   appContainers,
@@ -27,6 +28,7 @@ import {
   vanityDomainChoices,
   type DomainSettings,
 } from "@/components/domains-shared"
+import { heldBy } from "@/components/held-mark"
 import { InfoCopyValue, InfoFact, InfoRailCard } from "@/components/info-page"
 import {
   ConnectedDatabasesCard,
@@ -141,6 +143,7 @@ function AppNetwork({ app }: { app: App }) {
     null
   )
   const config = useQuery(appConfigQueryOptions(app.relayId, app.id))
+  const held = useAppHeld(app)
   // A repository's Compose file publishes its own ports, like a pasted one.
   const compose = useAppRunsCompose(
     app,
@@ -334,18 +337,32 @@ function AppNetwork({ app }: { app: App }) {
       savedPorts.forEach((port, index) =>
         list.push(portRow(port, `${portPrefix}${index}`, "", canPorts))
       )
-    for (const row of web.rows)
-      list.push(
+    for (const row of web.rows) {
+      const shown =
         choosing && row.primary !== null
           ? { ...row, primary: row.id === `route:${choosing}` }
           : row
+      // A domain its Kiln file serves is the file's: a deploy would put it
+      // back, so it isn't offered to change here.
+      list.push(
+        held && isWebRouteRow(row.id) && held.domains.includes(row.address)
+          ? {
+              ...shown,
+              edit: false,
+              held: held.by,
+              remove: null,
+              removeBlocked: heldBy(held.by),
+            }
+          : shown
       )
+    }
     return list
   }, [
     app,
     canPorts,
     choosing,
     compose,
+    held,
     live,
     portHost,
     running,

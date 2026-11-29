@@ -134,6 +134,7 @@ import {
   getDeployments,
 } from "@/server/app-deployments"
 import { getInstanceGroup, getInstanceGroups } from "@/server/instance-groups"
+import { getAppKilnFile, getRepositoryKilnFile } from "@/server/kiln-file"
 import {
   getAppBricks,
   getAppConfig,
@@ -212,6 +213,14 @@ export const queryKeys = {
     sources: ["github-sync", "sources"] as const,
   },
   hearthEdge: ["hearth", "edge"] as const,
+  // Apart from an App's keys and its source's, so their changes don't read
+  // the file from GitHub again.
+  kilnFile: {
+    app: (relayId: string, appId: string) =>
+      ["kiln-file", "app", relayId, appId] as const,
+    repository: (connectionId: string, repository: string, branch: string) =>
+      ["kiln-file", "repository", connectionId, repository, branch] as const,
+  },
   servers: {
     directory: ["servers", "directory"] as const,
     navigation: ["servers", "navigation"] as const,
@@ -1425,6 +1434,37 @@ export function githubFoldersQueryOptions(
     queryKey: queryKeys.github.folders(connectionId, repository, branch),
     queryFn: () =>
       listGitHubFolders({ data: { branch, connectionId, repository } }),
+    retry: false,
+    staleTime: 60_000,
+  })
+}
+
+// The Kiln file at the top of a repository's branch, null when it has none.
+// Read from GitHub, so once for a branch rather than as its form changes.
+export function repositoryKilnFileQueryOptions({
+  branch,
+  connectionId,
+  repository,
+}: {
+  branch: string
+  connectionId: string
+  repository: string
+}) {
+  return queryOptions({
+    queryKey: queryKeys.kilnFile.repository(connectionId, repository, branch),
+    queryFn: () =>
+      getRepositoryKilnFile({ data: { branch, connectionId, repository } }),
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
+// The Kiln file an App follows, as its branch has it now, with its questions
+// and which are answered: null when it follows none. For whoever manages it.
+export function appKilnFileQueryOptions(relayId: string, appId: string) {
+  return queryOptions({
+    queryKey: queryKeys.kilnFile.app(relayId, appId),
+    queryFn: () => getAppKilnFile({ data: { appId, relayId } }),
     retry: false,
     staleTime: 60_000,
   })
