@@ -3,9 +3,10 @@ import type { SourceProvider } from "@/effect/source-trusted-accounts"
 // How a person names an account on a source's provider, as they'd type or
 // paste it, and where that account's profile lives.
 
-// A GitHub login: letters, digits and single hyphens, up to 39 characters,
-// or an app's bot account, which GitHub names `<app>[bot]`.
-const githubLogin = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}(?:\[bot\])?$/u
+// A GitHub login's characters: letters, digits and hyphens, an enterprise's
+// managed account's underscore, or an app's bot account, `<app>[bot]`.
+// GitHub's lookup decides whether it names an account.
+const githubLogin = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?$/u
 
 /**
  * The login an account entry names on the provider: `qartho`, `@qartho`,

@@ -549,8 +549,8 @@ describeMysql("App deployments", () => {
             (yield* settled(tenth, "6".repeat(40))).status,
             "skipped"
           )
-          // The maintainer, renamed since, pushes the skipped commit again.
-          yield* push("4".repeat(40), { id: "3", login: "old-keeper" })
+          // The maintainer, renamed since, pushes the skipped head again.
+          yield* push("6".repeat(40), { id: "3", login: "old-keeper" })
           yield* until(() => sentTo(tenth) === 2)
         }).pipe(TestClock.withLive),
       60_000
