@@ -127,6 +127,7 @@ const UserSchema = Schema.Struct({
 // read, or a custom role's name.
 const RepositoryPermissionSchema = Schema.Struct({
   role_name: Schema.String,
+  user: Schema.NullOr(Schema.Struct({ id: Schema.Number })),
 })
 
 // A push, merge, or other change to a branch, and who made it.
@@ -300,7 +301,10 @@ export const getGitHubUserEffect = Effect.fn("github.user.get")(function* (
   )
 })
 
-/** The role an account has in a repository; "none" without one. */
+/**
+ * The role an account has in a repository, "none" without one, and the ID
+ * of the account its login names now, which a rename may have changed.
+ */
 export const getGitHubRepositoryRoleEffect = Effect.fn(
   "github.repository.role"
 )(function* (token: string, repository: string, login: string) {
@@ -310,26 +314,26 @@ export const getGitHubRepositoryRoleEffect = Effect.fn(
     RepositoryPermissionSchema,
     { token }
   )
-  return permission.role_name
+  return { role: permission.role_name, userId: permission.user?.id ?? null }
 })
 
 /**
  * Who made a commit its branch's head: the person who pushed it, merged
- * the pull request that made it, or queued that merge. Found among the
- * branch's 100 latest changes; None when GitHub lists none that made it.
+ * the pull request that made it, or queued that merge. Only the branch's
+ * newest change counts, since a branch can return to a commit someone else
+ * made its head before; None until GitHub lists that change, and Some(null)
+ * when it names no one.
  */
 export const findGitHubBranchActorEffect = Effect.fn("github.branch.actor")(
   function* (token: string, repository: string, branch: string, sha: string) {
-    const activities = yield* githubRequest(
+    const [activity] = yield* githubRequest(
       "GET",
-      `/repos/${pathSegments(repository)}/activity?ref=${encodeURIComponent(branch)}&per_page=100`,
+      `/repos/${pathSegments(repository)}/activity?ref=${encodeURIComponent(branch)}&per_page=1`,
       Schema.Array(ActivitySchema),
       { token }
     )
-    const activity = activities.find(
-      (item) => item.after === sha && item.activity_type !== "branch_deletion"
-    )
-    return activity
+    return activity?.after === sha &&
+      activity.activity_type !== "branch_deletion"
       ? Option.some(
           activity.actor && {
             id: activity.actor.id,

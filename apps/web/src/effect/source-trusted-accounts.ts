@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
 import { Database } from "@/effect/database"
+import { ResourceNotFoundError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 
 // Whose pushes deploy a source's apps on their own: the accounts it trusts,
@@ -59,6 +60,56 @@ export const loadSourceTrustedAccountsEffect = Effect.fn(
     bySource.set(row.connection_id, accounts)
   }
   return bySource
+})
+
+interface TrustPolicyRow extends RowDataPacket {
+  account_id: string | null
+  created_at: number | string | null
+  login: string | null
+  provider: SourceProvider | null
+  trust_maintainers: boolean | number
+}
+
+/**
+ * Whose pushes a source trusts, read as one: a change to its accounts and
+ * its maintainers switch together can't be seen half made.
+ */
+export const loadSourceTrustPolicyEffect = Effect.fn(
+  "sources.trustPolicy.load"
+)(function* (connectionId: string) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<TrustPolicyRow>(
+    "sources.trustPolicy.load",
+    `SELECT source.trust_maintainers, account.provider, account.account_id,
+            account.login, account.created_at
+       FROM ${databaseTable("github_connection")} source
+       LEFT JOIN ${table()} account ON account.connection_id = source.id
+      WHERE source.id = ?
+      ORDER BY account.created_at, account.account_id`,
+    [connectionId]
+  )
+  const [first] = rows
+  if (!first) {
+    return yield* ResourceNotFoundError.make({
+      message: "The app's GitHub source was removed; choose another",
+      resource: "github_connection",
+    })
+  }
+  return {
+    accounts: rows.flatMap((row): Array<SourceTrustedAccount> =>
+      row.account_id === null || row.provider === null || row.login === null
+        ? []
+        : [
+            {
+              addedAt: Number(row.created_at),
+              id: row.account_id,
+              login: row.login,
+              provider: row.provider,
+            },
+          ]
+    ),
+    trustMaintainers: Boolean(first.trust_maintainers),
+  }
 })
 
 /** Trusts an account, or refreshes its login if it already is. */

@@ -49,7 +49,7 @@ import {
   githubRepositoryReadTokenEffect,
 } from "@/effect/github-api"
 import { loadGitHubConnectionCredentialEffect } from "@/effect/github-sync"
-import { loadSourceTrustedAccountsEffect } from "@/effect/source-trusted-accounts"
+import { loadSourceTrustPolicyEffect } from "@/effect/source-trusted-accounts"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import {
   publishNotificationChange,
@@ -551,7 +551,7 @@ const githubCommit = Effect.fnUntraced(function* (
   // A push or poll deploys only what an account its source trusts pushed.
   const skipped =
     request.trigger === "push" || request.trigger === "poll"
-      ? yield* untrustedPush(connection, {
+      ? yield* untrustedPush(source.connectionId, {
           actor: request.pinned?.actor,
           branch: source.branch,
           repository: source.repository,
@@ -579,7 +579,7 @@ const githubCommit = Effect.fnUntraced(function* (
  * branch's head.
  */
 const untrustedPush = Effect.fnUntraced(function* (
-  connection: { id: string; trustMaintainers: boolean },
+  connectionId: string,
   push: {
     actor: PushActor | undefined
     branch: string
@@ -588,11 +588,8 @@ const untrustedPush = Effect.fnUntraced(function* (
     token: string
   }
 ) {
-  const trusted =
-    (yield* loadSourceTrustedAccountsEffect(connection.id)).get(
-      connection.id
-    ) ?? []
-  if (trusted.length === 0 && !connection.trustMaintainers) return null
+  const policy = yield* loadSourceTrustPolicyEffect(connectionId)
+  if (policy.accounts.length === 0 && !policy.trustMaintainers) return null
   // GitHub's activity can trail the branch by a moment, so a poll asks a
   // few times before it gives up on knowing who pushed.
   const actor =
@@ -617,23 +614,23 @@ const untrustedPush = Effect.fnUntraced(function* (
   }
   const id = String(actor.id)
   if (
-    trusted.some(
+    policy.accounts.some(
       (account) => account.provider === "github" && account.id === id
     )
   ) {
     return null
   }
-  if (
-    connection.trustMaintainers &&
-    maintainerRoles.has(
-      yield* getGitHubRepositoryRoleEffect(
-        push.token,
-        push.repository,
-        actor.login
-      )
+  // Asked by login, so the answer counts only for the account that pushed:
+  // a login renamed since may now be someone else's.
+  if (policy.trustMaintainers) {
+    const member = yield* getGitHubRepositoryRoleEffect(
+      push.token,
+      push.repository,
+      actor.login
     )
-  ) {
-    return null
+    if (String(member.userId) === id && maintainerRoles.has(member.role)) {
+      return null
+    }
   }
   return `Pushed by ${actor.login}, who isn't trusted on this source`
 })

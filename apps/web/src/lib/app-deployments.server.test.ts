@@ -117,9 +117,12 @@ const github = vi.fn(async (input: RequestInfo | URL) => {
     url.pathname
   )
   if (role) {
-    return Response.json({
-      role_name: role[1] === "keeper" ? "maintain" : "write",
-    })
+    // The login "keeper" is a maintainer's, account 3.
+    return Response.json(
+      role[1] === "keeper"
+        ? { role_name: "maintain", user: { id: 3 } }
+        : { role_name: "write", user: { id: 2 } }
+    )
   }
   if (url.pathname === "/repos/octo/site/activity") {
     return Response.json(
@@ -528,6 +531,12 @@ describeMysql("App deployments", () => {
             (yield* settled(tenth, "4".repeat(40))).status,
             "skipped"
           )
+          // A login renamed since the push names someone else now.
+          yield* push("6".repeat(40), { id: "9", login: "keeper" })
+          assert.strictEqual(
+            (yield* settled(tenth, "6".repeat(40))).status,
+            "skipped"
+          )
           yield* push("5".repeat(40), { id: "3", login: "keeper" })
           yield* until(() => sentTo(tenth) === 2)
         }).pipe(TestClock.withLive),
@@ -718,6 +727,49 @@ describeMysql("App deployments", () => {
           yield* until(() => sentTo(third) === 1)
         }).pipe(TestClock.withLive),
       60_000
+    )
+
+    // An App keeps its 200 newest deployments, but never loses the latest
+    // that succeeded, which says what it runs: pushes skipped since, however
+    // many, don't push it out.
+    it.effect("keep an App's latest success past every skipped push", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertRelay(relayId)
+        yield* insertUser("owner")
+        yield* seedApp(first)
+        const record = (index: number, status: "skipped" | "succeeded") => ({
+          appId: first,
+          branch: "main",
+          commitAuthor: null,
+          commitMessage: null,
+          commitSha: index.toString(16).padStart(40, "0"),
+          error: null,
+          finishedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+          id: `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+          imageDigest: null,
+          relayDeploymentId: null,
+          relayId,
+          repository: "octo/site",
+          rolling: null,
+          sourceType: "github" as const,
+          startedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+          status,
+          trigger: "push" as const,
+          triggeredBy: null,
+        })
+
+        yield* insertAppDeploymentEffect(record(0, "succeeded"))
+        for (let index = 1; index <= 200; index++) {
+          yield* insertAppDeploymentEffect(record(index, "skipped"))
+        }
+
+        const { succeeded } = yield* latestAppDeploymentsEffect(first)
+        assert.strictEqual(
+          succeeded?.commitSha,
+          record(0, "succeeded").commitSha
+        )
+      })
     )
 
     it.effect("won't read a deployment's log as another app's", () =>

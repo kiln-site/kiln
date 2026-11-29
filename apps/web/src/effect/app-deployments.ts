@@ -368,7 +368,8 @@ export const insertServerDeploymentEffect = Effect.fn(
   yield* pruneDeploymentsEffect(record.kind, record.instanceId)
 })
 
-// The oldest past what each instance keeps.
+// The oldest past what each instance keeps, but never its latest success,
+// which says what it runs however many pushes were skipped since.
 const pruneDeploymentsEffect = Effect.fnUntraced(function* (
   kind: DeploymentKind,
   instanceId: string
@@ -385,8 +386,17 @@ const pruneDeploymentsEffect = Effect.fnUntraced(function* (
              ORDER BY started_at DESC, id DESC
              LIMIT ${deploymentsKeptPerInstance}
           ) kept
+        )
+        AND id NOT IN (
+          SELECT id FROM (
+            SELECT id FROM ${deploymentTable()}
+             WHERE instance_kind = ? AND instance_id = ?
+               AND status = 'succeeded'
+             ORDER BY started_at DESC, id DESC
+             LIMIT 1
+          ) running
         )`,
-    [kind, instanceId, kind, instanceId]
+    [kind, instanceId, kind, instanceId, kind, instanceId]
   )
 })
 
