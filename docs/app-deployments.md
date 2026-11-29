@@ -63,7 +63,8 @@ to. An app switched to another source keeps its repository, unused.
 A source can name the accounts whose pushes deploy its apps, on
 **Infrastructure → Sources** (`source_trusted_account`), and with **Always Trust
 Maintainers** also trust its repositories' admins and maintainers
-(`trust_maintainers`). With neither, any push deploys. Otherwise a push or
+(`trust_maintainers`), which is on for every source until turned off. With
+neither, any push deploys. Otherwise a push or
 poll deploys only what a trusted account pushed, merged, or queued to merge;
 anyone else's is recorded as a **Skipped** deployment that names who pushed
 it, and nothing is sent to the Relay. Deploying by hand, a redeploy, and a
@@ -74,7 +75,8 @@ rename keeps it trusted, and another provider adds rows rather than
 columns. Adding one looks the login up on GitHub; an organization is
 refused, since its members push. A webhook names the pusher (`sender`).
 A poll asks GitHub's repository activity which account made the branch's
-head that commit, and skips it when GitHub doesn't say. A maintainer is
+head that commit, asking for up to half a minute while the activity
+catches up, and skips it when GitHub still doesn't say. A maintainer is
 whoever GitHub gives the `admin` or `maintain` role in the repository when
 the push is checked. The check runs when the deployment takes its turn,
 against the settings then.

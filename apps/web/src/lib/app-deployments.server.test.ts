@@ -278,6 +278,8 @@ const insertGitHubConnection = Effect.suspend(() => {
     account_type: "User",
     repository_selection: "selected",
     suspended: false,
+    // Turned on below, after the accounts alone are checked.
+    trust_maintainers: false,
     created_at: 0,
     updated_at: 0,
   })

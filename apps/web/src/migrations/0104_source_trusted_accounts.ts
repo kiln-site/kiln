@@ -8,7 +8,10 @@ import { databaseTableName } from "@/lib/database-config"
 // whether its repositories' maintainers do too. Each account is named by its
 // provider and the ID that provider gives it, which outlives a rename, so a
 // source on another provider adds rows, not columns. A push by anyone else
-// is recorded as a skipped deployment. Every statement is safe to run again.
+// is recorded as a skipped deployment. Maintainers are trusted unless a
+// source says otherwise, existing sources included, so a push by someone who
+// can only write to a repository no longer deploys on its own. Every
+// statement is safe to run again.
 export const sourceTrustedAccounts: Migration = {
   id: 104,
   name: "source_trusted_accounts",
@@ -34,7 +37,7 @@ export const sourceTrustedAccounts: Migration = {
     `
     if (Number(maintainers?.count ?? 0) === 0) {
       yield* sql.unsafe(`ALTER TABLE \`${connection}\`
-        ADD COLUMN \`trust_maintainers\` tinyint(1) NOT NULL DEFAULT '0' AFTER \`suspended\``)
+        ADD COLUMN \`trust_maintainers\` tinyint(1) NOT NULL DEFAULT '1' AFTER \`suspended\``)
     }
     yield* sql.unsafe(`ALTER TABLE \`${deployment}\`
       MODIFY \`status\` enum('running','succeeded','failed','unknown','skipped') NOT NULL`)

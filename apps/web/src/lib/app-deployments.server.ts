@@ -593,6 +593,8 @@ const untrustedPush = Effect.fnUntraced(function* (
       connection.id
     ) ?? []
   if (trusted.length === 0 && !connection.trustMaintainers) return null
+  // GitHub's activity can trail the branch by a moment, so a poll asks a
+  // few times before it gives up on knowing who pushed.
   const actor =
     push.actor ??
     Option.getOrNull(
@@ -601,6 +603,12 @@ const untrustedPush = Effect.fnUntraced(function* (
         push.repository,
         push.branch,
         push.sha
+      ).pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced(activityRetryInterval),
+          times: activityRetries,
+          until: Option.isSome,
+        })
       )
     ) ??
     null
@@ -629,6 +637,11 @@ const untrustedPush = Effect.fnUntraced(function* (
   }
   return `Pushed by ${actor.login}, who isn't trusted on this source`
 })
+
+// How often, and how many more times, a poll asks GitHub who pushed a
+// commit its activity doesn't list yet.
+const activityRetryInterval = Duration.seconds(5)
+const activityRetries = 5
 
 // The repository roles "Always Trust Maintainers" trusts.
 const maintainerRoles = new Set(["admin", "maintain"])
