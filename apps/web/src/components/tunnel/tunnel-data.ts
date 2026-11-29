@@ -395,10 +395,13 @@ export function useTunnelConnection() {
   return useMutation({
     mutationFn: async ({
       connected,
+      label,
       member,
       tunnel,
     }: {
       connected: boolean
+      /** Its name there as it connects, in place of one made from its own. */
+      label?: string
       member: TunnelMemberRef
       tunnel: TunnelOverview
     }) => {
@@ -407,6 +410,7 @@ export function useTunnelConnection() {
           result: await connectToTunnel({
             data: {
               connected,
+              ...(label ? { label } : {}),
               memberId: member.memberId,
               relayId: member.relayId,
               tunnelId: tunnel.id,

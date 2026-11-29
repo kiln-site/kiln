@@ -12,6 +12,7 @@ export interface InstanceWorkspacePermissions {
   filesWrite: boolean
   networkRead: boolean
   networkPublicPortWrite: boolean
+  tunnelRename: boolean
   networkWrite: boolean
   powerStart: boolean
   powerRestart: boolean
