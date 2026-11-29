@@ -23,6 +23,13 @@ export function deploymentStatusPresentation(deployment: {
         label: "Failed",
         tone: "danger",
       }
+    // A push by an account its source doesn't trust.
+    case "skipped":
+      return {
+        ...(deployment.error && { detail: deployment.error }),
+        label: "Skipped",
+        tone: "neutral",
+      }
     case "unknown":
       return {
         ...(deployment.error && { detail: deployment.error }),

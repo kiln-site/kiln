@@ -18,7 +18,12 @@ export type AppDeploymentTrigger =
   | "push"
   | "redeploy"
   | "update"
-export type AppDeploymentStatus = "failed" | "running" | "succeeded" | "unknown"
+export type AppDeploymentStatus =
+  | "failed"
+  | "running"
+  | "skipped"
+  | "succeeded"
+  | "unknown"
 /** A game server's first install, a reinstall, or a change of its Brick. */
 export type ServerDeploymentTrigger =
   | "brick"

@@ -2,9 +2,19 @@ import * as React from "react"
 import {
   useMutation,
   useQueryClient,
+  useSuspenseQuery,
   type QueryClient,
 } from "@tanstack/react-query"
-import { ArrowRight, Building2, LoaderCircle, Trash2, User } from "lucide-react"
+import {
+  ArrowRight,
+  Building2,
+  LoaderCircle,
+  Plus,
+  ShieldOff,
+  Trash2,
+  User,
+  X,
+} from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -20,9 +30,17 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { GitHubMark } from "@/components/github-mark"
-import { queryKeys } from "@/lib/query-options"
+import type { SourceTrustedAccount } from "@/effect/source-trusted-accounts"
+import { githubSourcesQueryOptions, queryKeys } from "@/lib/query-options"
 import {
+  sourceAccountAvatarUrl,
+  sourceAccountPlaceholders,
+  sourceAccountProfileUrl,
+} from "@/lib/source-accounts"
+import {
+  addGitHubSourceTrustedAccount,
   deleteGitHubConnection,
+  removeGitHubSourceTrustedAccount,
   startGitHubConnection,
 } from "@/server/github-sync"
 import type { GitHubConnectionView } from "@/server/github-sync.server"
@@ -217,6 +235,159 @@ export function DeleteSourceDialog({
               <Trash2 />
             )}
             Delete source
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * The accounts whose pushes deploy a source's apps on their own. Reads the
+ * source from the list, so each change shows as soon as it lands.
+ */
+export function TrustedAccountsDialog({
+  sourceId,
+  onClose,
+}: {
+  sourceId: string
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+  const { data: source } = useSuspenseQuery({
+    ...githubSourcesQueryOptions(),
+    select: (data) => data.sources.find((item) => item.id === sourceId),
+  })
+  const [entry, setEntry] = React.useState("")
+  const add = useMutation({
+    mutationFn: (account: string) =>
+      addGitHubSourceTrustedAccount({
+        data: { account, connectionId: sourceId },
+      }),
+    onSuccess: async (account) => {
+      setEntry("")
+      await invalidateSources(queryClient)
+      showToast({ message: `Trusted ${account.login}`, type: "success" })
+    },
+  })
+  const remove = useMutation({
+    mutationFn: (account: SourceTrustedAccount) =>
+      removeGitHubSourceTrustedAccount({
+        data: {
+          connectionId: sourceId,
+          id: account.id,
+          provider: account.provider,
+        },
+      }),
+    onSuccess: () => invalidateSources(queryClient),
+  })
+  // Deleted meanwhile, as from another tab.
+  React.useEffect(() => {
+    if (!source) onClose()
+  }, [source, onClose])
+  if (!source) return null
+
+  const accounts = source.trustedAccounts
+  const name = source.installation?.accountLogin ?? source.appName
+  const submit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const account = entry.trim()
+    if (account && !add.isPending) add.mutate(account)
+  }
+  const error = add.error ?? remove.error
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Trusted accounts</DialogTitle>
+          <DialogDescription>
+            Apps that deploy on push from {name} deploy only what these accounts
+            push or merge. Anyone else&rsquo;s push is skipped. Deploying by
+            hand works for anyone who can manage the app.
+          </DialogDescription>
+        </DialogHeader>
+        <form className="flex gap-2" onSubmit={submit}>
+          <Input
+            aria-label="GitHub username"
+            autoComplete="off"
+            autoFocus
+            className="min-w-0 flex-1"
+            maxLength={200}
+            placeholder={sourceAccountPlaceholders[source.provider]}
+            spellCheck={false}
+            value={entry}
+            onChange={(event) => setEntry(event.currentTarget.value)}
+          />
+          <Button type="submit" disabled={entry.trim() === "" || add.isPending}>
+            {add.isPending ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <Plus />
+            )}
+            Add
+          </Button>
+        </form>
+        {error ? <DialogError error={error} /> : null}
+        {accounts.length === 0 ? (
+          <div className="flex items-start gap-2.5 rounded-lg border border-dashed p-3">
+            <ShieldOff className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <p className="type-support text-muted-foreground">
+              No accounts yet, so any push to an app&rsquo;s branch deploys it.
+            </p>
+          </div>
+        ) : (
+          <ul className="divide-y rounded-lg border">
+            {accounts.map((account) => {
+              const removing =
+                remove.isPending &&
+                remove.variables.provider === account.provider &&
+                remove.variables.id === account.id
+              return (
+                <li
+                  key={`${account.provider}:${account.id}`}
+                  className="flex items-center gap-2.5 px-3 py-2"
+                >
+                  <img
+                    alt=""
+                    className="size-6 shrink-0 rounded-full border bg-background"
+                    loading="lazy"
+                    src={sourceAccountAvatarUrl(account.provider, account.id)}
+                  />
+                  <a
+                    className="min-w-0 flex-1 truncate text-xs font-medium hover:text-primary-ink"
+                    href={sourceAccountProfileUrl(
+                      account.provider,
+                      account.login
+                    )}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    {account.login}
+                  </a>
+                  <Button
+                    aria-label={`Stop trusting ${account.login}`}
+                    className="text-muted-foreground hover:text-destructive"
+                    disabled={remove.isPending}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                    onClick={() => remove.mutate(account)}
+                  >
+                    {removing ? (
+                      <LoaderCircle className="animate-spin" />
+                    ) : (
+                      <X />
+                    )}
+                  </Button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Done
           </Button>
         </DialogFooter>
       </DialogContent>

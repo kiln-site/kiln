@@ -54,8 +54,31 @@ a new commit lands.
 
 Deploying on push hands the branch the app's trust: whoever can push to it
 can run what a pasted Compose file could, host binds included. Turn it off,
-or protect the branch, for repositories others can write to. An app
-switched to another source keeps its repository, unused.
+protect the branch, or name the source's trusted accounts (see
+[Trusted accounts](#trusted-accounts)) for repositories others can write
+to. An app switched to another source keeps its repository, unused.
+
+### Trusted accounts
+
+A source can name the accounts whose pushes deploy its apps, on
+**Infrastructure → Sources** (`source_trusted_account`). With none, any
+push deploys. With some, a push or poll deploys only what one of them
+pushed, merged, or queued to merge; anyone else's is recorded as a
+**Skipped** deployment that names who pushed it, and nothing is sent to the
+Relay. Deploying by hand, a redeploy, and a push that joins a person's
+waiting ask are theirs, so they aren't checked.
+
+Each account is kept by its provider and the ID the provider gives it, so a
+rename keeps it trusted, and another provider adds rows rather than
+columns. Adding one looks the login up on GitHub; an organization is
+refused, since its members push. A webhook names the pusher (`sender`).
+A poll asks GitHub's repository activity which account made the branch's
+head that commit, and skips it when GitHub doesn't say. The check runs when
+the deployment takes its turn, against the accounts trusted then.
+
+A trusted push deploys the branch as it is, commits pushed before it by
+anyone included. A skipped commit is the app's head, so polling doesn't ask
+about it again; the next push asks afresh.
 
 ## Image updates
 

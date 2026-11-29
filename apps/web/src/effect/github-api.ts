@@ -1,6 +1,6 @@
 import { createSign } from "node:crypto"
 
-import { Cause, Clock, Effect, Schedule, Schema } from "effect"
+import { Cause, Clock, Effect, Option, Schedule, Schema } from "effect"
 import {
   FetchHttpClient,
   HttpClient,
@@ -116,6 +116,22 @@ const FileContentSchema = Schema.Struct({
   type: Schema.Literal("file"),
 })
 
+const UserSchema = Schema.Struct({
+  avatar_url: Schema.optionalKey(Schema.String),
+  id: Schema.Number,
+  login: Schema.String,
+  type: Schema.String,
+})
+
+// A push, merge, or other change to a branch, and who made it.
+const ActivitySchema = Schema.Struct({
+  activity_type: Schema.String,
+  actor: Schema.NullOr(
+    Schema.Struct({ id: Schema.Number, login: Schema.String })
+  ),
+  after: Schema.String,
+})
+
 const ErrorBodySchema = Schema.Struct({ message: Schema.String })
 const decodeErrorBody = Schema.decodeUnknownOption(ErrorBodySchema)
 
@@ -123,6 +139,7 @@ export type GitHubManifestConversion = typeof ManifestConversionSchema.Type
 export type GitHubInstallation = typeof InstallationSchema.Type
 export type GitHubRepository = typeof RepositorySchema.Type
 export type GitHubTree = typeof TreeSchema.Type
+export type GitHubUser = typeof UserSchema.Type
 
 export interface GitHubAppCredentials {
   appId: number
@@ -263,6 +280,46 @@ export const getGitHubCommitEffect = Effect.fn("github.commit.get")(function* (
     sha: commit.sha,
   }
 })
+
+/** A user or organization, by its login. */
+export const getGitHubUserEffect = Effect.fn("github.user.get")(function* (
+  token: string,
+  login: string
+) {
+  return yield* githubRequest(
+    "GET",
+    `/users/${encodeURIComponent(login)}`,
+    UserSchema,
+    { token }
+  )
+})
+
+/**
+ * Who made a commit its branch's head: the person who pushed it, merged
+ * the pull request that made it, or queued that merge. Found among the
+ * branch's 100 latest changes; None when GitHub lists none that made it.
+ */
+export const findGitHubBranchActorEffect = Effect.fn("github.branch.actor")(
+  function* (token: string, repository: string, branch: string, sha: string) {
+    const activities = yield* githubRequest(
+      "GET",
+      `/repos/${pathSegments(repository)}/activity?ref=${encodeURIComponent(branch)}&per_page=100`,
+      Schema.Array(ActivitySchema),
+      { token }
+    )
+    const activity = activities.find(
+      (item) => item.after === sha && item.activity_type !== "branch_deletion"
+    )
+    return activity
+      ? Option.some(
+          activity.actor && {
+            id: activity.actor.id,
+            login: activity.actor.login,
+          }
+        )
+      : Option.none()
+  }
+)
 
 export function forgetGitHubInstallationToken(installationId: number) {
   installationTokens.delete(installationId)
