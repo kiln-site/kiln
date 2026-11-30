@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { INSTANCE_ID_PATTERN } from "./instance-id.js"
+import type { ScopeType } from "./instance-kind.js"
 
 // Apps share some of servers' machinery by taking the place of a server ID
 // with a key of their own.
@@ -104,7 +105,7 @@ export function isServerFileRoot(id: string): boolean {
  * (its host files). Anything that depends on a root's kind reads it here.
  */
 export interface FileRootOwner {
-  readonly kind: "app" | "database" | "instance" | "relay"
+  readonly kind: Exclude<ScopeType, "tunnel">
   readonly id: string
 }
 

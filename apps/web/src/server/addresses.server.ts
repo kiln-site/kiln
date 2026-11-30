@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto"
 
 import type { RelayInstance } from "@workspace/contracts"
-import { relayInstanceSchema, relaySnapshotSchema } from "@workspace/contracts"
+import {
+  relayInstanceSchema,
+  relaySnapshotSchema,
+  instanceKind,
+} from "@workspace/contracts"
 import { Clock, Effect, Result } from "effect"
 import { z } from "zod"
 
@@ -2770,7 +2774,7 @@ async function requiredRelay(id: string): Promise<PersistedRelay> {
  */
 function recordComment(row: Address): string {
   return kilnRecordComment(
-    `${row.resourceType === "instance" ? "server" : row.resourceType} ${row.resourceId}`,
+    `${instanceKind(row.resourceType)} ${row.resourceId}`,
     recordMarker(row)
   )
 }

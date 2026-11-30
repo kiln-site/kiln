@@ -6,6 +6,7 @@ import {
   relayInstanceWebRouteStateSchema,
   relayIconReadResultSchema,
   sniffIconImage,
+  scopeType,
 } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
 import { Cause, Clock, Effect, Fiber, Schedule } from "effect"
@@ -294,11 +295,7 @@ export function iconLaneKey(subject: IconSubject): string {
     return partKey(`user-icon:${subject.id}`, "picture")
   }
   return partKey(
-    resourceKey(
-      subject.kind === "server" ? "instance" : subject.kind,
-      subject.relayId,
-      subject.id
-    ),
+    resourceKey(scopeType(subject.kind), subject.relayId, subject.id),
     "icon"
   )
 }

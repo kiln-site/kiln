@@ -2,7 +2,11 @@ import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Effect } from "effect"
 import { Gauge, LoaderCircle } from "lucide-react"
-import { resourceLimitsEqual, type ResourceLimits } from "@workspace/contracts"
+import {
+  resourceLimitsEqual,
+  type ResourceLimits,
+  type ResourceKind,
+} from "@workspace/contracts"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -64,7 +68,7 @@ type SectionProps = {
   status?: React.ReactNode
   target: {
     id: string
-    kind: "app" | "database" | "server"
+    kind: ResourceKind
     relayId: string
   }
 }

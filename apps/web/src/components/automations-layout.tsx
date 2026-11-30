@@ -1,3 +1,4 @@
+import { instanceKind } from "@workspace/contracts"
 import * as React from "react"
 import { useSuspenseQuery } from "@tanstack/react-query"
 import { Link, Outlet, useNavigate, useSearch } from "@tanstack/react-router"
@@ -177,7 +178,7 @@ function scheduleScopeOptions(
     options.push({
       description: `${scheduleTargetKindLabel(target.kind)} · ${target.relayName} · ${target.id}`,
       id: target.id,
-      kind: target.kind === "instance" ? "server" : target.kind,
+      kind: instanceKind(target.kind),
       name:
         target.kind === "instance"
           ? (instancesById.get(`${target.relayId}:${target.id}`)?.name ??

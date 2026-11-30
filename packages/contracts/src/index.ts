@@ -1,3 +1,8 @@
+import {
+  hostedScopeTypeSchema,
+  resourceKindSchema,
+  resourceTypeSchema,
+} from "./instance-kind.js"
 import { z } from "zod"
 
 export { validateBrickIconSvg } from "./brick-icons"
@@ -94,6 +99,7 @@ export * from "./snbt.js"
 export * from "./database-browser.js"
 export * from "./app-keys.js"
 export * from "./instance-id.js"
+export * from "./instance-kind.js"
 export * from "./instance-id-migration.js"
 export * from "./permission-migrations.js"
 
@@ -147,7 +153,7 @@ export const relayDesiredStateSchema = z.enum(["stopped", "running"])
 // Every kind of instance provisions through the same steps: it waits for
 // Hearth to claim it, waits its turn, prepares its storage and network,
 // pulls its image, creates its container, and finishes setting up.
-export const provisioningKindSchema = z.enum(["server", "database", "app"])
+export const provisioningKindSchema = resourceKindSchema
 
 export const provisioningWorkPhaseSchema = z.enum([
   "preparing",
@@ -206,11 +212,7 @@ export const relayDatabaseNameSchema = z.string().trim().min(1).max(120)
 
 // What joins a database's network, by its kind's code name: a game server,
 // an App (every service of it), or another database.
-export const databaseConnectionMemberKindSchema = z.enum([
-  "instance",
-  "app",
-  "database",
-])
+export const databaseConnectionMemberKindSchema = resourceTypeSchema
 
 export const databaseConnectionMemberSchema = z
   .object({
@@ -385,7 +387,7 @@ export const relayResourceFreezeSchema = z.discriminatedUnion("kind", [
     .object({
       deletionId: z.uuid(),
       id: instanceIdSchema,
-      kind: z.enum(["app", "database", "instance"]),
+      kind: resourceTypeSchema,
     })
     .strict(),
   // A volume is a Kiln volume, by its own 40-character ID; an App's own
@@ -1327,7 +1329,7 @@ export const relayInstanceImageCheckSchema = z
       )
       .min(1)
       .max(16),
-    kind: z.enum(["app", "database", "instance"]),
+    kind: resourceTypeSchema,
   })
   .strict()
 
@@ -1496,7 +1498,7 @@ export const relayDeploymentReadSchema = z
   .object({
     deploymentId: relayDeploymentIdSchema,
     id: instanceIdSchema,
-    kind: z.enum(["app", "database", "instance", "tunnel"]),
+    kind: hostedScopeTypeSchema,
   })
   .strict()
 
@@ -2076,7 +2078,7 @@ export const relayPendingCertificateSchema = z.object({
   /** The game server or App whose route serves it. */
   owner: z.object({
     id: z.string().min(1),
-    kind: z.enum(["app", "database", "server"]),
+    kind: resourceKindSchema,
   }),
   /** `dns`: its name doesn't resolve yet, so Traefik doesn't ask. */
   waitingFor: z.enum(["certificate", "dns"]),

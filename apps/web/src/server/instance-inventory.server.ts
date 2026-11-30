@@ -9,6 +9,7 @@ import {
   type InstanceInventoryResult,
   type InstanceObservation,
   type RelayManagedDatabase,
+  type PermissionScopeType,
 } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
 import { Context, Effect, Layer, Option, Schema } from "effect"
@@ -49,7 +50,7 @@ export class InstanceInventorySource extends Context.Service<
 const readAccess: Record<
   Kind,
   {
-    resourceType: "instance" | "database" | "relay" | "app"
+    resourceType: PermissionScopeType
     permission: AccessPermission
   }
 > = {

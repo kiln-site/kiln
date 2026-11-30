@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import {
   relayInstanceImageCheckResultsSchema,
   type RelayInstanceImageCheckResult,
+  scopeType,
 } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
 import { Cause, Clock, Effect, Fiber, Schedule, Semaphore } from "effect"
@@ -83,7 +84,7 @@ const announce = Effect.fnUntraced(function* (
   ) {
     return
   }
-  const { resourceType } = updatedKind(update.kind)
+  const resourceType = scopeType(update.kind)
   const recipients = yield* notificationAudienceEffect(
     { relayId: relay.id, resourceId: update.instanceId, resourceType },
     // Whoever may take the update: deploying it is a deploy.
@@ -253,7 +254,7 @@ const askImagesEffect = Effect.fnUntraced(function* <E, R>(
               id: subject.id,
               ...(subject.image !== null && { image: subject.image }),
             })),
-            kind: adapter.relayKind,
+            kind: scopeType(adapter.kind),
           },
           checkTimeoutMs,
           undefined,
@@ -425,7 +426,7 @@ const recordBrickAnswerEffect = Effect.fnUntraced(function* (
   const offered = update ? offeredBrickRevision(update) : null
   const prefix = `instance.brick-update:${subject.id}:`
   if (recorded.newlySeen && offered !== null && catalog) {
-    const { resourceType } = updatedKind(kind)
+    const resourceType = scopeType(kind)
     const recipients = yield* notificationAudienceEffect(
       { relayId: relay.id, resourceId: subject.id, resourceType },
       // Whoever may take it: installing a newer recipe is a deploy.
@@ -547,7 +548,7 @@ const checkImagesEffect = (
     inLanes(
       "instance.image.check.record",
       "Checking this instance's image",
-      [shared(resourceKey(adapter.resourceType, relay.id, instanceId))],
+      [shared(resourceKey(scopeType(kind), relay.id, instanceId))],
       recordImageAnswersEffect(kind, relay, instanceId, asked, actorUserId)
     ).pipe(
       Effect.tap((recorded) =>

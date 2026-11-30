@@ -6,6 +6,7 @@ import {
   databaseTailscaleMemberId,
   instanceTailscaleMember,
   instanceTailscaleMemberId,
+  type ResourceKind,
 } from "@workspace/contracts"
 
 import { engineLabel } from "@/components/database/database-presentation"
@@ -25,7 +26,7 @@ export interface TunnelMemberListing {
   /** Its instance ID. */
   readonly id: string
   readonly identity: InstanceNameInstance
-  readonly kind: "app" | "database" | "server"
+  readonly kind: ResourceKind
   /** `instance:<id>`, `app:<id>:<service>`, or `database:<id>`. */
   readonly memberId: string
   /** What it is beyond its name: a release, a service, or an engine. */

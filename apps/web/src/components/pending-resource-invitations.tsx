@@ -1,3 +1,4 @@
+import { instanceKind } from "@workspace/contracts"
 import {
   memo,
   useMemo,
@@ -246,7 +247,7 @@ export const PendingInvitationCard = memo(function PendingInvitationCard({
       className="min-w-0 flex-1"
       instance={{
         id: invitation.scope.resourceId,
-        kind: type === "instance" ? "server" : type,
+        kind: instanceKind(type),
         relayId: invitation.scope.relayId,
       }}
       meta={`Invited ${invitation.createdAt.slice(0, 10)}`}

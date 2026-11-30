@@ -1,4 +1,7 @@
-import { relayCertificateCheckResultSchema } from "@workspace/contracts"
+import {
+  relayCertificateCheckResultSchema,
+  instanceKind,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { DomainConfigurationError, HostnameInUseError } from "@/effect/errors"
@@ -166,10 +169,7 @@ const checkCertificate = operation<CheckWebCertificateInput>()({
             // The Relay refuses a hostname this resource's routes don't serve.
             owner: {
               id: input.resourceId,
-              kind:
-                input.resourceType === "instance"
-                  ? "server"
-                  : input.resourceType,
+              kind: instanceKind(input.resourceType),
             },
           },
           30_000,

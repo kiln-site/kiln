@@ -6,6 +6,7 @@ import {
   type AccessPermission,
   type RelayInstanceWebRouteInput,
   type ResourceLimits,
+  type ResourceType,
 } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
 import { Effect } from "effect"
@@ -403,7 +404,7 @@ export async function countAccess(
 }
 
 // Hearth's own row for each kind that has one, which says who owns it.
-export function recordOf(kind: "app" | "database" | "instance") {
+export function recordOf(kind: ResourceType) {
   return {
     app: { id: "app_id", table: "app" },
     database: { id: "database_id", table: "database" },
@@ -412,7 +413,7 @@ export function recordOf(kind: "app" | "database" | "instance") {
 }
 
 /** Whether Hearth has a row for one of a kind it keeps rows of. */
-export const recordedIn = (kind: "app" | "database" | "instance") =>
+export const recordedIn = (kind: ResourceType) =>
   Effect.fnUntraced(function* (relayId: string, id: string) {
     const database = yield* Database
     const record = recordOf(kind)
@@ -430,7 +431,7 @@ export const recordedIn = (kind: "app" | "database" | "instance") =>
  * to the old one's owner, and both see their authority change.
  */
 export const ownerHandOver =
-  (kind: "app" | "database" | "instance"): HandOverEffect =>
+  (kind: ResourceType): HandOverEffect =>
   (migration, actor) =>
     Effect.gen(function* () {
       const database = yield* Database
@@ -481,7 +482,7 @@ export const ownerHandOver =
 
 /** What runs on the old one by schedule runs on the copy. */
 export const schedulesHandOver =
-  (kind: "app" | "database" | "instance"): HandOverEffect =>
+  (kind: ResourceType): HandOverEffect =>
   (migration, actor) =>
     Effect.gen(function* () {
       const { moveSchedulesEffect } = yield* promiseEffect(

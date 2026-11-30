@@ -8,6 +8,7 @@ import {
   type RelaySnapshot,
   type ResourceLimits,
   type ResourceLimitsInput,
+  type ResourceKind,
 } from "@workspace/contracts"
 
 import { z } from "zod"
@@ -53,7 +54,7 @@ export function relayResourceLimitsRequest(
 
 export type InstanceAllocation = {
   id: string
-  kind: "app" | "database" | "server"
+  kind: ResourceKind
   limits: ResourceLimits
 }
 

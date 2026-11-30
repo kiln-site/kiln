@@ -4,6 +4,7 @@ import {
   instanceTailscaleMember,
   tunnelStatesSchema as gatewayStatesSchema,
   type TunnelState as GatewayState,
+  type ResourceType,
 } from "@workspace/contracts"
 import { Effect, Schema } from "effect"
 import { Activity } from "effect/workflow"
@@ -156,7 +157,7 @@ function errorMessageOf(cause: unknown): string {
 /** The networks a resource is a member of, as its Relay holds them. */
 export async function tunnelsOf(resource: {
   readonly id: string
-  readonly kind: "app" | "database" | "instance" | "volume"
+  readonly kind: ResourceType | "volume"
   readonly relayId: string
 }): Promise<Array<string>> {
   if (resource.kind === "volume") return []

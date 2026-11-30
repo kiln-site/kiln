@@ -1,4 +1,4 @@
-import type { RelayAuditRecord } from "@workspace/contracts"
+import type { RelayAuditRecord, ResourceKind } from "@workspace/contracts"
 import { z } from "zod"
 
 export const activityTypes = [
@@ -68,9 +68,7 @@ export function auditAppId(audit: RelayAuditRecord): string | null {
  * One request covers every kind now; a Relay's older records name an App's
  * or a database's by requests of their own.
  */
-function auditPowerKind(
-  audit: RelayAuditRecord
-): "app" | "database" | "server" | null {
+function auditPowerKind(audit: RelayAuditRecord): ResourceKind | null {
   const operation = auditOperation(audit)
   if (operation === "app.action") return "app"
   if (operation === "database.action") return "database"

@@ -1,6 +1,8 @@
 import { Schema } from "effect"
 import { z } from "zod"
 
+import type { InstanceKind } from "./instance-kind.js"
+
 /**
  * Every instance — a Relay, game server, App, database, or Tailscale
  * network — has one ID: 12 lowercase hexadecimal characters, chosen at
@@ -40,19 +42,14 @@ export function newInstanceId(): string {
 }
 
 /**
- * The kinds of instance there are. A Relay's own ID is an instance ID too.
+ * What the instance directory reserves an ID as: every kind of instance,
+ * and two that are no instance anyone opens.
  */
-export const INSTANCE_KINDS = [
-  "relay",
-  "server",
-  "app",
-  "database",
+export type InstanceIdKind =
+  | InstanceKind
   // A Tailscale network, before each of its Relays' tunnels had an ID of
-  // its own and the network became a tailnet, an instance group.
-  "tailscale",
-  "tunnel",
-  // A tunnel's part on one Relay. Not an instance anyone opens, but its ID
-  // is reserved so it is never handed out again.
-  "gateway",
-] as const
-export type InstanceIdKind = (typeof INSTANCE_KINDS)[number]
+  // its own and the network became a tunnel.
+  | "tailscale"
+  // A tunnel's part on one Relay. Its ID is reserved so it is never handed
+  // out again.
+  | "gateway"

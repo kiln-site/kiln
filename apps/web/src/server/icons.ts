@@ -5,6 +5,7 @@ import {
   fileRootIdSchema,
   relayIdSchema,
   sniffIconImage,
+  scopeType,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import { z } from "zod"
@@ -93,8 +94,7 @@ const iconOperation = <
         ? { id: input.subject.id, kind: "user" }
         : {
             id: input.subject.id,
-            kind:
-              input.subject.kind === "server" ? "instance" : input.subject.kind,
+            kind: scopeType(input.subject.kind),
             relayId: input.subject.relayId,
           },
   })

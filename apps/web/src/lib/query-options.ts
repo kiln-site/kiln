@@ -8,6 +8,8 @@ import type {
   RelayConsoleResource,
   RelayFileEntry,
   RelayInstance,
+  ResourceKind,
+  ResourceType,
 } from "@workspace/contracts"
 
 import type { BackupTarget } from "@workspace/contracts"
@@ -192,7 +194,7 @@ export const queryKeys = {
   domains: {
     hostnames: (
       relayId: string,
-      resourceType: "app" | "database" | "instance",
+      resourceType: ResourceType,
       resourceId: string
     ) => ["domains", "hostnames", relayId, resourceType, resourceId] as const,
     instance: (relayId: string, instanceId: string) =>
@@ -762,7 +764,7 @@ export function managedDatabaseContainerQueryOptions(
 // instance's limits, so list refreshes shouldn't repeat it.
 export function resourceLimitsCapacityQueryOptions(
   relayId: string,
-  kind: "app" | "database" | "server",
+  kind: ResourceKind,
   id: string
 ) {
   return queryOptions({
@@ -1184,7 +1186,7 @@ export function databaseBricksQueryOptions() {
 /** The group an instance is in, or null. */
 export function instanceGroupQueryOptions(member: {
   instanceId: string
-  kind: "app" | "database" | "server"
+  kind: ResourceKind
   relayId: string
 }) {
   return queryOptions({
@@ -1341,7 +1343,7 @@ export function appGitHubSourceFileQueryOptions(
 /** An instance whose deployments are listed or read. */
 export interface DeploymentInstance {
   id: string
-  kind: "app" | "database" | "server" | "gateway"
+  kind: ResourceKind | "gateway"
 }
 
 /** Any kind of instance's deployment log, from its Relay. */
@@ -1473,7 +1475,7 @@ export function hearthEdgeQueryOptions() {
  */
 export function resourceWebHostnamesQueryOptions(
   relayId: string,
-  resourceType: "app" | "database" | "instance",
+  resourceType: ResourceType,
   resourceId: string
 ) {
   return queryOptions({

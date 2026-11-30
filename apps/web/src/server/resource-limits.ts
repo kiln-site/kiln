@@ -5,6 +5,7 @@ import {
   instanceIdSchema,
   relayIdSchema,
   resourceLimitsSchema,
+  resourceKindSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -18,7 +19,7 @@ import {
 
 const capacityInputSchema = z.strictObject({
   id: databaseIdSchema.or(appIdSchema),
-  kind: z.enum(["app", "database", "server"]),
+  kind: resourceKindSchema,
   relayId: relayIdSchema,
 })
 

@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import { randomUUID } from "node:crypto"
 
 import { Clock, Data, Effect } from "effect"
@@ -18,7 +19,7 @@ import { databaseTable } from "@/lib/database-config"
 // one row transition, so a retry and a cancel asked at once are decided by
 // whichever commits first, and the other is refused.
 
-export type ResourceDeletionKind = "instance" | "database" | "app" | "volume"
+export type ResourceDeletionKind = ResourceType | "volume"
 
 export type ResourceDeletionStatus =
   | "pending"

@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import * as React from "react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -10,7 +11,7 @@ import {
 export interface WebHostnameResourceRef {
   relayId: string
   resourceId: string
-  resourceType: "app" | "database" | "instance"
+  resourceType: ResourceType
 }
 
 /** Offers to hand a hostname's existing record to Kiln, in a row's actions. */

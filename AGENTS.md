@@ -16,6 +16,9 @@ User-facing name, then what the code calls it:
   `/server/$serverId`, the picker kind `"server"`), and `instance` in the Relay
   protocol, contracts, permissions (`instance.*`), and storage. CLI commands
   keep `server` (`kiln servers list`, `kiln server info`).
+  Both spellings and the conversion between them are defined once, in
+  `packages/contracts/src/instance-kind.ts`: take a kind's type from there
+  and convert with `scopeType` or `instanceKind`, never by comparing strings.
 - **App**: `app`. **Database**: `database`.
 - **Relay**: `relay`, the host node that runs the containers.
 - **Tunnel**: `tunnel` (`kiln_tunnel`), one instance. Hearth calls its

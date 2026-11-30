@@ -28,6 +28,7 @@ import {
 import {
   accessPermissionSupported,
   type DatabaseEngine,
+  type PermissionScopeType,
 } from "@workspace/contracts"
 
 import {
@@ -71,7 +72,7 @@ export interface NavigationAccessCapabilities {
   grants: ReadonlyArray<{
     relayId: string
     resourceId: string
-    resourceType: "app" | "database" | "instance" | "relay"
+    resourceType: PermissionScopeType
     permissions: readonly AccessPermission[]
   }>
   isPlatformAdmin: boolean

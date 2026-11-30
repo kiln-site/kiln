@@ -1,3 +1,9 @@
+import {
+  instanceKind,
+  scopeType,
+  type InstanceKind,
+  type ScopeType,
+} from "@workspace/contracts"
 import { z } from "zod"
 
 // Shared by Hearth's security worker, its server functions, and the pages
@@ -105,7 +111,7 @@ export const emptySeverityCounts = (): SeverityCounts => ({
  * The resource a scan target belongs to, keyed as the scope picker keys its
  * options: `relay:<relayId>:<relayId>`, `server:<relayId>:<id>`, and so on.
  */
-export type SecurityScopeKind = "app" | "database" | "relay" | "server"
+export type SecurityScopeKind = Exclude<InstanceKind, "tunnel">
 
 export const securityScopeSchema = z
   .string()
@@ -138,7 +144,7 @@ export interface SecurityTarget {
   /** The scope picker key of the resource it belongs to. */
   scope: string
   relayId: string
-  resourceType: "app" | "database" | "instance" | "relay"
+  resourceType: Exclude<ScopeType, "tunnel">
   resourceId: string
   /** The app service or Kiln service, or "host" for the Relay's host. */
   component: string | null
@@ -408,7 +414,7 @@ export function securityScopeKey(
   relayId: string,
   resourceId: string
 ): string {
-  const kind = resourceType === "instance" ? "server" : resourceType
+  const kind = instanceKind(resourceType)
   return `${kind}:${relayId}:${resourceId}`
 }
 
@@ -426,6 +432,6 @@ export function parseSecurityScope(scope: string): {
   return {
     relayId,
     resourceId,
-    resourceType: kind === "server" ? "instance" : kind,
+    resourceType: scopeType(kind),
   }
 }

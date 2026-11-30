@@ -1,16 +1,24 @@
 import { z } from "zod"
 
+import type { ResourceType, ScopeType } from "./instance-kind.js"
+
+// A tunnel is no scope yet: its own permissions come with the permission
+// model (docs/instances.md, step 14).
 export const permissionScopeTypes = [
   "relay",
   "instance",
   "database",
   "app",
-] as const
+] as const satisfies ReadonlyArray<ScopeType>
 export const permissionScopeTypeSchema = z.enum(permissionScopeTypes)
 export type PermissionScopeType = (typeof permissionScopeTypes)[number]
 // Scopes people can be invited to. An app is reached only through its Relay
 // or by owning it.
-export const accessGrantScopeTypes = ["relay", "instance", "database"] as const
+export const accessGrantScopeTypes = [
+  "relay",
+  "instance",
+  "database",
+] as const satisfies ReadonlyArray<ScopeType>
 export const accessGrantScopeTypeSchema = z.enum(accessGrantScopeTypes)
 export type AccessGrantScopeType = (typeof accessGrantScopeTypes)[number]
 
@@ -735,7 +743,7 @@ const definitions = new Map(
  */
 export function permissionRelayReach(
   permission: AccessPermission
-): ReadonlyArray<"app" | "database" | "instance"> {
+): ReadonlyArray<ResourceType> {
   const definition = definitions.get(permission)
   if (definition?.family !== "every") return []
   return (everyInstanceBlocks[definition.block]?.reaches ?? []).map(

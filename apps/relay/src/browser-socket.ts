@@ -11,6 +11,7 @@ import {
   relayBrowserMaxFrameBytes,
   relayBrowserProtocol,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
+  type ResourceType,
 } from "@workspace/contracts"
 import type {
   RelayBrowserAuthorizationRevision,
@@ -1110,7 +1111,7 @@ class ConsoleHubRegistry {
   }
 }
 
-type ResourceUsageKind = "app" | "database" | "instance"
+type ResourceUsageKind = ResourceType
 
 // The action that reads each kind's usage.
 const resourceReadActions = {

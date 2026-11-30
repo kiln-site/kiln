@@ -4,6 +4,7 @@ import {
   brickSourceLineage,
   relaySnapshotSchema,
   type BrickRecipe,
+  type ResourceKind,
 } from "@workspace/contracts"
 import { Clock, Effect, Schema } from "effect"
 
@@ -69,10 +70,6 @@ export type DueUpdate =
 
 export interface UpdatedKind {
   kind: InstanceUpdateKind
-  /** The kind as a Relay request names it. */
-  relayKind: "app" | "database" | "instance"
-  /** The kind as lanes, access and notifications name it. */
-  resourceType: "app" | "database" | "instance"
   /** Those on a Relay whose image could move. */
   subjects: (
     relay: PersistedRelay
@@ -194,8 +191,6 @@ const appConfigLocks = (relayId: string, appId: string) => [
 
 const apps: UpdatedKind = {
   kind: "app",
-  relayKind: "app",
-  resourceType: "app",
   subjects: (relay) =>
     listRelayAppConfigsEffect(relay.id).pipe(
       Effect.map((records) =>
@@ -267,7 +262,7 @@ const deploysAgain = (definition: {
     },
     by: { userId: string | null }
   ) => Promise<unknown>
-  kind: "app" | "database" | "server"
+  kind: ResourceKind
   locks: (relayId: string, instanceId: string) => ReadonlyArray<LaneLock>
   name: string
   redeploy: (
@@ -421,8 +416,6 @@ const relayServers = (relay: PersistedRelay) =>
 
 const databases: UpdatedKind = {
   kind: "database",
-  relayKind: "database",
-  resourceType: "database",
   subjects: (relay) =>
     listManagedDatabaseRecordsEffect().pipe(
       Effect.map((records) =>
@@ -468,8 +461,6 @@ const databases: UpdatedKind = {
 
 const servers: UpdatedKind = {
   kind: "server",
-  relayKind: "instance",
-  resourceType: "instance",
   subjects: (relay) =>
     relayServers(relay).pipe(
       Effect.map((instances) =>

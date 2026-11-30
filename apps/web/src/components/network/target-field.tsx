@@ -1,3 +1,4 @@
+import type { ResourceKind } from "@workspace/contracts"
 import * as React from "react"
 import { Container, CornerUpRight } from "lucide-react"
 
@@ -16,7 +17,7 @@ import {
 export interface TargetInstance {
   /** The name it answers to on its own network. */
   address: string
-  identity: { id: string; kind: "app" | "database" | "server"; relayId: string }
+  identity: { id: string; kind: ResourceKind; relayId: string }
   name: string
   /** An App's services; none for an instance of one container. */
   services: ReadonlyArray<{ address: string; name: string }>

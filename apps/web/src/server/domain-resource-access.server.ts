@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
@@ -59,7 +60,7 @@ export async function resourceAccess(user: AuthenticatedUser) {
 interface HostnameOwnerScope {
   readonly relayId: string
   readonly resourceId: string
-  readonly resourceType: "app" | "database" | "instance"
+  readonly resourceType: ResourceType
 }
 
 /**

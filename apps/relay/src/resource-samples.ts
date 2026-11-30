@@ -10,6 +10,7 @@
 import type {
   RelayInstanceResources,
   ResourceLimits,
+  ScopeType,
 } from "@workspace/contracts"
 import { CPU_LIMIT_MILLIS_PER_CORE } from "@workspace/contracts"
 import { Effect, Metric } from "effect"
@@ -21,7 +22,7 @@ export const RESOURCE_HISTORY_WINDOW_MS = 6 * 60_000
 /** The shortest time between two samples of one resource. */
 export const RESOURCE_SAMPLE_INTERVAL_MS = 1_500
 
-export type ResourceSampleKind = "app" | "database" | "instance" | "relay"
+export type ResourceSampleKind = Exclude<ScopeType, "tunnel">
 
 const sampleDuration = Metric.histogram("relay.resources.sample.duration", {
   description: "Time one resource's usage took to sample, by how it ended",

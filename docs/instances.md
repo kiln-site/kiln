@@ -19,6 +19,25 @@ work. Update it as each step lands.
 | App         | A Brick       | One of Kiln's own, for what it deploys.             |
 | Tunnel      | Its type      | Its Brick's gateways, one per Relay it reaches      |
 
+In code a kind is spelled one of two ways, both defined once in
+`packages/contracts/src/instance-kind.ts`:
+
+- **A kind** (`InstanceKind`: `relay`, `server`, `app`, `database`,
+  `tunnel`) is what Hearth's own code, its pages, the CLI and the instance
+  directory say. A game server is `server`.
+- **A scope type** (`ScopeType`) is the same kind where a record or a wire
+  says what something belongs to: permission scopes, lane keys, the Relay
+  protocol, and stored rows such as grants, addresses, backups and
+  schedules. A game server is `instance` there, and those formats outlive a
+  release, so the spelling stays.
+
+`scopeType` and `instanceKind` convert between them. Code takes a kind's
+type from that file (`ResourceKind` for the three that live whole on one
+Relay, `HostedKind` with tunnels, and their scope spellings) rather than
+listing kinds itself, and calls one of the two functions rather than
+comparing strings. `Exclude<InstanceKind, "tunnel">` marks what a tunnel
+doesn't have yet.
+
 A tunnel connects instances on any Relay to a private network outside them,
 through a gateway on each Relay something it connects is on. Its type says
 which network: Tailscale is the only one, and others (NetBird, WireGuard,

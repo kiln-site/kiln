@@ -2,6 +2,7 @@ import {
   relayInstanceSchema,
   relaySnapshotSchema,
   type ResourceLimits,
+  type ResourceKind,
 } from "@workspace/contracts"
 
 import {
@@ -25,11 +26,7 @@ import { databaseRpc, requiredRelay } from "@/server/managed-database-access"
 // kind. Only people who may see the node's capacity get it.
 export async function getResourceLimitsCapacityHandler(
   user: AuthenticatedUser,
-  {
-    id,
-    kind,
-    relayId,
-  }: { id: string; kind: "app" | "database" | "server"; relayId: string }
+  { id, kind, relayId }: { id: string; kind: ResourceKind; relayId: string }
 ): Promise<ResourceLimitsCapacity | null> {
   const relay = await requiredRelay(relayId)
   await requireRelayPermission({ ...readPermission(id, kind), relayId, user })
@@ -73,7 +70,7 @@ export async function saveInstanceLimits(
   return instance
 }
 
-function readPermission(id: string, kind: "app" | "database" | "server") {
+function readPermission(id: string, kind: ResourceKind) {
   switch (kind) {
     case "app":
       return { appId: id, permission: "app.read" } as const

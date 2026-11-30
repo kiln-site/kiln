@@ -1,3 +1,4 @@
+import type { InstanceKind } from "@workspace/contracts"
 import type { ComponentType } from "react"
 import {
   Boxes,
@@ -13,8 +14,6 @@ import {
 import type { LucideProps } from "lucide-react"
 
 import { cn } from "@workspace/ui/lib/utils"
-
-export type InstanceKind = "app" | "database" | "relay" | "server" | "tunnel"
 
 // Every Relay, game server, app, database, and tunnel icon takes its kind's colour
 // from here. Fixed colours, so a custom accent can't change them or make two

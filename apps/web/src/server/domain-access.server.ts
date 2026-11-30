@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Effect } from "effect"
 
@@ -30,7 +31,7 @@ export const loadResourceOwnerIdEffect = Effect.fn("domains.resource.owner")(
   function* (scope: {
     relayId: string
     resourceId: string
-    resourceType: "app" | "database" | "instance"
+    resourceType: ResourceType
   }) {
     const database = yield* Database
     const query = resourceOwnerQuery(scope)

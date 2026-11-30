@@ -1,3 +1,4 @@
+import { scopeType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
@@ -97,8 +98,8 @@ export async function instanceUpdatesHandler(
 ): Promise<InstanceUpdatesView | null> {
   const adapter = updatedKind(data.kind)
   await requireRelayPermission({
-    [`${adapter.resourceType}Id`]: data.instanceId,
-    permission: `${adapter.resourceType}.read`,
+    [`${scopeType(data.kind)}Id`]: data.instanceId,
+    permission: `${scopeType(data.kind)}.read`,
     relayId: data.relayId,
     user,
   })
@@ -185,7 +186,7 @@ export async function askInstanceImageUpdateHandler(
   user: AuthenticatedUser,
   data: UpdatedInstanceInput
 ) {
-  const { resourceType } = updatedKind(data.kind)
+  const resourceType = scopeType(data.kind)
   await requireRelayPermission({
     [`${resourceType}Id`]: data.instanceId,
     permission: "instance.deploy",

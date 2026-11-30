@@ -39,6 +39,7 @@ import {
   type InstanceIdKind,
   type LegacyIdRewriter,
   type LegacyInstanceReference,
+  type ResourceKind,
 } from "@workspace/contracts"
 import { Effect, Result } from "effect"
 
@@ -218,10 +219,7 @@ async function dockerReferences({
     )
   )
   const references: Array<LegacyInstanceReference> = []
-  const hex = (
-    kind: "app" | "database" | "server" | "tailscale",
-    value: string | undefined
-  ) => {
+  const hex = (kind: ResourceKind | "tailscale", value: string | undefined) => {
     const id = value?.toLowerCase()
     if (!isLegacyResourceId(id)) return
     references.push(

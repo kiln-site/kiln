@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { promiseEffect } from "@/effect/promise"
@@ -22,7 +23,7 @@ export const resourceOperation = <
   Input extends { readonly relayId: string },
   A,
 >(definition: {
-  readonly kind: "app" | "database" | "instance"
+  readonly kind: ResourceType
   readonly id: (input: Input) => string
   readonly name: string
   readonly doing: string | ((input: Input) => string)

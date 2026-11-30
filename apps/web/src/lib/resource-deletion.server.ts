@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto"
 
 import {
+  instanceKind,
+  instanceNouns,
   relayControlDeadlineMs,
   relaySnapshotSchema,
   relayVolumesSchema,
@@ -1242,13 +1244,7 @@ function publishDeleted(input: DeletionInput): void {
 }
 
 function noun(kind: ResourceDeletionKind): string {
-  return kind === "instance"
-    ? "game server"
-    : kind === "database"
-      ? "database"
-      : kind === "app"
-        ? "App"
-        : "volume"
+  return kind === "volume" ? kind : instanceNouns[instanceKind(kind)]
 }
 
 function asDeletionError(error: { readonly message: string }) {

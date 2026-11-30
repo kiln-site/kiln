@@ -46,7 +46,11 @@ import type {
   ScheduleAction,
   ScheduleTarget,
 } from "@workspace/contracts/schedules"
-import type { InstanceInventory } from "@workspace/contracts"
+import {
+  instanceKind,
+  scopeType,
+  type InstanceInventory,
+} from "@workspace/contracts"
 import {
   normalizeScheduleCron,
   scheduleActionAppliesToTarget,
@@ -1341,7 +1345,7 @@ function scheduleHistoryTarget(
 ): HistoryTarget {
   return {
     id: target.kind === "relay" ? target.relayId : target.id,
-    kind: target.kind === "instance" ? "server" : target.kind,
+    kind: target.kind === "volume" ? target.kind : instanceKind(target.kind),
     name: target.kind === "relay" ? "Kiln" : target.name,
     platform: target.kind === "relay",
     relayId: target.relayId,
@@ -4397,7 +4401,7 @@ function scheduleTargetMatchesScope(
   scope: ScheduleScope
 ) {
   const scopeKind = scope.kind ?? "server"
-  const kind = scopeKind === "server" ? "instance" : scopeKind
+  const kind = scopeType(scopeKind)
   if (!("id" in scope)) return target.kind === kind
   return (
     target.kind === kind &&

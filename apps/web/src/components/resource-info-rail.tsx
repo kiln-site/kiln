@@ -1,3 +1,4 @@
+import { instanceKind } from "@workspace/contracts"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -77,7 +78,7 @@ export function InstanceInfoRail({
         <InfoRailGroupRow
           member={{
             instanceId: resource.id,
-            kind: resource.kind === "instance" ? "server" : resource.kind,
+            kind: instanceKind(resource.kind),
             relayId: resource.relayId,
           }}
         />
@@ -161,7 +162,7 @@ const InfoRailUpdatesRow = React.memo(function InfoRailUpdatesRow({
 }) {
   const navigate = useNavigate()
   const { id, kind, relayId } = resource
-  const updatedKind = kind === "instance" ? "server" : "database"
+  const updatedKind = instanceKind(kind)
   const { data: updates } = useQuery(
     instanceUpdatesQueryOptions({ id, kind: updatedKind, relayId })
   )

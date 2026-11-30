@@ -11,6 +11,7 @@ import {
   type DatabaseEngine,
   type PermissionScopeType,
   type PermissionSelection,
+  type ResourceType,
 } from "@workspace/contracts"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
@@ -186,7 +187,7 @@ export function ownerGrant(resource: {
   readonly engine: string | null
   readonly relayId: string
   readonly resourceId: string
-  readonly resourceType: "app" | "database" | "instance"
+  readonly resourceType: ResourceType
 }): ResolvedAccessGrant {
   const { engine, relayId, resourceId, resourceType } = resource
   return {

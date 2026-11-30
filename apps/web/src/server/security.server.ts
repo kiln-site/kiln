@@ -1,4 +1,4 @@
-import type { AccessPermission } from "@workspace/contracts"
+import { instanceKind, type AccessPermission } from "@workspace/contracts"
 
 import { loadInstanceUpdatesEffect } from "@/effect/instance-updates"
 import { loadAppGitHubSourceEffect } from "@/effect/app-deployments"
@@ -366,7 +366,7 @@ async function securityResources(
       if (resources.has(scope)) continue
       resources.set(scope, {
         id: resource.id,
-        kind: resource.type === "instance" ? "server" : resource.type,
+        kind: instanceKind(resource.type),
         name: relayNames?.get(`${resource.type}:${resource.id}`) ?? resource.id,
         relayId: target.relayId,
         relayName,

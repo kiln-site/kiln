@@ -4,6 +4,7 @@ import {
   relayProxyConfigurationSchema,
   relaySnapshotSchema,
   webRouteHostnames,
+  type ResourceType,
 } from "@workspace/contracts"
 import type { WebHostnameResource } from "@/effect/addresses"
 import { Effect } from "effect"
@@ -417,7 +418,7 @@ function resourceDirectory(
     relayName: (relayId: string) => relayNames.get(relayId) ?? "Unknown Relay",
     server,
     webResource(
-      resourceType: "app" | "database" | "instance",
+      resourceType: ResourceType,
       relayId: string,
       resourceId: string
     ): WebHostnameOverview["resource"] {
