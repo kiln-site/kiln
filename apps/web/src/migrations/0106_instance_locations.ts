@@ -27,6 +27,7 @@ export const instanceLocations: Migration = {
       { column: "id", kind: "gateway", table: "tunnel_gateway" },
       { column: "instance_id", kind: "server", table: "instance" },
     ] as const
+    const batch = 500
     for (const { column, kind, table } of records) {
       const placed = yield* sql.unsafe<{ id: string; relay_id: string }>(
         `SELECT \`${column}\` AS id, MIN(relay_id) AS relay_id
@@ -34,21 +35,40 @@ export const instanceLocations: Migration = {
           GROUP BY \`${column}\`
          HAVING COUNT(DISTINCT relay_id) = 1`
       )
-      yield* Effect.forEach(
-        placed,
-        (row) =>
-          // One the directory never reserved is reserved now; one another
-          // kind holds, or that names a Relay already, is left as it is.
-          sql.unsafe(
-            `INSERT INTO \`${directory}\` (id, kind, relay_id, created_at)
-             VALUES (?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE relay_id =
-               IF(kind = VALUES(kind) AND relay_id IS NULL,
-                  VALUES(relay_id), relay_id)`,
-            [row.id, kind, row.relay_id, now]
-          ),
-        { discard: true }
+      // A few statements for a large install, not one per instance. One the
+      // directory never reserved is reserved now; one another kind holds,
+      // or that names a Relay already, is left as it is.
+      for (let start = 0; start < placed.length; start += batch) {
+        const rows = placed.slice(start, start + batch)
+        yield* sql.unsafe(
+          `INSERT INTO \`${directory}\` (id, kind, relay_id, created_at)
+           VALUES ${rows.map(() => "(?, ?, ?, ?)").join(", ")}
+           ON DUPLICATE KEY UPDATE relay_id =
+             IF(kind = VALUES(kind) AND relay_id IS NULL,
+                VALUES(relay_id), relay_id)`,
+          rows.flatMap((row) => [row.id, kind, row.relay_id, now])
+        )
+      }
+      // What it couldn't place is said, since nothing else would: a record
+      // whose ID the directory holds as another kind, or on another Relay,
+      // is one no ID alone will find.
+      const unplaced = yield* sql.unsafe<{ id: string }>(
+        `SELECT record.\`${column}\` AS id
+           FROM \`${databaseTableName(table)}\` record
+           LEFT JOIN \`${directory}\` held
+             ON held.id = record.\`${column}\`
+            AND held.kind = ?
+            AND held.relay_id = record.relay_id
+          WHERE held.id IS NULL
+          LIMIT 50`,
+        [kind]
       )
+      if (unplaced.length > 0) {
+        yield* Effect.logWarning(
+          `The instance directory couldn't place every ${kind}: its ID is another instance's, or two Relays record it`,
+          { "instance.ids": unplaced.map(({ id }) => id).join(" ") }
+        )
+      }
     }
     yield* sql.unsafe(
       `UPDATE \`${directory}\` SET relay_id = id

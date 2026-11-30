@@ -21,9 +21,14 @@ has one ID: 12 lowercase hexadecimal characters, such as `a7c39f204bd1`.
   never moves, since moving one makes a copy with an ID of its own, so the
   first Relay to hold an ID keeps it and another naming the same ID is
   refused. `locate` reads what an ID names and where it is, so anything given
-  an ID alone, such as the CLI, finds the instance without being told its
+  an ID alone, such as the CLI, knows where to look without being told its
   kind or its Relay. An ID nothing was made under, a group's and a
-  destination's name no instance there. An
+  destination's name no instance there.
+- It says what an ID is, not that the instance still exists. IDs outlive
+  their instances, so a deleted App's ID still reads as an App on the Relay
+  it was on. Whether an instance exists and what state it is in come from
+  its own record and its Relay, which whatever acts on it asks next; the
+  directory is never a list of instances. An
   [instance group](instances.md#instance-groups) takes its ID from the same
   directory, so a group's ID is never an instance's. So does a
   [backup destination](backups.md#storage-destinations)

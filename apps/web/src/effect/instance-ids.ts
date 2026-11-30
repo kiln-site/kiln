@@ -31,7 +31,10 @@ export class InstanceIdTakenError extends Schema.TaggedError<InstanceIdTakenErro
   }
 }
 
-/** No instance has this ID, or the one that had it was never on a Relay. */
+/**
+ * No instance was ever made under this ID. One deleted since is still
+ * found, and is its own kind's to report gone.
+ */
 export class InstanceNotFoundError extends Schema.TaggedError<InstanceNotFoundError>()(
   "InstanceNotFoundError",
   { id: Schema.String }
@@ -70,7 +73,12 @@ const decodeLocation = Schema.decodeUnknownOption(InstanceLocation)
  * It reserves every instance ID, for good: a deleted instance's ID is never
  * handed out again, so nothing that still names it can come to mean another
  * instance. And it says what each ID is and which Relay it is on, so
- * anything that is given an ID alone can find the instance.
+ * anything that is given an ID alone knows where to look for the instance.
+ *
+ * It says what an ID is, never that the instance is still there: IDs
+ * outlive their instances, so a deleted App's still reads as an App on the
+ * Relay it was on. Whether one exists, and what state it is in, is its own
+ * record's and its Relay's to say. Nothing lists instances from here.
  */
 export class InstanceDirectory extends Context.Service<
   InstanceDirectory,
@@ -113,11 +121,17 @@ export class InstanceDirectory extends Context.Service<
         readonly relayId: string
       }>
     ) => Effect.Effect<ReadonlySet<string>, DatabaseError>
-    /** What an ID names and where it is, if it names an instance. */
+    /**
+     * What an ID names and where it is, if it names an instance, whether
+     * or not that instance still exists.
+     */
     readonly find: (
       id: string
     ) => Effect.Effect<Option.Option<InstanceLocation>, DatabaseError>
-    /** What an ID names and where it is. */
+    /**
+     * What an ID names and where it is, whether or not that instance still
+     * exists: whoever acts on it finds out from its own record or its Relay.
+     */
     readonly locate: (
       id: string
     ) => Effect.Effect<InstanceLocation, DatabaseError | InstanceNotFoundError>
