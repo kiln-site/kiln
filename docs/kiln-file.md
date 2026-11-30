@@ -32,6 +32,12 @@ mounts:
   - { path: /etc/app/flags, content: "beta=true\n" }
   - { path: /var/run/docker.sock, host: /var/run/docker.sock, readOnly: true }
 limits: { memory: 1G, cpu: 2 }
+routes:
+  - hostname: acme.com
+    targetPort: 3000
+    www: redirect
+    proxied: true
+    primary: true
 ```
 
 ## What it sets
@@ -53,6 +59,7 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 | `ports`       | Published ports                      | For a Dockerfile                          |
 | `mounts`      | Volumes, files and paths on the node | See below                                 |
 | `limits`      | Memory and CPU                       | See below                                 |
+| `routes`      | Web routes                           | See below                                 |
 
 A Compose file says how each of its services starts, is checked and is
 published, as Hearth's pages leave those to it, so a file that builds one
@@ -94,6 +101,36 @@ none for every service.
 one container, and for a Compose project each service's, under `services`.
 A field it leaves out is its owner's.
 
+### Routes
+
+Each is a web route as the Add Route dialog saves one, by the same fields:
+
+| Field           |                                                 | Left out         |
+| --------------- | ----------------------------------------------- | ---------------- |
+| `hostname`      | The domain                                      | Required         |
+| `targetPort`    | The port it goes to                             | Required         |
+| `service`       | The Compose service it goes to                  | For Compose only |
+| `path`          | A path under the domain                         | None             |
+| `www`           | `none`, `redirect` or `serve`, for its www twin | `none`           |
+| `httpsRedirect` | Whether plain HTTP redirects to HTTPS           | `true`           |
+| `stripPrefix`   | Whether its path is stripped                    | `true`           |
+| `name`          | A label                                         | None             |
+| `redirect`      | `{ to }`, for a route that sends people on      | None             |
+| `proxied`       | The dialog's "Proxy through Cloudflare"         | `false`          |
+| `primary`       | Whether it is the App's primary address         | `false`          |
+
+They are checked by the rules a save from that dialog is, and saved the
+same way, so what the dialog would refuse a file is refused for when it is
+read: `www: redirect` on `acme.com` takes `www.acme.com` too, so a second
+route for that name is refused. A route that redirects has no port.
+
+`proxied` is the dialog's switch, for every name of the route, its www name
+too. Cloudflare's proxy is a name's, so two routes of one name that say
+different things are refused. It does nothing for a domain whose DNS Kiln doesn't manage, as the
+switch is off for one. `primary` is the star on the Network page: one route
+at most has it, and never one that redirects. A file that names none leaves
+the App's primary address its owner's to choose.
+
 ## Initialized, or followed
 
 Whoever adds an App from a repository with a Kiln file chooses, in Hearth:
@@ -111,7 +148,7 @@ every setting is its owner's again.
 Either way the file is read at the branch's newest commit, a volume it
 names is made for the App, called after the App and the name, and its
 repository is saved and its first deployment asked as choosing a repository
-for any App does. An App's web routes are to come.
+for any App does. Initialized, its routes are its owner's like any other.
 
 ### What a followed file holds
 
@@ -124,6 +161,8 @@ something it set is refused, and says where to change it:
 | `command`, `healthcheck` | The start command and health check, each when set  |
 | A mount                  | That mount, whole; other mounts are free           |
 | A published port         | That port; other ports are free                    |
+| A route                  | That route, whole; other routes are free           |
+| A route's `primary`      | The App's primary address, a tunnel name included  |
 | A limit                  | That field of that service                         |
 | `build`                  | The source's build file; its branch stays free     |
 | Anything                 | That it deploys from a repository at all           |
@@ -147,10 +186,17 @@ own keeps it when it follows a file that names none.
 
 A file never deletes a volume or what one holds.
 
+Its routes are saved before its settings, since they are what another App
+or someone's DNS can refuse. A route the file set is marked as the file's
+where it is kept, so one a deployment added before failing is taken away by
+the next that no longer says it, and a route its owner added is never the
+file's to take. A route of theirs that the file comes to say becomes the
+file's. Stopping leaves every route where it is, its owner's.
+
 A deployment that fails after its settings are saved leaves the App running
 what it ran with the new settings saved: deploying again tries it again.
 While a followed App deploys, a change to its settings by hand waits for
-the deployment, which holds them to apply the file.
+the deployment, which holds them, and its routes, to apply the file.
 
 ### Whose it acts as
 
@@ -159,6 +205,7 @@ thing by hand takes of them, at every deployment:
 
 - `app.manage` on its Relay, since owning an App isn't configuring it;
 - `instance.limits.write` when it changes a limit;
+- `instance.network.write` when it says a route;
 - `relay.files.write` when it mounts a path on the node.
 
 An App with no owner, or whose owner can no longer act or may not do what

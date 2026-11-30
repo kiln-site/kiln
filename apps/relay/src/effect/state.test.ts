@@ -643,7 +643,8 @@ describe("Relay state", () => {
             Effect.gen(function* () {
               const store = yield* RelayStateStore
               yield* store.replaceInstanceRoutes("a".repeat(12), [
-                route("aaaaaaaa", "one.example.com"),
+                // Set by its App's Kiln file, which the route itself says.
+                { ...route("aaaaaaaa", "one.example.com"), kilnFile: true },
                 route("bbbbbbbb", "two.example.com"),
               ])
             })
@@ -668,7 +669,16 @@ describe("Relay state", () => {
               assert.deepStrictEqual(yield* store.listCarriedPrimaryRoutes(), [
                 { instanceId: "a".repeat(12), routeId: "bbbbbbbb" },
               ])
-              assert.lengthOf(yield* store.listWebRoutes(), 2)
+              assert.deepStrictEqual(
+                (yield* store.listWebRoutes()).map((kept) => [
+                  kept.id,
+                  kept.kilnFile,
+                ]),
+                [
+                  ["aaaaaaaa", true],
+                  ["bbbbbbbb", undefined],
+                ]
+              )
               yield* store.forgetCarriedPrimaryRoutes(["bbbbbbbb"])
               assert.deepStrictEqual(
                 yield* store.listCarriedPrimaryRoutes(),

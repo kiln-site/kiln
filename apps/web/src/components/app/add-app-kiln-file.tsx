@@ -127,6 +127,7 @@ function KilnFileReadsList({ reads }: { reads: KilnFileReads }) {
       values: reads.mounts.map(({ path, what }) => `${path} ← ${what}`),
     },
     { label: "Publishes", values: reads.ports },
+    { label: "Routes", values: reads.routes },
   ]
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-border/60 pt-2.5 text-xs">

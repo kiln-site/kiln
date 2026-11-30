@@ -72,6 +72,8 @@ export const appKilnFileSchema = z.strictObject({
   mounts: z.array(z.string().max(600)).max(64).default([]),
   path: z.string().min(1).max(1_024),
   ports: z.array(z.string().max(16)).max(64).default([]),
+  /** Whether it names its App's primary address, among its routes. */
+  primary: z.boolean().default(false),
 }) satisfies z.ZodType<KilnFileHeld>
 export type AppKilnFile = z.infer<typeof appKilnFileSchema>
 

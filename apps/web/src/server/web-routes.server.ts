@@ -15,7 +15,8 @@ import {
   loadPrimaryAddressEffect,
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
-import { DomainConfigurationError } from "@/effect/errors"
+import { DomainConfigurationError, KilnFileError } from "@/effect/errors"
+import { loadAppKilnFileEffect } from "@/effect/managed-apps"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { dnsKey } from "@/lib/dns-operations"
@@ -45,7 +46,14 @@ import {
 
 /** What saves a game server's routes, or an App's. */
 export type SaveWebRoutesInput = WebHostnameResource & {
-  proxy?: WebHostnameProxyChange
+  /**
+   * Saved for the Kiln file an App follows, which says which routes are
+   * its own. Anyone else's save leaves those as they are. Never taken from
+   * a request.
+   */
+  byKilnFile?: true
+  /** The dialog's one switch, or each of a Kiln file's routes' own. */
+  proxy?: WebHostnameProxyChange | ReadonlyArray<WebHostnameProxyChange>
   routes: ReadonlyArray<RelayInstanceWebRouteInput>
 }
 
@@ -136,9 +144,28 @@ export const saveWebRoutes = operation<SaveWebRoutesInput>()({
 
 async function saveWebRoutesHandler(
   user: AuthenticatedUser,
-  { proxy, routes, ...resource }: SaveWebRoutesInput
+  { byKilnFile, proxy: asks, routes: asked, ...resource }: SaveWebRoutesInput
 ) {
   const relay = await activeRelay(resource.relayId)
+  const proxy = [asks ?? []].flat()
+  // Which routes are its Kiln file's is the file's to say, and those stay
+  // as it set them. Only an App follows one.
+  const routes = byKilnFile
+    ? asked
+    : resource.resourceType === "app"
+      ? await import("@/server/kiln-file-routes.server").then(
+          ({ withKilnRoutesEffect }) =>
+            runAppEffect(
+              "kilnFile.routes.byHand",
+              withKilnRoutesEffect(
+                user,
+                { id: resource.resourceId, relayId: resource.relayId },
+                asked,
+                proxy
+              )
+            )
+        )
+      : asked.map(({ kilnFile: _mark, ...route }) => route)
   const state = await saveClaimingWebRouteHostnames(
     user,
     resource,
@@ -169,6 +196,11 @@ async function saveWebRoutesHandler(
 /** Which of an App's web routes is its primary address. */
 export interface SetPrimaryWebRouteInput {
   appId: string
+  /**
+   * Chosen by the Kiln file the App follows. Anyone else is refused while
+   * the file names one. Never taken from a request.
+   */
+  byKilnFile?: true
   relayId: string
   routeId: string
 }
@@ -210,6 +242,9 @@ async function setPrimaryWebRouteHandler(
   input: SetPrimaryWebRouteInput
 ) {
   const resource = appResource(input)
+  if (!input.byKilnFile) {
+    await runAppEffect("kilnFile.primary.held", refusePrimaryHeldEffect(input))
+  }
   const relay = await activeRelay(resource.relayId)
   const state = relayInstanceWebRouteStateSchema.parse(
     await relayRpc(
@@ -244,6 +279,21 @@ async function setPrimaryWebRouteHandler(
   })
   return withPrimaryRoute(resource, state)
 }
+
+/**
+ * Refuses a change by hand to the primary address of an App whose Kiln file
+ * names one: the file would put it back when it next deploys.
+ */
+export const refusePrimaryHeldEffect = Effect.fn("KilnFile.primary.held")(
+  function* (app: { appId: string; relayId: string }) {
+    const file = yield* loadAppKilnFileEffect(app.relayId, app.appId)
+    if (file?.primary) {
+      return yield* new KilnFileError({
+        message: `Its primary address is set by ${file.path} in its repository. Change it there, or stop following the file.`,
+      })
+    }
+  }
+)
 
 /** A new App, and where its Brick says its website answers. */
 export interface ServeNewAppInput {

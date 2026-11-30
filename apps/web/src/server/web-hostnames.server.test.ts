@@ -1,10 +1,13 @@
 import { assert, layer } from "@effect/vitest"
+import type { RelayInstanceWebRouteInput } from "@workspace/contracts"
 import { Effect, Layer } from "effect"
+import { SqlClient } from "effect/sql"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { AppCache } from "@/effect/cache"
-import { disposeAppRuntime } from "@/effect/runtime"
+import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -18,6 +21,7 @@ import {
 import { encryptWithKeyring } from "../../keyring.mjs"
 
 import type { WebHostnameResource } from "@/effect/addresses"
+import { loadPrimaryAddressEffect } from "@/effect/primary-addresses"
 
 import type { DomainActor } from "./domain-access.server"
 import {
@@ -42,7 +46,11 @@ import {
   getResourceWebHostnamesHandler,
   releaseWebHostnameHandler,
 } from "./web-hostname-access.server"
-import { serveNewApp } from "./web-routes.server"
+import {
+  releaseKilnRoutesEffect,
+  saveKilnRoutesEffect,
+} from "./kiln-file-routes.server"
+import { saveWebRoutes, serveNewApp } from "./web-routes.server"
 
 // Who's signed in, and what they may change, for the network page's read.
 const access = vi.hoisted(() => ({ canManage: true }))
@@ -62,6 +70,9 @@ vi.mock("@/lib/access-control", async (importOriginal) => ({
 // The Relay keeps the routes it is sent. Anything else finds it offline,
 // so where it is reached falls back to the address Hearth has for it.
 const relay = vi.hoisted(() => ({
+  // Whether it answers a read of an instance's routes, with what it last
+  // took: without it, a read finds it offline.
+  reads: false,
   routes: [] as Array<{ id: string; kind: string; routes: Array<object> }>,
   // A database's public access as the Relay has it, what it was sent, and
   // whether it refuses to open one, or saves the next change and loses its
@@ -93,20 +104,27 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       }
       return { public: null }
     }
-    if (operation !== "instance.network.routes.write")
-      throw new Error("Relay is offline")
-    relay.routes.push(payload)
-    return {
+    const state = (routes: Array<object>) => ({
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
       requiresRestart: false,
-      routes: payload.routes.map((route, index) => ({
+      routes: routes.map((route, index) => ({
         ...route,
-        id: `0000000${index}`,
+        id: index.toString(16).padStart(8, "0"),
       })),
       status: "ready",
+    })
+    if (operation === "instance.network.routes.read" && relay.reads) {
+      return state(
+        [...relay.routes].reverse().find((sent) => sent.id === payload.id)
+          ?.routes ?? []
+      )
     }
+    if (operation !== "instance.network.routes.write")
+      throw new Error("Relay is offline")
+    relay.routes.push(payload)
+    return state(payload.routes)
   },
 }))
 vi.mock("@/lib/realtime-source.server", () => ({
@@ -791,6 +809,261 @@ describeMysql("web route hostnames", () => {
             routed: true,
             status: "active",
           })
+        })
+    )
+    it.effect(
+      "serves a Kiln file's domains beside its owner's routes, and takes only its own away",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          access.canManage = true
+          relay.routes.length = 0
+          relay.reads = true
+          const cloudflare = fakeCloudflare([ownerZone, platformZone])
+          const user = { id: owner.id, role: "user" } as AuthenticatedUser
+          const serve = (
+            domains: Array<string>,
+            beside = { primary: false, proxied: false }
+          ) =>
+            Effect.promise(() =>
+              runAppEffect(
+                "kilnFile.routes.save",
+                saveKilnRoutesEffect(
+                  user,
+                  { id: appId, relayId },
+                  {
+                    routes: domains.map((hostname) => ({
+                      hostname,
+                      httpsRedirect: true,
+                      name: "",
+                      path: null,
+                      redirect: null,
+                      service: "app",
+                      stripPrefix: true,
+                      targetPort: 3000,
+                      www: "none" as const,
+                      ...beside,
+                    })),
+                    follows: true,
+                  }
+                )
+              ).then(
+                (changes) => ({ changes }),
+                (cause: unknown) => ({ refused: String(cause) })
+              )
+            )
+          const served = () =>
+            (
+              (relay.routes.at(-1)?.routes ?? []) as Array<{
+                hostname: string
+                kilnFile?: true
+              }>
+            ).map(
+              (route) => `${route.hostname}${route.kilnFile ? " (file)" : ""}`
+            )
+          // A route its owner added themselves. A request can't say one is
+          // the file's: that is only the file's to say.
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              saveWebRoutes,
+              {
+                ...app,
+                routes: [
+                  {
+                    hostname: "mine.owner.example",
+                    httpsRedirect: true,
+                    kilnFile: true,
+                    name: "",
+                    path: null,
+                    redirect: null,
+                    service: "app",
+                    stripPrefix: true,
+                    targetPort: 3000,
+                    www: "none",
+                  },
+                ],
+              },
+              { user }
+            )
+          )
+          // And a name another instance holds.
+          yield* save(owner, ["taken.owner.example"], server)
+
+          // A file that names one it can't have is refused whole: its
+          // Relay is sent nothing, and its owner's route stands.
+          const sent = relay.routes.length
+          const refused = yield* serve([
+            "file.owner.example",
+            "taken.owner.example",
+          ])
+          assert.property(refused, "refused")
+          assert.strictEqual(relay.routes.length, sent)
+          assert.deepStrictEqual(served(), ["mine.owner.example"])
+
+          // One it can have is served beside its owner's.
+          assert.deepStrictEqual(yield* serve(["file.owner.example"]), {
+            changes: ["Added file.owner.example"],
+          })
+          assert.sameMembers(served(), [
+            "mine.owner.example",
+            "file.owner.example (file)",
+          ])
+          assert.include(cloudflare.dns(), {
+            "file.owner.example": "relay-one.relay.test",
+            "mine.owner.example": "relay-one.relay.test",
+          })
+
+          // A save cut off once its Relay took the routes left the name
+          // unrouted and without its record: serving it again finishes it.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `UPDATE \`${databaseTableName("instance_address")}\`
+                SET routed = 0, record_id = NULL
+              WHERE hostname = 'file.owner.example'`
+          )
+          yield* serve(["file.owner.example"])
+          assert.deepInclude(
+            yield* loadWebHostnameByNameEffect("file.owner.example"),
+            { resourceId: appId, routed: true, status: "active" }
+          )
+          // Settled, a deployment that changes no route saves none.
+          const unchanged = relay.routes.length
+          assert.deepStrictEqual(yield* serve(["file.owner.example"]), {
+            changes: [],
+          })
+          assert.strictEqual(relay.routes.length, unchanged)
+
+          // Its Cloudflare switch and primary address are kept as the Add
+          // Route dialog's switch and the Network page's star keep them,
+          // and saved again only when the file changes them.
+          const chosen = { primary: true, proxied: true }
+          assert.deepStrictEqual(yield* serve(["file.owner.example"], chosen), {
+            changes: [
+              "file.owner.example goes through Cloudflare's proxy now",
+              "file.owner.example is its primary address now",
+            ],
+          })
+          assert.deepInclude(
+            yield* loadWebHostnameByNameEffect("file.owner.example"),
+            { proxied: true }
+          )
+          const fileRoute = (
+            (relay.routes.at(-1)?.routes ?? []) as Array<{ hostname: string }>
+          ).findIndex((route) => route.hostname === "file.owner.example")
+          assert.deepStrictEqual(
+            yield* loadPrimaryAddressEffect({ id: appId, type: "app" }),
+            { kind: "route", ref: `0000000${fileRoute}` }
+          )
+          const chose = relay.routes.length
+          assert.deepStrictEqual(yield* serve(["file.owner.example"], chosen), {
+            changes: [],
+          })
+          assert.strictEqual(relay.routes.length, chose)
+          assert.deepStrictEqual(yield* serve(["file.owner.example"]), {
+            changes: [
+              "file.owner.example no longer goes through Cloudflare's proxy",
+            ],
+          })
+
+          // The file names it no more, and the save is cut off once its
+          // Relay has let the route go: Hearth still holds the name and
+          // its record. The next deployment finds nothing of the file's to
+          // save, and settles the name all the same.
+          const mine = (relay.routes.at(-1)?.routes ?? []).filter(
+            (route) => !(route as { kilnFile?: true }).kilnFile
+          )
+          relay.routes.push({ id: appId, kind: "app", routes: mine })
+          assert.property(cloudflare.dns(), "file.owner.example")
+          assert.deepStrictEqual(yield* serve([]), { changes: [] })
+          assert.deepStrictEqual(served(), ["mine.owner.example"])
+          assert.notProperty(cloudflare.dns(), "file.owner.example")
+          assert.property(cloudflare.dns(), "mine.owner.example")
+          // Settled, a deployment of an App with no domain of the file's
+          // saves no route.
+          const settled = relay.routes.length
+          assert.deepStrictEqual(yield* serve([]), { changes: [] })
+          assert.strictEqual(relay.routes.length, settled)
+
+          // Cut off the same way with the address Kiln made the App: it
+          // stays the App's, and no longer says a route uses it.
+          yield* serve(["file.owner.example"])
+          yield* sql.unsafe(
+            `UPDATE \`${databaseTableName("instance_address")}\`
+                SET is_generated = 1
+              WHERE hostname = 'file.owner.example'`
+          )
+          relay.routes.push({ id: appId, kind: "app", routes: mine })
+          yield* serve([])
+          assert.deepInclude(
+            yield* loadWebHostnameByNameEffect("file.owner.example"),
+            { generated: true, resourceId: appId, routed: false }
+          )
+          yield* sql.unsafe(
+            `UPDATE \`${databaseTableName("instance_address")}\`
+                SET is_generated = 0
+              WHERE hostname = 'file.owner.example'`
+          )
+
+          // What the file no longer names is taken away, and nothing else.
+          yield* serve(["file.owner.example"])
+          assert.deepStrictEqual(yield* serve([]), {
+            changes: ["Removed file.owner.example"],
+          })
+          assert.deepStrictEqual(served(), ["mine.owner.example"])
+          assert.notProperty(cloudflare.dns(), "file.owner.example")
+
+          // A mark left from a file the App followed before means nothing:
+          // it is taken off before the App follows one again, and by a
+          // save by hand, and the route stays its owner's either way.
+          const marked = () =>
+            relay.routes.push({
+              id: appId,
+              kind: "app",
+              routes: mine.map((route) => ({ ...route, kilnFile: true })),
+            })
+          marked()
+          yield* Effect.promise(() =>
+            runAppEffect(
+              "kilnFile.routes.release",
+              releaseKilnRoutesEffect(user, { id: appId, relayId })
+            )
+          )
+          assert.deepStrictEqual(served(), ["mine.owner.example"])
+          marked()
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              saveWebRoutes,
+              {
+                ...app,
+                routes: mine as Array<RelayInstanceWebRouteInput>,
+              },
+              { user }
+            )
+          )
+          assert.deepStrictEqual(served(), ["mine.owner.example"])
+          assert.property(cloudflare.dns(), "mine.owner.example")
+
+          // With its owner's routes, the file's would be more than an App
+          // may have: refused before a name is claimed or its Relay asked.
+          relay.routes.push({
+            id: appId,
+            kind: "app",
+            routes: Array.from({ length: 16 }, (_, index) => ({
+              ...mine[0],
+              hostname: `own-${index}.owner.example`,
+            })),
+          })
+          const full = relay.routes.length
+          const over = yield* serve(["extra.owner.example"])
+          assert.include(
+            "refused" in over ? over.refused : "",
+            "more than an App may have"
+          )
+          assert.strictEqual(relay.routes.length, full)
+          assert.isNull(
+            yield* loadWebHostnameByNameEffect("extra.owner.example")
+          )
+          relay.reads = false
         })
     )
     it.effect(

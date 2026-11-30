@@ -58,7 +58,7 @@ import {
   setGeneratedTunnelNamesEffect,
   type TunnelName,
 } from "@/effect/tunnel-names"
-import { listAppRecordsEffect } from "@/effect/managed-apps"
+import { listAppRecordsEffect, type AppRecord } from "@/effect/managed-apps"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
 import { setPrimaryAddressEffect } from "@/effect/primary-addresses"
 import { runAppEffect } from "@/effect/runtime"
@@ -79,6 +79,7 @@ import type { PersistedRelay } from "@/lib/relay-registry"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { domainCatalogKey } from "@/lib/dns-operations"
+import { dnsKey } from "@/lib/dns-operations"
 import { tunnelKey, tunnelSettingsKey } from "@/lib/tunnel-lanes"
 import { exclusive } from "@/operations/lanes"
 import { invalidateManagedDomainAddressesEffect } from "@/server/addresses.server"
@@ -518,7 +519,9 @@ export const renameTunnelMemberOperation = operation<
               ? { appId: app.appId }
               : databaseId
                 ? { databaseId }
-                : { instanceId: instanceTailscaleMember(input.memberId) ?? "" }),
+                : {
+                    instanceId: instanceTailscaleMember(input.memberId) ?? "",
+                  }),
             permission: "instance.tunnel.rename",
             relayId: input.relayId,
             user: person,
@@ -1142,14 +1145,44 @@ export const setPrimaryTunnelNameOperation = operation<
 >()({
   name: "tunnel.name.primary",
   doing: "Making this name its primary address",
-  authorize: ({ user }) => tailscaleAdministrator(user),
-  locks: ({ input }) => [exclusive(tunnelSettingsKey(input.tunnelId))],
-  run: ({ input }) =>
-    promiseEffect(() => setPrimaryTunnelNameHandler(input.id)),
+  authorize: ({ input, user }) =>
+    tailscaleAdministrator(user).pipe(
+      Effect.flatMap(() => tunnelNameApp(input.id))
+    ),
+  // An App's primary address is also its deployments' to set, from the
+  // Kiln file it follows, under its DNS: one at a time with those.
+  locks: ({ context: app, input }) => [
+    exclusive(tunnelSettingsKey(input.tunnelId)),
+    ...(app
+      ? [
+          exclusive(
+            dnsKey({
+              relayId: app.relayId,
+              resourceId: app.appId,
+              resourceType: "app",
+            })
+          ),
+        ]
+      : []),
+  ],
+  run: ({ context: app, input }) =>
+    promiseEffect(() => setPrimaryTunnelNameHandler(input.id, app)),
   audit: ({ input }) => ({ id: input.tunnelId, kind: "tunnel" }),
 })
 
-async function setPrimaryTunnelNameHandler(id: string) {
+// The App a tunnel name is a service of, when it is one's.
+const tunnelNameApp = Effect.fn("tunnelNames.app")(function* (id: string) {
+  const name = yield* loadTunnelNameEffect(id)
+  const app = name ? appTailscaleMember(name.memberId) : null
+  if (!app) return null
+  const records = yield* listAppRecordsEffect()
+  return records.find((record) => record.appId === app.appId) ?? null
+})
+
+async function setPrimaryTunnelNameHandler(
+  id: string,
+  followed: AppRecord | null
+) {
   const name = await runAppEffect("tunnelNames.load", loadTunnelNameEffect(id))
   if (!name) throw new Error("That name is gone")
   const app = appTailscaleMember(name.memberId)
@@ -1160,6 +1193,16 @@ async function setPrimaryTunnelNameHandler(id: string) {
       ? ({ id: instanceId, type: "instance" } as const)
       : null
   if (!instance) throw new Error("A database has no primary address")
+  // An App's Kiln file may name its primary address, which is then the
+  // file's to change.
+  if (followed) {
+    const { refusePrimaryHeldEffect } =
+      await import("@/server/web-routes.server")
+    await runAppEffect(
+      "kilnFile.primary.held",
+      refusePrimaryHeldEffect(followed)
+    )
+  }
   await runAppEffect(
     "primaryAddresses.set",
     setPrimaryAddressEffect(instance, { kind: "tunnel", ref: name.id })

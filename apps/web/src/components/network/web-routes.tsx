@@ -329,6 +329,7 @@ export function useWebRoutes(
         edit: idle && route.id !== undefined,
         id,
         kind: "domain",
+        ...(route.kilnFile ? { kilnFile: true as const } : {}),
         label: [
           route.name,
           counterpart && route.www === "serve" ? `also ${counterpart}` : "",

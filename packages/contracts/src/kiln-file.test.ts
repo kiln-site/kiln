@@ -34,6 +34,16 @@ describe("readKilnFile", () => {
         { path: "/var/run/docker.sock", host: "/var/run/docker.sock" },
       ],
       ports: [{ containerPort: 8080, hostPort: 80 }],
+      routes: [
+        {
+          hostname: "acme.com",
+          targetPort: 8080,
+          www: "redirect",
+          proxied: true,
+          primary: true,
+        },
+        { hostname: "api.acme.com", targetPort: 8080 },
+      ],
     })
     assert.deepEqual(file, {
       build: { path: "Dockerfile", type: "dockerfile" },
@@ -69,6 +79,38 @@ describe("readKilnFile", () => {
         },
       ],
       ports: [{ containerPort: 8080, hostPort: 80, protocol: "tcp" }],
+      // As the Add Route dialog would save it: its fields and defaults.
+      routes: [
+        {
+          hostname: "acme.com",
+          httpsRedirect: true,
+          name: "",
+          path: null,
+          redirect: null,
+          service: "app",
+          stripPrefix: true,
+          targetPort: 8080,
+          www: "redirect",
+          // What Hearth keeps beside the route: the dialog's Cloudflare
+          // switch, and the Network page's star.
+          primary: true,
+          proxied: true,
+        },
+        // Both are off unless the file says.
+        {
+          hostname: "api.acme.com",
+          httpsRedirect: true,
+          name: "",
+          path: null,
+          primary: false,
+          proxied: false,
+          redirect: null,
+          service: "app",
+          stripPrefix: true,
+          targetPort: 8080,
+          www: "none",
+        },
+      ],
     })
   })
 
@@ -79,6 +121,7 @@ describe("readKilnFile", () => {
       limits: {},
       mounts: [],
       ports: [],
+      routes: [],
     })
   })
 
@@ -156,6 +199,53 @@ describe("readKilnFile", () => {
     assert.include(
       problem({ environment: variables(1_025) }) ?? "",
       "Too many variables"
+    )
+  })
+
+  it("refuses routes that couldn't be saved together by hand", () => {
+    const route = { hostname: "acme.com", targetPort: 3000 }
+    for (const routes of [
+      // The second also takes the first's name, to redirect it.
+      [route, { hostname: "www.acme.com", targetPort: 3000, www: "redirect" }],
+      [{ ...route, path: "/a/../b" }],
+      [{ ...route, hostname: "not a domain" }],
+      // No port to go to, a field a route doesn't have, and what only
+      // Hearth says of one.
+      [{ hostname: "acme.com" }],
+      [{ ...route, wwww: "redirect" }],
+      [{ ...route, kilnFile: true }],
+      [{ ...route, id: "0000000a" }],
+      ["acme.com"],
+      // An App has one primary address, somewhere it serves, and a switch
+      // is on or off.
+      [
+        { ...route, primary: true },
+        { hostname: "b.acme.com", targetPort: 3000, primary: true },
+      ],
+      [
+        {
+          hostname: "old.acme.com",
+          redirect: { to: "https://acme.com" },
+          primary: true,
+        },
+      ],
+      [{ ...route, proxied: "yes" }],
+      // Two routes of one name can't say different things of its proxy.
+      [
+        { ...route, path: "/api", proxied: true },
+        { ...route, path: "/assets", proxied: false },
+      ],
+    ]) {
+      assert.isNotNull(problem({ routes }), JSON.stringify(routes))
+    }
+    // One route does both names, and one that redirects needs no port.
+    assert.isNull(
+      problem({
+        routes: [
+          { ...route, www: "redirect" },
+          { hostname: "old.acme.com", redirect: { to: "https://acme.com" } },
+        ],
+      })
     )
   })
 

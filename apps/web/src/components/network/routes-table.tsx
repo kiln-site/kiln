@@ -76,6 +76,8 @@ export interface RouteRow {
   removeBlocked: string | null
   /** What holds it as it is, by name, such as the Kiln file an App follows. */
   held?: string
+  /** A route the Kiln file its App follows set. */
+  kilnFile?: true
 }
 
 /**

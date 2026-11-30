@@ -62,7 +62,8 @@ to. An app switched to another source keeps its repository, unused.
 
 A repository can keep an App's settings in a
 [Kiln file](kiln-file.md) at its top: what it builds, its start command,
-variables, ports, mounts and limits, each as Hearth's own pages set it.
+variables, ports, mounts, limits and web routes, each as Hearth's own pages
+set it.
 Adding an App from a repository that has one offers it, to initialize the
 App or to follow.
 
@@ -71,9 +72,10 @@ deployment. When a deployment's turn comes and its commit is known, and
 after a push its source doesn't trust has been skipped, Hearth reads the
 file at that commit and saves what it says, as the App's owner, before
 anything is sent to the Relay (`app.kilnFile.apply`). So the deployment of
-an App that follows its file holds the App's `#config` beside its
-`#deploy`, from its start until its Relay says the build ended: a change to
-its settings by hand waits for the deployment, or is refused, saying so.
+an App that follows its file holds the App's `#config` and `#dns` beside
+its `#deploy`, from its start until its Relay says the build ended: a
+change to its settings or routes by hand waits for the deployment, or is
+refused, saying so.
 
 What the file set is kept with the App (`kiln_file`), beside its
 configuration and saved with it in one step: the names of its variables,
@@ -82,8 +84,8 @@ held against a change by hand, and taken away when the file no longer says
 them. Everything else is its owner's.
 
 Every step of applying it can be done again, and is, when a deployment's
-planning is run again after a restart: the volumes it makes, then the
-settings. A volume is the App's by its name, so mounting it somewhere else
+planning is run again after a restart: the volumes it makes, the routes,
+then the settings. A volume is the App's by its name, so mounting it somewhere else
 moves nothing it holds.
 
 A deployment asked while the App followed nothing holds only `#deploy`, and
@@ -93,8 +95,47 @@ its file fails when its turn comes, saying to deploy again, since it holds
 too little to apply the file; one waiting when the App stops following
 deploys as usual, holding more than it needs.
 
-A move deploys the App as it is configured and leaves its file be. Its
-next deployment reads the file.
+- A route in the file is a web route by the fields the Add Route dialog
+  has, checked by the schema a save from that dialog is
+  (`relayWebRouteInputsSchemaFor`) and saved by the same operation
+  (`webRoutes.save`). Nothing about a route is the file's own to decide.
+- A route the file set says so itself (`kilnFile`), kept with the route on
+  its Relay, and Hearth keeps no list of them. A deployment reads the App's
+  routes, leaves those without the mark, and puts what the file says now in
+  place of those with it.
+- A deployment whose routes would change nothing saves none, so an App's
+  deployments need nothing of its Relay's proxy or anyone's DNS. But a save
+  cut off before, once its Relay had the routes, leaves Hearth holding a
+  name no route uses, or a route's name without its record: then what the
+  Relay serves is saved again, which settles them.
+- The file's routes and its owner's are checked together, by the schema one
+  save is held to, before a name is claimed for any: too many between them
+  is refused there.
+- A save that is refused, as of a hostname another instance holds, changes
+  no route. One that succeeds stands whatever fails after it: the routes it
+  added are marked, so the next deployment, of that commit or a newer, takes
+  away those the file no longer says, and never one its owner added.
+- A save by hand never sets the mark, and is refused when it changes or
+  takes away a route that has it: the whole route is the file's.
+- A route's Cloudflare switch and the App's primary address are kept by
+  Hearth, beside the route. The file's go the way the dialog's switch and
+  the Network page's star do: the switch with the save
+  (`webRoutes.save`), the primary address by `webRoutes.primary` after it,
+  each only when it changes. While the file names a primary address, the
+  App says so in what it keeps of the file, and choosing another by hand, a
+  tunnel name included, is refused. Making a tunnel name an App's primary
+  (`tunnel.name.primary`) holds the App's `#dns` too, so it and a deployment
+  that sets one take turns. A new App holds none until its first deployment
+  has set it.
+- The mark means something only while the App follows a file. Stopping
+  changes no route. A mark left behind is taken off by the next save of the
+  App's routes, and before the App follows a file again
+  (`app.kilnFile.follow`, which holds its `#dns` for that), so nothing is
+  the file's until a deployment has read it.
+
+A move deploys the App as it is configured and leaves its file be: its
+routes are still its source's to hand over. Its next deployment reads the
+file.
 
 - A file that is gone, can't be read, or can't be applied fails the
   deployment, and the App stays as it was.

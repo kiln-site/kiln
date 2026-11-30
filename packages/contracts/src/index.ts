@@ -1786,6 +1786,10 @@ const relayInstanceWebRouteConfigurationSchema = z
     hostname: webRouteHostnameSchema,
     // Whether plain HTTP requests redirect to HTTPS, or are served as well.
     httpsRedirect: z.boolean().default(true),
+    // Set by the Kiln file its App follows: the file's to change or take
+    // away, and held against a change by hand. Hearth says which are; its
+    // Relay only keeps the mark with the route. Never a game server's.
+    kilnFile: z.literal(true).optional(),
     name: relayInstanceWebRouteNameSchema.default(""),
     path: z
       .string()

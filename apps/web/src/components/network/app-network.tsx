@@ -350,13 +350,29 @@ function AppNetwork({ app }: { app: App }) {
             : row
         )
       })
-    for (const row of web.rows)
-      list.push(
+    for (const row of web.rows) {
+      const shown =
         choosing && row.primary !== null
           ? { ...row, primary: row.id === `route:${choosing}` }
           : row
+      // A route its Kiln file set is the file's: a deploy would put it
+      // back, so it isn't offered to change here.
+      list.push(
+        held && row.kilnFile
+          ? {
+              ...shown,
+              edit: false,
+              held: held.by,
+              remove: null,
+              removeBlocked: heldBy(held.by),
+            }
+          : shown
       )
-    return list
+    }
+    // A primary address its Kiln file names is the file's to change.
+    return held?.primary
+      ? list.map((row) => ({ ...row, canMakePrimary: false }))
+      : list
   }, [
     app,
     canPorts,
