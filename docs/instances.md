@@ -134,10 +134,10 @@ Three patterns are in place. Follow them when a capability moves.
   says what it is and which Relay it is on, and its kind's verbs
   (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
   and do it. A kind that lacks a verb, as a tunnel has no limits of its own,
-  leaves it out and is refused by name. A page, the CLI and anything else
-  that changes an instance run the same operation, so each takes the same
-  lanes and tells open pages the same way. A tunnel's act on every gateway
-  it may, and a gateway is asked by its own ID.
+  leaves it out and is refused by name. A page and the CLI's power command
+  run the same operation, so each takes the same lanes and tells open pages
+  the same way; the rest of the CLI still has paths of its own. A tunnel's
+  act on every gateway it may, and a gateway is asked by its own ID.
 
 A capability usually moves in two steps: first onto one path with no key
 change, then onto one permission with a migration on Hearth and on each
