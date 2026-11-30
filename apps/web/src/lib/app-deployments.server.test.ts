@@ -13,8 +13,11 @@ import {
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
 import {
+  changeAppEffect,
   createAppRecordEffect,
+  loadAppConfigEffect,
   updateAppConfigEffect,
+  type AppKilnFile,
 } from "@/effect/managed-apps"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -25,7 +28,7 @@ import { readmitWaitingOperations } from "@/operations/durable"
 import { loadOperation } from "@/operations/records"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, insertRows, insertUser } from "@/test/seed"
+import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
 import { encryptWithKeyring } from "../../keyring.mjs"
 
@@ -97,8 +100,21 @@ const repositoryId = 99
 const pushedBy = vi.hoisted(
   () => new Map<string, { id: number; login: string }>()
 )
+// The Kiln file the repository has at each commit, as it is written there.
+const kilnFiles = vi.hoisted(() => new Map<string, string>())
 const github = vi.fn(async (input: RequestInfo | URL) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
+  if (url.pathname === "/repos/octo/site/contents/kiln.yaml") {
+    const text = kilnFiles.get(url.searchParams.get("ref") ?? "")
+    return text === undefined
+      ? Response.json({ message: "Not Found" }, { status: 404 })
+      : Response.json({
+          content: Buffer.from(text).toString("base64"),
+          encoding: "base64",
+          size: text.length,
+          type: "file",
+        })
+  }
   if (url.pathname.endsWith("/access_tokens")) {
     return Response.json({
       expires_at: new Date(Date.now() + 3_600_000).toISOString(),
@@ -311,6 +327,113 @@ const until = (done: () => boolean) =>
     }),
     Effect.timeout("20 seconds")
   )
+
+// An App that follows the Kiln file in `octo/site`, whose source trusts
+// account 1. Its owner owns the App; whether they made its Relay too says
+// whether they may configure Apps there, which owning one doesn't give.
+const seedFollowed = (followed: string, relayCreator: boolean) =>
+  Effect.gen(function* () {
+    yield* resetDatabase
+    relay.count = 0
+    relay.deployments.clear()
+    relay.journal.clear()
+    relay.sent.length = 0
+    pushedBy.clear()
+    kilnFiles.clear()
+    yield* insertUser("owner", { emailVerifiedAt: new Date(0) })
+    yield* insertRelay(relayId, relayCreator ? { created_by: "owner" } : {})
+    yield* insertRows("relay_database_connection_import", {
+      acknowledged_at: 0,
+      configs_cleared_at: 0,
+      relay_id: relayId,
+    })
+    yield* insertGitHubConnection
+    yield* insertRows("source_trusted_account", {
+      account_id: "1",
+      added_by: "owner",
+      connection_id: connectionId,
+      created_at: 0,
+      login: "trusted",
+      provider: "github",
+    })
+    yield* createAppRecordEffect({
+      appId: followed,
+      createdBy: "owner",
+      deploys: { sourceType: "github" },
+      kilnFile: {
+        commit: "",
+        environment: [],
+        holds: [],
+        limits: {},
+        mounts: [],
+        path: "kiln.yaml",
+        ports: [],
+      },
+      name: "followed",
+      relayId,
+    })
+    yield* saveAppGitHubSourceEffect({
+      appId: followed,
+      autoDeploy: true,
+      branch: "main",
+      build: "dockerfile",
+      connectionId,
+      createdBy: "owner",
+      path: "Dockerfile",
+      repository: "octo/site",
+      repositoryId,
+    })
+  })
+
+const kilnFile = (level: string) =>
+  [
+    "format: kiln.file/v1",
+    "build: { type: dockerfile, path: Dockerfile }",
+    `environment: { LEVEL: ${level} }`,
+  ].join("\n")
+
+const shas = (...digits: Array<string>) =>
+  digits.map((digit) => digit.repeat(40)) as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ]
+
+const trustedActor = { id: "1", login: "trusted" }
+
+const pushFollowed = (sha: string, actor: { id: string; login: string }) =>
+  Effect.promise(() => import("@/lib/app-deployments.server")).pipe(
+    Effect.flatMap(({ deployPushedAppsEffect }) =>
+      deployPushedAppsEffect({
+        actor,
+        branch: "main",
+        commitSha: sha,
+        connectionId,
+        repositoryId,
+      })
+    )
+  )
+
+// What the followed App has saved: its variables, and the commit they were
+// last made from.
+const savedFollowed = (followed: string) =>
+  loadAppConfigEffect(relayId, followed).pipe(
+    Effect.map((app) => ({
+      commit: app?.kilnFile?.commit,
+      environment: app?.config.environment,
+    }))
+  )
+
+// Its Relay says the build it has ended.
+const finishFollowed = (followed: string) =>
+  Effect.sync(() => {
+    relay.deployments.set(followed, {
+      ...relay.deployments.get(followed)!,
+      state: "succeeded",
+    })
+  })
 
 describeMysql("App deployments", () => {
   layer(Lanes)((it) => {
@@ -554,6 +677,199 @@ describeMysql("App deployments", () => {
           yield* until(() => sentTo(tenth) === 2)
         }).pipe(TestClock.withLive),
       60_000
+    )
+
+    it.effect(
+      "apply a followed Kiln file only from a push its source trusts",
+      () =>
+        Effect.gen(function* () {
+          // Its owner may configure Apps on its Relay, as its creator.
+          const followed = "6".repeat(12)
+          yield* seedFollowed(followed, true)
+          const [untrusted, trusted, broken] = shas("1", "2", "3")
+          kilnFiles.set(untrusted, kilnFile("theirs"))
+          kilnFiles.set(trusted, kilnFile("ours"))
+          kilnFiles.set(broken, `${kilnFile("broken")}\nsetings: {}`)
+
+          // Whoever its source doesn't trust changes no setting either.
+          yield* pushFollowed(untrusted, { id: "2", login: "mallory" })
+          assert.strictEqual(
+            (yield* settled(followed, untrusted)).status,
+            "skipped"
+          )
+          assert.deepStrictEqual(yield* savedFollowed(followed), {
+            commit: "",
+            environment: "",
+          })
+          assert.strictEqual(sentTo(followed), 0)
+
+          // A trusted push's file is the App's before it is sent.
+          yield* pushFollowed(trusted, trustedActor)
+          yield* until(() => sentTo(followed) === 1)
+          assert.deepStrictEqual(yield* savedFollowed(followed), {
+            commit: trusted,
+            environment: "LEVEL=ours\n",
+          })
+          yield* finishFollowed(followed)
+          yield* settled(followed, trusted)
+
+          // A file that can't be read fails its commit, and nothing changes.
+          yield* pushFollowed(broken, trustedActor)
+          const failed = yield* settled(followed, broken)
+          assert.strictEqual(failed.status, "failed")
+          assert.match(failed.error ?? "", /kiln\.yaml.*setings/u)
+          assert.deepStrictEqual(yield* savedFollowed(followed), {
+            commit: trusted,
+            environment: "LEVEL=ours\n",
+          })
+          assert.strictEqual(sentTo(followed), 1)
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    it.effect(
+      "apply a followed Kiln file only as far as its App's owner may",
+      () =>
+        Effect.gen(function* () {
+          // Its owner owns the App and nothing of its Relay.
+          const followed = "5".repeat(12)
+          yield* seedFollowed(followed, false)
+          const [plain, limited] = shas("1", "2")
+          kilnFiles.set(plain, kilnFile("ours"))
+          kilnFiles.set(
+            limited,
+            `${kilnFile("more")}\nlimits: { memory: 512M }`
+          )
+
+          // Owning an App isn't configuring it.
+          yield* pushFollowed(plain, trustedActor)
+          const unconfigured = yield* settled(followed, plain)
+          assert.strictEqual(unconfigured.status, "failed")
+          assert.match(unconfigured.error ?? "", /may not configure/u)
+          assert.deepStrictEqual(yield* savedFollowed(followed), {
+            commit: "",
+            environment: "",
+          })
+
+          // Configuring it isn't setting its limits.
+          yield* insertGrant({
+            id: "grant-manage",
+            relayId,
+            resourceId: relayId,
+            resourceType: "relay",
+            userId: "owner",
+          })
+          yield* insertRows("access_selection", {
+            access_id: "grant-manage",
+            selection_key: "app.manage",
+            selection_kind: "permission",
+          })
+          yield* pushFollowed(limited, trustedActor)
+          const unlimited = yield* settled(followed, limited)
+          assert.strictEqual(unlimited.status, "failed")
+          assert.match(unlimited.error ?? "", /sets limits/u)
+          assert.deepStrictEqual(yield* savedFollowed(followed), {
+            commit: "",
+            environment: "",
+          })
+          assert.strictEqual(sentTo(followed), 0)
+
+          // What it may change, it changes.
+          yield* pushFollowed(plain, trustedActor)
+          yield* until(() => sentTo(followed) === 1)
+          assert.deepStrictEqual(yield* savedFollowed(followed), {
+            commit: plain,
+            environment: "LEVEL=ours\n",
+          })
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    it.effect(
+      "keep nothing of a Kiln file that the App couldn't read back",
+      () =>
+        Effect.gen(function* () {
+          const followed = "2".repeat(12)
+          yield* seedFollowed(followed, true)
+          const record = (yield* loadAppConfigEffect(relayId, followed))!
+            .kilnFile!
+          // More variables than the record of them holds: written, the App
+          // could be read by nothing, not even to stop following.
+          const refused = yield* Effect.flip(
+            changeAppEffect(relayId, followed, ({ brick, config }) =>
+              Effect.succeed({
+                brick,
+                config,
+                kilnFile: {
+                  ...record,
+                  environment: Array.from(
+                    { length: 1_025 },
+                    (_, index) => `V${index}`
+                  ),
+                },
+              })
+            )
+          )
+          assert.include(
+            String((refused as Error).message),
+            "more than an App can keep track of"
+          )
+          assert.deepStrictEqual(
+            (yield* loadAppConfigEffect(relayId, followed))?.kilnFile,
+            record
+          )
+        })
+    )
+
+    it.effect(
+      "join a deployment waiting from before an App began or stopped following its Kiln file",
+      () =>
+        Effect.gen(function* () {
+          const followed = "4".repeat(12)
+          yield* seedFollowed(followed, true)
+          const [one, two, three, four, five] = shas("1", "2", "3", "4", "5")
+          for (const sha of [one, two, three, four, five]) {
+            kilnFiles.set(sha, kilnFile(`at-${sha[0]}`))
+          }
+          const follow = (kilnFile: AppKilnFile | null) =>
+            changeAppEffect(relayId, followed, ({ brick, config }) =>
+              Effect.succeed({ brick, config, kilnFile })
+            )
+          const record = (yield* loadAppConfigEffect(relayId, followed))!
+            .kilnFile!
+
+          // One deploys, holding its configuration, and another waits
+          // behind it holding the same.
+          yield* pushFollowed(one, trustedActor)
+          yield* until(() => sentTo(followed) === 1)
+          yield* pushFollowed(two, trustedActor)
+          // It stops following: what's asked next joins the one waiting,
+          // which holds more than it needs and deploys all the same.
+          yield* follow(null)
+          yield* pushFollowed(three, trustedActor)
+          yield* finishFollowed(followed)
+          yield* until(() => sentTo(followed) === 2)
+          assert.strictEqual(
+            (yield* savedFollowed(followed)).environment,
+            "LEVEL=at-1\n"
+          )
+          // One waits that holds only its deployment, and the App starts
+          // following again: what's asked next joins it, and it deploys
+          // nothing of a file it holds too little to apply.
+          yield* pushFollowed(four, trustedActor)
+          yield* follow(record)
+          yield* pushFollowed(five, trustedActor)
+          yield* finishFollowed(followed)
+          const refused = yield* settled(followed, five)
+          assert.strictEqual(refused.status, "failed")
+          assert.match(refused.error ?? "", /started following/u)
+          assert.strictEqual(sentTo(followed), 2)
+          assert.strictEqual(
+            (yield* savedFollowed(followed)).environment,
+            "LEVEL=at-1\n"
+          )
+        }).pipe(TestClock.withLive),
+      90_000
     )
 
     it.effect(

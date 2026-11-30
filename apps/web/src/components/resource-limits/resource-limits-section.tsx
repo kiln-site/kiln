@@ -16,7 +16,10 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 
 import { InfoSection } from "@/components/info-page"
-import { ResourceLimitRows } from "@/components/resource-limits/resource-limit-rows"
+import {
+  ResourceLimitRows,
+  type ResourceLimitsHeld,
+} from "@/components/resource-limits/resource-limit-rows"
 import { resourceLimitsCapacityQueryOptions } from "@/lib/query-options"
 import {
   draftMemoryBytes,
@@ -33,6 +36,8 @@ import {
  */
 export interface ResourceLimitsGroup {
   readonly fields?: ReadonlyArray<ResourceLimitField>
+  /** The limits something else sets, such as a Kiln file, and what does. */
+  readonly held?: ResourceLimitsHeld
   readonly key: string
   readonly label?: string
   readonly limits: ResourceLimits
@@ -391,6 +396,7 @@ function ResourceLimitsGroupRows({
         diskFloorBytes={diskFloorBytes}
         draft={draft}
         fields={group.fields}
+        held={group.held}
         invalid={invalid}
         loading={loading}
         original={group.limits}

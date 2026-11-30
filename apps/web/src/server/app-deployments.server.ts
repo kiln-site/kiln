@@ -43,6 +43,7 @@ import {
   loadGitHubConnectionsEffect,
 } from "@/effect/github-sync"
 import {
+  heldByKilnFileMessage,
   listAppRecordsEffect,
   updateAppConfigEffect,
 } from "@/effect/managed-apps"
@@ -678,6 +679,20 @@ export async function saveAppGitHubSourceHandler(
     throw new Error(
       `What it deploys is set by its Brick, ${app.brick.name}. Detach it from the Brick to change it.`
     )
+  }
+  // What it builds, and from where, is its Kiln file's to say while it
+  // follows one: the next deployment would put it back. Which repository
+  // and branch that is stays its owner's.
+  if (app.kilnFile) {
+    const saved = await runAppEffect(
+      "apps.github.source",
+      loadAppGitHubSourceEffect(data.appId)
+    )
+    if (saved && (saved.build !== data.build || saved.path !== data.path)) {
+      throw new Error(
+        heldByKilnFileMessage("What it builds", app.kilnFile)
+      )
+    }
   }
   // Changing its source is configuring it; deploying it at once is a deploy.
   if (data.deploy) await authorizedAppFor(user, data, "instance.deploy")

@@ -63,9 +63,43 @@ to. An app switched to another source keeps its repository, unused.
 A repository can keep an App's settings in a
 [Kiln file](kiln-file.md) at its top: what it builds, its start command,
 variables, ports, mounts and limits, each as Hearth's own pages set it.
-Adding an App from a repository that has one offers to initialize the App
-from it. The file is read once, as the App is made, and the App deploys
-from its repository like any other from then on.
+Adding an App from a repository that has one offers it, to initialize the
+App or to follow.
+
+An App that follows its file has its settings made again from it at every
+deployment. When a deployment's turn comes and its commit is known, and
+after a push its source doesn't trust has been skipped, Hearth reads the
+file at that commit and saves what it says, as the App's owner, before
+anything is sent to the Relay (`app.kilnFile.apply`). So the deployment of
+an App that follows its file holds the App's `#config` beside its
+`#deploy`, from its start until its Relay says the build ended: a change to
+its settings by hand waits for the deployment, or is refused, saying so.
+
+What the file set is kept with the App (`kiln_file`), beside its
+configuration and saved with it in one step: the names of its variables,
+its mounts and ports by where they are, and which limits it set. Those are
+held against a change by hand, and taken away when the file no longer says
+them. Everything else is its owner's.
+
+Every step of applying it can be done again, and is, when a deployment's
+planning is run again after a restart: the volumes it makes, then the
+settings. A volume is the App's by its name, so mounting it somewhere else
+moves nothing it holds.
+
+A deployment asked while the App followed nothing holds only `#deploy`, and
+what's asked while one waits joins it as it was asked, in the step that
+joins it (`asWaiting`). So one still waiting when the App starts following
+its file fails when its turn comes, saying to deploy again, since it holds
+too little to apply the file; one waiting when the App stops following
+deploys as usual, holding more than it needs.
+
+A move deploys the App as it is configured and leaves its file be. Its
+next deployment reads the file.
+
+- A file that is gone, can't be read, or can't be applied fails the
+  deployment, and the App stays as it was.
+- A commit deployed again from the Deployments list reads the file as it
+  was at that commit, so a rollback takes its settings back too.
 
 ### Trusted accounts
 

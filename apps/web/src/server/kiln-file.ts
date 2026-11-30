@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start"
 import {
+  appIdSchema,
   appNameSchema,
   githubRepositoryNameSchema,
   relayIdSchema,
@@ -18,6 +19,11 @@ const branchSchema = z
   .max(255)
   .refine((branch) => !branch.includes(".."), "Invalid branch name")
 
+const appInputSchema = z.strictObject({
+  appId: appIdSchema,
+  relayId: relayIdSchema,
+})
+
 const repositoryInputSchema = z.strictObject({
   branch: branchSchema,
   connectionId: z.uuid(),
@@ -34,12 +40,13 @@ export const getRepositoryKilnFile = createServerFn({ method: "GET" })
     return previewKilnFile(user, data)
   })
 
-/** Initializes an App from a repository's Kiln file, read once. */
+/** Creates an App from a repository's Kiln file, to initialize or follow. */
 export const createKilnFileApp = createServerFn({ method: "POST" })
   .validator(
     repositoryInputSchema.extend({
       autoDeploy: z.boolean(),
       idempotencyKey: z.uuid(),
+      mode: z.enum(["follow", "init"]),
       name: appNameSchema,
       relayId: relayIdSchema,
     })
@@ -49,4 +56,24 @@ export const createKilnFileApp = createServerFn({ method: "POST" })
     const { createAppFromKilnFile } =
       await import("@/server/kiln-file-install.server")
     return createAppFromKilnFile(user, data)
+  })
+
+/** Has an App that deploys from a repository follow the Kiln file there. */
+export const followAppKilnFile = createServerFn({ method: "POST" })
+  .validator(appInputSchema)
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    const { followAppKilnFile: follow } =
+      await import("@/server/kiln-file-follow.server")
+    return follow(user, data)
+  })
+
+/** Stops an App following its Kiln file: every setting is its owner's. */
+export const unfollowAppKilnFile = createServerFn({ method: "POST" })
+  .validator(appInputSchema)
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    const { unfollowAppKilnFile: unfollow } =
+      await import("@/server/kiln-file-follow.server")
+    return unfollow(user, data)
   })

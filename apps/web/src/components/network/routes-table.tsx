@@ -15,6 +15,7 @@ import {
   DataTableEmptyState,
 } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
+import { HeldMark } from "@/components/held-mark"
 import type { IdentityStatusPresentation } from "@/components/identity-name"
 import { InfoCopyValue } from "@/components/info-page"
 import {
@@ -73,6 +74,8 @@ export interface RouteRow {
   /** How it's removed; `null` where it can't be, with why if there's a reason. */
   remove: { disconnects: boolean; label: string } | null
   removeBlocked: string | null
+  /** What holds it as it is, by name, such as the Kiln file an App follows. */
+  held?: string
 }
 
 /**
@@ -353,7 +356,8 @@ const AddressCell = React.memo(function AddressCell({
 }: {
   row: RouteRow
 }) {
-  const marked = row.primary === true || row.badge !== undefined
+  const marked =
+    row.primary === true || row.badge !== undefined || row.held !== undefined
   return (
     <span className="grid min-w-0 gap-0.5 text-[0.8125rem]">
       {/* The address as the page's header shows one: all of it copies. */}
@@ -373,6 +377,7 @@ const AddressCell = React.memo(function AddressCell({
               <TooltipContent>{row.badge.detail}</TooltipContent>
             </Tooltip>
           ) : null}
+          {row.held ? <HeldMark by={row.held} /> : null}
           {row.label ? (
             <span className="type-meta truncate text-muted-foreground">
               {row.label}

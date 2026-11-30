@@ -15,7 +15,7 @@ import { z } from "zod"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { Database } from "@/effect/database"
-import { CredentialError } from "@/effect/errors"
+import { CredentialError, KilnFileError } from "@/effect/errors"
 import { removeIconsEffect } from "@/effect/icons"
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import {
@@ -24,6 +24,7 @@ import {
   sendAppVolumeReferencesEffect,
 } from "@/lib/app-volume-references.server"
 import { databaseTable } from "@/lib/database-config"
+import { heldByKilnFile, type KilnFileHeld } from "@/lib/kiln-file.server"
 import { volumeReferencesHeld } from "@/lib/volume-reference-gate"
 import { betterAuthSecrets } from "@/lib/environment"
 
@@ -51,7 +52,28 @@ interface AppConfigRow extends AppRow {
   /** Only where it was asked for. */
   brick_ciphertext?: string | null
   config_ciphertext: string
+  /** Only where it was asked for. */
+  kiln_file?: string | null
 }
+
+/**
+ * What an App keeps of the Kiln file it follows: where the file is in its
+ * repository, the commit its settings were last read at, and which of its
+ * settings the file set (`KilnFileHeld`). It names settings and holds no
+ * value of one. A web route the file set says so itself, where its Relay
+ * keeps it.
+ */
+export const appKilnFileSchema = z.strictObject({
+  /** Empty until a deployment has read it. */
+  commit: z.string().max(64),
+  environment: z.array(z.string().max(256)).max(1_024).default([]),
+  holds: z.array(z.enum(["command", "healthcheck"])).default([]),
+  limits: z.record(z.string(), z.array(z.enum(["cpu", "memory"]))).default({}),
+  mounts: z.array(z.string().max(600)).max(64).default([]),
+  path: z.string().min(1).max(1_024),
+  ports: z.array(z.string().max(16)).max(64).default([]),
+}) satisfies z.ZodType<KilnFileHeld>
+export type AppKilnFile = z.infer<typeof appKilnFileSchema>
 
 const APP_BRICK_PURPOSE = "kiln-app-brick"
 
@@ -131,6 +153,25 @@ export const appNameExistsEffect = Effect.fn("apps.nameExists")(function* (
   return rows.length > 0
 })
 
+// What an App keeps of its Kiln file, as it is stored. One that couldn't be
+// read back would leave the App unreadable whole, so it is never written.
+const kilnFileText = (kilnFile: AppKilnFile | null | undefined) => {
+  if (!kilnFile) return Effect.succeed(null)
+  const kept = appKilnFileSchema.safeParse(kilnFile)
+  if (kept.success) return Effect.succeed(JSON.stringify(kept.data))
+  const issue = kept.error.issues[0]
+  return Effect.fail(
+    new KilnFileError({
+      message: `${kilnFile.path} sets more than an App can keep track of (${[
+        issue?.path.join("."),
+        issue?.message,
+      ]
+        .filter(Boolean)
+        .join(": ")})`,
+    })
+  )
+}
+
 export const createAppRecordEffect = Effect.fn("apps.create")(
   function* (input: {
     appId: string
@@ -144,6 +185,8 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
     deploys?: Pick<AppConfig, "sourceType"> &
       Partial<Omit<AppConfig, "environment" | "mounts" | "sourceType">>
     environment?: string
+    /** The Kiln file it follows, when it follows one. */
+    kilnFile?: AppKilnFile
     /** What it mounts from the start: the volumes its Brick keeps. */
     mounts?: AppConfig["mounts"]
     name: string
@@ -151,6 +194,8 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
   }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
+    // Before its Relay hears anything of it.
+    const kilnFile = yield* kilnFileText(input.kilnFile)
     const config = appConfigSchema.parse({
       ...defaultAppConfig,
       ...input.deploys,
@@ -178,14 +223,15 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
         "app_create",
         `INSERT INTO ${databaseTable("app")}
       (app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-       created_by, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       kiln_file, created_by, owner_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           input.appId,
           input.relayId,
           input.name,
           ciphertext,
           input.brick ? yield* encryptBrick(input.brick) : null,
+          kilnFile,
           input.createdBy,
           input.createdBy,
           now,
@@ -204,7 +250,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_config",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            created_by, created_at
+            kiln_file, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ?
       LIMIT 1`,
@@ -216,7 +262,48 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
     ...toRecord(row),
     brick: yield* decryptBrick(row),
     config: yield* decryptConfig(row),
+    kilnFile: yield* readAppKilnFile(row),
   }
+})
+
+/**
+ * The Kiln file an App follows, or null: for whoever needs only that, so
+ * none of its configuration is read.
+ */
+export const loadAppKilnFileEffect = Effect.fn("apps.kilnFile")(function* (
+  relayId: string,
+  appId: string
+) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    RowDataPacket & { kiln_file: string | null }
+  >(
+    "app_kiln_file",
+    `SELECT kiln_file FROM ${databaseTable("app")}
+      WHERE relay_id = ? AND app_id = ?
+      LIMIT 1`,
+    [relayId, appId]
+  )
+  const row = rows.at(0)
+  return row ? yield* readAppKilnFile(row) : null
+})
+
+/** Whose an App is: no one's once their account is gone, or null. */
+export const loadAppOwnerIdEffect = Effect.fn("apps.owner")(function* (
+  relayId: string,
+  appId: string
+) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<
+    RowDataPacket & { owner_id: string | null }
+  >(
+    "app_owner",
+    `SELECT owner_id FROM ${databaseTable("app")}
+      WHERE relay_id = ? AND app_id = ?
+      LIMIT 1`,
+    [relayId, appId]
+  )
+  return rows.at(0)?.owner_id ?? null
 })
 
 /**
@@ -230,13 +317,17 @@ export const listRelayAppConfigsEffect = Effect.fn("apps.configs")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_configs",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            created_by, created_at
+            kiln_file, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ?`,
     [relayId]
   )
   return yield* Effect.forEach(rows, (row) =>
-    Effect.all({ brick: decryptBrick(row), config: decryptConfig(row) }).pipe(
+    Effect.all({
+      brick: decryptBrick(row),
+      config: decryptConfig(row),
+      kilnFile: readAppKilnFile(row),
+    }).pipe(
       Effect.map((read) => [{ ...toRecord(row), ...read }]),
       Effect.catchCause(() => Effect.succeed([]))
     )
@@ -261,19 +352,36 @@ export const updateAppConfigEffect = (
   appId: string,
   update: (config: AppConfig) => AppConfig
 ) =>
-  changeAppEffect(relayId, appId, ({ brick, config }) => {
+  changeAppEffect(relayId, appId, ({ brick, config, kilnFile }) => {
     const next = update(config)
     // What its Brick set stays as the Brick set it, for as long as the App
     // follows the Brick: the next revision would put it back anyway.
     const held = brick ? heldByAppBrick(config, next, brick) : null
-    return held === null
+    if (held !== null) {
+      return Effect.fail(
+        new Error(
+          `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`
+        )
+      )
+    }
+    // And what its Kiln file set, for as long as it follows the file: the
+    // next deployment would put it back.
+    const filed = kilnFile ? heldByKilnFile(config, next, kilnFile) : null
+    return filed === null || kilnFile === null
       ? Effect.succeed({ brick, config: next })
       : Effect.fail(
-          new Error(
-            `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`
-          )
+          new KilnFileError({
+            message: heldByKilnFileMessage(filed, kilnFile),
+          })
         )
   }).pipe(Effect.map(({ config }) => config))
+
+/** Why a change to what an App's Kiln file set is refused. */
+export const heldByKilnFileMessage = (
+  held: string,
+  kilnFile: Pick<AppKilnFile, "path">
+) =>
+  `${held} is set by ${kilnFile.path} in its repository. Change it there, or stop following the file.`
 
 /**
  * What a change would alter that an App's Brick set, or null: what it
@@ -318,10 +426,19 @@ export function heldByAppBrick(
   return brick.environment.find((name) => before[name] !== after[name]) ?? null
 }
 
-/** What an App is: its configuration, and the Brick it follows, if any. */
+/**
+ * What an App is: its configuration, the Brick it follows, if any, and the
+ * Kiln file it follows, if any.
+ */
 export interface AppFollowing {
   brick: AppBrickRecord | null
   config: AppConfig
+  kilnFile: AppKilnFile | null
+}
+
+/** A change to one: a Kiln file it leaves out stays as it was. */
+export type AppChange = Omit<AppFollowing, "kilnFile"> & {
+  kilnFile?: AppKilnFile | null
 }
 
 /**
@@ -341,7 +458,7 @@ export const detachAppBrickEffect = (relayId: string, appId: string) =>
 export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
   relayId: string,
   appId: string,
-  change: (app: AppFollowing) => Effect.Effect<AppFollowing, E, R>
+  change: (app: AppFollowing) => Effect.Effect<AppChange, E, R>
 ) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
@@ -351,7 +468,7 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
       Effect.gen(function* () {
         const rows = yield* transaction.queryRows<AppConfigRow>(
           `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-                  created_by, created_at
+                  kiln_file, created_by, created_at
              FROM ${databaseTable("app")}
             WHERE relay_id = ? AND app_id = ?
             LIMIT 1
@@ -361,10 +478,17 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
         const row = rows.at(0)
         if (!row) return yield* Effect.fail(new Error("App not found"))
         const { databaseIds, ...previous } = yield* decryptStoredConfig(row)
-        const { brick, config } = yield* change({
+        const followed = yield* readAppKilnFile(row)
+        const {
+          brick,
+          config,
+          kilnFile = followed,
+        } = yield* change({
           brick: yield* decryptBrick(row),
           config: previous,
+          kilnFile: followed,
         })
+        const kept = yield* kilnFileText(kilnFile)
         const before = configuredVolumeIds(previous)
         const after = configuredVolumeIds(config)
         // Its backup takes the volumes it uses, so one taken up or let go
@@ -383,19 +507,21 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
         }
         yield* transaction.execute(
           `UPDATE ${databaseTable("app")}
-              SET config_ciphertext = ?, brick_ciphertext = ?, updated_at = ?
+              SET config_ciphertext = ?, brick_ciphertext = ?, kiln_file = ?,
+                  updated_at = ?
             WHERE relay_id = ? AND app_id = ?`,
           [
             yield* encryptConfig(
               databaseIds === undefined ? config : { ...config, databaseIds }
             ),
             brick ? yield* encryptBrick(brick) : null,
+            kept,
             now,
             relayId,
             appId,
           ]
         )
-        return { brick, config }
+        return { brick, config, kilnFile }
       })
   )
   // Saved either way: until the Relay hears, it only keeps a volume too
@@ -653,6 +779,17 @@ function encryptBrick(brick: AppBrickRecord) {
       ),
     catch: (cause) =>
       CredentialError.make({ operation: "encrypt_app_brick", cause }),
+  })
+}
+
+// The Kiln file an App follows, or null for one that follows none.
+function readAppKilnFile(row: { kiln_file?: string | null }) {
+  const written = row.kiln_file
+  if (written === null || written === undefined) return Effect.succeed(null)
+  return Effect.try({
+    try: () => appKilnFileSchema.parse(JSON.parse(written)),
+    catch: (cause) =>
+      CredentialError.make({ operation: "read_app_kiln_file", cause }),
   })
 }
 

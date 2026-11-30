@@ -1,0 +1,182 @@
+import { Effect } from "effect"
+import { loadAppGitHubSourceEffect } from "@/effect/app-deployments"
+import {
+  changeAppEffect,
+  loadAppOwnerIdEffect,
+  type AppKilnFile,
+} from "@/effect/managed-apps"
+import { KilnFileError } from "@/effect/errors"
+import { recoverPromise } from "@/effect/promise"
+import { runAppEffect } from "@/effect/runtime"
+import { isPlatformAdmin } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { readRepositoryKilnFileEffect } from "@/lib/kiln-file.server"
+import { runOperationPromise } from "@/operations/operation"
+import { authorizedAppFor, publishAppChange } from "@/server/app-access"
+import { askAppDeploy } from "@/server/app-deploy-ask.server"
+import { errorText, usable } from "@/server/kiln-file.server"
+import { resourceOperation } from "@/server/resource-operation.server"
+
+// Following a Kiln file, as an App's page has it: the file it follows,
+// having an App that deploys from a repository start following the file
+// there, and having it stop.
+
+// A token that reads the App's repository, for whoever may read the App.
+async function sourceToken(appId: string) {
+  const source = await runAppEffect(
+    "apps.github.source",
+    loadAppGitHubSourceEffect(appId)
+  )
+  if (!source?.connectionId) {
+    throw new Error("The app's GitHub source was removed; choose another")
+  }
+  const { loadGitHubConnectionCredentialEffect } =
+    await import("@/effect/github-sync")
+  const { githubInstallationTokenEffect } = await import("@/effect/github-api")
+  const connection = await runAppEffect(
+    "github.connection.credential",
+    loadGitHubConnectionCredentialEffect({ id: source.connectionId })
+  )
+  const installation = connection.installation
+  if (!installation || installation.suspended) {
+    throw new Error("The GitHub App can't read this repository")
+  }
+  const token = await runAppEffect(
+    "github.app.installationToken",
+    githubInstallationTokenEffect(
+      { appId: connection.appId, privateKey: connection.privateKey },
+      installation.id
+    )
+  )
+  return { source, token }
+}
+
+interface AppInput {
+  appId: string
+  relayId: string
+}
+
+/**
+ * Whoever may have an App follow its Kiln file: its owner, since the file
+ * acts as them from then on, or an administrator.
+ */
+async function requireKilnFileOwner(user: AuthenticatedUser, data: AppInput) {
+  if (isPlatformAdmin(user)) return
+  const ownerId = await runAppEffect(
+    "apps.owner",
+    loadAppOwnerIdEffect(data.relayId, data.appId)
+  )
+  if (ownerId !== user.id) {
+    throw new KilnFileError({
+      message:
+        "Only the App's owner can have it follow its Kiln file: the file acts as them",
+    })
+  }
+}
+
+// Starts with nothing held: the deployment that follows reads the file and
+// takes what it sets. Its owner's to turn on, since the file acts as them.
+const followKilnFile = resourceOperation({
+  kind: "app",
+  id: (input: AppInput) => input.appId,
+  name: "app.kilnFile.follow",
+  lock: { part: "config" },
+  doing: "Following its Kiln file",
+  permission: () => "app.manage",
+  run: async (user, input) => {
+    const { app, relay } = await authorizedAppFor(user, input, "app.manage")
+    await requireKilnFileOwner(user, input)
+    if (app.kilnFile)
+      throw new KilnFileError({
+        message: "This App already follows its Kiln file",
+      })
+    if (app.config.sourceType !== "github") {
+      throw new KilnFileError({
+        message: "Only an App that deploys from a repository has one",
+      })
+    }
+    const { source, token } = await sourceToken(input.appId)
+    const read = await runAppEffect(
+      "kilnFile.read",
+      readRepositoryKilnFileEffect(
+        token,
+        source.repository,
+        source.branch
+      ).pipe(Effect.tap((found) => usable(found, source.repository)))
+    )
+    const path = read?.path ?? ""
+    await runAppEffect(
+      "apps.kilnFile.follow",
+      changeAppEffect(relay.id, input.appId, ({ brick, config, kilnFile }) =>
+        kilnFile
+          ? Effect.fail(
+              new KilnFileError({
+                message: "This App already follows its Kiln file",
+              })
+            )
+          : Effect.succeed({
+              brick,
+              config,
+              kilnFile: {
+                commit: "",
+                environment: [],
+                holds: [],
+                limits: {},
+                mounts: [],
+                path,
+                ports: [],
+              } satisfies AppKilnFile,
+            })
+      )
+    )
+    publishAppChange(relay.id, false)
+    return { path }
+  },
+})
+
+/**
+ * Has an App that deploys from a repository follow the Kiln file there,
+ * and asks for the deployment that reads it.
+ */
+export async function followAppKilnFile(
+  user: AuthenticatedUser,
+  data: AppInput
+) {
+  const followed = await runOperationPromise(followKilnFile, data, { user })
+  // The App follows either way, and says why it didn't deploy.
+  const deployError = await recoverPromise(
+    () =>
+      runOperationPromise(
+        askAppDeploy,
+        { ...data, trigger: "manual" },
+        { user }
+      ).then(() => null),
+    errorText
+  )
+  return { ...followed, deployError }
+}
+
+// The App stays as it is, and every setting becomes its owner's to change.
+const unfollowKilnFile = resourceOperation({
+  kind: "app",
+  id: (input: AppInput) => input.appId,
+  name: "app.kilnFile.unfollow",
+  lock: { part: "config" },
+  doing: "Stopping following its Kiln file",
+  permission: () => "app.manage",
+  run: async (user, input) => {
+    const { relay } = await authorizedAppFor(user, input, "app.manage")
+    await runAppEffect(
+      "apps.kilnFile.unfollow",
+      changeAppEffect(relay.id, input.appId, ({ brick, config }) =>
+        Effect.succeed({ brick, config, kilnFile: null })
+      )
+    )
+    publishAppChange(relay.id, false)
+    return { following: false as const }
+  },
+})
+
+/** Stops an App following its Kiln file. It stays as it is. */
+export const unfollowAppKilnFile = (user: AuthenticatedUser, data: AppInput) =>
+  runOperationPromise(unfollowKilnFile, data, { user })

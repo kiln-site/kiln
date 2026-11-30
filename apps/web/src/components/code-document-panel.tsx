@@ -40,6 +40,7 @@ export function CodeDocumentPanel({
   cursorAt,
   footer,
   languagePath,
+  notice,
   noun,
   onShare,
   sourceLabel,
@@ -60,6 +61,8 @@ export function CodeDocumentPanel({
   // Buttons from the page, below the document.
   footer?: React.ReactNode
   languagePath: string
+  // A line about the document, above it.
+  notice?: React.ReactNode
   // Lowercase, as in "Copy recipe".
   noun: string
   onShare?: (content: string) => Promise<string>
@@ -255,6 +258,12 @@ export function CodeDocumentPanel({
           </Tooltip>
         </div>
       </div>
+
+      {notice ? (
+        <div className="type-meta shrink-0 border-b px-3 py-1.5 text-muted-foreground">
+          {notice}
+        </div>
+      ) : null}
 
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
         <React.Suspense fallback={<CodeViewerLoadingState />}>

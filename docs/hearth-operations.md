@@ -248,7 +248,12 @@ no state of their own; when each App was last asked is what it recorded.
 An App deploys the same way whatever asked: each ask queues the App's
 deployment (`app.deploy`) under the App, or joins the one waiting there, and
 the deployment holds the App's `#deploy` until its Relay says the build
-ended. See [App deployments](app-deployments.md#how-deployments-queue).
+ended. One of an App that follows its
+[Kiln file](app-deployments.md#the-kiln-file) holds its `#config` too, and
+applies the file under it. Its locks follow what was asked, so
+what's asked while one waits is asked again to hold what the waiting one
+does (`asWaiting`), in the step that joins it. See
+[App deployments](app-deployments.md#how-deployments-queue).
 
 A GitHub sync's run holds the sync's `#files`, and its `#settings`, target
 and connection shared. See [GitHub sync](github-sync.md#when-a-sync-runs).

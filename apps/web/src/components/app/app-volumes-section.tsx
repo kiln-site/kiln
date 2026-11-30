@@ -30,6 +30,7 @@ import {
   type EditableAppConfig,
 } from "@/components/app/app-config-dialogs"
 import { AppGitHubFileDialog } from "@/components/app/app-github-file-dialog"
+import { useAppHeld, type AppHeld } from "@/components/app/app-held"
 import {
   appContainers,
   appRelayAvailable,
@@ -48,6 +49,7 @@ import {
   DrawerPopoverContent,
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
+import { HeldMark, heldBy } from "@/components/held-mark"
 import { InfoCopyValue, InfoSection } from "@/components/info-page"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { shortRelativeFileTime } from "@/components/files/file-time"
@@ -57,6 +59,7 @@ import { VolumeCard } from "@/components/volumes/volume-card"
 import {
   VOLUME_ACTIONS_WIDTH,
   VolumeAction,
+  VolumeActionDisabled,
   VolumeActionGap,
   VolumeActionLink,
   VolumeDeleteAction,
@@ -119,6 +122,9 @@ interface MountRow {
   entry: MountEntry
   filesLink: VolumeLink | null
   filesUnavailable: string | null
+  // What holds it as it is, by name: the Kiln file its App follows, which
+  // set it, and where it is changed.
+  held: string | null
   icon: "file" | "folder" | "volume"
   id: string
   // Why what's written there may be lost, where it may: nothing is said of
@@ -179,7 +185,7 @@ type Dialog =
   // The Compose file, at a mount's definition if it's opened for one.
   | { kind: "compose"; mount: ComposeMount | null }
   | { kind: "edit"; mount: AppMount; name: string }
-  | { entry: AppMount; kind: "file" }
+  | { entry: AppMount; kind: "file"; readOnly: boolean }
   | { kind: "remove"; mount: AppMount; name: string }
   | null
 
@@ -266,6 +272,7 @@ export function AppVolumesSection({
   const compose = useAppRunsCompose(app)
   const { mounts } = config
   const composeFile = useAppComposeMounts(app, config)
+  const held = useAppHeld(app)
   const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
   const canReadHost = useRelayPermission(app.relayId, "relay.files.read")
   const canReadFiles = app.permissions.includes("instance.files.read")
@@ -298,6 +305,7 @@ export function AppVolumesSection({
       canReadHost,
       composeFile,
       filesAvailable: appVolumes?.filesAvailable ?? false,
+      held,
       readable: (id) =>
         id &&
         capabilities &&
@@ -324,6 +332,7 @@ export function AppVolumesSection({
     capabilities,
     appVolumes,
     composeFile,
+    held,
     mounts,
   ])
   // Where its image writes that no row keeps: a Compose file's own anonymous
@@ -523,7 +532,7 @@ export function AppVolumesSection({
       {dialog?.kind === "file" && dialog.entry.source.type === "file" ? (
         <AppCodeDialog
           app={app}
-          canManage
+          canManage={!dialog.readOnly}
           configFor={(draft) => ({
             mounts: mounts.map((entry) =>
               entry.id === dialog.entry.id
@@ -771,6 +780,7 @@ function MountIdentity({ pending, row }: { pending: boolean; row: MountRow }) {
       nameClassName={row.missing ? "text-destructive" : undefined}
       nameAccessory={
         <>
+          {row.held ? <HeldMark by={row.held} /> : null}
           {row.readOnly ? <VolumeTag>Read-only</VolumeTag> : null}
           {row.kept && !row.missing ? (
             <VolumeTag
@@ -805,6 +815,8 @@ function MountActions({
       : null
   const composeEdit =
     canManage && row.composeEditable && row.composeBrick === null
+  // Why it isn't changed here, when its Kiln file set it.
+  const locked = row.held ? heldBy(row.held) : null
   return (
     <DataTableActionGroup>
       {entry.kind === "compose" ? (
@@ -816,7 +828,13 @@ function MountActions({
         >
           {composeEdit ? <Pencil /> : <FileCode2 />}
         </VolumeAction>
-      ) : canManage ? (
+      ) : !canManage ? (
+        <VolumeActionGap />
+      ) : locked ? (
+        <VolumeActionDisabled label={`Edit ${row.name}`} tooltip={locked}>
+          <Pencil />
+        </VolumeActionDisabled>
+      ) : (
         <VolumeAction
           label={`Edit ${row.name}`}
           tooltip="Edit"
@@ -827,16 +845,18 @@ function MountActions({
         >
           <Pencil />
         </VolumeAction>
-      ) : (
-        <VolumeActionGap />
       )}
       {fileMount ? (
         <VolumeAction
-          label={`Edit the contents of ${row.name}`}
-          tooltip="Edit contents"
+          label={`${locked ? "View" : "Edit"} the contents of ${row.name}`}
+          tooltip={locked ? "View contents" : "Edit contents"}
           onClick={() => {
             warmSyntaxCodeEditorModule()
-            onDialog({ entry: fileMount, kind: "file" })
+            onDialog({
+              entry: fileMount,
+              kind: "file",
+              readOnly: locked !== null,
+            })
           }}
           onWarm={warmSyntaxCodeEditorModule}
         >
@@ -873,7 +893,9 @@ function MountActions({
         <VolumeDeleteAction
           blocked={
             entry.kind === "config"
-              ? null
+              ? row.held
+                ? heldBy(row.held)
+                : null
               : row.composeBrick !== null
                 ? `Defined by ${row.composeBrick}`
                 : row.composeEditable
@@ -903,6 +925,8 @@ interface RowContext {
   canReadHost: boolean
   composeFile: AppComposeMounts | null
   filesAvailable: boolean
+  // What the Kiln file it follows set, if it follows one.
+  held: AppHeld | null
   readable: (id: string | null | undefined) => string | null
   // Whether a configured volume that isn't listed is really gone.
   referencesKnown: boolean
@@ -962,6 +986,7 @@ function configRow(context: RowContext, mount: AppMount): MountRow {
     composeEditable: false,
     composeFile: null,
     entry: { kind: "config", mount } as const,
+    held: mountHeld(context.held, mount),
     id: `config:${mount.id}`,
     missing: false,
     readOnly: mount.readOnly,
@@ -1027,6 +1052,14 @@ function configRow(context: RowContext, mount: AppMount): MountRow {
   }
 }
 
+// A mount its Kiln file set is the file's whole: where it is, what it
+// mounts and whether it is read-only.
+function mountHeld(held: AppHeld | null, mount: AppMount): MountRow["held"] {
+  return held?.mounts.includes(`${mount.service ?? ""}:${mount.target}`)
+    ? held.by
+    : null
+}
+
 function composeRow(context: RowContext, mount: ComposeMount): MountRow {
   const relative = mount.kind === "bind" && mount.source.startsWith(".")
   const file = context.composeFile?.path ?? "compose.yaml"
@@ -1063,6 +1096,7 @@ function composeRow(context: RowContext, mount: ComposeMount): MountRow {
     composeEditable: context.composeFile?.editable ?? false,
     composeFile: file,
     entry: { kind: "compose", mount },
+    held: null,
     icon:
       mount.kind === "volume"
         ? "volume"

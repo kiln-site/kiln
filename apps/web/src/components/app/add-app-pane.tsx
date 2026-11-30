@@ -81,10 +81,10 @@ interface NewAppValues {
   brick: string
   database: AppDatabaseDraft
   /**
-   * Whether it is initialized from its repository's Kiln file: its settings
-   * are the file's then, and its Brick and database aren't asked.
+   * How it takes its repository's Kiln file, when it is made from that: its
+   * settings are the file's then, and its Brick and database aren't asked.
    */
-  kilnFile: boolean
+  kilnFile: "follow" | "init" | null
   name: string
   relayId: string
   /** Where a Brick that builds a file finds it. Null, it is written later. */
@@ -128,6 +128,7 @@ export const AddAppPane = React.memo(function AddAppPane({
           autoDeploy: repository.autoDeploy,
           branch: repository.branch,
           connectionId: repository.connectionId,
+          mode: kilnFile,
           name: values.name,
           relayId: values.relayId,
           repository: repository.repository,
@@ -478,7 +479,7 @@ function NewAppForm({
     enabled: fromRepository && githubSourceDraftChosen(repository),
   })
   const preview = fromRepository ? (kilnFile.data ?? null) : null
-  const [kilnChoice, setKilnChoice] = React.useState<KilnFileChoice>("init")
+  const [kilnChoice, setKilnChoice] = React.useState<KilnFileChoice>("follow")
   // One that can't be used is only ever ignored.
   const choice =
     preview?.problem === null && preview.reads ? kilnChoice : "ignore"
@@ -511,7 +512,7 @@ function NewAppForm({
         onSubmit({
           brick: brick.source,
           database,
-          kilnFile: kiln,
+          kilnFile: choice === "ignore" ? null : choice,
           name: name.trim(),
           relayId,
           repository: fromRepository ? repository : null,

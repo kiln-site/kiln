@@ -12,6 +12,7 @@ import {
   loadAppConfigEffect,
   updateAppConfigEffect,
   type AppBrickRecord,
+  type AppKilnFile,
 } from "@/effect/managed-apps"
 import { ownerDisplayName } from "@/effect/relay-owners"
 import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
@@ -88,6 +89,11 @@ export async function getAppConfigHandler(
     | null
   config: AppConfig
   environmentHidden: boolean
+  /**
+   * The Kiln file it follows, and which of its settings the file set, for
+   * an App that follows one: those are changed in its repository.
+   */
+  kilnFile: AppKilnFile | null
 }> {
   const { app } = await authorizedAppFor(user, data, "app.read")
   const canManage = await Effect.runPromise(
@@ -127,6 +133,11 @@ export async function getAppConfigHandler(
           ),
         },
     environmentHidden: !canManage,
+    // The names of the variables it set are part of the environment, which
+    // only those who manage the App read.
+    kilnFile: app.kilnFile
+      ? { ...app.kilnFile, environment: canManage ? app.kilnFile.environment : [] }
+      : null,
   }
 }
 

@@ -20,6 +20,7 @@ import { z } from "zod"
 
 import {
   detachAppBrickEffect,
+  heldByKilnFileMessage,
   renameAppRecordEffect,
   updateAppConfigEffect,
 } from "@/effect/managed-apps"
@@ -27,6 +28,7 @@ import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import { appOwnsVolume } from "@/lib/app-volumes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { heldByKilnFile } from "@/lib/kiln-file.server"
 import type { AccessPermission } from "@/lib/permissions"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
@@ -266,12 +268,20 @@ const changeAppLimits = resourceOperation({
   doing: "Changing this App's limits",
   permission: () => "instance.limits.write",
   run: async (user, data) => {
-    const { relay } = await authorizedAppFor(
+    const { app, relay } = await authorizedAppFor(
       user,
       data,
       "instance.limits.write"
     )
     const limits = { serviceLimits: data.serviceLimits }
+    // Before its Relay applies them: a limit its Kiln file sets is the
+    // file's, and one refused only once applied would run until then.
+    const held = app.kilnFile
+      ? heldByKilnFile(app.config, { ...app.config, ...limits }, app.kilnFile)
+      : null
+    if (held !== null && app.kilnFile) {
+      throw new Error(heldByKilnFileMessage(held, app.kilnFile))
+    }
     // Saved once the Relay applies them, so limits it refuses aren't used
     // by the next deployment, and into the config saved by then, so other
     // edits made meanwhile stay.

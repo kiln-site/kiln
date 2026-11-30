@@ -12,6 +12,7 @@ import type { AppPort } from "@workspace/contracts"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import { useAppRunsCompose } from "@/components/app/app-compose"
+import { useAppHeld } from "@/components/app/app-held"
 import {
   appAddresses,
   appContainers,
@@ -27,6 +28,7 @@ import {
   vanityDomainChoices,
   type DomainSettings,
 } from "@/components/domains-shared"
+import { heldBy } from "@/components/held-mark"
 import { InfoCopyValue, InfoFact, InfoRailCard } from "@/components/info-page"
 import {
   ConnectedDatabasesCard,
@@ -141,6 +143,7 @@ function AppNetwork({ app }: { app: App }) {
     null
   )
   const config = useQuery(appConfigQueryOptions(app.relayId, app.id))
+  const held = useAppHeld(app)
   // A repository's Compose file publishes its own ports, like a pasted one.
   const compose = useAppRunsCompose(
     app,
@@ -331,9 +334,22 @@ function AppNetwork({ app }: { app: App }) {
         )
       )
     else
-      savedPorts.forEach((port, index) =>
-        list.push(portRow(port, `${portPrefix}${index}`, "", canPorts))
-      )
+      savedPorts.forEach((port, index) => {
+        const row = portRow(port, `${portPrefix}${index}`, "", canPorts)
+        // A port its Kiln file publishes is the file's: a deploy would put
+        // it back, so it isn't offered to change here.
+        list.push(
+          held?.ports.includes(`${port.containerPort}/${port.protocol}`)
+            ? {
+                ...row,
+                edit: false,
+                held: held.by,
+                remove: null,
+                removeBlocked: heldBy(held.by),
+              }
+            : row
+        )
+      })
     for (const row of web.rows)
       list.push(
         choosing && row.primary !== null
@@ -345,6 +361,7 @@ function AppNetwork({ app }: { app: App }) {
     app,
     canPorts,
     choosing,
+    held,
     compose,
     live,
     portHost,

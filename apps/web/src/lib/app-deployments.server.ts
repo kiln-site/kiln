@@ -51,7 +51,10 @@ import {
 } from "@/effect/github-api"
 import { loadGitHubConnectionCredentialEffect } from "@/effect/github-sync"
 import { loadSourceTrustPolicyEffect } from "@/effect/source-trusted-accounts"
-import { loadAppConfigEffect } from "@/effect/managed-apps"
+import {
+  loadAppConfigEffect,
+  loadAppKilnFileEffect,
+} from "@/effect/managed-apps"
 import {
   publishNotificationChange,
   replaceNotificationEffect,
@@ -196,7 +199,15 @@ type DeployPlan = typeof DeployPlan.Type
 
 const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
   request: AppDeploymentRequest,
-  id: string
+  id: string,
+  /**
+   * What becomes of the Kiln file an App follows: applied, under the
+   * `#config` a deployment asked of a followed App holds; refused, for one
+   * asked before the App followed it, which holds too little; or left be,
+   * for work that deploys the App as it is configured, as a move of it
+   * does.
+   */
+  kilnFile: "apply" | "leave" | "refuse"
 ) {
   yield* Effect.annotateCurrentSpan({
     "app.id": request.appId,
@@ -241,26 +252,56 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
   if (github === null) return null
   // A commit deployed again, as a rollback, holds until a new one lands.
   // One skipped before deploys once a trusted account pushes it again.
-  if (github && automatic) {
-    const { head } = yield* latestAppDeploymentsEffect(request.appId)
-    if (
-      head?.commitSha === github.commit.sha &&
-      (head.status !== "skipped" || github.skipped)
-    ) {
-      return null
-    }
+  const head =
+    github && automatic
+      ? (yield* latestAppDeploymentsEffect(request.appId)).head
+      : null
+  if (
+    github &&
+    head?.commitSha === github.commit.sha &&
+    (head.status !== "skipped" || github.skipped)
+  ) {
+    return null
   }
+  // The Kiln file an App follows is read at the commit about to deploy,
+  // and what it says is the App's before anything is sent: a push its
+  // source doesn't trust changes no setting either.
+  // One that can't be read or applied fails this deployment, recorded
+  // against its commit below, so a poll says so once and asks no more.
+  const followed =
+    github && !github.skipped && app.kilnFile && kilnFile !== "leave"
+      ? kilnFile === "apply"
+        ? yield* followKilnFile(request, github).pipe(
+            Effect.catch((cause) =>
+              cause instanceof DatabaseError
+                ? Effect.fail(cause)
+                : Effect.succeed({ failed: errorMessage(cause) })
+            )
+          )
+        : // Asked before it followed the file, so it holds too little to
+          // apply it, and deploys nothing of a file it didn't read.
+          {
+            failed:
+              "This App started following its Kiln file while this deployment waited. Deploy it again.",
+          }
+      : null
+  // What it builds, and from where, is the file's to say.
+  const built =
+    github && followed && "changes" in followed
+      ? ((yield* loadAppGitHubSourceEffect(request.appId)) ?? github.source)
+      : github?.source
   const plan: DeployPlan = {
     payload: {
       appId: request.appId,
-      ...(github && {
-        github: {
-          build: github.source.build,
-          commit: github.commit.sha,
-          path: github.source.path,
-          repository: github.source.repository,
-        },
-      }),
+      ...(github &&
+        built && {
+          github: {
+            build: built.build,
+            commit: github.commit.sha,
+            path: built.path,
+            repository: github.source.repository,
+          },
+        }),
       ...(imageDigest && { imageDigest }),
       name: app.name,
       ...(request.noCache && { noCache: true }),
@@ -287,8 +328,57 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
     yield* recordSkipped(plan, github.skipped)
     return null
   }
+  if (followed && "failed" in followed) {
+    yield* recordUnapplied(plan, followed.failed)
+    return null
+  }
   return plan
 })
+
+// A deployment whose Kiln file couldn't be applied, recorded as the one it
+// would have been, with its commit: nothing was sent, and the App is as it
+// was. Whoever can deploy it is told, as of any that failed.
+const recordUnapplied = (plan: DeployPlan, reason: string) =>
+  insertAppDeploymentEffect({
+    ...runningRecord(plan, null),
+    error: reason,
+    finishedAt: plan.record.startedAt,
+    status: "failed",
+  }).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
+    Effect.tap(() =>
+      Effect.sync(() => publishAppDeploymentChange(plan.record.relayId))
+    ),
+    Effect.andThen(
+      announceDeploymentEffect(runningRecord(plan, null), "failed")
+    )
+  )
+
+// Makes a followed App's configuration again from the Kiln file at the
+// commit it is about to deploy, under the `#config` this deployment holds.
+// Imported here, since the file's own changes ask for deployments through
+// this module.
+const followKilnFile = (
+  request: AppDeploymentRequest,
+  github: {
+    commit: { sha: string }
+    readToken: string
+    source: AppGitHubSource
+  }
+) =>
+  Effect.promise(() => import("@/server/kiln-file-apply.server")).pipe(
+    Effect.flatMap(({ applyFollowedKilnFile }) =>
+      promiseEffect(() =>
+        applyFollowedKilnFile({
+          appId: request.appId,
+          commit: github.commit.sha,
+          relayId: request.relayId,
+          repository: github.source.repository,
+          token: github.readToken,
+        })
+      )
+    )
+  )
 
 // A push its source doesn't trust, recorded by the operation's ID as the
 // deployment it would have been, so the next poll of the same commit asks
@@ -568,6 +658,8 @@ const githubCommit = Effect.fnUntraced(function* (
       : null
   return {
     commit,
+    // Read with, and never kept: a plan holds only what makes another.
+    readToken,
     ...(skipped && { skipped }),
     source,
     token: {
@@ -898,6 +990,12 @@ const DeployInput = Schema.Struct({
   brick: Schema.optionalKey(Schema.Boolean),
   /** Builds without the cache, whatever joins it: it's how, not what. */
   noCache: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Whether the App followed its Kiln file when this was asked, which
+   * decides what the deployment holds: the file is applied under its
+   * `#config`.
+   */
+  follows: Schema.optionalKey(Schema.Boolean),
 })
 type DeployInput = typeof DeployInput.Type
 
@@ -934,11 +1032,20 @@ export const deployAppOperation = durableOperation({
           // its image as it stands, not the image offered for the one before.
           ...((waiting.brick || asked.brick) && { brick: true }),
           ...((waiting.noCache || asked.noCache) && { noCache: true }),
+          // What joins holds what the one waiting does.
+          ...(waiting.follows && { follows: true }),
         },
+  // What's asked holds what the deployment waiting does, whether or not
+  // the App follows its Kiln file by now.
+  asWaiting: (waiting, { follows: _asked, ...asked }): DeployInput => ({
+    ...asked,
+    ...(waiting.follows && { follows: true }),
+  }),
   doing: () => "Deploying this App",
   input: DeployInput,
   kind: deployAppKind,
-  locks: (input) => appDeploymentLocks(input.relayId, input.appId),
+  locks: (input) =>
+    appDeploymentLocks(input.relayId, input.appId, input.follows === true),
   // Starts once its Relay is there to deploy it, has the databases it
   // keeps for the app (handed over as its own operation, started here if
   // it's not), runs no deployment from before deployments queued, which
@@ -1081,7 +1188,9 @@ const awaitsDatabase = Effect.fnUntraced(function* (
 const takeTurn = (
   input: DeployInput,
   id: string,
-  unready: "gone" | "waiting" | null
+  unready: "gone" | "waiting" | null,
+  /** What becomes of the Kiln file it follows (`prepareAppDeploymentEffect`). */
+  kilnFile: "apply" | "leave" | "refuse" = input.follows ? "apply" : "refuse"
 ) =>
   Effect.gen(function* () {
     // Its step run again, after it refused what was asked: refused still.
@@ -1125,7 +1234,7 @@ const takeTurn = (
       if (!decided) return null
       request = decided.request
       if (decided.refused) return yield* Effect.fail(decided.refused)
-      const plan = yield* prepareAppDeploymentEffect(request, id)
+      const plan = yield* prepareAppDeploymentEffect(request, id, kilnFile)
       if (plan && request.trigger === "poll") {
         pollFailures.delete(`${input.relayId}:${input.appId}`)
       }
@@ -1346,7 +1455,7 @@ export const deployHeldApp = (
     const plan = yield* Activity.make({
       name: named("plan"),
       success: Schema.NullOr(DeployPlan),
-      execute: takeTurn(input, ask.id, null),
+      execute: takeTurn(input, ask.id, null, "leave"),
     })
     if (plan) yield* sendPlanned(input, plan, named)
   })
@@ -1621,29 +1730,42 @@ export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
     trigger: AppDeploymentAsk
     userId?: string | null
   }) {
-    const id = yield* queueDurableOperation(
-      deployAppOperation,
-      {
-        appId: ask.appId,
-        relayId: ask.relayId,
-        trigger: ask.trigger,
-        ...(ask.commit && {
-          commit: {
-            ...(ask.commit.actor && { actor: ask.commit.actor }),
-            source: ask.commit.source,
-            value: ask.commit.sha,
-          },
-        }),
-        ...(ask.image && {
-          image: { source: ask.image.source, value: ask.image.digest },
-        }),
-        requestedBy: ask.userId ?? null,
-        ...(ask.awaitProvisioning && { awaitProvisioning: true }),
-        ...(ask.brick && { brick: true }),
-        ...(ask.noCache && { noCache: true }),
-      },
-      { key: appDeployKey(ask.relayId, ask.appId) }
+    const queue = (follows: boolean) =>
+      queueDurableOperation(
+        deployAppOperation,
+        {
+          appId: ask.appId,
+          relayId: ask.relayId,
+          trigger: ask.trigger,
+          ...(ask.commit && {
+            commit: {
+              ...(ask.commit.actor && { actor: ask.commit.actor }),
+              source: ask.commit.source,
+              value: ask.commit.sha,
+            },
+          }),
+          ...(ask.image && {
+            image: { source: ask.image.source, value: ask.image.digest },
+          }),
+          requestedBy: ask.userId ?? null,
+          ...(ask.awaitProvisioning && { awaitProvisioning: true }),
+          ...(ask.brick && { brick: true }),
+          ...(ask.noCache && { noCache: true }),
+          ...(follows && { follows: true }),
+        },
+        { key: appDeployKey(ask.relayId, ask.appId) }
+      )
+    // One that follows its Kiln file holds its configuration too, to apply
+    // the file under. An App that can't be read holds only its deployment.
+    const follows = yield* loadAppKilnFileEffect(ask.relayId, ask.appId).pipe(
+      Effect.map((kilnFile) => kilnFile !== null),
+      Effect.catch(() => Effect.succeed(false))
     )
+    // What joins a deployment waiting holds what that one does
+    // (`asWaiting`): one asked before the App began or stopped following
+    // is joined as it was asked, and says so when its turn comes if it
+    // holds too little.
+    const id = yield* queue(follows)
     publishAppDeploymentChange(ask.relayId)
     return id
   }

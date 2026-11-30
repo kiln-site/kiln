@@ -30,6 +30,7 @@ import {
   type EditableAppConfig,
 } from "@/components/app/app-config-dialogs"
 import { AppGitHubFileDialog } from "@/components/app/app-github-file-dialog"
+import { AppKilnFileControl } from "@/components/app/app-kiln-file"
 import {
   appContainers,
   appRelayAvailable,
@@ -83,11 +84,16 @@ export function AppProfile({
         )
       }
       brickAction={
-        !canManage ? null : follows === undefined ? (
-          <AppBrickConfigureButton app={app} />
-        ) : (
-          // What it deploys is its Brick's to say while it follows one.
-          <AppBrickDetachButton app={app} brick={follows} />
+        !canManage ? null : (
+          <div className="flex min-w-0 shrink-0 items-center gap-1">
+            <AppKilnFileControl app={app} />
+            {follows === undefined ? (
+              <AppBrickConfigureButton app={app} />
+            ) : (
+              // What it deploys is its Brick's to say while it follows one.
+              <AppBrickDetachButton app={app} brick={follows} />
+            )}
+          </div>
         )
       }
       favorite={
