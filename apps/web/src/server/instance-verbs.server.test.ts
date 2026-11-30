@@ -11,10 +11,11 @@ import {
 import { Effect } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
+import { performCliPowerActionEffect } from "@/effect/cli-api"
 import { InstanceDirectory } from "@/effect/instance-ids"
 import { createAppRecordEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
-import { disposeAppRuntime } from "@/effect/runtime"
+import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperationPromise } from "@/operations/operation"
@@ -528,6 +529,55 @@ describeMysql("what every instance can be asked to do", () => {
           assert.strictEqual(
             yield* refusal(() => stop(tunnelId, "deployer")),
             "ResourceNotFoundError"
+          )
+        })
+    )
+
+    // The CLI names game servers. Its power command must not reach another
+    // kind by its ID, nor a server through a Relay it isn't on.
+    it.effect(
+      "keeps the CLI's power command to the game server it names, and says the CLI asked",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const principal = {
+            credentialId: "credential",
+            mode: "full_access" as const,
+            user: { ...sessionUser("admin"), role: "admin" as const },
+          }
+          const power = (instanceId: string, on: string) =>
+            runAppEffect(
+              "cli.power",
+              performCliPowerActionEffect(principal, {
+                action: "stop",
+                instanceId,
+                relayId: on,
+              })
+            )
+
+          for (const [id, on] of [
+            [appId, relayId],
+            [databaseId, relayId],
+            [serverId, otherRelayId],
+          ] as const) {
+            const refused = yield* Effect.promise(() =>
+              power(id, on).then(
+                () => null,
+                (cause: { code?: string }) => cause.code
+              )
+            )
+            assert.strictEqual(refused, "not_found")
+          }
+          assert.deepStrictEqual(asked("instance.action"), [])
+
+          const stopped = yield* Effect.promise(() => power(serverId, relayId))
+          assert.strictEqual(stopped.instance.id, serverId)
+          // Its Relay is told the person and the link they asked through.
+          assert.deepStrictEqual(
+            relay.rpc.mock.calls
+              .filter(([, operation]) => operation === "instance.action")
+              .map(([, , , , subject]) => subject),
+            ["cli/credential/admin"]
           )
         })
     )
