@@ -49,9 +49,7 @@ import {
   writeCliFileEffect,
 } from "@/effect/cli-api"
 import { CliAccessError } from "@/effect/errors"
-import { runAppEffect } from "@/effect/runtime"
-import type { AppCache } from "@/effect/cache"
-import type { Database } from "@/effect/database"
+import { runAppEffect, type AppServices } from "@/effect/runtime"
 import {
   cliFailureResponse,
   cliInvalidRequest,
@@ -327,7 +325,7 @@ async function authenticateRequest(
 
 function runCliEffect<TResult, TError>(
   name: string,
-  effect: Effect.Effect<TResult, TError, AppCache | Database>
+  effect: Effect.Effect<TResult, TError, AppServices>
 ): Promise<Response> {
   return runAppEffect(
     name,

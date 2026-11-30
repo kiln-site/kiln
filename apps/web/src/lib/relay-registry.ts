@@ -1006,12 +1006,18 @@ export function persistPairedRelayEffect(input: {
         }
 
         // Its ID is reserved like any instance's; one another instance
-        // holds refuses the pairing.
+        // holds refuses the pairing. A Relay is where it is, so the
+        // directory finds it as it finds what runs on it.
         yield* transaction.execute(
           `INSERT IGNORE INTO ${databaseTable("instance_id")}
-             (id, kind, request_key, created_at)
-           VALUES (?, 'relay', NULL, ?)`,
-          [input.id, now]
+             (id, kind, relay_id, request_key, created_at)
+           VALUES (?, 'relay', ?, NULL, ?)`,
+          [input.id, input.id, now]
+        )
+        yield* transaction.execute(
+          `UPDATE ${databaseTable("instance_id")} SET relay_id = id
+            WHERE id = ? AND kind = 'relay' AND relay_id IS NULL`,
+          [input.id]
         )
         const holders = yield* transaction.queryRows<
           RowDataPacket & { kind: string }

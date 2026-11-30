@@ -5,6 +5,7 @@ import { Reactivity } from "effect/reactivity"
 import { SqlClient } from "effect/sql"
 
 import { Database, databaseClientConfig, makeDatabase } from "@/effect/database"
+import { InstanceDirectory } from "@/effect/instance-ids"
 import { applyMigrations } from "@/effect/migrations"
 import { databaseTableName } from "@/lib/database-config"
 import { operationsTablePrefix } from "@/operations/engine"
@@ -31,13 +32,21 @@ const migratedClient = Layer.effectDiscard(applyMigrations(migrations)).pipe(
   Layer.provideMerge(testDatabaseClient(process.env.DB_NAME ?? ""))
 )
 
-// A migrated database for the current worker, exposed both as Effect SQL and
-// as Kiln's `Database` service. Shared by every test in a `layer(...)` block;
-// call `resetDatabase` at the start of each test.
-export const TestDatabase = Layer.effect(
-  Database,
-  Effect.map(SqlClient.SqlClient, (sql) => makeDatabase(Effect.succeed(sql)))
-).pipe(Layer.provideMerge(migratedClient))
+// A migrated database for the current worker, exposed as Effect SQL, as
+// Kiln's `Database` service, and as the instance directory kept in it.
+// Shared by every test in a `layer(...)` block; call `resetDatabase` at the
+// start of each test.
+export const TestDatabase = InstanceDirectory.layer.pipe(
+  Layer.provideMerge(
+    Layer.effect(
+      Database,
+      Effect.map(SqlClient.SqlClient, (sql) =>
+        makeDatabase(Effect.succeed(sql))
+      )
+    )
+  ),
+  Layer.provideMerge(migratedClient)
+)
 
 // Empties every table except the migration ledgers (Kiln's and the operations
 // engine's two) and the engine's shard locks and runners, which a running

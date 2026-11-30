@@ -1,6 +1,6 @@
 // The tunnels' server functions; what they run is in `tunnels.server.ts`.
 
-import { reserveInstanceId } from "@/effect/instance-ids"
+import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { runAppEffect } from "@/effect/runtime"
 import { verifyTailscaleOAuthCredentialEffect } from "@/effect/tailscale-api"
 import { loadTunnelNameEffect } from "@/effect/tunnel-names"

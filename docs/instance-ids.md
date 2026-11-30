@@ -7,13 +7,23 @@ has one ID: 12 lowercase hexadecimal characters, such as `a7c39f204bd1`.
   built from a Relay's ID and an instance's; URLs, the CLI, APIs, permissions,
   lock keys, and every record use the same 12 characters.
 - It's unique across every kind and every Relay, live or deleted. Hearth's
-  instance directory (`kiln_instance_id`) reserves each one with
-  `reserveInstanceIdEffect` (`apps/web/src/effect/instance-ids.ts`), which
-  retries a collision and, given a request key such as a create's idempotency
-  key, returns the same ID however often that request is retried. An ID
-  something else chose, such as a Relay's own, is claimed with
-  `claimInstanceIdEffect`. Deleted instances keep their reservation, so an old
-  reference never comes to mean a new instance. An
+  instance directory (`kiln_instance_id`) is the `InstanceDirectory` service
+  (`apps/web/src/effect/instance-ids.ts`). `reserve` reserves each one,
+  retrying a collision and, given a request key such as a create's idempotency
+  key, returning the same ID however often that request is retried. An ID
+  something else chose, such as a Relay's own, is taken with `claim`. Deleted
+  instances keep their reservation, so an old reference never comes to mean a
+  new instance.
+- It says where the instance is. The directory records the Relay each game
+  server, App, database and gateway is on: when its record is made (`claim`
+  with its Relay), or for a gateway when its ID is reserved. A Relay is where
+  it is, and a tunnel is on no one Relay. An instance never changes kind and
+  never moves, since moving one makes a copy with an ID of its own, so the
+  first Relay to hold an ID keeps it and another naming the same ID is
+  refused. `locate` reads what an ID names and where it is, so anything given
+  an ID alone, such as the CLI, finds the instance without being told its
+  kind or its Relay. An ID nothing was made under, a group's and a
+  destination's name no instance there. An
   [instance group](instances.md#instance-groups) takes its ID from the same
   directory, so a group's ID is never an instance's. So does a
   [backup destination](backups.md#storage-destinations)

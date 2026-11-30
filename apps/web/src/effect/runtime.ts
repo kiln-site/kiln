@@ -7,6 +7,7 @@ import { AppCacheLive } from "./cache"
 import type { Database } from "./database"
 import { DatabaseLive } from "./database"
 import { loadedKilnInstallationId } from "./installation"
+import { InstanceDirectory } from "./instance-ids"
 import {
   OperationsEngineLive,
   type OperationsEngineService,
@@ -44,9 +45,17 @@ const TelemetryLive = Layer.unwrap(
 )
 
 /** What every effect run on Hearth's runtime may use. */
-export type AppServices = AppCache | Database | OperationsEngineService
+export type AppServices =
+  | AppCache
+  | Database
+  | InstanceDirectory
+  | OperationsEngineService
 
-const ServicesLive = Layer.mergeAll(DatabaseLive, AppCacheLive)
+const ServicesLive = Layer.mergeAll(
+  DatabaseLive,
+  AppCacheLive,
+  InstanceDirectory.layer.pipe(Layer.provide(DatabaseLive))
+)
 const AppLive = Layer.mergeAll(
   OperationsEngineLive.pipe(Layer.provideMerge(ServicesLive)),
   TelemetryLive

@@ -63,7 +63,7 @@ import { requireEligibleResourceUser } from "@/server/auth"
 import { connectDatabase } from "@/server/database-connections.server"
 import { saveDatabaseNames } from "@/server/database-public.server"
 import { createDatabase } from "@/server/database-create.server"
-import { reserveInstanceId } from "@/effect/instance-ids"
+import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
   authorizedDatabase,
