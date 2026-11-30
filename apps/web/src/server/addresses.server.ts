@@ -1767,7 +1767,7 @@ interface ClaimInput {
   actor: DomainActor
   hostnames: ReadonlyArray<string>
   /** Puts some hostnames through Cloudflare's proxy, or takes them out. */
-  proxy?: WebHostnameProxyChange
+  proxy?: ReadonlyArray<WebHostnameProxyChange>
   resource: WebHostnameResource
 }
 
@@ -1877,11 +1877,13 @@ export function saveWebRouteHostnamesEffect<A, E, R>(
     "dns.webRoutes.save",
     input.resource,
     Effect.gen(function* () {
-      const proxy = input.proxy && {
-        hostnames: [...new Set(input.proxy.hostnames.map(canonicalHostname))],
-        proxied: input.proxy.proxied,
+      const proxies = (input.proxy ?? []).map((change) => ({
+        hostnames: [...new Set(change.hostnames.map(canonicalHostname))],
+        proxied: change.proxied,
+      }))
+      for (const proxy of proxies) {
+        if (proxy.proxied) yield* refuseProxiedGameAddressEffect(input, proxy)
       }
-      if (proxy?.proxied) yield* refuseProxiedGameAddressEffect(input, proxy)
       // A failed save keeps its claims: the Relay may have taken the
       // routes even so. They get no record until a save says the routes
       // use them, and the next save that doesn't lets them go.
@@ -1913,7 +1915,7 @@ export function saveWebRouteHostnamesEffect<A, E, R>(
           .map((row) => row.id)
       )
       yield* setWebHostnamesRoutedEffect(input.resource, [...wanted])
-      if (proxy) {
+      for (const proxy of proxies) {
         yield* setWebHostnamesProxiedEffect(
           input.resource,
           proxy.hostnames.filter((hostname) => wanted.has(hostname)),

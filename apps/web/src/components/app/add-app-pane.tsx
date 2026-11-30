@@ -138,6 +138,7 @@ export const AddAppPane = React.memo(function AddAppPane({
         })
         return {
           created: { ...created, deployError: null },
+          routeError: created.routeError,
           sourceError: created.sourceError,
         }
       }
@@ -148,7 +149,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       const created = await createApp({
         data: { ...input, idempotencyKey: idempotencyKeyFor(input) },
       })
-      if (!repository) return { created, sourceError: null }
+      if (!repository) return { created, routeError: null, sourceError: null }
       // The App exists by now; a source it can't save is set on its page.
       const sourceError = await recoverPromise(
         () =>
@@ -163,9 +164,9 @@ export const AddAppPane = React.memo(function AddAppPane({
           }).then(() => null),
         (cause) => (cause instanceof Error ? cause.message : String(cause))
       )
-      return { created, sourceError }
+      return { created, routeError: null, sourceError }
     },
-    onSuccess: async ({ created, sourceError }) => {
+    onSuccess: async ({ created, routeError, sourceError }) => {
       if (sourceError) {
         showToast({
           message: `App created, but its repository wasn't saved: ${sourceError}`,
@@ -175,6 +176,13 @@ export const AddAppPane = React.memo(function AddAppPane({
         showToast({
           message: `App created, but it wasn't deployed: ${created.deployError}`,
           type: "error",
+        })
+      }
+      // From a Kiln file, it can be made without the routes the file says.
+      if (routeError) {
+        showToast({
+          message: `App created, but its routes weren't saved: ${routeError}`,
+          type: "warning",
         })
       }
       // The App's page resolves it from the directory, so the directory has

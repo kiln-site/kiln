@@ -10,10 +10,13 @@ import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { dnsKey } from "@/lib/dns-operations"
 import { readRepositoryKilnFileEffect } from "@/lib/kiln-file.server"
+import { exclusive } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { askAppDeploy } from "@/server/app-deploy-ask.server"
+import { releaseKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { errorText, usable } from "@/server/kiln-file.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 
@@ -76,11 +79,22 @@ async function requireKilnFileOwner(user: AuthenticatedUser, data: AppInput) {
 
 // Starts with nothing held: the deployment that follows reads the file and
 // takes what it sets. Its owner's to turn on, since the file acts as them.
+// Holds its DNS too, for a route still marked from a file it followed
+// before, which is saved as its owner's.
 const followKilnFile = resourceOperation({
   kind: "app",
   id: (input: AppInput) => input.appId,
   name: "app.kilnFile.follow",
   lock: { part: "config" },
+  alsoLocks: (input) => [
+    exclusive(
+      dnsKey({
+        relayId: input.relayId,
+        resourceId: input.appId,
+        resourceType: "app",
+      })
+    ),
+  ],
   doing: "Following its Kiln file",
   permission: () => "app.manage",
   run: async (user, input) => {
@@ -105,6 +119,11 @@ const followKilnFile = resourceOperation({
       ).pipe(Effect.tap((found) => usable(found, source.repository)))
     )
     const path = read?.path ?? ""
+    // Before it follows: nothing is the file's until a deployment reads it.
+    await runAppEffect(
+      "kilnFile.routes.release",
+      releaseKilnRoutesEffect(user, { id: input.appId, relayId: relay.id })
+    )
     await runAppEffect(
       "apps.kilnFile.follow",
       changeAppEffect(relay.id, input.appId, ({ brick, config, kilnFile }) =>
@@ -125,6 +144,7 @@ const followKilnFile = resourceOperation({
                 mounts: [],
                 path,
                 ports: [],
+                primary: false,
               } satisfies AppKilnFile,
             })
       )

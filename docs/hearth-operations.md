@@ -249,8 +249,8 @@ An App deploys the same way whatever asked: each ask queues the App's
 deployment (`app.deploy`) under the App, or joins the one waiting there, and
 the deployment holds the App's `#deploy` until its Relay says the build
 ended. One of an App that follows its
-[Kiln file](app-deployments.md#the-kiln-file) holds its `#config` too, and
-applies the file under it. Its locks follow what was asked, so
+[Kiln file](app-deployments.md#the-kiln-file) holds its `#config` and `#dns`
+too, and applies the file under them. Its locks follow what was asked, so
 what's asked while one waits is asked again to hold what the waiting one
 does (`asWaiting`), in the step that joins it. See
 [App deployments](app-deployments.md#how-deployments-queue).

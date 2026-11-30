@@ -3,7 +3,7 @@ import {
   type AppGitHubBuild,
   type KilnFile,
 } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Schedule } from "effect"
 import {
   getGitHubBranchHeadEffect,
   getGitHubRepositoryEffect,
@@ -34,6 +34,7 @@ import {
   provisionConfiguredApp,
 } from "@/server/app-create.server"
 import { connectionToken } from "@/server/github-sync.server"
+import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { errorText, usable } from "@/server/kiln-file.server"
 import { requiredRelay } from "@/server/managed-database-access"
 
@@ -61,6 +62,7 @@ export interface KilnFilePreview {
     limits: boolean
     mounts: Array<{ path: string; what: string }>
     ports: Array<string>
+    routes: Array<string>
   } | null
 }
 
@@ -84,6 +86,15 @@ function previewOf(file: KilnFile): NonNullable<KilnFilePreview["reads"]> {
               : "a file written in it",
     })),
     ports: file.ports.map((port) => `${port.hostPort}/${port.protocol}`),
+    routes: file.routes.map((route) => {
+      const beside = [
+        ...(route.primary ? ["primary"] : []),
+        ...(route.proxied ? ["through Cloudflare"] : []),
+      ]
+      return `${route.hostname}${route.path ?? ""}${
+        beside.length > 0 ? ` (${beside.join(", ")})` : ""
+      }`
+    }),
   }
 }
 
@@ -145,17 +156,27 @@ interface PreparedKilnApp {
   made: KilnConfiguration
   name: string
   relayId: string
+  /** The routes its file says, saved as it is made. */
+  routes: KilnFile["routes"]
 }
 
 /**
  * What an App's settings take of whoever sets them, beyond configuring it,
- * as setting each by hand does: its limits, and a path on the node.
+ * as setting each by hand does: its limits, its routes, and a path on the
+ * node.
  */
 export async function requireKilnSettings(
   user: AuthenticatedUser,
   at: { appId?: string; relayId: string },
-  set: { hostPath: boolean; limits: boolean }
+  set: { hostPath: boolean; limits: boolean; routes: boolean }
 ) {
+  if (set.routes) {
+    await requireRelayPermission({
+      ...at,
+      permission: "instance.network.write",
+      user,
+    })
+  }
   if (set.limits) {
     await requireRelayPermission({
       ...at,
@@ -205,6 +226,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
                 (mount) => mount.source.type === "host"
               ),
               limits: Object.keys(input.made.config.serviceLimits).length > 0,
+              routes: input.routes.length > 0,
             }
           )
         })
@@ -239,13 +261,48 @@ const createKilnApp = operation<PreparedKilnApp>()({
         // Initialized, it follows nothing: every setting is its owner's
         // from the start.
         ...(input.follows && {
-          kilnFile: { ...input.made.held, ...input.follows },
+          kilnFile: {
+            ...input.made.held,
+            ...input.follows,
+            // Until a deployment has set one: a route that couldn't be
+            // saved now would leave it held with nothing chosen.
+            primary: false,
+          },
         }),
         mounts,
         name: input.name,
         volumes: input.made.volumes,
       })
-      return { id: made.id, relayId: relay.id }
+      // Its routes, while the App is held whole and before it has a
+      // source, so its first deployment finds them there. An App is made
+      // either way, and says what it couldn't be given.
+      const routeError =
+        input.routes.length > 0
+          ? await recoverPromise(
+              () =>
+                runAppEffect(
+                  "kilnFile.install.routes",
+                  saveKilnRoutesEffect(
+                    user,
+                    { id: made.id, relayId: relay.id },
+                    { follows: input.follows !== null, routes: input.routes }
+                  ).pipe(
+                    // Its Relay makes it in the background, and takes no
+                    // route for an App it hasn't made yet: asked again
+                    // until it has, for as long as making one may take.
+                    Effect.retry({
+                      schedule: Schedule.spaced("2 seconds"),
+                      times: 45,
+                      while: (cause) =>
+                        /app not found/iu.test(errorText(cause)),
+                    }),
+                    Effect.as(null)
+                  )
+                ),
+              errorText
+            )
+          : null
+      return { id: made.id, relayId: relay.id, routeError }
     }),
   audit: ({ input }) => ({
     id: input.id,
@@ -328,11 +385,12 @@ async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
       made,
       name: data.name,
       relayId: data.relayId,
+      routes: file.routes,
     },
     { user }
   )
-  // An address of Kiln's, as any new App gets.
-  await addressNewApp(user, created)
+  // An address of Kiln's when the file says no route of its own.
+  if (file.routes.length === 0) await addressNewApp(user, created)
   // Its repository, and its first deployment, by what saves any App's. The
   // App is made either way: a source that couldn't be saved is said, and
   // is set on the App's page.

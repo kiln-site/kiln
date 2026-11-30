@@ -417,6 +417,7 @@ const RelayWebRouteRowSchema = Schema.Struct({
   httpsRedirect: Schema.Number,
   id: Schema.String,
   instanceId: Schema.String,
+  kilnFile: Schema.Number,
   name: Schema.String,
   path: Schema.String,
   redirectPermanent: Schema.Number,
@@ -2170,6 +2171,19 @@ const migrations = SqliteMigrator.fromRecord({
     if (!columns.some(({ name }) => name === "certificate_sha256")) return
     yield* sql`ALTER TABLE relay_database_public DROP COLUMN certificate_sha256`
   }),
+  // A route its App's Kiln file set says so, where the route is kept.
+  "56_web_route_kiln_file": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{ name: string }>`
+      SELECT name FROM pragma_table_info('relay_web_routes')
+    `
+    if (columns.some((column) => column.name === "kiln_file")) return
+    yield* sql`
+      ALTER TABLE relay_web_routes
+      ADD COLUMN kiln_file INTEGER NOT NULL DEFAULT 0
+        CHECK (kiln_file IN (0, 1))
+    `
+  }),
 })
 
 // A public database's names, as saved; none when unreadable, which no
@@ -2964,6 +2978,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             target_port AS targetPort,
             www,
             https_redirect AS httpsRedirect,
+            kiln_file AS kilnFile,
             redirect_to AS redirectTo,
             redirect_permanent AS redirectPermanent,
             redirect_preserve_path AS redirectPreservePath
@@ -2983,6 +2998,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             target_port AS targetPort,
             www,
             https_redirect AS httpsRedirect,
+            kiln_file AS kilnFile,
             redirect_to AS redirectTo,
             redirect_permanent AS redirectPermanent,
             redirect_preserve_path AS redirectPreservePath
@@ -2995,6 +3011,7 @@ const makeRelayStateStore = Effect.gen(function* () {
       httpsRedirect: row.httpsRedirect === 1,
       id: row.id,
       instanceId: row.instanceId,
+      ...(row.kilnFile === 1 ? { kilnFile: true as const } : {}),
       name: row.name,
       path: row.path || null,
       redirect:
@@ -5369,6 +5386,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                   target_port,
                   www,
                   https_redirect,
+                  kiln_file,
                   redirect_to,
                   redirect_permanent,
                   redirect_preserve_path,
@@ -5385,6 +5403,7 @@ const makeRelayStateStore = Effect.gen(function* () {
                   ${route.targetPort},
                   ${route.www},
                   ${route.httpsRedirect ? 1 : 0},
+                  ${route.kilnFile ? 1 : 0},
                   ${route.redirect?.to ?? null},
                   ${route.redirect?.permanent === false ? 0 : 1},
                   ${route.redirect?.preservePath === false ? 0 : 1},

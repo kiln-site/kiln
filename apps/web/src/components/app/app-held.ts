@@ -23,6 +23,8 @@ export interface AppHeld {
   mounts: ReadonlyArray<string>
   /** The ports of its container it publishes, each as `25/tcp`. */
   ports: ReadonlyArray<string>
+  /** Whether it names the App's primary address. */
+  primary: boolean
 }
 
 export function appHeld({ kilnFile }: Pick<AppConfigData, "kilnFile">) {
@@ -34,6 +36,7 @@ export function appHeld({ kilnFile }: Pick<AppConfigData, "kilnFile">) {
     limits: kilnFile.limits,
     mounts: kilnFile.mounts,
     ports: kilnFile.ports,
+    primary: kilnFile.primary,
   }
   return held
 }

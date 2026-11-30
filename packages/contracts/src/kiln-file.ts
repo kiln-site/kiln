@@ -8,7 +8,10 @@ import {
   appMountsSchema,
   appPortSchema,
   appRepositoryPathSchema,
+  relayWebRouteInputsSchemaFor,
+  webRouteHostnames,
   type AppPort,
+  type RelayInstanceWebRouteInput,
 } from "./index.js"
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
@@ -124,6 +127,7 @@ const fileSchema = z.strictObject({
   limits: limitsSchema.optional(),
   mounts: z.array(mountSchema).optional(),
   ports: z.array(z.unknown()).optional(),
+  routes: z.array(z.unknown()).optional(),
 })
 
 /** What a Kiln file mounts at a path of its App's container. */
@@ -147,6 +151,24 @@ export interface KilnLimit {
   memoryBytes?: number
 }
 
+/**
+ * A web route a Kiln file sets: the route as the Add Route dialog saves
+ * one, with the two things Hearth keeps beside it. Both are off unless the
+ * file says.
+ */
+export type KilnRoute = RelayInstanceWebRouteInput & {
+  /** Whether it is its App's primary address. One route at most is. */
+  primary: boolean
+  /** The dialog's "Proxy through Cloudflare". */
+  proxied: boolean
+}
+
+// What a route says of itself that its Relay doesn't keep.
+const routeBesideSchema = z.object({
+  primary: z.boolean().optional(),
+  proxied: z.boolean().optional(),
+})
+
 /** A Kiln file, read: the settings it sets, each as its App keeps them. */
 export interface KilnFile {
   /** What it builds, and from where in its repository. */
@@ -163,6 +185,8 @@ export interface KilnFile {
   limits: Readonly<Record<string, KilnLimit>>
   mounts: ReadonlyArray<KilnMount>
   ports: ReadonlyArray<AppPort>
+  /** Its web routes, each as the Add Route dialog saves one. */
+  routes: ReadonlyArray<KilnRoute>
 }
 
 const memoryUnits: Record<string, number> = {
@@ -348,6 +372,74 @@ export function readKilnFile(
     if (typeof set === "string") return { problem: set }
     if (Object.keys(set).length > 0) limits[""] = set
   }
+  // Each route as the Add Route dialog saves one, by its fields and under
+  // its rules. Which route is which, and whose, are Hearth's to say.
+  const asked = read.data.routes ?? []
+  const misplaced = asked.findIndex(
+    (route) =>
+      typeof route === "object" &&
+      route !== null &&
+      ("id" in route || "kilnFile" in route)
+  )
+  if (misplaced !== -1) {
+    return {
+      problem: `routes.${misplaced}: id and kilnFile aren't a file's to set`,
+    }
+  }
+  const beside: Array<Pick<KilnRoute, "primary" | "proxied">> = []
+  const relayed: Array<unknown> = []
+  for (const [index, route] of asked.entries()) {
+    if (typeof route !== "object" || route === null) {
+      beside.push({ primary: false, proxied: false })
+      relayed.push(route)
+      continue
+    }
+    const { primary, proxied, ...rest } = route as Record<string, unknown>
+    const said = routeBesideSchema.safeParse({ primary, proxied })
+    if (!said.success) {
+      return { problem: problemOf(said.error, ["routes", index]) }
+    }
+    beside.push({
+      primary: said.data.primary ?? false,
+      proxied: said.data.proxied ?? false,
+    })
+    relayed.push({
+      path: null,
+      // A Dockerfile's one container goes by this name.
+      ...(compose ? {} : { service: "app" }),
+      ...(rest.redirect ? { targetPort: null } : {}),
+      ...rest,
+    })
+  }
+  const parsed = relayWebRouteInputsSchemaFor("app").safeParse(relayed)
+  if (!parsed.success) return { problem: problemOf(parsed.error, ["routes"]) }
+  const routes: Array<KilnRoute> = parsed.data.map((route, index) => ({
+    ...route,
+    ...beside[index]!,
+  }))
+  // An App has one primary address, and it is somewhere it serves.
+  const primaries = routes.filter((route) => route.primary)
+  if (primaries.length > 1) {
+    return { problem: "routes: Only one route can be the primary address" }
+  }
+  if (primaries[0]?.redirect) {
+    return {
+      problem: "routes: A route that redirects can't be the primary address",
+    }
+  }
+  // Cloudflare's proxy is a name's, not a route's: every route of a name,
+  // and of its www name, says the same.
+  const through = new Map<string, boolean>()
+  for (const route of routes) {
+    for (const hostname of webRouteHostnames(route)) {
+      if ((through.get(hostname) ?? route.proxied) !== route.proxied) {
+        return {
+          problem: `routes: ${hostname} is proxied by one route and not by another. Say the same for each.`,
+        }
+      }
+      through.set(hostname, route.proxied)
+    }
+  }
   return {
     file: {
       build,
@@ -359,6 +451,7 @@ export function readKilnFile(
       limits,
       mounts,
       ports: ports.data,
+      routes,
     },
   }
 }

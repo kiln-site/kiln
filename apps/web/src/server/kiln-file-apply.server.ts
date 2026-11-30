@@ -16,6 +16,7 @@ import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { developmentBypassUserId } from "@/lib/development-bypass"
+import { dnsKey } from "@/lib/dns-operations"
 import {
   kilnConfiguration,
   kilnConfigurationProblem,
@@ -23,10 +24,12 @@ import {
   readKilnMountedFilesEffect,
 } from "@/lib/kiln-file.server"
 import { currentActingUser } from "@/operations/acting-user"
+import { exclusive } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeBrickVolumes } from "@/server/app-brick-volumes.server"
 import { requireKilnSettings } from "@/server/kiln-file-install.server"
+import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { errorText, usable } from "@/server/kiln-file.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 
@@ -44,13 +47,23 @@ interface ApplyKilnFileInput {
   relayId: string
 }
 
-// Holds the App's configuration, as any change to it does, and takes what
-// changing it takes of whoever it acts as: the App's owner.
+// Holds the App's configuration, as any change to it does, and its DNS, for
+// the routes it saves; and takes what changing them takes of whoever it
+// acts as: the App's owner.
 const applyKilnFile = resourceOperation({
   kind: "app",
   id: (input: ApplyKilnFileInput) => input.appId,
   name: "app.kilnFile.apply",
   lock: { part: "config" },
+  alsoLocks: (input) => [
+    exclusive(
+      dnsKey({
+        relayId: input.relayId,
+        resourceId: input.appId,
+        resourceType: "app",
+      })
+    ),
+  ],
   doing: "Applying its Kiln file",
   permission: () => "app.manage",
   run: async (user, input) => {
@@ -102,13 +115,14 @@ const applyKilnFile = resourceOperation({
             limits:
               JSON.stringify(planned.config.serviceLimits) !==
               JSON.stringify(app.config.serviceLimits),
+            routes: input.file.routes.length > 0,
           }
         )
       ).pipe(
         Effect.mapError(
           () =>
             new KilnFileError({
-              message: `${path} sets limits or mounts a path on the node, which this App's owner may not do. Give them that, or take it out of the file.`,
+              message: `${path} sets limits, routes or mounts a path on the node, which this App's owner may not do. Give them that, or take it out of the file.`,
             })
         )
       )
@@ -126,6 +140,18 @@ const applyKilnFile = resourceOperation({
         )
       )
     )
+    // Its routes come before its settings: they are what another App, or
+    // someone's DNS, can refuse, and a refusal leaves the App as it was.
+    // Each says itself that it is the file's, so a deployment that fails
+    // after this leaves nothing to settle: the next saves them again.
+    const routed = await runAppEffect(
+      "kilnFile.routes.save",
+      saveKilnRoutesEffect(
+        user,
+        { id: app.appId, relayId: relay.id },
+        { follows: true, routes: input.file.routes }
+      )
+    )
     // Decided again against the configuration saved by then.
     await runAppEffect(
       "apps.kilnFile.apply",
@@ -141,7 +167,12 @@ const applyKilnFile = resourceOperation({
           ? Effect.succeed({
               brick,
               config: next.config,
-              kilnFile: { ...next.held, commit: input.commit, path },
+              kilnFile: {
+                ...next.held,
+                commit: input.commit,
+                path,
+                primary: input.file.routes.some((route) => route.primary),
+              },
             })
           : Effect.fail(new KilnFileError({ message: `${path}: ${problem}` }))
       })
@@ -162,7 +193,7 @@ const applyKilnFile = resourceOperation({
       planned.changes.push(`Builds ${input.file.build.path} now`)
     }
     publishAppChange(relay.id, false)
-    return { changes: planned.changes }
+    return { changes: [...planned.changes, ...routed] }
   },
 })
 
@@ -296,8 +327,8 @@ async function applyFollowed(
       }
     })
   )
-  // Under the `#config` the deployment holds for it: Kiln's own work, for
-  // its owner.
+  // Under the `#config` and `#dns` the deployment holds for it: Kiln's own
+  // work, for its owner.
   return runOperationPromise(
     applyKilnFile,
     {

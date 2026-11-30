@@ -19,6 +19,7 @@ const KEEP_PREFIX_OPTION = "keep-prefix"
 const NAME_OPTION_PREFIX = "name="
 const WWW_OPTION_PREFIX = "www="
 const HTTP_OPTION = "http"
+const KILN_FILE_OPTION = "kiln-file"
 // Written before Hearth kept primary addresses; read and ignored.
 const PRIMARY_OPTION = "primary"
 const REDIRECT_OPTION_PREFIX = "redirect="
@@ -27,6 +28,7 @@ const REDIRECT_DROP_PATH_OPTION = "redirect-drop-path"
 const FLAG_OPTIONS = new Set([
   HTTP_OPTION,
   KEEP_PREFIX_OPTION,
+  KILN_FILE_OPTION,
   PRIMARY_OPTION,
   REDIRECT_DROP_PATH_OPTION,
   REDIRECT_TEMPORARY_OPTION,
@@ -42,7 +44,8 @@ const MAX_INSTANCE_WEB_ROUTES = 16
 // kiln.relay.web-routes.<id>=hostname[:port][/path]|name=<encoded>[,options]
 // A configured path is stripped unless keep-prefix is present. The other
 // options are www=redirect|serve, http (plain HTTP is served rather than
-// redirected), and, for a route without a port,
+// redirected), kiln-file (its App's Kiln file set it), and, for a route
+// without a port,
 // redirect=<encoded URL> with redirect-temporary and redirect-drop-path.
 export interface RelayWebRouteLabelSnapshot {
   readonly instanceId: string
@@ -187,6 +190,7 @@ function encodeWebRouteRecoveryValue(route: RelayInstanceWebRoute): string {
   if (!route.stripPrefix) options.push(KEEP_PREFIX_OPTION)
   if (route.www !== "none") options.push(`${WWW_OPTION_PREFIX}${route.www}`)
   if (!route.httpsRedirect) options.push(HTTP_OPTION)
+  if (route.kilnFile) options.push(KILN_FILE_OPTION)
   if (route.redirect) {
     options.push(
       `${REDIRECT_OPTION_PREFIX}${encodeURIComponent(route.redirect.to)}`
@@ -265,6 +269,7 @@ function parseWebRouteRecoveryValue(
     hostname,
     httpsRedirect: !options.includes(HTTP_OPTION),
     id,
+    ...(options.includes(KILN_FILE_OPTION) ? { kilnFile: true } : {}),
     name,
     path,
     redirect:

@@ -39,6 +39,13 @@ const relay = vi.hoisted(() => ({
   configs: [] as Array<{ environment?: string } | undefined>,
   deployments: new Map<string, { id: string; state: string }>(),
   journal: new Map<string, { result: unknown; status: "succeeded" }>(),
+  // Whether it is away when told which volumes an App's configuration
+  // mounts, which keeps that configuration from being saved.
+  refusesVolumes: false,
+  // Whether it turns a save of an instance's web routes away.
+  refusesRoutes: false,
+  // Each instance's web routes, as it was last sent them.
+  routes: new Map<string, Array<{ hostname: string; kilnFile?: true }>>(),
   sent: [] as Array<string>,
 }))
 
@@ -84,6 +91,44 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     if (operation === "app.list") {
       const id = payload.requests![0]!.id
       return [{ app: relayApp(id), id, view: "detail" }]
+    }
+    if (
+      operation === "instance.network.routes.read" ||
+      operation === "instance.network.routes.write"
+    ) {
+      const sent = (
+        payload as { routes?: Array<{ hostname: string; kilnFile?: true }> }
+      ).routes
+      if (sent && relay.refusesRoutes) throw new Error("Relay is away")
+      if (sent) relay.routes.set(payload.id!, sent)
+      return {
+        edgeConnected: true,
+        message: "Ready",
+        proxyConnected: true,
+        requiresRestart: false,
+        routes: (relay.routes.get(payload.id!) ?? []).map((route, index) => ({
+          ...route,
+          id: `0000000${index}`,
+        })),
+        status: "ready",
+      }
+    }
+    if (operation === "relay.volumes.create") {
+      const made = payload as unknown as { id: string; name: string }
+      return {
+        createdAt: null,
+        dockerName: `kiln-${made.id.slice(0, 8)}`,
+        id: made.id,
+        kind: "kiln",
+        mountpoint: null,
+        mounts: [],
+        name: made.name,
+        sizeBytes: null,
+        users: [],
+      }
+    }
+    if (operation === "app.volumes.write" && relay.refusesVolumes) {
+      throw new Error("The Relay is offline")
     }
     if (operation === "database.list") return []
     // Every deployment checks its image again afterwards.
@@ -337,6 +382,9 @@ const seedFollowed = (followed: string, relayCreator: boolean) =>
     relay.count = 0
     relay.deployments.clear()
     relay.journal.clear()
+    relay.refusesRoutes = false
+    relay.refusesVolumes = false
+    relay.routes.clear()
     relay.sent.length = 0
     pushedBy.clear()
     kilnFiles.clear()
@@ -368,6 +416,7 @@ const seedFollowed = (followed: string, relayCreator: boolean) =>
         mounts: [],
         path: "kiln.yaml",
         ports: [],
+        primary: false,
       },
       name: "followed",
       relayId,
@@ -734,11 +783,15 @@ describeMysql("App deployments", () => {
           // Its owner owns the App and nothing of its Relay.
           const followed = "5".repeat(12)
           yield* seedFollowed(followed, false)
-          const [plain, limited] = shas("1", "2")
+          const [plain, limited, routed] = shas("1", "2", "3")
           kilnFiles.set(plain, kilnFile("ours"))
           kilnFiles.set(
             limited,
             `${kilnFile("more")}\nlimits: { memory: 512M }`
+          )
+          kilnFiles.set(
+            routed,
+            `${kilnFile("more")}\nroutes: [{ hostname: file.example.test, targetPort: 3000 }]`
           )
 
           // Owning an App isn't configuring it.
@@ -772,6 +825,12 @@ describeMysql("App deployments", () => {
             commit: "",
             environment: "",
           })
+          // Nor saving a route for it.
+          yield* pushFollowed(routed, trustedActor)
+          const unrouted = yield* settled(followed, routed)
+          assert.strictEqual(unrouted.status, "failed")
+          assert.match(unrouted.error ?? "", /routes/u)
+          assert.deepStrictEqual(relay.routes.get(followed) ?? [], [])
           assert.strictEqual(sentTo(followed), 0)
 
           // What it may change, it changes.
@@ -781,6 +840,84 @@ describeMysql("App deployments", () => {
             commit: plain,
             environment: "LEVEL=ours\n",
           })
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    it.effect(
+      "take away only the routes a followed Kiln file set, whatever failed in between",
+      () =>
+        Effect.gen(function* () {
+          const followed = "3".repeat(12)
+          yield* seedFollowed(followed, true)
+          const [adds, again, drops] = shas("1", "2", "3")
+          const served = () =>
+            (relay.routes.get(followed) ?? []).map(
+              (route) => `${route.hostname}${route.kilnFile ? " (file)" : ""}`
+            )
+          const own = (hostname: string) => ({
+            hostname,
+            httpsRedirect: true,
+            name: "",
+            path: null,
+            redirect: null,
+            service: "app",
+            stripPrefix: true,
+            targetPort: 3000,
+            www: "none",
+          })
+          // Each names its routes and mounts a volume, which is what the
+          // Relay is away for below.
+          const naming = (...hostnames: Array<string>) =>
+            [
+              "format: kiln.file/v1",
+              "build: { type: dockerfile, path: Dockerfile }",
+              "mounts: [{ path: /data, volume: data }]",
+              `routes: [${hostnames
+                .map((hostname) => `{ hostname: ${hostname}, targetPort: 3000 }`)
+                .join(", ")}]`,
+            ].join("\n")
+          // A route its owner added themselves.
+          relay.routes.set(followed, [own("mine.example.test")])
+          kilnFiles.set(adds, naming("file.example.test", "late.example.test"))
+          kilnFiles.set(again, naming("file.example.test"))
+          kilnFiles.set(drops, naming())
+
+          // Its Relay turns the routes away: nothing is saved, and no
+          // route is the file's.
+          relay.refusesRoutes = true
+          yield* pushFollowed(adds, trustedActor)
+          assert.strictEqual((yield* settled(followed, adds)).status, "failed")
+          assert.deepStrictEqual(served(), ["mine.example.test"])
+          // Its owner adds one of them by hand meanwhile: theirs.
+          relay.routes.set(followed, [
+            own("mine.example.test"),
+            own("late.example.test"),
+          ])
+
+          // The routes are saved, and then its Relay is away for the
+          // configuration that mounts the folder: the deployment fails,
+          // with the route it added marked the file's.
+          relay.refusesRoutes = false
+          relay.refusesVolumes = true
+          yield* pushFollowed(again, trustedActor)
+          assert.strictEqual((yield* settled(followed, again)).status, "failed")
+          assert.sameMembers(served(), [
+            "mine.example.test",
+            "late.example.test",
+            "file.example.test (file)",
+          ])
+          assert.strictEqual(sentTo(followed), 0)
+
+          // The next commit names no domain: the file's goes, and both of
+          // its owner's stand, the one it once tried to add among them.
+          relay.refusesVolumes = false
+          yield* pushFollowed(drops, trustedActor)
+          yield* until(() => sentTo(followed) === 1)
+          assert.sameMembers(served(), [
+            "mine.example.test",
+            "late.example.test",
+          ])
         }).pipe(TestClock.withLive),
       60_000
     )

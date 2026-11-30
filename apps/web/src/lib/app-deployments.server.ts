@@ -202,10 +202,10 @@ const prepareAppDeploymentEffect = Effect.fn("Apps.deploy.prepare")(function* (
   id: string,
   /**
    * What becomes of the Kiln file an App follows: applied, under the
-   * `#config` a deployment asked of a followed App holds; refused, for one
-   * asked before the App followed it, which holds too little; or left be,
-   * for work that deploys the App as it is configured, as a move of it
-   * does.
+   * `#config` and `#dns` a deployment asked of a followed App holds;
+   * refused, for one asked before the App followed it, which holds too
+   * little; or left be, for work that deploys the App as it is configured,
+   * as a move of it does, whose routes are still its source's to hand over.
    */
   kilnFile: "apply" | "leave" | "refuse"
 ) {
@@ -355,9 +355,9 @@ const recordUnapplied = (plan: DeployPlan, reason: string) =>
   )
 
 // Makes a followed App's configuration again from the Kiln file at the
-// commit it is about to deploy, under the `#config` this deployment holds.
-// Imported here, since the file's own changes ask for deployments through
-// this module.
+// commit it is about to deploy, under the `#config` and `#dns` this
+// deployment holds. Imported here, since the file's own changes ask for
+// deployments through this module.
 const followKilnFile = (
   request: AppDeploymentRequest,
   github: {
@@ -993,7 +993,7 @@ const DeployInput = Schema.Struct({
   /**
    * Whether the App followed its Kiln file when this was asked, which
    * decides what the deployment holds: the file is applied under its
-   * `#config`.
+   * `#config` and `#dns`.
    */
   follows: Schema.optionalKey(Schema.Boolean),
 })
@@ -1755,8 +1755,8 @@ export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
         },
         { key: appDeployKey(ask.relayId, ask.appId) }
       )
-    // One that follows its Kiln file holds its configuration too, to apply
-    // the file under. An App that can't be read holds only its deployment.
+    // One that follows its Kiln file holds its configuration and DNS too,
+    // to apply the file under. An App that can't be read holds neither.
     const follows = yield* loadAppKilnFileEffect(ask.relayId, ask.appId).pipe(
       Effect.map((kilnFile) => kilnFile !== null),
       Effect.catch(() => Effect.succeed(false))

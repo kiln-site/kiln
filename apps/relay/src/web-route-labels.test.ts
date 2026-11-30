@@ -16,12 +16,13 @@ function recoverFromLabels(labels: Record<string, string>) {
 }
 
 describe("Relay web route recovery labels", () => {
-  it("recovers a route's www, HTTP, and redirect options", () => {
+  it("recovers a route's www, HTTP, redirect and Kiln file options", () => {
     const routes = [
       {
         hostname: "donutsmp.com",
         httpsRedirect: false,
         id: "b00d4423",
+        kilnFile: true as const,
         name: "",
         path: null,
         redirect: null,
