@@ -447,6 +447,25 @@ export const getGitHubTreeEffect = Effect.fn("github.tree.get")(function* (
   )
 })
 
+/**
+ * The files at the top of a repository, at a branch or commit, by name.
+ */
+export const listGitHubTopFilesEffect = Effect.fn("github.tree.top")(function* (
+  token: string,
+  repository: string,
+  ref: string
+) {
+  const top = yield* githubRequest(
+    "GET",
+    `/repos/${pathSegments(repository)}/git/trees/${encodeURIComponent(ref)}`,
+    TreeSchema,
+    { token }
+  )
+  return top.tree.flatMap((entry) =>
+    entry.type === "blob" ? [entry.path] : []
+  )
+})
+
 /** A file's bytes, by its blob SHA. */
 export const getGitHubBlobEffect = Effect.fn("github.blob.get")(function* (
   token: string,
@@ -468,8 +487,8 @@ export const getGitHubBlobEffect = Effect.fn("github.blob.get")(function* (
   return Buffer.from(blob.content.replace(/\s+/gu, ""), "base64")
 })
 
-/** A file's text at a branch or commit, refused past `maxBytes`. */
-export const getGitHubFileEffect = Effect.fn("github.file.get")(function* (
+// A file's bytes at a branch or commit, refused past `maxBytes`.
+const githubFileBytes = Effect.fnUntraced(function* (
   token: string,
   repository: string,
   path: string,
@@ -488,9 +507,48 @@ export const getGitHubFileEffect = Effect.fn("github.file.get")(function* (
       service: "GitHub",
     })
   }
-  return Buffer.from(file.content.replace(/\s+/gu, ""), "base64").toString(
-    "utf8"
-  )
+  return Buffer.from(file.content.replace(/\s+/gu, ""), "base64")
+})
+
+/** A file's text at a branch or commit, refused past `maxBytes`. */
+export const getGitHubFileEffect = Effect.fn("github.file.get")(function* (
+  token: string,
+  repository: string,
+  path: string,
+  ref: string,
+  maxBytes: number
+) {
+  const bytes = yield* githubFileBytes(token, repository, path, ref, maxBytes)
+  return bytes.toString("utf8")
+})
+
+/** A file that was asked for as text, and isn't UTF-8. */
+export class GitHubFileNotTextError extends Schema.TaggedError<GitHubFileNotTextError>()(
+  "GitHubFileNotTextError",
+  { message: Schema.String, path: Schema.String }
+) {}
+
+/**
+ * A file's text at a branch or commit, for keeping: refused past
+ * `maxBytes`, and when it isn't UTF-8 text, which would be kept changed.
+ */
+export const getGitHubTextFileEffect = Effect.fn("github.file.text")(function* (
+  token: string,
+  repository: string,
+  path: string,
+  ref: string,
+  maxBytes: number
+) {
+  const bytes = yield* githubFileBytes(token, repository, path, ref, maxBytes)
+  return yield* Effect.try({
+    try: () =>
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
+    catch: () =>
+      new GitHubFileNotTextError({
+        message: `${path} isn't UTF-8 text`,
+        path,
+      }),
+  })
 })
 
 // Branch names can hold slashes, which GitHub's paths take as they are.

@@ -1,0 +1,383 @@
+import { createHash } from "node:crypto"
+
+import {
+  APP_MOUNT_FILE_MAX_LENGTH,
+  APP_SERVICE,
+  KILN_FILE_MAX_BYTES,
+  RELAY_VOLUME_NAME_MAX_LENGTH,
+  appConfigSchema,
+  appEnvironmentVariables,
+  appEnvironmentWith,
+  kilnFileNames,
+  readKilnFile,
+  type AppConfig,
+  type AppMount,
+  type KilnFile,
+  type KilnMount,
+} from "@workspace/contracts"
+import { Effect } from "effect"
+import { parseDocument } from "yaml"
+
+import { KilnFileError } from "@/effect/errors"
+import {
+  getGitHubTextFileEffect,
+  listGitHubTopFilesEffect,
+} from "@/effect/github-api"
+
+// The Kiln file in an App's repository: reading it at a branch or a commit,
+// and what it makes of the App's configuration. Hearth reads it, since
+// Hearth keeps the configuration; a Relay only ever builds what that says.
+
+/** A repository's Kiln file, read, or what is wrong with it. */
+export type RepositoryKilnFile = { path: string } & (
+  | { file: KilnFile }
+  | { problem: string }
+)
+
+function documentOf(path: string, text: string): unknown {
+  if (path.endsWith(".json")) return JSON.parse(text)
+  const document = parseDocument(text, { prettyErrors: true, uniqueKeys: true })
+  const [error] = document.errors
+  if (error) throw new Error(error.message)
+  return document.toJS({ maxAliasCount: 20 })
+}
+
+/** The Kiln file at a path of a repository, at a branch or commit. */
+export const readKilnFileAtEffect = Effect.fn("KilnFile.readAt")(function* (
+  token: string,
+  repository: string,
+  path: string,
+  ref: string
+) {
+  // Read as it is written: one that isn't text would be read changed.
+  const read = yield* getGitHubTextFileEffect(
+    token,
+    repository,
+    path,
+    ref,
+    KILN_FILE_MAX_BYTES
+  ).pipe(
+    Effect.map((text) => ({ text })),
+    Effect.catchTag("GitHubFileNotTextError", () =>
+      Effect.succeed({ problem: "It isn't UTF-8 text" })
+    )
+  )
+  if ("problem" in read) {
+    return { path, problem: read.problem } satisfies RepositoryKilnFile
+  }
+  const { text } = read
+  const document = yield* Effect.try({
+    try: () => documentOf(path, text),
+    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  }).pipe(Effect.result)
+  if (document._tag === "Failure") {
+    return { path, problem: document.failure } satisfies RepositoryKilnFile
+  }
+  return {
+    path,
+    ...readKilnFile(document.success),
+  } satisfies RepositoryKilnFile
+})
+
+/**
+ * A repository's Kiln file at a branch or commit: null when it has none.
+ * It is looked for at the top, under any of the names one goes by.
+ */
+export const readRepositoryKilnFileEffect = Effect.fn("KilnFile.read")(
+  function* (token: string, repository: string, ref: string) {
+    const top = yield* listGitHubTopFilesEffect(token, repository, ref)
+    const [path, another] = kilnFileNames.filter((name) => top.includes(name))
+    if (path === undefined) return null
+    if (another !== undefined) {
+      return {
+        path,
+        problem: `This repository has both ${path} and ${another}. Keep one.`,
+      } satisfies RepositoryKilnFile
+    }
+    return yield* readKilnFileAtEffect(token, repository, path, ref)
+  }
+)
+
+/**
+ * What the files a Kiln file mounts from its repository hold at a commit,
+ * each by its path there.
+ */
+export const readKilnMountedFilesEffect = Effect.fn("KilnFile.mounted")(
+  function* (token: string, repository: string, ref: string, file: KilnFile) {
+    const paths = [
+      ...new Set(
+        file.mounts.flatMap((mount) => ("file" in mount ? [mount.file] : []))
+      ),
+    ]
+    // Kept as it is in the repository, so only what is text is taken.
+    const read = yield* Effect.forEach(paths, (path) =>
+      getGitHubTextFileEffect(
+        token,
+        repository,
+        path,
+        ref,
+        APP_MOUNT_FILE_MAX_LENGTH
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new KilnFileError({
+              message: `mounts: ${path} couldn't be read from the repository (${cause.message})`,
+            })
+        ),
+        Effect.map((content) => [path, content] as const)
+      )
+    )
+    return Object.fromEntries(read)
+  }
+)
+
+const hash = (...parts: ReadonlyArray<string>) =>
+  createHash("sha1").update(parts.join("\n")).digest("hex")
+
+/** A volume a Kiln file names, as its App's Relay keeps it. */
+export interface KilnVolume {
+  id: string
+  name: string
+}
+
+/**
+ * The volume of an App's that a Kiln file knows by a name. The same App
+ * and name are the same volume whenever it is asked for, so mounting it
+ * somewhere else moves nothing it holds.
+ */
+export function kilnVolume(
+  app: { id: string; name: string },
+  name: string
+): KilnVolume {
+  const room = Math.max(0, RELAY_VOLUME_NAME_MAX_LENGTH - name.length - 1)
+  return {
+    id: hash("kiln.file.volume", app.id, name),
+    name: `${app.name.slice(0, room)} ${name}`
+      .trim()
+      .slice(0, RELAY_VOLUME_NAME_MAX_LENGTH),
+  }
+}
+
+// A mount and a port as an App has one of each: by where it is.
+const mountKey = (mount: { service: string | null; target: string }) =>
+  `${mount.service ?? ""}:${mount.target}`
+const portKey = (port: { containerPort: number; protocol: string }) =>
+  `${port.containerPort}/${port.protocol}`
+
+/**
+ * What a Kiln file set of an App's configuration, to know it by when the
+ * file is read again: everything else is its owner's.
+ */
+export interface KilnFileHeld {
+  /** The variables it set, by name. */
+  environment: ReadonlyArray<string>
+  /** Which of the start command and health check it set. */
+  holds: ReadonlyArray<"command" | "healthcheck">
+  /** The limits it set, by service: `cpu`, `memory` or both. */
+  limits: Readonly<Record<string, ReadonlyArray<"cpu" | "memory">>>
+  /** What it mounted, each as its service and path (`:/data`). */
+  mounts: ReadonlyArray<string>
+  /** The ports it published, each as `25/tcp`. */
+  ports: ReadonlyArray<string>
+}
+
+/** What a Kiln file makes of an App's configuration. */
+export interface KilnConfiguration {
+  /**
+   * What it changed, a line each, for whoever reads the deployment. Names
+   * only: never a value.
+   */
+  changes: Array<string>
+  config: AppConfig
+  held: KilnFileHeld
+  /** The volumes it names, to be there before its App mounts them. */
+  volumes: Array<KilnVolume>
+}
+
+/**
+ * An App's configuration as its Kiln file says, made from the one saved
+ * now. What the file set before is the file's to change or take away;
+ * every other part of the configuration is its owner's and stays.
+ *
+ * - A variable, a mount or a published port it no longer names is removed.
+ *   A volume it no longer mounts stays on its Relay, with what it holds.
+ * - A start command or health check it set and no longer says goes back to
+ *   its image's own; one it never said stays as its owner has it.
+ * - A limit it no longer sets stays as it last was, its owner's to change.
+ * - What it sets that its owner had set themselves becomes the file's.
+ */
+export function kilnConfiguration(input: {
+  app: { id: string; name: string }
+  config: AppConfig
+  file: KilnFile
+  /** What each file it mounts from its repository holds, by its path. */
+  files: Readonly<Record<string, string>>
+  /** What the file set before; null for an App it is only now making. */
+  held: KilnFileHeld | null
+}): KilnConfiguration {
+  const { app, config, file, held } = input
+  const changes: Array<string> = []
+  // Its variables: the file's in place of those it set before.
+  const before = appEnvironmentVariables(config.environment)
+  for (const [name, value] of Object.entries(file.environment)) {
+    if (!Object.hasOwn(before, name)) changes.push(`Set ${name}`)
+    else if (before[name] !== value) changes.push(`Changed ${name}`)
+  }
+  for (const name of held?.environment ?? []) {
+    if (!Object.hasOwn(file.environment, name)) changes.push(`Removed ${name}`)
+  }
+  const environment = appEnvironmentWith(
+    config.environment,
+    held?.environment ?? [],
+    file.environment
+  )
+  const said = (part: "command" | "healthcheck") =>
+    held?.holds.includes(part) === true
+  const command = file.command ?? (said("command") ? "" : config.command)
+  const healthcheck =
+    file.healthcheck ?? (said("healthcheck") ? undefined : config.healthcheck)
+  if (command !== config.command) changes.push("Changed its start command")
+  if (
+    (healthcheck?.command ?? null) !== (config.healthcheck?.command ?? null)
+  ) {
+    changes.push("Changed its health check")
+  }
+  // The ports it publishes, beside those its owner published themselves.
+  const published = new Set([
+    ...(held?.ports ?? []),
+    ...file.ports.map(portKey),
+  ])
+  const ports = [
+    ...config.ports.filter((port) => !published.has(portKey(port))),
+    ...file.ports,
+  ]
+  if (JSON.stringify(ports) !== JSON.stringify(config.ports)) {
+    changes.push("Changed the ports it publishes")
+  }
+  // What it mounts, beside what its owner mounted themselves. Each is the
+  // file's whole: where it is, what it mounts and whether it is read-only.
+  const volumes = new Map<string, KilnVolume>()
+  const mounted = file.mounts.map((mount): AppMount => {
+    const where = { service: mount.service, target: mount.path }
+    return {
+      // The same for the same App and place whenever it is made.
+      id: hash("kiln.file.mount", app.id, mountKey(where)).slice(0, 16),
+      readOnly: mount.readOnly,
+      ...where,
+      source: sourceOf(app, mount, input.files, volumes),
+    }
+  })
+  const taken = new Set([...(held?.mounts ?? []), ...mounted.map(mountKey)])
+  const mounts = [
+    ...config.mounts.filter((mount) => !taken.has(mountKey(mount))),
+    ...mounted,
+  ]
+  const was = new Map(config.mounts.map((mount) => [mountKey(mount), mount]))
+  for (const mount of mounted) {
+    const earlier = was.get(mountKey(mount))
+    if (!earlier) changes.push(`Mounted ${mount.target}`)
+    else if (
+      JSON.stringify([earlier.source, earlier.readOnly]) !==
+      JSON.stringify([mount.source, mount.readOnly])
+    ) {
+      changes.push(`Changed what is mounted at ${mount.target}`)
+    }
+  }
+  for (const key of held?.mounts ?? []) {
+    if (!mounted.some((mount) => mountKey(mount) === key)) {
+      changes.push(`Stopped mounting ${key.slice(key.indexOf(":") + 1)}`)
+    }
+  }
+  // Its limits, each field the file sets; the rest are its owner's.
+  const serviceLimits = { ...config.serviceLimits }
+  const limits: Record<string, Array<"cpu" | "memory">> = {}
+  for (const [service, limit] of Object.entries(file.limits)) {
+    const key = service === "" ? APP_SERVICE : service
+    const current = serviceLimits[key]
+    const next = {
+      cpuMillis: limit.cpuMillis ?? current?.cpuMillis ?? null,
+      memoryBytes: limit.memoryBytes ?? current?.memoryBytes ?? null,
+    }
+    if (
+      next.cpuMillis !== (current?.cpuMillis ?? null) ||
+      next.memoryBytes !== (current?.memoryBytes ?? null)
+    ) {
+      changes.push(
+        service === "" ? "Changed its limits" : `Changed ${service}'s limits`
+      )
+    }
+    serviceLimits[key] = next
+    limits[service] = [
+      ...(limit.cpuMillis === undefined ? [] : (["cpu"] as const)),
+      ...(limit.memoryBytes === undefined ? [] : (["memory"] as const)),
+    ]
+  }
+  const { healthcheck: _checked, ...rest } = config
+  return {
+    changes,
+    config: {
+      ...rest,
+      command,
+      environment,
+      ...(healthcheck === undefined ? {} : { healthcheck }),
+      mounts,
+      ports,
+      serviceLimits,
+      sourceType: "github",
+    },
+    held: {
+      environment: Object.keys(file.environment),
+      holds: [
+        ...(file.command === undefined ? [] : (["command"] as const)),
+        ...(file.healthcheck === undefined ? [] : (["healthcheck"] as const)),
+      ],
+      limits,
+      mounts: mounted.map(mountKey),
+      ports: file.ports.map(portKey),
+    },
+    volumes: [...volumes.values()],
+  }
+}
+
+// What a mount mounts, as an App's configuration says it. A volume it
+// names is noted, to be made before the App mounts it.
+function sourceOf(
+  app: { id: string; name: string },
+  mount: KilnMount,
+  files: Readonly<Record<string, string>>,
+  volumes: Map<string, KilnVolume>
+): AppMount["source"] {
+  if ("volume" in mount) {
+    const volume = kilnVolume(app, mount.volume)
+    volumes.set(volume.id, volume)
+    return { type: "volume", volumeId: volume.id }
+  }
+  if ("host" in mount) return { path: mount.host, type: "host" }
+  return {
+    content: "file" in mount ? (files[mount.file] ?? "") : mount.content,
+    type: "file",
+  }
+}
+
+/**
+ * Why what a Kiln file makes can't be saved, or null when it can: a
+ * configuration is read back through its schema, so one saved outside it,
+ * as with more mounts than an App may have once the file's are beside its
+ * owner's, could never be read again.
+ */
+export function kilnConfigurationProblem(
+  made: Pick<KilnConfiguration, "config">
+): string | null {
+  const issue = appConfigSchema.safeParse(made.config).error?.issues[0]
+  if (!issue) return null
+  const [part] = issue.path
+  const what =
+    part === "mounts"
+      ? "more mounts than an App may have, or two at one path"
+      : part === "environment"
+        ? "a longer environment than an App may have"
+        : part === "ports"
+          ? "more published ports than an App may have"
+          : `${issue.path.map(String).join(".")}: ${issue.message}`
+  return `With what its owner set beside it, it would give the App ${what}`
+}

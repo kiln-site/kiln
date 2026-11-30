@@ -58,6 +58,15 @@ protect the branch, or name the source's trusted accounts (see
 [Trusted accounts](#trusted-accounts)) for repositories others can write
 to. An app switched to another source keeps its repository, unused.
 
+### The Kiln file
+
+A repository can keep an App's settings in a
+[Kiln file](kiln-file.md) at its top: what it builds, its start command,
+variables, ports, mounts and limits, each as Hearth's own pages set it.
+Adding an App from a repository that has one offers to initialize the App
+from it. The file is read once, as the App is made, and the App deploys
+from its repository like any other from then on.
+
 ### Trusted accounts
 
 A source can name the accounts whose pushes deploy its apps, on

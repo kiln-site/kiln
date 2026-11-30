@@ -178,6 +178,15 @@ export class DomainConfigurationError extends Schema.TaggedError<DomainConfigura
 ) {}
 
 /**
+ * A Kiln file that can't be used as it is written, or a change by hand to
+ * what one set. Said to whoever wrote the file or asked for the change.
+ */
+export class KilnFileError extends Schema.TaggedError<KilnFileError>()(
+  "KilnFileError",
+  { message: Schema.String }
+) {}
+
+/**
  * A hostname that's taken: by another game server or app (its `holder`), or
  * by a DNS record Kiln didn't make.
  */

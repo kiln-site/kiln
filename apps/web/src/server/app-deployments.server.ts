@@ -79,6 +79,7 @@ import {
 } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { connectionToken } from "@/server/github-sync.server"
+import { resourceOperation } from "@/server/resource-operation.server"
 import { databaseRpc } from "@/server/managed-database-access"
 
 // Deployments as the Deployments page and an app's rail show them, and the
@@ -731,6 +732,20 @@ export async function saveAppGitHubSourceHandler(
   }
   return { config, queued: data.deploy === true }
 }
+
+// Deploying it at once queues a deployment, which takes its own turn. An
+// App made from its repository's Kiln file is given its source by this too.
+// Kept out of the module the browser imports, which may hold only server
+// functions.
+export const saveGitHubSource = resourceOperation({
+  kind: "app",
+  id: (input: Parameters<typeof saveAppGitHubSourceHandler>[1]) => input.appId,
+  name: "app.source.save",
+  doing: "Changing this App's source",
+  permission: () => "app.manage",
+  lock: { part: "config" },
+  run: saveAppGitHubSourceHandler,
+})
 
 /**
  * Deploys a past deployment's commit or digest again, or the app's config,
