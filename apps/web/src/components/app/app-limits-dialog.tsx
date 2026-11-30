@@ -63,29 +63,32 @@ export function AppLimitsDialog({
   }, [held, serviceLimits, services])
   const save = React.useCallback(
     async (limits: Readonly<Record<string, ResourceLimits>>) => {
-      await changeInstanceLimits("app", app.id, {
-        serviceLimits: {
-          ...serviceLimits,
-          ...Object.fromEntries(
-            Object.entries(limits).map(([name, value]) => {
-              // A limit its Kiln file sets goes back as it was saved.
-              const fields = held ? heldFields(held.limits, name) : noFields
-              const saved = serviceLimits[name]
-              return [
-                name,
-                {
-                  cpuMillis: fields.includes("cpuCores")
-                    ? (saved?.cpuMillis ?? null)
-                    : value.cpuMillis,
-                  memoryBytes: fields.includes("memoryGiB")
-                    ? (saved?.memoryBytes ?? null)
-                    : value.memoryBytes,
-                },
-              ]
-            })
-          ),
-        },
-      })
+      await changeInstanceLimits(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        {
+          serviceLimits: {
+            ...serviceLimits,
+            ...Object.fromEntries(
+              Object.entries(limits).map(([name, value]) => {
+                // A limit its Kiln file sets goes back as it was saved.
+                const fields = held ? heldFields(held.limits, name) : noFields
+                const saved = serviceLimits[name]
+                return [
+                  name,
+                  {
+                    cpuMillis: fields.includes("cpuCores")
+                      ? (saved?.cpuMillis ?? null)
+                      : value.cpuMillis,
+                    memoryBytes: fields.includes("memoryGiB")
+                      ? (saved?.memoryBytes ?? null)
+                      : value.memoryBytes,
+                  },
+                ]
+              })
+            ),
+          },
+        }
+      )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.apps.all }),
         queryClient.invalidateQueries({

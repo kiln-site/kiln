@@ -503,7 +503,10 @@ const DatabaseActions = React.memo(function DatabaseActions({
   const queryClient = useQueryClient()
   const action = useMutation({
     mutationFn: (nextAction: "restart" | "start" | "stop") =>
-      changeInstancePower("database", database.id, nextAction),
+      changeInstancePower(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        nextAction
+      ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: instanceInventoryScope({

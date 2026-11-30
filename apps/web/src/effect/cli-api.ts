@@ -68,7 +68,6 @@ import {
 } from "@/backups/destinations/s3"
 import { backupLatestFailure } from "@/lib/backup-failure-presentation"
 import { CliAccessError, RelayUnavailableError } from "@/effect/errors"
-import { InstanceDirectory } from "@/effect/instance-ids"
 import {
   allowedInstanceIdsEffect,
   hasPlatformPermission,
@@ -1101,28 +1100,24 @@ export function cliPowerResponse(
 
 // The same change a page makes (`instance.power`): it takes the server's
 // lanes, provisions its domains when it starts, and tells open pages. The
-// CLI names game servers, so anything else by that ID is none to it.
+// CLI names a game server on a Relay, and the operation holds it to that:
+// anything else by that ID, or that server through another Relay, is none
+// to it, refused before anything is asked of a Relay.
 export const performCliPowerActionEffect = Effect.fn("cli.api.power")(
   function* (principal: CliPrincipal, unknownInput: unknown) {
     yield* requireCliWrite(principal)
     const input = yield* parseInput(cliPowerRequestSchema, unknownInput)
-    const located = yield* InstanceDirectory.use((directory) =>
-      directory.find(input.instanceId)
-    )
-    if (
-      Option.isNone(located) ||
-      located.value.kind !== "server" ||
-      located.value.relayId !== input.relayId
-    ) {
-      return yield* CliAccessError.make({
-        code: "not_found",
-        message: "Game server not found",
-        retryable: false,
-      })
-    }
+    // A Relay that is gone or paused is none the CLI can ask, as for every
+    // other command, rather than one to try again.
+    yield* requiredRelay(input.relayId)
     const answer = yield* runOperation(
       instancePower,
-      { action: input.action, id: input.instanceId },
+      {
+        action: input.action,
+        id: input.instanceId,
+        kind: "server",
+        relayId: input.relayId,
+      },
       { credentialId: principal.credentialId, user: principal.user }
     ).pipe(Effect.mapError(cliOperationFailure))
     if (answer.kind !== "server") {

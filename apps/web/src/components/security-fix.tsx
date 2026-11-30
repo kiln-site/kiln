@@ -392,7 +392,11 @@ function ChangeVersion({
     mutationFn: async (image: string) => {
       const target = { appId: use.resourceId, relayId: use.relayId }
       await updateAppConfig({ data: { ...target, config: { image } } })
-      await deployInstanceAgain("app", target.appId)
+      await deployInstanceAgain({
+        id: target.appId,
+        kind: "app",
+        relayId: target.relayId,
+      })
       return image
     },
     onError: failedToast,

@@ -231,7 +231,8 @@ const StartupForm = React.memo(function StartupForm({
     },
   })
   const redeployMutation = useMutation({
-    mutationFn: () => deployInstanceAgain("server", instanceId),
+    mutationFn: () =>
+      deployInstanceAgain({ id: instanceId, kind: "server", relayId: relayId }),
     onSuccess: async ({ server: updated }) => {
       updateRelaySnapshots(queryClient, (current) => {
         const previous = current?.instances.find(

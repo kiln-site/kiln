@@ -214,7 +214,8 @@ function AppNetwork({ app }: { app: App }) {
     },
   })
   const deploy = useMutation({
-    mutationFn: () => deployInstanceAgain("app", app.id),
+    mutationFn: () =>
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
     onError: (error) => showAppOperationError("Deploy failed", error),
     onSuccess: () => {
       showToast({ message: "Deploy queued", type: "success" })

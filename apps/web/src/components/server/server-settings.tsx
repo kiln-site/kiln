@@ -441,7 +441,10 @@ function ServerRenameButton({
   const queryClient = useQueryClient()
   const rename = React.useCallback(
     async (name: string) => {
-      const { server } = await renameInstanceTo("server", instance.id, name)
+      const { server } = await renameInstanceTo(
+        { id: instance.id, kind: "server", relayId: instance.relayId },
+        name
+      )
       applyUpdatedInstance(queryClient, server)
     },
     [instance.id, instance.relayId, queryClient]

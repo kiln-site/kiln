@@ -304,7 +304,11 @@ function DatabasePowerControls({
       kind: "database",
       relayId: database.relayId,
     },
-    run: (action) => changeInstancePower("database", database.id, action),
+    run: (action) =>
+      changeInstancePower(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        action
+      ),
     onError,
     onFailure: (cause) =>
       showDatabaseOperationError("Database action failed", cause),
@@ -315,7 +319,12 @@ function DatabasePowerControls({
   const [redeployOpen, setRedeployOpen] = React.useState(false)
   const navigate = useNavigate()
   const redeploy = useMutation({
-    mutationFn: () => deployInstanceAgain("database", database.id),
+    mutationFn: () =>
+      deployInstanceAgain({
+        id: database.id,
+        kind: "database",
+        relayId: database.relayId,
+      }),
     onMutate: () => {
       setRedeployOpen(false)
       // Follow the deployment as it happens, as an App's is.

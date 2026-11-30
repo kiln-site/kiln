@@ -79,7 +79,11 @@ export function useAppConfigSave(
         return { config: saved.config, next }
       }
       if (next === "deploy") {
-        await deployInstanceAgain("app", app.id)
+        await deployInstanceAgain({
+          id: app.id,
+          kind: "app",
+          relayId: app.relayId,
+        })
       }
       return { config: result.config, next }
     },

@@ -196,7 +196,10 @@ function TunnelPowerControls({
   }
   const power = useMutation({
     mutationFn: (action: ServerAction) =>
-      changeInstancePower("tunnel", tunnel.id, action),
+      changeInstancePower(
+        { id: tunnel.id, kind: "tunnel", relayId: null },
+        action
+      ),
     onMutate: () => onError(null),
     onSettled: refresh,
     onSuccess: ({ outcomes }) =>
@@ -213,7 +216,8 @@ function TunnelPowerControls({
   const canDeploy = available && permissions.includes("instance.deploy")
   const [redeployOpen, setRedeployOpen] = React.useState(false)
   const redeploy = useMutation({
-    mutationFn: () => deployInstanceAgain("tunnel", tunnel.id),
+    mutationFn: () =>
+      deployInstanceAgain({ id: tunnel.id, kind: "tunnel", relayId: null }),
     onMutate: () => {
       setRedeployOpen(false)
       // Follow the deployments as they happen, as every kind's are.

@@ -89,7 +89,10 @@ export function ServerContainerSection({
     async (next: Readonly<Record<string, ResourceLimits>>) => {
       const serverLimits = next.server
       if (!serverLimits) return
-      await changeInstanceLimits("server", id, { limits: serverLimits })
+      await changeInstanceLimits(
+        { id: id, kind: "server", relayId: relayId },
+        { limits: serverLimits }
+      )
       await queryClient.invalidateQueries({
         queryKey: instanceStartupQueryOptions(relayId, id).queryKey,
       })
@@ -97,7 +100,11 @@ export function ServerContainerSection({
     [id, queryClient, relayId]
   )
   const restart = useMutation({
-    mutationFn: () => changeInstancePower("server", id, "restart"),
+    mutationFn: () =>
+      changeInstancePower(
+        { id: id, kind: "server", relayId: relayId },
+        "restart"
+      ),
     onError: (error) => showToast({ message: error.message, type: "error" }),
     onSuccess: async ({ server }) => {
       updateRelaySnapshots(queryClient, (snapshot) =>

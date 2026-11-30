@@ -227,12 +227,20 @@ const GatewayActions = React.memo(function GatewayActions({
     showToast({ description: cause.message, message, type: "error" })
   const power = useMutation({
     mutationFn: (action: ServerAction) =>
-      changeInstancePower("gateway", gateway.id, action),
+      changeInstancePower(
+        { id: gateway.id, kind: "gateway", relayId: gateway.relayId },
+        action
+      ),
     onSettled: refresh,
     onError: onError(`The gateway on ${gateway.relayName} didn't change`),
   })
   const redeploy = useMutation({
-    mutationFn: () => deployInstanceAgain("gateway", gateway.id),
+    mutationFn: () =>
+      deployInstanceAgain({
+        id: gateway.id,
+        kind: "gateway",
+        relayId: gateway.relayId,
+      }),
     onSettled: refresh,
     onSuccess: () =>
       showToast({

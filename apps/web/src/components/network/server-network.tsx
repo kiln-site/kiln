@@ -319,7 +319,11 @@ function ServerNetwork({
     },
   })
   const restart = useMutation({
-    mutationFn: () => changeInstancePower("server", instance.id, "restart"),
+    mutationFn: () =>
+      changeInstancePower(
+        { id: instance.id, kind: "server", relayId: instance.relayId },
+        "restart"
+      ),
     onError: (error) =>
       showToast({
         description: error.message,

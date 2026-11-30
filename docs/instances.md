@@ -134,7 +134,11 @@ Three patterns are in place. Follow them when a capability moves.
   says what it is and which Relay it is on, and its kind's verbs
   (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
   and do it. The directory only says what an ID is; a verb learns from the
-  instance's own record or its Relay whether it is still there. A kind that
+  instance's own record or its Relay whether it is still there. A page also
+  says the kind and Relay of the instance it shows, and an ID the directory
+  holds as another kind's or on another Relay is refused before anything
+  changes, so two records that share an ID can't have one changed for the
+  other. A kind that
   lacks a verb, as a tunnel has no limits of its own, leaves it out and is
   refused by name. A page and the CLI's power command
   run the same operation, so each takes the same lanes and tells open pages

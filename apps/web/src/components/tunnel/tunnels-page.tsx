@@ -400,7 +400,10 @@ const TunnelActions = React.memo(function TunnelActions({
   const queryClient = useQueryClient()
   const action = useMutation({
     mutationFn: (next: ServerAction) =>
-      changeInstancePower("tunnel", tunnel.id, next),
+      changeInstancePower(
+        { id: tunnel.id, kind: "tunnel", relayId: null },
+        next
+      ),
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.tunnels }),
     onSuccess: ({ outcomes }) => {

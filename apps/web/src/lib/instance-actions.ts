@@ -19,15 +19,29 @@ import {
 } from "@/server/instances"
 
 // What every instance can be asked to do, from a page. Each is one server
-// function for every kind, which finds the instance by its ID alone and
-// answers under its kind. A page knows which kind it shows, so it says so
-// here and gets that kind's answer; the two disagreeing is a bug, and fails
-// rather than hand a page another kind's.
+// function for every kind, which finds the instance by its ID and answers
+// under its kind. A page says which instance it shows, so it gets that
+// kind's answer, and so an ID that Hearth holds as something else is
+// refused before anything changes rather than acted on.
 
 type AppServiceLimits = z.infer<typeof appServiceLimitsSchema>
 
 type OfKind<Answer, Kind> = Extract<Answer, { readonly kind: Kind }>
 
+/**
+ * The instance a page shows: its ID, its kind, and the Relay it is on, or
+ * none for a tunnel. All three are sent, so what the page shows is checked
+ * against what Hearth's directory holds for that ID before anything changes.
+ */
+export interface ShownInstance<Kind extends string> {
+  readonly id: string
+  readonly kind: Kind
+  readonly relayId: Kind extends "tunnel" ? null : string
+}
+
+// Narrows an answer to its page's kind. The server refuses an ID that
+// isn't that kind before it changes anything, so this never fails after
+// one that went through.
 function ofKind<Answer extends { readonly kind: string }, Kind extends string>(
   answer: Answer,
   kind: Kind
@@ -41,19 +55,22 @@ function ofKind<Answer extends { readonly kind: string }, Kind extends string>(
 /** Starts, stops, restarts or kills an instance. */
 export async function changeInstancePower<
   Kind extends InstancePowerAnswer["kind"],
->(kind: Kind, id: string, action: RelayPowerAction) {
-  return ofKind(await powerInstance({ data: { action, id } }), kind)
+>(instance: ShownInstance<Kind>, action: RelayPowerAction) {
+  return ofKind(
+    await powerInstance({ data: { ...instance, action } }),
+    instance.kind
+  )
 }
 
 /** Deploys an instance again as it is set up. */
 export async function deployInstanceAgain<
   Kind extends InstanceDeployAnswer["kind"],
->(kind: Kind, id: string, options: { noCache?: boolean } = {}) {
+>(instance: ShownInstance<Kind>, options: { noCache?: boolean } = {}) {
   return ofKind(
     await deployInstance({
-      data: { id, ...(options.noCache && { noCache: true }) },
+      data: { ...instance, ...(options.noCache && { noCache: true }) },
     }),
-    kind
+    instance.kind
   )
 }
 
@@ -64,18 +81,23 @@ export async function deployInstanceAgain<
 export async function changeInstanceLimits<
   Kind extends InstanceLimitsAnswer["kind"],
 >(
-  kind: Kind,
-  id: string,
+  instance: ShownInstance<Kind>,
   limits: Kind extends "app"
     ? { serviceLimits: AppServiceLimits }
     : { limits: ResourceLimitsInput }
 ) {
-  return ofKind(await saveInstanceLimits({ data: { id, ...limits } }), kind)
+  return ofKind(
+    await saveInstanceLimits({ data: { ...instance, ...limits } }),
+    instance.kind
+  )
 }
 
 /** Renames an instance. */
 export async function renameInstanceTo<
   Kind extends InstanceRenameAnswer["kind"],
->(kind: Kind, id: string, name: string) {
-  return ofKind(await renameInstance({ data: { id, name } }), kind)
+>(instance: ShownInstance<Kind>, name: string) {
+  return ofKind(
+    await renameInstance({ data: { ...instance, name } }),
+    instance.kind
+  )
 }

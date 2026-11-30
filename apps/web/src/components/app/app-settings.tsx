@@ -197,7 +197,8 @@ const WebRouteFact = React.memo(function WebRouteFact({
 export function DeployToApplyButton({ app }: { app: App }) {
   const queryClient = useQueryClient()
   const deploy = useMutation({
-    mutationFn: () => deployInstanceAgain("app", app.id),
+    mutationFn: () =>
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
     onSuccess: () => {
       showToast({ message: "Deploy queued", type: "success" })
       return queryClient.invalidateQueries({ queryKey: queryKeys.apps.all })

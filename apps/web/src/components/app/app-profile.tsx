@@ -143,7 +143,10 @@ function AppRenameButton({ app }: { app: App }) {
   const queryClient = useQueryClient()
   const rename = React.useCallback(
     async (name: string) => {
-      await renameInstanceTo("app", app.id, name)
+      await renameInstanceTo(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        name
+      )
       await queryClient.invalidateQueries({ queryKey: queryKeys.apps.all })
     },
     [app.id, app.relayId, queryClient]

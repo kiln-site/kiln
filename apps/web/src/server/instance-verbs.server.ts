@@ -6,6 +6,7 @@ import {
 import { Effect } from "effect"
 
 import {
+  InstanceNotFoundError,
   locateInstanceEffect,
   type InstanceLocation,
 } from "@/effect/instance-ids"
@@ -34,6 +35,19 @@ import { operation, signedIn } from "@/operations/operation"
 
 type AnyKind = InstanceLocation["kind"]
 
+/**
+ * The instance to change. Its ID alone finds it. Whoever was shown one, as
+ * a page is, also says what they were shown: its kind and the Relay it is
+ * on, or none for a tunnel. Where the directory holds that ID as another
+ * kind's or on another Relay, as when two records share one, it is not the
+ * instance they meant, and it is refused before anything is asked of it.
+ */
+export interface InstanceTarget {
+  readonly id: string
+  readonly kind?: AnyKind | undefined
+  readonly relayId?: string | null | undefined
+}
+
 // How a Relay is told who asked: the person, or for the CLI the link the
 // person asked through as well, as its own requests name it.
 const relaySubject = (actor: AuditActor, person: AuthenticatedUser) =>
@@ -49,7 +63,7 @@ const nounOf = (kind: AnyKind) =>
  * who may and what it holds before any lane is taken. Its kind's verb is
  * asked again once it has waited its turn.
  */
-const instanceVerb = <Input extends { readonly id: string }, Answer>(verb: {
+const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
   readonly name: string
   readonly of: (
     verbs: InstanceVerbs<AnyKind>
@@ -69,6 +83,12 @@ const instanceVerb = <Input extends { readonly id: string }, Answer>(verb: {
       Effect.gen(function* () {
         const person = yield* signedIn(user)
         const target = yield* locateInstanceEffect(input.id)
+        if (
+          (input.kind !== undefined && input.kind !== target.kind) ||
+          (input.relayId !== undefined && input.relayId !== target.relayId)
+        ) {
+          return yield* new InstanceNotFoundError({ id: input.id })
+        }
         // One name for every kind, so its kind is said beside it.
         yield* Effect.annotateCurrentSpan({
           "instance.id": target.id,
@@ -98,7 +118,7 @@ const instanceVerb = <Input extends { readonly id: string }, Answer>(verb: {
 
 /** Starts, stops, restarts or kills an instance. */
 export const instancePower = instanceVerb<
-  { readonly action: RelayPowerAction; readonly id: string },
+  InstanceTarget & { readonly action: RelayPowerAction },
   InstancePowerAnswer
 >({
   name: "instance.power",
@@ -108,7 +128,7 @@ export const instancePower = instanceVerb<
 
 /** Deploys an instance again as it is set up. */
 export const instanceDeploy = instanceVerb<
-  { readonly id: string; readonly noCache?: boolean | undefined },
+  InstanceTarget & { readonly noCache?: boolean | undefined },
   InstanceDeployAnswer
 >({
   name: "instance.deploy",
@@ -118,7 +138,7 @@ export const instanceDeploy = instanceVerb<
 
 /** Changes an instance's resource limits. */
 export const instanceLimits = instanceVerb<
-  LimitsInput & { readonly id: string },
+  InstanceTarget & LimitsInput,
   InstanceLimitsAnswer
 >({
   name: "instance.limits.update",
@@ -128,7 +148,7 @@ export const instanceLimits = instanceVerb<
 
 /** Renames an instance. */
 export const instanceRename = instanceVerb<
-  { readonly id: string; readonly name: string },
+  InstanceTarget & { readonly name: string },
   InstanceRenameAnswer
 >({
   name: "instance.rename",

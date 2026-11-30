@@ -458,7 +458,8 @@ const AppActions = React.memo(function AppActions({
   const deployName =
     (app.detail?.containerCount ?? 0) > 0 ? "Redeploy" : "Deploy"
   const deploy = useMutation({
-    mutationFn: () => deployInstanceAgain("app", app.id),
+    mutationFn: () =>
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
     onSuccess: async () => {
       // It runs once any deployment running ends.
       showToast({ message: `${deployName} queued`, type: "success" })
@@ -468,7 +469,10 @@ const AppActions = React.memo(function AppActions({
   })
   const action = useMutation({
     mutationFn: (nextAction: "restart" | "start" | "stop") =>
-      changeInstancePower("app", app.id, nextAction),
+      changeInstancePower(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        nextAction
+      ),
     onSuccess: invalidate,
     onError: (error) => showAppOperationError("App action failed", error),
   })

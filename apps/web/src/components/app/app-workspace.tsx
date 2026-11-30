@@ -381,13 +381,20 @@ function AppPowerControls({
     })
   const power = useInstancePower({
     reference: { id: app.id, kind: "app", relayId: app.relayId },
-    run: (action) => changeInstancePower("app", app.id, action),
+    run: (action) =>
+      changeInstancePower(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        action
+      ),
     onError,
     onFailure: (cause) => showAppOperationError("App action failed", cause),
   })
   const deploy = useMutation({
     mutationFn: (noCache: boolean) =>
-      deployInstanceAgain("app", app.id, { noCache }),
+      deployInstanceAgain(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        { noCache }
+      ),
     onMutate: () => onError(null),
     onSuccess: async () => {
       // It runs once any deployment running ends.

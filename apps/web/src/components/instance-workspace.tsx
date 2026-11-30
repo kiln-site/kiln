@@ -498,7 +498,10 @@ function InstancePowerControls({
   )
   const relayActionMutation = useMutation({
     mutationFn: (action: ServerAction) =>
-      changeInstancePower("server", instance.id, action),
+      changeInstancePower(
+        { id: instance.id, kind: "server", relayId: instance.relayId },
+        action
+      ),
     onSuccess: ({ server }) => {
       const reconciled = reconcilePendingPowerInstance(instance.relayId, server)
       updateRelaySnapshots(queryClient, (snapshot) =>

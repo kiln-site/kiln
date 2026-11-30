@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start"
 import {
   appServiceLimitsSchema,
+  hostedKinds,
   instanceIdSchema,
   relayPowerActionSchema,
   resourceLimitsInputSchema,
@@ -17,10 +18,16 @@ import {
 } from "@/server/instance-verbs.server"
 
 // What every instance can be asked to do, for every kind: each takes the
-// instance's ID alone and answers with the instance as it is now, under its
-// kind (`kind`), as far as whoever asked may see it.
+// instance a page shows and answers with it as it is now, under its kind
+// (`kind`), as far as whoever asked may see it.
 
-const instanceInput = z.strictObject({ id: instanceIdSchema })
+// The instance a page shows: its ID, with its kind and the Relay it is on,
+// which the operation checks against the directory before anything changes.
+const instanceInput = z.strictObject({
+  id: instanceIdSchema,
+  kind: z.enum([...hostedKinds, "gateway"]),
+  relayId: instanceIdSchema.nullable(),
+})
 
 /** Starts, stops, restarts or kills an instance. */
 export const powerInstance = createServerFn({ method: "POST" })
