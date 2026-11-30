@@ -1,6 +1,5 @@
 import {
   type BrickRecipe,
-  projectRelayInstanceOverview,
   relayControlDeadlineMs,
   relayInstanceSchema,
   relayManagedDatabaseSchema,
@@ -11,9 +10,6 @@ import type { z } from "zod"
 import { setManagedDatabaseImageEffect } from "@/effect/managed-databases"
 import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
-import { requireRelayPermission } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
-import { serverDeployDnsLocks } from "@/lib/dns-operations"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { invalidateRelayCache, relayCachePolicy } from "@/lib/relay-client"
 import type { PersistedRelay } from "@/lib/relay-registry"
@@ -24,7 +20,6 @@ import {
 import {
   loadInstanceRecipe,
   requestRelay,
-  requiredRelay,
   requiredRelayInstance,
 } from "@/server/bricks.server"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
@@ -32,7 +27,6 @@ import {
   databaseRpc,
   publishDatabaseChange,
 } from "@/server/managed-database-access"
-import { resourceOperation } from "@/server/resource-operation.server"
 
 type RelayInstance = z.infer<typeof relayInstanceSchema>
 
@@ -55,30 +49,6 @@ export async function instanceReplaced(
     type: "instance.upsert",
   })
   return instance
-}
-
-/**
- * Deploys a game server again as it is set up. Whoever may deploy it
- * needn't be able to read its configuration, so it answers with what a
- * game server's overview shows, never its startup answers or its Brick's
- * source.
- */
-export async function redeployInstanceHandler(
-  user: AuthenticatedUser,
-  data: { instanceId: string; relayId: string }
-) {
-  const relay = await requiredRelay(data.relayId)
-  await requireRelayPermission({
-    instanceId: data.instanceId,
-    permission: "instance.deploy",
-    relayId: relay.id,
-    user,
-  })
-  const instance = await redeployServer(relay, data.instanceId, {
-    trigger: "reinstall",
-    userId: user.id,
-  })
-  return { ...projectRelayInstanceOverview(instance), relayId: relay.id }
 }
 
 /**
@@ -229,20 +199,6 @@ export async function installDatabaseBrickRevision(
     { recipe: newest.source, recipeDefinition: newest.definition }
   )
 }
-
-// Its image pulled anew and its container replaced, with nothing about it
-// changed. It replaces the server, so everything else on it waits, and it
-// provisions its domains afterwards.
-export const deployInstanceAgain = resourceOperation({
-  kind: "instance",
-  id: (input: { instanceId: string; relayId: string }) => input.instanceId,
-  name: "instance.deploy",
-  lock: "whole",
-  alsoLocks: (input) => serverDeployDnsLocks(input.relayId, input.instanceId),
-  doing: "Deploying this game server again",
-  permission: () => "instance.deploy",
-  run: redeployInstanceHandler,
-})
 
 // The Brick a deploy installs again, as its deployment names it.
 async function currentBrick(relay: PersistedRelay, instance: RelayInstance) {

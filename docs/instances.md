@@ -113,7 +113,7 @@ entry there.
 
 ## How a shared capability is built
 
-Two patterns are in place. Follow them when a capability moves.
+Three patterns are in place. Follow them when a capability moves.
 
 - **One Relay request that names the kind.** `instance.action`,
   `instance.deploy`, `instance.limits.write`, `instance.image.check` and
@@ -126,9 +126,25 @@ Two patterns are in place. Follow them when a capability moves.
   never choose a key themselves, so merging keys later changes one function
   and migrates stored grants.
 
+- **One Hearth operation that finds the kind.** Power, deploying again,
+  limits and renaming are each one operation and one server function for
+  every kind (`instance.power`, `instance.deploy`, `instance.limits.update`,
+  `instance.rename`; `apps/web/src/server/instances.ts`). Whoever asks names
+  the instance by its ID alone: the [instance directory](instance-ids.md)
+  says what it is and which Relay it is on, and its kind's verbs
+  (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
+  and do it. A kind that lacks a verb, as a tunnel has no limits of its own,
+  leaves it out and is refused by name. A page, the CLI and anything else
+  that changes an instance run the same operation, so each takes the same
+  lanes and tells open pages the same way. A tunnel's act on every gateway
+  it may, and a gateway is asked by its own ID.
+
 A capability usually moves in two steps: first onto one path with no key
 change, then onto one permission with a migration on Hearth and on each
 Relay.
+
+Still one function per kind in Hearth: creating and deleting an instance,
+listing them, and renaming a tunnel, which is part of saving it.
 
 Updates follow the same shape with one more piece, for a newer image and
 for a newer revision of an instance's Brick alike. Checking, recording,

@@ -20,9 +20,6 @@ import {
   relayConsoleCommandSchema,
   relayConsoleCompletionInputSchema,
   relayConsoleCompletionSchema,
-  instancePowerPermission,
-  relayPowerActionSchema,
-  relayInstanceNameSchema,
   relayInstancePortLeaseReleaseSchema,
   relayInstancePortLeaseRequestSchema,
   relayInstancePortLeaseSchema,
@@ -32,7 +29,6 @@ import {
   relayIdSchema,
   relayInstanceSchema,
   relayRemoveDatabaseConnectionSchema,
-  relayControlDeadlineMs,
   relaySaveFileInputSchema,
   databaseMutateInputSchema,
   databaseMutateResultSchema,
@@ -83,10 +79,7 @@ import {
   ResourceNotFoundError,
 } from "@/effect/errors"
 import { forkAppEffect, runAppEffect, traceAppPromise } from "@/effect/runtime"
-import {
-  applyManagedDomainAddressesEffect,
-  provisionInstanceDomainBestEffort,
-} from "@/server/addresses.server"
+import { applyManagedDomainAddressesEffect } from "@/server/addresses.server"
 import { syncInstanceDomainAfterPortUpdateBestEffort } from "@/server/relay-port-update.server"
 import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
 import {
@@ -125,7 +118,6 @@ import {
   relayConnectionSnapshot,
   relayConnectionState,
 } from "@/lib/relay-connection"
-import { updateInstanceSourceName } from "@/lib/instance-registry"
 import { dnsKey } from "@/lib/dns-operations"
 import { filePinsKey, fileRootKey } from "@/lib/file-lanes"
 import { exclusive, resourceKey, shared } from "@/operations/lanes"
@@ -163,10 +155,6 @@ const directorySizesInputSchema = relayDirectorySizesInputSchema.extend({
 
 const fileSearchPageInputSchema = relayFileSearchPageInputSchema.extend({
   relayId: relayIdSchema,
-})
-
-const instanceNameInputSchema = instanceInputSchema.extend({
-  name: relayInstanceNameSchema,
 })
 
 const deleteInstanceInputSchema = instanceInputSchema
@@ -218,10 +206,6 @@ const fileMutationInputSchema = z.intersection(
   instanceInputSchema,
   relayFileMutationInputSchema
 )
-
-const actionInputSchema = instanceInputSchema.extend({
-  action: relayPowerActionSchema,
-})
 
 const portsInputSchema = instanceInputSchema.extend({
   ports: relayInstancePortInputsSchema,
@@ -498,62 +482,6 @@ const instanceDnsKey = (input: { instanceId: string; relayId: string }) =>
     resourceId: input.instanceId,
     resourceType: "instance",
   })
-
-const renameInstance = resourceOperation({
-  kind: "instance",
-  id: (input: z.infer<typeof instanceNameInputSchema>) => input.instanceId,
-  name: "instance.rename",
-  lock: { part: "name" },
-  doing: "Renaming this game server",
-  permission: () => "instance.configuration.write",
-  run: renameInstanceHandler,
-})
-
-export const updateInstanceName = createServerFn({ method: "POST" })
-  .validator(instanceNameInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(renameInstance, data, {
-      user: await instanceSessionUser(),
-    })
-  )
-
-async function renameInstanceHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof instanceNameInputSchema>
-) {
-  const relay = await instanceRelay(data.relayId)
-  const snapshot = relaySnapshotSchema.parse(
-    await relayRequestRaw(relay, "/v1/snapshot")
-  )
-  const instance = snapshot.instances.find(
-    (item) => item.id === data.instanceId
-  )
-  if (!instance) throw new Error("Instance not found")
-
-  const renamed = relayInstanceSchema.parse(
-    await relayRequestRaw(
-      relay,
-      `/v1/instances/${encodeURIComponent(instance.id)}`,
-      {
-        body: JSON.stringify({ name: data.name }),
-        method: "PUT",
-      },
-      undefined,
-      user.id
-    )
-  )
-  await updateInstanceSourceName(relay.id, renamed)
-  await runAppEffect(
-    "relay.snapshot.invalidate",
-    invalidateRelayCache(relayCachePolicy.snapshot(relay.id))
-  )
-  publishRealtimeChange({
-    instance: renamed,
-    relayId: relay.id,
-    type: "instance.upsert",
-  })
-  return { ...projectRelayInstanceOverview(renamed), relayId: relay.id }
-}
 
 export const deleteInstance = createServerFn({ method: "POST" })
   .validator(deleteInstanceInputSchema)
@@ -1275,55 +1203,6 @@ export const updateRelayFilePin = createServerFn({ method: "POST" })
   .handler(async ({ data }) =>
     runOperationPromise(pinFile, data, { user: await instanceSessionUser() })
   )
-
-const powerInstance = resourceOperation({
-  kind: "instance",
-  id: (input: z.infer<typeof actionInputSchema>) => input.instanceId,
-  name: "instance.power",
-  lock: { part: "power" },
-  // Starting it provisions its domains.
-  alsoLocks: (input) => [exclusive(instanceDnsKey(input))],
-  doing: "Changing this game server's power",
-  permission: (input) => instancePowerPermission(input.action),
-  run: performInstanceActionHandler,
-})
-
-export const performRelayAction = createServerFn({ method: "POST" })
-  .validator(actionInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(powerInstance, data, {
-      user: await instanceSessionUser(),
-    })
-  )
-
-async function performInstanceActionHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof actionInputSchema>
-) {
-  const { instanceId, action } = data
-  const relay = await instanceRelay(data.relayId)
-  const response = await relayFetch(
-    relay,
-    `/v1/instances/${encodeURIComponent(instanceId)}/actions`,
-    { method: "POST", body: JSON.stringify({ action }) },
-    relayControlDeadlineMs("instance.action"),
-    user.id
-  )
-  const instance = relayInstanceSchema.parse(await response.json())
-  if (action === "start" || action === "restart") {
-    await provisionInstanceDomainBestEffort(instance, relay.id)
-  }
-  await runAppEffect(
-    "relay.snapshot.invalidate",
-    invalidateRelayCache(relayCachePolicy.snapshot(relay.id))
-  )
-  publishRealtimeChange({
-    instance,
-    relayId: relay.id,
-    type: "instance.upsert",
-  })
-  return { ...projectRelayInstanceOverview(instance), relayId: relay.id }
-}
 
 // Publishing a game server's logs to mclo.gs changes nothing of Kiln's, but
 // is worth its audit: who made what public. The person may share the

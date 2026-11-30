@@ -101,8 +101,8 @@ import {
   type ManagedDomainOverview,
   type ResourceWebHostname,
 } from "@/server/domains"
+import { changeInstancePower } from "@/lib/instance-actions"
 import {
-  performRelayAction,
   removeInstanceDatabaseConnection,
   updateInstancePorts,
 } from "@/server/relay"
@@ -319,23 +319,16 @@ function ServerNetwork({
     },
   })
   const restart = useMutation({
-    mutationFn: () =>
-      performRelayAction({
-        data: {
-          action: "restart",
-          instanceId: instance.id,
-          relayId: instance.relayId,
-        },
-      }),
+    mutationFn: () => changeInstancePower("server", instance.id, "restart"),
     onError: (error) =>
       showToast({
         description: error.message,
         message: "Could not restart the server",
         type: "error",
       }),
-    onSuccess: async (updated) => {
+    onSuccess: async ({ server }) => {
       updateRelaySnapshots(queryClient, (snapshot) =>
-        replaceRelaySnapshotInstance(snapshot, updated)
+        replaceRelaySnapshotInstance(snapshot, server)
       )
       await Promise.all([
         queryClient.invalidateQueries({

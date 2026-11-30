@@ -27,6 +27,17 @@ export const addInstanceDomain = operation<CreateInstanceDomainInput>()({
 })
 ```
 
+`doing` can be worked out from what `authorize` found, as an operation
+that learns what it changes only then does (`doing: (input, context) => …`).
+
+What every instance has is one operation for every kind: `instance.power`,
+`instance.deploy`, `instance.limits.update` and `instance.rename` take an
+instance's ID, find its kind in the instance directory, and ask that kind's
+verb who may and what the change holds
+(`apps/web/src/lib/instance-verbs`; see
+[Instances](instances.md#how-a-shared-capability-is-built)). Add a verb
+there, not an operation per kind.
+
 A server function or CLI endpoint runs it for the person it signed in, in
 its handler:
 

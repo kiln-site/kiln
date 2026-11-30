@@ -47,7 +47,8 @@ import { instanceRecipeQueryOptions } from "@/lib/query-options"
 import { applyUpdatedInstance } from "@/lib/realtime-client"
 import type { InstanceSettingsInstance } from "@/lib/relay-selectors"
 import { warmSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
-import { updateInstanceName, uploadToMclogs } from "@/server/relay"
+import { renameInstanceTo } from "@/lib/instance-actions"
+import { uploadToMclogs } from "@/server/relay"
 
 // The game server's details on its Info page, one section per concern, each
 // with the actions that change it.
@@ -440,10 +441,8 @@ function ServerRenameButton({
   const queryClient = useQueryClient()
   const rename = React.useCallback(
     async (name: string) => {
-      const updated = await updateInstanceName({
-        data: { instanceId: instance.id, name, relayId: instance.relayId },
-      })
-      applyUpdatedInstance(queryClient, updated)
+      const { server } = await renameInstanceTo("server", instance.id, name)
+      applyUpdatedInstance(queryClient, server)
     },
     [instance.id, instance.relayId, queryClient]
   )

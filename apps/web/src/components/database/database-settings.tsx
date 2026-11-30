@@ -67,10 +67,7 @@ import {
   queryKeys,
 } from "@/lib/query-options"
 import { formatDiskLimit } from "@/lib/resource-limits"
-import {
-  renameManagedDatabase,
-  updateManagedDatabaseLimits,
-} from "@/server/databases"
+import { changeInstanceLimits, renameInstanceTo } from "@/lib/instance-actions"
 
 // The database's details on its Info page, one section per concern, each
 // with the actions that change it.
@@ -143,9 +140,7 @@ function DatabaseRenameButton({ database }: { database: ManagedDatabase }) {
   const queryClient = useQueryClient()
   const rename = React.useCallback(
     async (name: string) => {
-      await renameManagedDatabase({
-        data: { databaseId: database.id, name, relayId: database.relayId },
-      })
+      await renameInstanceTo("database", database.id, name)
       await queryClient.invalidateQueries({ queryKey: queryKeys.databases.all })
     },
     [database.id, database.relayId, queryClient]
@@ -603,13 +598,7 @@ export function DatabaseContainerSection({
     async (limits: Readonly<Record<string, ResourceLimits>>) => {
       const next = limits.database
       if (!next) return
-      await updateManagedDatabaseLimits({
-        data: {
-          databaseId: database.id,
-          limits: next,
-          relayId: database.relayId,
-        },
-      })
+      await changeInstanceLimits("database", database.id, { limits: next })
       await queryClient.invalidateQueries({ queryKey: queryKeys.databases.all })
     },
     [database.id, database.relayId, queryClient]

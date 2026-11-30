@@ -25,9 +25,9 @@ export function heldPowerActions(
 }
 
 /**
- * Power for a database or an App: runs the action through the kind's own
- * server function, then reads the instance's state again. A game server's
- * state arrives on its Relay's stream, so its page keeps its own.
+ * Power for a database or an App: runs the action, then reads the
+ * instance's state again. A game server's state arrives on its Relay's
+ * stream, so its page keeps its own.
  */
 export function useInstancePower({
   reference,

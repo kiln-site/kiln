@@ -30,8 +30,10 @@ import {
   updateRelaySnapshots,
 } from "@/lib/server-workspace"
 import { useServerSnapshot } from "@/lib/use-server-workspace"
-import { performRelayAction } from "@/server/relay"
-import { updateInstanceLimits } from "@/server/resource-limits"
+import {
+  changeInstanceLimits,
+  changeInstancePower,
+} from "@/lib/instance-actions"
 
 const PENDING_RESTART = {
   detail: "Restart this server to apply its saved limits.",
@@ -87,9 +89,7 @@ export function ServerContainerSection({
     async (next: Readonly<Record<string, ResourceLimits>>) => {
       const serverLimits = next.server
       if (!serverLimits) return
-      await updateInstanceLimits({
-        data: { instanceId: id, limits: serverLimits, relayId },
-      })
+      await changeInstanceLimits("server", id, { limits: serverLimits })
       await queryClient.invalidateQueries({
         queryKey: instanceStartupQueryOptions(relayId, id).queryKey,
       })
@@ -97,14 +97,11 @@ export function ServerContainerSection({
     [id, queryClient, relayId]
   )
   const restart = useMutation({
-    mutationFn: () =>
-      performRelayAction({
-        data: { action: "restart", instanceId: id, relayId },
-      }),
+    mutationFn: () => changeInstancePower("server", id, "restart"),
     onError: (error) => showToast({ message: error.message, type: "error" }),
-    onSuccess: async (updated) => {
+    onSuccess: async ({ server }) => {
       updateRelaySnapshots(queryClient, (snapshot) =>
-        replaceRelaySnapshotInstance(snapshot, updated)
+        replaceRelaySnapshotInstance(snapshot, server)
       )
       await invalidateRelaySnapshots(queryClient)
     },

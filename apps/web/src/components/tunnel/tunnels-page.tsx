@@ -73,7 +73,7 @@ import type { ServerAction } from "@/lib/instance-power-state"
 import type { AccessPermission } from "@/lib/permissions"
 import { accessCapabilitiesQueryOptions, queryKeys } from "@/lib/query-options"
 import { heldPowerActions } from "@/lib/use-instance-power"
-import { performTunnelAction } from "@/server/tunnel-instances"
+import { changeInstancePower } from "@/lib/instance-actions"
 
 // Infrastructure → Tunnels: every tunnel the viewer sees, one row each, as
 // the other kinds' tables are. A tunnel's gateways, one on each Relay
@@ -400,10 +400,10 @@ const TunnelActions = React.memo(function TunnelActions({
   const queryClient = useQueryClient()
   const action = useMutation({
     mutationFn: (next: ServerAction) =>
-      performTunnelAction({ data: { action: next, tunnelId: tunnel.id } }),
+      changeInstancePower("tunnel", tunnel.id, next),
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.tunnels }),
-    onSuccess: (outcomes) => {
+    onSuccess: ({ outcomes }) => {
       const failed = outcomes.filter(({ error }) => error !== null)
       if (failed.length > 0) {
         showToast({

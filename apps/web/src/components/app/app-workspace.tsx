@@ -60,7 +60,10 @@ import {
 } from "@/lib/query-options"
 import { useAppDeployState } from "@/components/app/use-app-deploy-state"
 import { cancelQueuedAppDeploy } from "@/server/app-deployments"
-import { deployApp, runAppAction } from "@/server/apps"
+import {
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
 
 export const AppWorkspaceShell = React.memo(function AppWorkspaceShell({
   children,
@@ -378,22 +381,13 @@ function AppPowerControls({
     })
   const power = useInstancePower({
     reference: { id: app.id, kind: "app", relayId: app.relayId },
-    run: (action) =>
-      runAppAction({
-        data: { action, appId: app.id, relayId: app.relayId },
-      }),
+    run: (action) => changeInstancePower("app", app.id, action),
     onError,
     onFailure: (cause) => showAppOperationError("App action failed", cause),
   })
   const deploy = useMutation({
     mutationFn: (noCache: boolean) =>
-      deployApp({
-        data: {
-          appId: app.id,
-          relayId: app.relayId,
-          ...(noCache && { noCache }),
-        },
-      }),
+      deployInstanceAgain("app", app.id, { noCache }),
     onMutate: () => onError(null),
     onSuccess: async () => {
       // It runs once any deployment running ends.

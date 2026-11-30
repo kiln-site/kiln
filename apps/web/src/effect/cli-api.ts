@@ -38,7 +38,6 @@ import {
   relayFileContentSchema,
   relayFileTreeSchema,
   backupStorageProviderName,
-  instancePowerPermission,
   relayInstanceSchema,
   relayRemoteFileUploadSchema,
   relayRemoteFileUploadResultSchema,
@@ -46,7 +45,7 @@ import {
   type BackupTarget,
   type ResourceLimitsInput,
 } from "@workspace/contracts"
-import { Effect, Option, Result, Schedule } from "effect"
+import { Effect, Option, Predicate, Result, Schedule } from "effect"
 import { logException } from "@workspace/telemetry"
 import { z } from "zod"
 
@@ -69,6 +68,7 @@ import {
 } from "@/backups/destinations/s3"
 import { backupLatestFailure } from "@/lib/backup-failure-presentation"
 import { CliAccessError, RelayUnavailableError } from "@/effect/errors"
+import { InstanceDirectory } from "@/effect/instance-ids"
 import {
   allowedInstanceIdsEffect,
   hasPlatformPermission,
@@ -110,6 +110,8 @@ import { getActivityForUser } from "@/server/activity-data.server"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
 import { visibleBrickCatalogs } from "@/server/brick-catalogs.server"
 import { cliInvalidRequest } from "@/lib/cli-http"
+import { runOperation } from "@/operations/operation"
+import { instancePower } from "@/server/instance-verbs.server"
 import { dockerMemoryBytes } from "@/lib/managed-java-flags"
 import { relayResourceLimitsRequest } from "@/lib/resource-limits.server"
 import {
@@ -1097,27 +1099,38 @@ export function cliPowerResponse(
   })
 }
 
+// The same change a page makes (`instance.power`): it takes the server's
+// lanes, provisions its domains when it starts, and tells open pages. The
+// CLI names game servers, so anything else by that ID is none to it.
 export const performCliPowerActionEffect = Effect.fn("cli.api.power")(
   function* (principal: CliPrincipal, unknownInput: unknown) {
     yield* requireCliWrite(principal)
     const input = yield* parseInput(cliPowerRequestSchema, unknownInput)
-    const relay = yield* authorizeTarget(
-      principal,
-      input,
-      instancePowerPermission(input.action)
+    const located = yield* InstanceDirectory.use((directory) =>
+      directory.find(input.instanceId)
     )
-    const result = yield* relayRpcEffect(
-      relay,
-      "instance.action",
-      { action: input.action, id: input.instanceId, kind: "instance" },
-      principal,
-      CLI_RELAY_LONG_OPERATION_TIMEOUT_MS
-    )
-    return cliPowerResponse(
-      input.action,
-      relayInstanceSchema.parse(result),
-      relay.id
-    )
+    if (
+      Option.isNone(located) ||
+      located.value.kind !== "server" ||
+      located.value.relayId !== input.relayId
+    ) {
+      return yield* CliAccessError.make({
+        code: "not_found",
+        message: "Game server not found",
+        retryable: false,
+      })
+    }
+    const answer = yield* runOperation(
+      instancePower,
+      { action: input.action, id: input.instanceId },
+      { credentialId: principal.credentialId, user: principal.user }
+    ).pipe(Effect.mapError(cliOperationFailure))
+    if (answer.kind !== "server") {
+      return yield* Effect.die(
+        new Error("A game server's power answered as another kind's")
+      )
+    }
+    return cliPowerResponse(input.action, answer.server, answer.server.relayId)
   }
 )
 
@@ -1828,6 +1841,39 @@ function relayRpcEffect(
       ),
     catch: onFailure,
   })
+}
+
+// How an operation the CLI ran ended, as the CLI is told: refused for want
+// of a permission, gone, busy, or failed on its Relay.
+function cliOperationFailure(cause: unknown): CliAccessError {
+  if (cause instanceof CliAccessError) return cause
+  const tag =
+    Predicate.hasProperty(cause, "_tag") && Predicate.isString(cause._tag)
+      ? cause._tag
+      : null
+  const message = cause instanceof Error ? cause.message : null
+  if (tag === "PermissionDeniedError") {
+    return CliAccessError.make({
+      code: "forbidden",
+      message: message ?? "You do not have permission to perform this action",
+      retryable: false,
+    })
+  }
+  if (tag === "InstanceNotFoundError" || tag === "ResourceNotFoundError") {
+    return CliAccessError.make({
+      code: "not_found",
+      message: message ?? "Not found",
+      retryable: false,
+    })
+  }
+  if (tag === "OperationBusyError") {
+    return CliAccessError.make({
+      code: "conflict",
+      message: message ?? "Something else is changing this right now",
+      retryable: true,
+    })
+  }
+  return relayUnavailableFailure(cause)
 }
 
 function relayUnavailableFailure(cause: unknown): CliAccessError {

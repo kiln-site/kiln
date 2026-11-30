@@ -15,17 +15,13 @@ import {
   databaseRowsInputSchema,
   databaseRowsSchema,
   databaseIdSchema,
-  instancePowerPermission,
   newDatabaseNamesShape,
   permissionRelayReach,
-  relayControlDeadlineMs,
-  relayPowerActionSchema,
   relayDatabaseNameSchema,
   relayIdSchema,
   relayDatabaseContainerSchema,
   relayDatabaseImportFileSchema,
   relayManagedDatabaseSchema,
-  resourceLimitsInputSchema,
   instanceIdSchema,
 } from "@workspace/contracts"
 import type { RelayManagedDatabase } from "@workspace/contracts"
@@ -36,7 +32,6 @@ import {
   listManagedDatabaseDirectoryEffect,
   listManagedDatabaseRecordsEffect,
   loadManagedDatabaseCredentialEffect,
-  renameManagedDatabaseRecordEffect,
   rotateManagedDatabaseCredentialEffect,
 } from "@/effect/managed-databases"
 import { runAppEffect } from "@/effect/runtime"
@@ -86,15 +81,6 @@ const createDatabaseInputSchema = z.strictObject({
 const databaseInputSchema = z.strictObject({
   databaseId: databaseIdSchema,
   relayId: relayIdSchema,
-})
-const databaseActionInputSchema = databaseInputSchema.extend({
-  action: relayPowerActionSchema,
-})
-const databaseLimitsInputSchema = databaseInputSchema.extend({
-  limits: resourceLimitsInputSchema,
-})
-const databaseRenameInputSchema = databaseInputSchema.extend({
-  name: relayDatabaseNameSchema,
 })
 const databaseNetworkInputSchema = databaseInputSchema.extend({
   connected: z.boolean(),
@@ -269,35 +255,6 @@ export const wipeManagedDatabase = createServerFn({ method: "POST" })
     })
   )
 
-// Renaming is managing the database as a whole, so it takes the permission
-// that deletes it.
-const renameDatabase = resourceOperation({
-  kind: "database",
-  id: (input: z.infer<typeof databaseRenameInputSchema>) => input.databaseId,
-  name: "database.rename",
-  // Only its record changes.
-  lock: { part: "name" },
-  doing: "Renaming this database",
-  permission: () => "database.delete",
-  run: async (_user, data) => {
-    const relay = await requiredRelay(data.relayId)
-    await runAppEffect(
-      "managedDatabases.rename",
-      renameManagedDatabaseRecordEffect(relay.id, data.databaseId, data.name)
-    )
-    publishDatabaseChange(relay.id, true)
-    return { name: data.name }
-  },
-})
-
-export const renameManagedDatabase = createServerFn({ method: "POST" })
-  .validator(databaseRenameInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(renameDatabase, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
 // The Bricks a database can be created from, for whoever is asked which.
 export const getDatabaseBricks = createServerFn({ method: "GET" }).handler(
   async () => {
@@ -317,103 +274,6 @@ export const createManagedDatabase = createServerFn({ method: "POST" })
     )
     return runOperationPromise(createDatabase, { ...data, id }, { user })
   })
-
-const powerDatabase = resourceOperation({
-  kind: "database",
-  id: (input: z.infer<typeof databaseActionInputSchema>) => input.databaseId,
-  name: "database.power",
-  // Its Relay orders power by the database's process.
-  lock: { part: "power" },
-  doing: "Changing this database's power",
-  permission: (input) => instancePowerPermission(input.action),
-  run: async (user, data) => {
-    const relay = await requiredRelay(data.relayId)
-    const database = relayManagedDatabaseSchema.parse(
-      await databaseRpc(
-        relay,
-        "instance.action",
-        { action: data.action, id: data.databaseId, kind: "database" },
-        relayControlDeadlineMs("instance.action"),
-        user.id
-      )
-    )
-    publishDatabaseChange(relay.id, false)
-    return databaseForViewer(user, relay.id, database)
-  },
-})
-
-export const runManagedDatabaseAction = createServerFn({ method: "POST" })
-  .validator(databaseActionInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(powerDatabase, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
-const changeDatabaseLimits = resourceOperation({
-  kind: "database",
-  id: (input: z.infer<typeof databaseLimitsInputSchema>) => input.databaseId,
-  name: "database.limits.update",
-  // Its Relay holds the database and the node's allocations to apply them.
-  lock: { part: "config" },
-  doing: "Changing this database's limits",
-  permission: () => "instance.limits.write",
-  run: async (user, data) => {
-    const relay = await requiredRelay(data.relayId)
-    const database = relayManagedDatabaseSchema.parse(
-      await databaseRpc(
-        relay,
-        "instance.limits.write",
-        { id: data.databaseId, kind: "database", limits: data.limits },
-        relayControlDeadlineMs("instance.limits.write"),
-        user.id
-      )
-    )
-    publishDatabaseChange(relay.id, false)
-    return databaseForViewer(user, relay.id, database)
-  },
-})
-
-// Deploys a database again as it is: its image pulled anew and its
-// container replaced over the same data. It replaces the database, so
-// everything else on it waits; it is away while one container stops and
-// the other gets ready.
-const deployDatabaseAgain = resourceOperation({
-  kind: "database",
-  id: (input: z.infer<typeof databaseInputSchema>) => input.databaseId,
-  name: "database.deploy",
-  lock: "whole",
-  doing: "Deploying this database again",
-  permission: () => "instance.deploy",
-  run: async (user, data) => {
-    const relay = await requiredRelay(data.relayId)
-    const { redeployDatabase } = await import("@/server/instance-deploy.server")
-    return databaseForViewer(
-      user,
-      relay.id,
-      await redeployDatabase(relay, data.databaseId, {
-        trigger: "redeploy",
-        userId: user.id,
-      })
-    )
-  },
-})
-
-export const redeployManagedDatabase = createServerFn({ method: "POST" })
-  .validator(databaseInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(deployDatabaseAgain, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
-export const updateManagedDatabaseLimits = createServerFn({ method: "POST" })
-  .validator(databaseLimitsInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(changeDatabaseLimits, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
 
 // Reads the credentials it rotates once admitted, so a rotation never
 // starts from one another just replaced. It holds the database's

@@ -20,7 +20,7 @@ import {
 } from "@/components/resource-limits/resource-limits-section"
 import { appConfigQueryOptions, queryKeys } from "@/lib/query-options"
 import type { ResourceLimitField } from "@/lib/resource-limits"
-import { updateAppLimits } from "@/server/apps"
+import { changeInstanceLimits } from "@/lib/instance-actions"
 
 // An app's services share its data, so each has its own memory and CPU and
 // there's no disk limit to set. The dialog opens on the service the
@@ -63,31 +63,27 @@ export function AppLimitsDialog({
   }, [held, serviceLimits, services])
   const save = React.useCallback(
     async (limits: Readonly<Record<string, ResourceLimits>>) => {
-      await updateAppLimits({
-        data: {
-          appId: app.id,
-          relayId: app.relayId,
-          serviceLimits: {
-            ...serviceLimits,
-            ...Object.fromEntries(
-              Object.entries(limits).map(([name, value]) => {
-                // A limit its Kiln file sets goes back as it was saved.
-                const fields = held ? heldFields(held.limits, name) : noFields
-                const saved = serviceLimits[name]
-                return [
-                  name,
-                  {
-                    cpuMillis: fields.includes("cpuCores")
-                      ? (saved?.cpuMillis ?? null)
-                      : value.cpuMillis,
-                    memoryBytes: fields.includes("memoryGiB")
-                      ? (saved?.memoryBytes ?? null)
-                      : value.memoryBytes,
-                  },
-                ]
-              })
-            ),
-          },
+      await changeInstanceLimits("app", app.id, {
+        serviceLimits: {
+          ...serviceLimits,
+          ...Object.fromEntries(
+            Object.entries(limits).map(([name, value]) => {
+              // A limit its Kiln file sets goes back as it was saved.
+              const fields = held ? heldFields(held.limits, name) : noFields
+              const saved = serviceLimits[name]
+              return [
+                name,
+                {
+                  cpuMillis: fields.includes("cpuCores")
+                    ? (saved?.cpuMillis ?? null)
+                    : value.cpuMillis,
+                  memoryBytes: fields.includes("memoryGiB")
+                    ? (saved?.memoryBytes ?? null)
+                    : value.memoryBytes,
+                },
+              ]
+            })
+          ),
         },
       })
       await Promise.all([

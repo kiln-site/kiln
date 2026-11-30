@@ -116,7 +116,7 @@ import {
   refreshInfraTable,
 } from "@/lib/infra-directory"
 import { heldPowerActions } from "@/lib/use-instance-power"
-import { runManagedDatabaseAction } from "@/server/databases"
+import { changeInstancePower } from "@/lib/instance-actions"
 
 type DatabaseDialog =
   | { kind: "credentials"; database: DatabaseDirectory }
@@ -503,13 +503,7 @@ const DatabaseActions = React.memo(function DatabaseActions({
   const queryClient = useQueryClient()
   const action = useMutation({
     mutationFn: (nextAction: "restart" | "start" | "stop") =>
-      runManagedDatabaseAction({
-        data: {
-          action: nextAction,
-          databaseId: database.id,
-          relayId: database.relayId,
-        },
-      }),
+      changeInstancePower("database", database.id, nextAction),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: instanceInventoryScope({
