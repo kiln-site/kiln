@@ -94,22 +94,79 @@ none for every service.
 one container, and for a Compose project each service's, under `services`.
 A field it leaves out is its owner's.
 
-## Initializing an App from it
+## Initialized, or followed
 
-Adding an App from a repository that has a Kiln file offers to initialize
-the App from it. The file is read at the branch's newest commit and the App
-is made with the settings it says. That is all the file does: every setting
-is its owner's to change in Hearth from then on. Following the file, so
-each commit the App deploys is read again, is to come, as are an App's web
-routes.
+Whoever adds an App from a repository with a Kiln file chooses, in Hearth:
 
-A volume the file names is made for the App, called after the App and the
-name. Its repository is then saved, and its first deployment asked, as
-choosing a repository for any App does.
+- **Initialize.** The file sets the App up, and is never read again. Every
+  setting is its owner's to change in Hearth from then on.
+- **Follow.** Every commit the App deploys is read again, before anything
+  is sent to its Relay, and what the file says is the App's.
 
-Making an App from one takes what making it by hand would:
+The choice is Hearth's and never the file's, so a repository can't make
+itself followed. An App that deploys from a repository can start following
+the file there later, and one that follows can stop: it stays as it is, and
+every setting is its owner's again.
 
-- `app.create` and `app.manage` on its Relay, as choosing a repository for
-  an App does;
-- `instance.limits.write` when the file sets limits;
+Either way the file is read at the branch's newest commit, a volume it
+names is made for the App, called after the App and the name, and its
+repository is saved and its first deployment asked as choosing a repository
+for any App does. An App's web routes are to come.
+
+### What a followed file holds
+
+The file holds what it sets and nothing else. A change in Hearth to
+something it set is refused, and says where to change it:
+
+| The file sets            | In Hearth                                          |
+| ------------------------ | -------------------------------------------------- |
+| A variable               | That line of the environment; other lines are free |
+| `command`, `healthcheck` | The start command and health check, each when set  |
+| A mount                  | That mount, whole; other mounts are free           |
+| A published port         | That port; other ports are free                    |
+| A limit                  | That field of that service                         |
+| `build`                  | The source's build file; its branch stays free     |
+| Anything                 | That it deploys from a repository at all           |
+
+What it sets that its owner had set themselves becomes the file's. What it
+doesn't say stays as its owner has it: an App with a start command of its
+own keeps it when it follows a file that names none.
+
+### What a commit may change
+
+| A commit                           | Then                                                  |
+| ---------------------------------- | ----------------------------------------------------- |
+| Adds or changes anything above     | It is applied, then the commit deploys                |
+| Removes a variable, mount or port  | It is removed                                         |
+| Moves a volume to another `path`   | The same volume is mounted there, with what it holds  |
+| Removes a volume's mount           | It is unmounted; the volume stays, with what it holds |
+| Removes `command` or `healthcheck` | The App goes back to its image's own                  |
+| Removes a limit                    | It stays as it last was, its owner's to change        |
+| Can't be read or applied           | The deployment fails, and the App stays as it was     |
+| Has no Kiln file                   | The deployment fails: put it back, or stop following  |
+
+A file never deletes a volume or what one holds.
+
+A deployment that fails after its settings are saved leaves the App running
+what it ran with the new settings saved: deploying again tries it again.
+While a followed App deploys, a change to its settings by hand waits for
+the deployment, which holds them to apply the file.
+
+### Whose it acts as
+
+A followed file acts as the App's owner, and is held to what setting each
+thing by hand takes of them, at every deployment:
+
+- `app.manage` on its Relay, since owning an App isn't configuring it;
+- `instance.limits.write` when it changes a limit;
 - `relay.files.write` when it mounts a path on the node.
+
+An App with no owner, or whose owner can no longer act or may not do what
+the file says, fails its deployments, saying so, until that is put right or
+it stops following. So only an App's owner, or an administrator, has it
+follow its file. Making an App from one takes the same of whoever adds it,
+and `app.create`.
+
+Whose pushes deploy at all is the source's to say: see
+[Trusted accounts](app-deployments.md#trusted-accounts). A push that is
+skipped changes no setting.

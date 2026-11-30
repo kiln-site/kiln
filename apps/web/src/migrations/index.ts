@@ -102,6 +102,7 @@ import { incrementalDefault } from "./0101_incremental_default"
 import { resourceMigrationDeploy } from "./0102_resource_migration_deploy"
 import { databaseAddresses } from "./0103_database_addresses"
 import { sourceTrustedAccounts } from "./0104_source_trusted_accounts"
+import { appKilnFile } from "./0105_app_kiln_file"
 
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [
@@ -207,4 +208,5 @@ export const migrations: ReadonlyArray<Migration> = [
   resourceMigrationDeploy,
   databaseAddresses,
   sourceTrustedAccounts,
+  appKilnFile,
 ]

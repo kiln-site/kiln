@@ -16,6 +16,7 @@ import {
   deleteAppRecordEffect,
   sendSavedAppVolumeReferencesEffect,
   type AppBrickRecord,
+  type AppKilnFile,
 } from "@/effect/managed-apps"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
@@ -386,6 +387,8 @@ export async function provisionConfiguredApp(
     databaseIds: ReadonlyArray<string>
     deploys: NonNullable<AppRecordInput["deploys"]>
     environment: string | undefined
+    /** The Kiln file it follows, when it follows one. */
+    kilnFile?: AppKilnFile | undefined
     id: string
     mounts: NonNullable<AppRecordInput["mounts"]>
     name: string
@@ -422,6 +425,7 @@ export async function provisionConfiguredApp(
     createAppRecordEffect({
       appId: id,
       ...(app.brick ? { brick: app.brick } : {}),
+      ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),
       createdBy: user.id,
       deploys: app.deploys,
       environment: app.environment,

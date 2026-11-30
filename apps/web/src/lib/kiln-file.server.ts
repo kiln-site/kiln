@@ -170,15 +170,84 @@ const portKey = (port: { containerPort: number; protocol: string }) =>
  */
 export interface KilnFileHeld {
   /** The variables it set, by name. */
-  environment: ReadonlyArray<string>
+  environment: Array<string>
   /** Which of the start command and health check it set. */
-  holds: ReadonlyArray<"command" | "healthcheck">
+  holds: Array<"command" | "healthcheck">
   /** The limits it set, by service: `cpu`, `memory` or both. */
-  limits: Readonly<Record<string, ReadonlyArray<"cpu" | "memory">>>
+  limits: Record<string, Array<"cpu" | "memory">>
   /** What it mounted, each as its service and path (`:/data`). */
-  mounts: ReadonlyArray<string>
+  mounts: Array<string>
   /** The ports it published, each as `25/tcp`. */
-  ports: ReadonlyArray<string>
+  ports: Array<string>
+}
+
+/**
+ * What a change by hand would alter that an App's Kiln file set, or null.
+ * The file would put it back when the App next deploys, so it is refused
+ * and said where to change. Everything the file didn't set is its
+ * owner's.
+ */
+export function heldByKilnFile(
+  saved: AppConfig,
+  next: AppConfig,
+  held: KilnFileHeld
+): string | null {
+  // The file is in the repository it deploys from: an App that deployed
+  // from somewhere else would follow a file no deployment reads.
+  if (next.sourceType !== saved.sourceType) return "Where it deploys from"
+  if (held.holds.includes("command") && next.command !== saved.command) {
+    return "Its start command"
+  }
+  if (
+    held.holds.includes("healthcheck") &&
+    next.healthcheck?.command !== saved.healthcheck?.command
+  ) {
+    return "Its health check"
+  }
+  if (next.ports !== saved.ports) {
+    const at = (ports: AppConfig["ports"], key: string) =>
+      JSON.stringify(ports.find((port) => portKey(port) === key) ?? null)
+    const port = held.ports.find(
+      (key) => at(saved.ports, key) !== at(next.ports, key)
+    )
+    if (port !== undefined) return `The published port ${port}`
+  }
+  if (next.mounts !== saved.mounts) {
+    // The whole mount is the file's, but the ID Hearth knows it by.
+    const at = (mounts: AppConfig["mounts"], key: string) => {
+      const mount = mounts.find((other) => mountKey(other) === key)
+      return JSON.stringify(mount ? [mount.source, mount.readOnly] : null)
+    }
+    const mount = held.mounts.find(
+      (key) => at(saved.mounts, key) !== at(next.mounts, key)
+    )
+    if (mount !== undefined) {
+      return `What is mounted at ${mount.slice(mount.indexOf(":") + 1)}`
+    }
+  }
+  // The limits it sets, each of the service it names. A Dockerfile's one
+  // container goes by no name there.
+  for (const [service, fields] of Object.entries(held.limits)) {
+    const key = service === "" ? APP_SERVICE : service
+    const before = saved.serviceLimits[key]
+    const after = next.serviceLimits[key]
+    if (
+      fields.includes("memory") &&
+      (before?.memoryBytes ?? null) !== (after?.memoryBytes ?? null)
+    ) {
+      return service === "" ? "Its memory limit" : `${service}'s memory limit`
+    }
+    if (
+      fields.includes("cpu") &&
+      (before?.cpuMillis ?? null) !== (after?.cpuMillis ?? null)
+    ) {
+      return service === "" ? "Its CPU limit" : `${service}'s CPU limit`
+    }
+  }
+  if (next.environment === saved.environment) return null
+  const before = appEnvironmentVariables(saved.environment)
+  const after = appEnvironmentVariables(next.environment)
+  return held.environment.find((name) => before[name] !== after[name]) ?? null
 }
 
 /** What a Kiln file makes of an App's configuration. */

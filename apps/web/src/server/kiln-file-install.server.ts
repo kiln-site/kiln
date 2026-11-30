@@ -39,7 +39,10 @@ import { requiredRelay } from "@/server/managed-database-access"
 
 // An App made from the Kiln file in a repository: what the file would set,
 // shown to whoever is adding the App, and the App itself, initialized with
-// those settings.
+// those settings or following the file.
+
+/** How an App takes the Kiln file in its repository. */
+export type KilnFileMode = "follow" | "init"
 
 /** A repository's Kiln file, as whoever is adding an App from it sees it. */
 export interface KilnFilePreview {
@@ -129,12 +132,15 @@ export interface CreateKilnAppInput {
   connectionId: string
   // The same for every try of one create, so a retry gets the same ID.
   idempotencyKey: string
+  mode: KilnFileMode
   name: string
   relayId: string
   repository: string
 }
 
 interface PreparedKilnApp {
+  /** Where its file is, and the commit read, when it follows the file. */
+  follows: { commit: string; path: string } | null
   id: string
   made: KilnConfiguration
   name: string
@@ -230,6 +236,11 @@ const createKilnApp = operation<PreparedKilnApp>()({
         deploys,
         environment,
         id: input.id,
+        // Initialized, it follows nothing: every setting is its owner's
+        // from the start.
+        ...(input.follows && {
+          kilnFile: { ...input.made.held, ...input.follows },
+        }),
         mounts,
         name: input.name,
         volumes: input.made.volumes,
@@ -247,8 +258,9 @@ const createKilnApp = operation<PreparedKilnApp>()({
  * Creates an App from the Kiln file in a repository, as whoever adds it,
  * with the settings the file says, then gives it its source and asks for
  * its first deployment as choosing a repository for any App does
- * (`saveGitHubSource`). The file is read now and never again: every
- * setting is its owner's to change in Hearth from then on.
+ * (`saveGitHubSource`). Initialized, the file is read now and never again:
+ * every setting is its owner's to change in Hearth. Followed, every commit
+ * the App deploys is read, and what the file sets is the file's.
  */
 export function createAppFromKilnFile(
   user: AuthenticatedUser,
@@ -261,7 +273,7 @@ export function createAppFromKilnFile(
 
 async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
   const token = await connectionToken(user, data.connectionId)
-  const { file, files, path, repository } = await runAppEffect(
+  const { commit, file, files, path, repository } = await runAppEffect(
     "kilnFile.install.read",
     Effect.gen(function* () {
       const found = yield* getGitHubRepositoryEffect(token, data.repository)
@@ -277,6 +289,7 @@ async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
       )
       const usableFile = yield* usable(read, found.full_name)
       return {
+        commit: head.sha,
         file: usableFile,
         files: yield* readKilnMountedFilesEffect(
           token,
@@ -309,7 +322,13 @@ async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
   }
   const created = await runOperationPromise(
     createKilnApp,
-    { id, made, name: data.name, relayId: data.relayId },
+    {
+      follows: data.mode === "follow" ? { commit, path } : null,
+      id,
+      made,
+      name: data.name,
+      relayId: data.relayId,
+    },
     { user }
   )
   // An address of Kiln's, as any new App gets.

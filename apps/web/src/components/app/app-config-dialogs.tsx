@@ -33,6 +33,7 @@ import {
   type GitHubSourceDraft,
 } from "@/components/app/app-github-source-fields"
 import {
+  appConfigQueryOptions,
   appDeploymentSummaryQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
@@ -94,12 +95,11 @@ export function useAppConfigSave(
           queryKey: ["app-github-source-file", app.relayId, app.id],
         })
       }
+      // The rest of what's cached stays: the Brick it follows, and what that
+      // holds, are read from here.
       queryClient.setQueryData(
-        queryKeys.apps.config(app.relayId, app.id),
-        (current: { environmentHidden: boolean } | undefined) => ({
-          config,
-          environmentHidden: current?.environmentHidden ?? false,
-        })
+        appConfigQueryOptions(app.relayId, app.id).queryKey,
+        (current) => current && { ...current, config }
       )
       await Promise.all([
         queryClient.invalidateQueries({
@@ -171,6 +171,8 @@ export function AppDocumentDialog({
   // Where the cursor opens, such as at a volume's definition.
   cursorAt?: number | undefined
   kind: AppDocumentKind
+  // A line above the document, such as what of it isn't the person's.
+  notice?: React.ReactNode
   onOpenChange: (open: boolean) => void
   saved: string
 }) {
@@ -192,6 +194,7 @@ export function AppCodeDialog({
   deploying,
   document,
   cursorAt,
+  notice,
   onOpenChange,
   saved,
 }: {
@@ -200,6 +203,7 @@ export function AppCodeDialog({
   configFor: (draft: string) => Partial<EditableAppConfig>
   deploying: boolean
   cursorAt?: number | undefined
+  notice?: React.ReactNode
   document: {
     hint: string
     noun: string
@@ -279,6 +283,7 @@ export function AppCodeDialog({
           }
           cursorAt={cursorAt}
           languagePath={document.path}
+          notice={notice}
           noun={document.noun}
           title={document.path}
           wrapPreference={document.wrapPreference}

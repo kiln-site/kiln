@@ -9,6 +9,7 @@ import { afterEach, assert, describe, it, vi } from "vite-plus/test"
 import { parse } from "yaml"
 
 import {
+  heldByKilnFile,
   kilnConfiguration,
   kilnConfigurationProblem,
   kilnVolume,
@@ -292,6 +293,60 @@ describe("kilnConfiguration", () => {
       { config }
     )
     assert.match(kilnConfigurationProblem(crowded) ?? "", /mounts/u)
+  })
+})
+
+describe("heldByKilnFile", () => {
+  it("holds what the file set against a change by hand, and nothing else", () => {
+    const { config, held } = configured({
+      environment: { LEVEL: "info" },
+      limits: { memory: "512M" },
+      mounts: [{ path: "/data", volume: "data" }],
+      ports: [{ containerPort: 25, hostPort: 2525 }],
+    })
+    const changed = (next: Partial<AppConfig>) =>
+      heldByKilnFile(config, { ...config, ...next }, held)
+    // Its owner's to add to, and to change what the file didn't say.
+    assert.isNull(changed({ environment: `${config.environment}OWN=1\n` }))
+    assert.isNull(changed({ command: "npm run prod" }))
+    assert.isNull(
+      changed({
+        serviceLimits: {
+          app: { cpuMillis: 1000, memoryBytes: 512 * 1024 ** 2 },
+        },
+      })
+    )
+    assert.isNull(
+      changed({
+        ports: [
+          ...config.ports,
+          { containerPort: 9000, hostPort: 9000, protocol: "tcp" },
+        ],
+      })
+    )
+    // The file's to change.
+    assert.isNotNull(changed({ sourceType: "image" }))
+    assert.isNotNull(changed({ environment: "LEVEL=debug\n" }))
+    assert.isNotNull(changed({ mounts: [] }))
+    assert.isNotNull(
+      changed({
+        mounts: config.mounts.map((mount) => ({ ...mount, readOnly: true })),
+      })
+    )
+    assert.isNotNull(changed({ ports: [] }))
+    assert.isNotNull(
+      changed({
+        serviceLimits: { app: { cpuMillis: null, memoryBytes: 1024 ** 3 } },
+      })
+    )
+    const started = configured({ command: "node server.js" })
+    assert.isNotNull(
+      heldByKilnFile(
+        started.config,
+        { ...started.config, command: "npm start" },
+        started.held
+      )
+    )
   })
 })
 

@@ -2,8 +2,19 @@ import { exclusive, partKey, resourceKey } from "@/operations/lanes"
 
 /**
  * What an App's deployment holds, from its start until its Relay says the
- * build ended: its `#deploy`, so its deployments go one at a time.
+ * build ended: its `#deploy`, so its deployments go one at a time. One of
+ * an App that follows its Kiln file holds its `#config` too: as its turn
+ * comes it reads the file at the commit it deploys and saves what that
+ * says before anything is sent.
  */
-export const appDeploymentLocks = (relayId: string, appId: string) => [
-  exclusive(partKey(resourceKey("app", relayId, appId), "deploy")),
-]
+export const appDeploymentLocks = (
+  relayId: string,
+  appId: string,
+  follows = false
+) => {
+  const app = resourceKey("app", relayId, appId)
+  return [
+    exclusive(partKey(app, "deploy")),
+    ...(follows ? [exclusive(partKey(app, "config"))] : []),
+  ]
+}

@@ -10,9 +10,14 @@ import type { KilnFilePreview } from "@/server/kiln-file-install.server"
 // with it, and what it sets when it's used.
 
 /** How a new App takes its repository's Kiln file, or that it doesn't. */
-export type KilnFileChoice = "init" | "ignore"
+export type KilnFileChoice = "follow" | "init" | "ignore"
 
 const choices = [
+  {
+    description: "Each deploy reads it again; what it sets stays the file's.",
+    id: "follow",
+    label: "Follow",
+  },
   {
     description:
       "Set the App up from the file now. After that, change settings in Hearth.",

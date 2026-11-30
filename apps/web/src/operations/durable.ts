@@ -70,6 +70,11 @@ export interface DurableOperation<
   readonly doing: (input: Input["Type"]) => string
   /** What one waiting runs once more is asked of it under its key. */
   readonly join: (waiting: Input["Type"], asked: Input["Type"]) => Input["Type"]
+  /** What's asked, as the one waiting holds, when its locks can differ. */
+  readonly asWaiting?: (
+    waiting: Input["Type"],
+    asked: Input["Type"]
+  ) => Input["Type"]
   /** Whether one queued can start now its turn has come. */
   readonly ready: (
     input: Input["Type"]
@@ -117,6 +122,16 @@ export const durableOperation = <
    * waits (`queueDurableOperation`): what it asked, by default.
    */
   readonly join?: (
+    waiting: Input["Type"],
+    asked: Input["Type"]
+  ) => Input["Type"]
+  /**
+   * What's asked while one waits under its key, asked again to hold what
+   * the waiting one does, for an operation whose locks follow its input:
+   * what joins takes the waiting one's locks, never its own. Without it,
+   * joining work of other locks is a bug.
+   */
+  readonly asWaiting?: (
     waiting: Input["Type"],
     asked: Input["Type"]
   ) => Input["Type"]
@@ -207,6 +222,7 @@ export const durableOperation = <
   const definition: DurableOperation<Input, Success, Failure, R> = {
     doing: options.doing ?? (() => "Another change"),
     join: options.join ?? ((waiting) => waiting),
+    ...(options.asWaiting && { asWaiting: options.asWaiting }),
     ready: options.ready ?? (() => Effect.succeed(true)),
     input: options.input,
     kind: options.kind,
@@ -374,14 +390,22 @@ export const queueDurableOperation = <
     const joining = (waiting: unknown) =>
       Schema.decodeUnknownEffect(codec)(waiting).pipe(
         Effect.orDie,
-        Effect.flatMap((current) =>
-          JSON.stringify(withWholes(operation.locks(current))) ===
-          JSON.stringify(locks)
-            ? encode(operation.join(current, input))
+        Effect.flatMap((current) => {
+          const held = JSON.stringify(withWholes(operation.locks(current)))
+          if (held === JSON.stringify(locks)) {
+            return encode(operation.join(current, input))
+          }
+          // What's asked holds other locks than the one waiting: asked
+          // again as that one holds, where its definition says how, in the
+          // same step that joins it, so nothing starts between the two.
+          const again = operation.asWaiting?.(current, input)
+          return again !== undefined &&
+            JSON.stringify(withWholes(operation.locks(again))) === held
+            ? encode(operation.join(current, again))
             : Effect.die(
                 new Error(`${operation.kind} joined work of other locks`)
               )
-        )
+        })
       )
     // Recorded and set to take its turn in one step that can't be cut off,
     // so none is left recorded with nothing to start it.
