@@ -1,0 +1,364 @@
+import { z } from "zod"
+
+// What an App's settings are, and their rules, are the App's own. Used only
+// inside functions: the index re-exports this module.
+import { appServiceNameSchema } from "./app-keys.js"
+import {
+  appConfigSchema,
+  appMountsSchema,
+  appPortSchema,
+  appRepositoryPathSchema,
+  type AppPort,
+} from "./index.js"
+import {
+  CPU_LIMIT_MILLIS_PER_CORE,
+  MINIMUM_CPU_LIMIT_MILLIS,
+  MINIMUM_MEMORY_LIMIT_BYTES,
+} from "./resource-limits.js"
+
+/**
+ * The Kiln file: an App's settings, kept in the repository it deploys. The
+ * spec is `docs/kiln-file.md`.
+ *
+ * It says what Hearth's own pages for an App say, in their terms, and
+ * nothing they can't. Each part is checked by what checks the same setting
+ * saved by hand, so a file and a person are held to the same rules.
+ */
+
+/** The format a Kiln file says it is written in, as a Brick says its own. */
+export const KILN_FILE_FORMAT = "kiln.file/v1"
+
+/** What a repository may call its Kiln file, at its top, in this order. */
+export const kilnFileNames = ["kiln.yaml", "kiln.yml", "kiln.json"] as const
+
+/** As large as a Kiln file may be. */
+export const KILN_FILE_MAX_BYTES = 262_144
+
+/** As many variables as a Kiln file may set, and as long as a name may be. */
+export const KILN_FILE_MAX_VARIABLES = 1_024
+const VARIABLE_NAME_MAX_LENGTH = 256
+/** As many Compose services as a Kiln file may limit, as an App may have. */
+const MAX_SERVICES = 64
+
+// A file in the repository, written `deploy/app.json` or `./deploy/app.json`,
+// and then held to what the Source dialog holds a path to.
+const repositoryPathSchema = z
+  .string()
+  .trim()
+  .transform((path) => path.replace(/^\.\//u, ""))
+  .pipe(z.lazy(() => appRepositoryPathSchema))
+
+const volumeNameSchema = z
+  .string()
+  .regex(
+    /^[a-z][a-z0-9-]{0,31}$/u,
+    "Name a volume in lowercase letters, digits and dashes"
+  )
+
+const memorySchema = z
+  .string()
+  .regex(/^\d+(?:\.\d+)?\s*[KMGT]i?B?$/iu, "Write memory like 512M or 2G")
+const cpuSchema = z.number().positive().max(1_024)
+
+const limitSchema = z
+  .strictObject({ memory: memorySchema, cpu: cpuSchema })
+  .partial()
+
+const limitsSchema = limitSchema.extend({
+  /** A Compose project's, by service. */
+  services: z.record(z.string().min(1).max(64), limitSchema).optional(),
+})
+
+// Where a mount is, and whether it is read-only, with the one thing it
+// mounts: a volume by its name, a path on the node, a file in the
+// repository, or a file written here.
+const mountSchema = z
+  .strictObject({
+    content: z.string().optional(),
+    file: repositoryPathSchema.optional(),
+    host: z.string().optional(),
+    path: z.string(),
+    readOnly: z.boolean().optional(),
+    service: z.string().optional(),
+    volume: volumeNameSchema.optional(),
+  })
+  .refine(
+    (mount) =>
+      [mount.content, mount.file, mount.host, mount.volume].filter(
+        (source) => source !== undefined
+      ).length === 1,
+    { message: "Give one of volume, host, file or content" }
+  )
+
+// Read whole and strict: a key Kiln doesn't know is a slip, said back.
+const fileSchema = z.strictObject({
+  $schema: z.string().optional(),
+  format: z.literal(KILN_FILE_FORMAT, {
+    error: `Say which format it is written in: ${KILN_FILE_FORMAT}`,
+  }),
+  build: z.strictObject({
+    path: repositoryPathSchema,
+    type: z.enum(["compose", "dockerfile"]),
+  }),
+  command: z.string().optional(),
+  environment: z
+    .record(
+      z
+        .string()
+        .max(
+          VARIABLE_NAME_MAX_LENGTH,
+          `A variable's name is ${VARIABLE_NAME_MAX_LENGTH} characters at most`
+        )
+        .regex(
+          /^[A-Za-z_][A-Za-z0-9_]*$/u,
+          "Name a variable in letters, digits and underscores"
+        ),
+      z.union([z.string(), z.number().finite(), z.boolean()])
+    )
+    .refine(
+      (variables) => Object.keys(variables).length <= KILN_FILE_MAX_VARIABLES,
+      `Too many variables: a file sets ${KILN_FILE_MAX_VARIABLES} at most`
+    )
+    .optional(),
+  healthcheck: z.unknown().optional(),
+  limits: limitsSchema.optional(),
+  mounts: z.array(mountSchema).optional(),
+  ports: z.array(z.unknown()).optional(),
+})
+
+/** What a Kiln file mounts at a path of its App's container. */
+export type KilnMount = {
+  path: string
+  readOnly: boolean
+  /** The Compose service it is mounted in, or null for every one. */
+  service: string | null
+} & (
+  | { content: string }
+  /** A file in the repository, read at the commit deployed. */
+  | { file: string }
+  | { host: string }
+  /** A volume of its App's, known by this name wherever it is mounted. */
+  | { volume: string }
+)
+
+/** The limits of one container. A field it leaves out is its owner's. */
+export interface KilnLimit {
+  cpuMillis?: number
+  memoryBytes?: number
+}
+
+/** A Kiln file, read: the settings it sets, each as its App keeps them. */
+export interface KilnFile {
+  /** What it builds, and from where in its repository. */
+  build: { path: string; type: "compose" | "dockerfile" }
+  /** Its start command, when it sets one. */
+  command?: string
+  environment: Readonly<Record<string, string>>
+  /** Its health check, when it sets one. */
+  healthcheck?: { command: string }
+  /**
+   * Its limits by service. A Dockerfile's one container goes by the empty
+   * name.
+   */
+  limits: Readonly<Record<string, KilnLimit>>
+  mounts: ReadonlyArray<KilnMount>
+  ports: ReadonlyArray<AppPort>
+}
+
+const memoryUnits: Record<string, number> = {
+  k: 1024,
+  m: 1024 ** 2,
+  g: 1024 ** 3,
+  t: 1024 ** 4,
+}
+
+function memoryBytes(memory: string): number {
+  const match = /^(\d+(?:\.\d+)?)\s*([KMGT])/iu.exec(memory)
+  return match
+    ? Math.round(Number(match[1]) * memoryUnits[match[2]!.toLowerCase()]!)
+    : Number.NaN
+}
+
+function limitOf(
+  limit: z.infer<typeof limitSchema>,
+  at: string
+): KilnLimit | string {
+  const read: KilnLimit = {}
+  if (limit.memory !== undefined) {
+    const bytes = memoryBytes(limit.memory)
+    if (!(bytes >= MINIMUM_MEMORY_LIMIT_BYTES)) {
+      return `${at}memory is below what a container needs (${limit.memory})`
+    }
+    // More than a number holds exactly is no amount of memory.
+    if (!Number.isSafeInteger(bytes)) {
+      return `${at}memory is more than a container can be given (${limit.memory})`
+    }
+    read.memoryBytes = bytes
+  }
+  if (limit.cpu !== undefined) {
+    const millis = Math.round(limit.cpu * CPU_LIMIT_MILLIS_PER_CORE)
+    if (millis < MINIMUM_CPU_LIMIT_MILLIS) {
+      return `${at}cpu is below what a container needs (${limit.cpu})`
+    }
+    read.cpuMillis = millis
+  }
+  return read
+}
+
+// A zod problem as one line, with where it is in the file.
+function problemOf(error: z.ZodError, under: ReadonlyArray<PropertyKey> = []) {
+  const issue = error.issues[0]
+  if (!issue) return "It isn't a Kiln file"
+  const path = [...under, ...issue.path].map(String).join(".")
+  return path === "" ? issue.message : `${path}: ${issue.message}`
+}
+
+// A volume's ID only while a mount is checked: which volume a name is, is
+// its App's to say.
+const SOME_VOLUME = "0".repeat(40)
+
+/**
+ * Reads a Kiln file's document, or says what is wrong with it. `document`
+ * is what its YAML or JSON holds; nothing is read from anywhere else.
+ */
+export function readKilnFile(
+  document: unknown
+): { file: KilnFile } | { problem: string } {
+  const read = fileSchema.safeParse(document)
+  if (!read.success) return { problem: problemOf(read.error) }
+  const { build } = read.data
+  const compose = build.type === "compose"
+  // A Compose file says how each of its services starts, is checked and is
+  // published, as Hearth's pages leave those to it.
+  for (const part of ["command", "healthcheck", "ports"] as const) {
+    if (compose && read.data[part] !== undefined) {
+      return { problem: `${part}: A Compose file says its own` }
+    }
+  }
+  const command = appConfigSchema.shape.command.safeParse(
+    read.data.command ?? ""
+  )
+  if (!command.success)
+    return { problem: problemOf(command.error, ["command"]) }
+  const healthcheck = appConfigSchema.shape.healthcheck.safeParse(
+    read.data.healthcheck
+  )
+  if (!healthcheck.success) {
+    return { problem: problemOf(healthcheck.error, ["healthcheck"]) }
+  }
+  const environment: Record<string, string> = {}
+  for (const [name, value] of Object.entries(read.data.environment ?? {})) {
+    const line = String(value)
+    if (/[\r\n]/u.test(line)) {
+      return { problem: `environment.${name}: A variable is one line` }
+    }
+    environment[name] = line
+  }
+  // Each port as publishing one by hand saves it, over TCP unless it says.
+  const ports = z
+    .array(appPortSchema)
+    .max(32)
+    .safeParse(
+      (read.data.ports ?? []).map((port) =>
+        typeof port === "object" && port !== null
+          ? { protocol: "tcp", ...port }
+          : port
+      )
+    )
+  if (!ports.success) return { problem: problemOf(ports.error, ["ports"]) }
+  const published = new Set<string>()
+  for (const port of ports.data) {
+    const key = `${port.containerPort}/${port.protocol}`
+    if (published.has(key)) {
+      return { problem: `ports: ${key} is published twice` }
+    }
+    published.add(key)
+  }
+  // Each mount as adding one by hand saves it: a file is read-only unless
+  // it says otherwise, and anything else is written to.
+  const mounts: Array<KilnMount> = (read.data.mounts ?? []).map((mount) => {
+    const where = {
+      path: mount.path,
+      readOnly:
+        mount.readOnly ??
+        (mount.file !== undefined || mount.content !== undefined),
+      service: mount.service ?? null,
+    }
+    return mount.volume !== undefined
+      ? { ...where, volume: mount.volume }
+      : mount.host !== undefined
+        ? { ...where, host: mount.host }
+        : mount.file !== undefined
+          ? { ...where, file: mount.file }
+          : { ...where, content: mount.content ?? "" }
+  })
+  const service = mounts.find((mount) => mount.service !== null)
+  if (!compose && service !== undefined) {
+    return { problem: "mounts: Only a Compose project has services" }
+  }
+  const mounted = appMountsSchema.safeParse(
+    mounts.map((mount, index) => ({
+      id: `kilnfile${String(index).padStart(2, "0")}`,
+      readOnly: mount.readOnly,
+      service: mount.service,
+      source:
+        "volume" in mount
+          ? { type: "volume", volumeId: SOME_VOLUME }
+          : "host" in mount
+            ? { path: mount.host, type: "host" }
+            : {
+                content: "content" in mount ? mount.content : "",
+                type: "file",
+              },
+      target: mount.path,
+    }))
+  )
+  if (!mounted.success) return { problem: problemOf(mounted.error, ["mounts"]) }
+  const limits: Record<string, KilnLimit> = {}
+  const { services, ...own } = read.data.limits ?? {}
+  if (compose) {
+    if (Object.keys(own).length > 0) {
+      return {
+        problem:
+          "limits: A Compose project's limits are each service's, under services",
+      }
+    }
+    const named = Object.entries(services ?? {})
+    if (named.length > MAX_SERVICES) {
+      return {
+        problem: `limits.services: Too many services: a file limits ${MAX_SERVICES} at most`,
+      }
+    }
+    for (const [name, limit] of named) {
+      // As a mount's service is named, and a route's.
+      if (!appServiceNameSchema.safeParse(name).success) {
+        return {
+          problem: `limits.services.${name}: That isn't a Compose service's name`,
+        }
+      }
+      const set = limitOf(limit, `limits.services.${name}: `)
+      if (typeof set === "string") return { problem: set }
+      if (Object.keys(set).length > 0) limits[name] = set
+    }
+  } else {
+    if (services !== undefined) {
+      return { problem: "limits.services: Only a Compose project has services" }
+    }
+    const set = limitOf(own, "limits: ")
+    if (typeof set === "string") return { problem: set }
+    if (Object.keys(set).length > 0) limits[""] = set
+  }
+  return {
+    file: {
+      build,
+      ...(read.data.command === undefined ? {} : { command: command.data }),
+      environment,
+      ...(healthcheck.data === undefined
+        ? {}
+        : { healthcheck: healthcheck.data }),
+      limits,
+      mounts,
+      ports: ports.data,
+    },
+  }
+}
