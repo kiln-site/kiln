@@ -6,6 +6,7 @@ import {
   relayInstanceSchema,
   relayManagedDatabaseSchema,
   relaySnapshotSchema,
+  tunnelSchema,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
@@ -41,6 +42,10 @@ import {
 } from "./instance-verbs.server"
 
 const relayId = "1".repeat(12)
+const otherRelayId = "2".repeat(12)
+const tunnelId = "7".repeat(12)
+const gatewayId = "8".repeat(12)
+const otherGatewayId = "9".repeat(12)
 const serverId = "a".repeat(12)
 const databaseId = "d".repeat(12)
 const appId = "c".repeat(12)
@@ -147,6 +152,35 @@ const app = relayAppSchema.parse({
   status: "running",
 })
 
+// A tunnel's gateway as its Relay has it, where it is still called a tunnel.
+const gateway = (id: string) =>
+  tunnelSchema.parse({
+    bindings: [],
+    brick: {
+      id: "tailscale",
+      images: {
+        dns: "coredns/coredns:1.14.7",
+        tailscale: "tailscale/tailscale:stable",
+      },
+      revision: 1,
+      source: null,
+    },
+    components: { coreDnsRunning: true, tailscaleRunning: true },
+    domains: ["kiln"],
+    hostname: "home",
+    id,
+    name: "Home",
+    observedState: "running",
+    status: {
+      connected: true,
+      ipv4Address: null,
+      ipv6Address: null,
+      message: null,
+    },
+    subnet: "10.165.55.0/24",
+    tailnetId: tunnelId,
+  })
+
 // Every change asked of the Relay, as the operation and what it named.
 const asked = (operation: string) =>
   relay.rpc.mock.calls
@@ -226,7 +260,9 @@ describeMysql("what every instance can be asked to do", () => {
               ? database
               : payload.kind === "app"
                 ? app
-                : server
+                : payload.kind === "tunnel"
+                  ? gateway((payload as { id: string }).id)
+                  : server
           }
           throw new Error(`Unexpected Relay request: ${operation}`)
         }
@@ -413,6 +449,85 @@ describeMysql("what every instance can be asked to do", () => {
           assert.deepStrictEqual(
             relay.rpc.mock.calls.map(([, operation]) => operation),
             []
+          )
+        })
+    )
+
+    // A tunnel is on no one Relay: its power acts on each gateway the
+    // person may change, and a gateway is asked by its own ID.
+    it.effect(
+      "acts on a tunnel's gateways as its owner, or as a grant on each one's Relay reaches",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* insertRelay(otherRelayId, { enabled: 1 })
+          yield* insertUser("tunnel-owner")
+          const directory = yield* InstanceDirectory
+          yield* directory.claim("tunnel", tunnelId)
+          yield* insertRows("tunnel", {
+            created_at: 1,
+            id: tunnelId,
+            name: "Home",
+            owner_id: "tunnel-owner",
+            updated_at: 1,
+          })
+          for (const [id, on] of [
+            [gatewayId, relayId],
+            [otherGatewayId, otherRelayId],
+          ] as const) {
+            yield* directory.claim("gateway", id, on)
+            yield* insertRows("tunnel_gateway", {
+              cleanup_next_attempt_at: 1,
+              id,
+              observed_at: 1,
+              owner_id: "tunnel-owner",
+              relay_id: on,
+              state: "{}",
+              tunnel_id: tunnelId,
+              updated_at: 1,
+            })
+          }
+          const stop = (id: string, user: string) =>
+            runOperationPromise(instancePower, { action: "stop", id }, as(user))
+
+          // Its owner reaches every gateway.
+          const whole = yield* Effect.promise(() =>
+            stop(tunnelId, "tunnel-owner")
+          )
+          assert.deepStrictEqual(whole, {
+            kind: "tunnel",
+            outcomes: [
+              { error: null, gatewayId, relayId },
+              { error: null, gatewayId: otherGatewayId, relayId: otherRelayId },
+            ],
+          })
+
+          // A grant on one Relay reaches the gateway there, and through the
+          // tunnel only that one.
+          relay.rpc.mockClear()
+          const part = yield* Effect.promise(() =>
+            stop(tunnelId, "relay-operator")
+          )
+          assert.deepStrictEqual(part, {
+            kind: "tunnel",
+            outcomes: [{ error: null, gatewayId, relayId }],
+          })
+          assert.strictEqual(
+            (yield* Effect.promise(() => stop(gatewayId, "relay-operator")))
+              .kind,
+            "gateway"
+          )
+          assert.isNotNull(
+            yield* refusal(() => stop(otherGatewayId, "relay-operator"))
+          )
+          assert.deepStrictEqual(asked("instance.action"), [
+            { action: "stop", id: gatewayId, kind: "tunnel" },
+            { action: "stop", id: gatewayId, kind: "tunnel" },
+          ])
+          // Someone who reaches none of it is told it isn't there.
+          assert.strictEqual(
+            yield* refusal(() => stop(tunnelId, "deployer")),
+            "ResourceNotFoundError"
           )
         })
     )

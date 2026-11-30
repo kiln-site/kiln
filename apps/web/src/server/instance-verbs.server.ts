@@ -69,6 +69,11 @@ const instanceVerb = <Input extends { readonly id: string }, Answer>(verb: {
       Effect.gen(function* () {
         const person = yield* signedIn(user)
         const target = yield* locateInstanceEffect(input.id)
+        // One name for every kind, so its kind is said beside it.
+        yield* Effect.annotateCurrentSpan({
+          "instance.id": target.id,
+          "instance.kind": target.kind,
+        })
         const verbs = verbsOf(target.kind)
         const ask = verbs && verb.of(verbs)
         if (!ask) {
