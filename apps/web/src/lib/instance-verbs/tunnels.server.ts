@@ -28,6 +28,7 @@ import {
   relayOf,
   type Asker,
   type InstanceVerbs,
+  type Located,
   type Prepared,
 } from "./kind.server"
 
@@ -101,10 +102,12 @@ const tunnelChanged = Effect.sync(() =>
   })
 )
 
-// One gateway's change: it holds the gateway.
+// One gateway's change: it holds the gateway. The gateway Hearth keeps must
+// be on the Relay the directory holds its ID for; one that isn't is no
+// gateway to change, rather than one reached through another Relay.
 const onGateway = <A>(
   asker: Asker,
-  gatewayId: string,
+  target: Located<"gateway">,
   permission: AccessPermission,
   doing: string,
   change: (gateway: GatewayRecord) => Effect.Effect<A, unknown, AppServices>
@@ -114,8 +117,16 @@ const onGateway = <A>(
   AppServices
 > =>
   promiseEffect(() =>
-    requireGatewayPermission(asker.person, gatewayId, permission)
+    requireGatewayPermission(asker.person, target.id, permission)
   ).pipe(
+    Effect.filterOrFail(
+      (gateway) => gateway.relayId === target.relayId,
+      () =>
+        ResourceNotFoundError.make({
+          message: "Gateway not found",
+          resource: "gateway",
+        })
+    ),
     Effect.map((gateway) => ({
       doing,
       locks: [exclusive(gatewayKey(gateway.id))],
@@ -195,7 +206,7 @@ export const gateways = {
   power: (asker, target, { action }) =>
     onGateway(
       asker,
-      target.id,
+      target,
       instancePowerPermission(action),
       "Changing this gateway's power",
       (gateway) => powerGateway(asker, gateway, action)
@@ -203,7 +214,7 @@ export const gateways = {
   deploy: (asker, target) =>
     onGateway(
       asker,
-      target.id,
+      target,
       "instance.deploy",
       "Deploying this gateway again",
       (gateway) => deployGateway(asker, gateway)
