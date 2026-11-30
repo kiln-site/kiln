@@ -412,13 +412,10 @@ Every kind except a Relay comes from a Brick. Three things stay separate:
 - **The Brick** is the recipe: one instance, or a group of them.
 - **The source** is where its files come from: an image, a Git repository
   from a connected [source](github-sync.md), or an upload. It is chosen at
-  install, so GitHub is a source and never a kind of Brick. Picking a
-  repository installs the Kiln file in it, or else the generic Dockerfile or
-  Compose Brick.
-- **The Kiln file** is a Brick with settings, kept in a repository: volumes,
-  domains, limits, backups, schedules. Applied once at import, or tied so
-  that Git stays the source of truth. Not built; the format reserves
-  `settings` for it.
+  install, so GitHub is a source and never a kind of Brick.
+- **The Kiln file** is an App's settings, kept in the repository it deploys
+  (`kiln.yaml`): what Hearth's pages for the App set, in their terms. It is
+  not a Brick. See [The Kiln file](kiln-file.md).
 
 `kiln.brick/v2` (`apps/bricks/docs/brick-v2.md`) is the format:
 

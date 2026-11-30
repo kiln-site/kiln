@@ -8,8 +8,8 @@ things:
 - **The source** is where a Brick's files come from: nothing (an image), a
   Git repository, or an upload. It is chosen at install and is never written
   in the recipe, so one Dockerfile Brick serves every repository.
-- **The Kiln file** is a Brick with settings, kept in a repository. It isn't
-  built yet; `settings` is reserved for it (see [Settings](#settings)).
+- **The Kiln file** isn't a Brick. It is an App's settings, kept in the
+  repository it deploys: see [The Kiln file](../../../docs/kiln-file.md).
 
 The format is defined once, in
 [`packages/contracts/src/brick-recipe.ts`](../../../packages/contracts/src/brick-recipe.ts).
@@ -657,9 +657,10 @@ Kiln's catalog has two: `umami`, and `wordpress`, which keeps its site in
 ## Settings
 
 `settings` is reserved for what Hearth holds for an instance: volumes,
-domains, limits, backups and schedules. It is what will make a recipe in a
-catalog and a Kiln file in a repository one format. Nothing defines it yet,
-so a Brick that has it is refused like any other unknown field.
+domains, limits, backups and schedules. Nothing defines it yet, so a Brick
+that has it is refused like any other unknown field. An App's settings kept
+in its repository are a [Kiln file](../../../docs/kiln-file.md), which is
+not a Brick.
 
 ## Catalogs
 
