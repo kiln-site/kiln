@@ -8,6 +8,7 @@ import {
 } from "@workspace/contracts"
 import { Effect } from "effect"
 
+import { ResourceNotFoundError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -16,6 +17,7 @@ import { asGatewayDeployment } from "@/lib/server-deployments.server"
 import { tunnelKey } from "@/lib/tunnel-lanes"
 import { exclusive, partKey } from "@/operations/lanes"
 import {
+  loadTunnelRecordEffect,
   requireGatewayPermission,
   requireTunnelGateways,
   type GatewayRecord,
@@ -145,9 +147,22 @@ const acrossGateways = (
   unknown,
   AppServices
 > =>
-  promiseEffect(() =>
-    requireTunnelGateways(asker.person, tunnelId, permission)
-  ).pipe(
+  // Its ID outlives it in the directory: one deleted since is no tunnel
+  // to change, rather than one with no gateways.
+  loadTunnelRecordEffect(tunnelId).pipe(
+    Effect.filterOrFail(
+      (tunnel) => tunnel !== null,
+      () =>
+        ResourceNotFoundError.make({
+          message: "Tunnel not found",
+          resource: "tunnel",
+        })
+    ),
+    Effect.andThen(
+      promiseEffect(() =>
+        requireTunnelGateways(asker.person, tunnelId, permission)
+      )
+    ),
     Effect.map((gateways) => ({
       doing,
       locks: [

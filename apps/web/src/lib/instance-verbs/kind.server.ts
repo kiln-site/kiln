@@ -30,7 +30,9 @@ import {
 
 /**
  * An instance of one kind, as the directory found it: on its Relay, or for
- * a tunnel on none.
+ * a tunnel on none. The directory says what an ID is, not that the
+ * instance still exists, so each verb finds that out from the instance's
+ * own record or its Relay before it changes anything.
  */
 export interface Located<Kind extends InstanceLocation["kind"]> {
   readonly id: string

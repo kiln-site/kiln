@@ -133,8 +133,10 @@ Three patterns are in place. Follow them when a capability moves.
   the instance by its ID alone: the [instance directory](instance-ids.md)
   says what it is and which Relay it is on, and its kind's verbs
   (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
-  and do it. A kind that lacks a verb, as a tunnel has no limits of its own,
-  leaves it out and is refused by name. A page and the CLI's power command
+  and do it. The directory only says what an ID is; a verb learns from the
+  instance's own record or its Relay whether it is still there. A kind that
+  lacks a verb, as a tunnel has no limits of its own, leaves it out and is
+  refused by name. A page and the CLI's power command
   run the same operation, so each takes the same lanes and tells open pages
   the same way; the rest of the CLI still has paths of its own. A tunnel's
   act on every gateway it may, and a gateway is asked by its own ID.

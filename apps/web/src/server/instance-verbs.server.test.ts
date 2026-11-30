@@ -9,6 +9,7 @@ import {
   tunnelSchema,
 } from "@workspace/contracts"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { performCliPowerActionEffect } from "@/effect/cli-api"
@@ -17,6 +18,7 @@ import { createAppRecordEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -528,6 +530,15 @@ describeMysql("what every instance can be asked to do", () => {
           // Someone who reaches none of it is told it isn't there.
           assert.strictEqual(
             yield* refusal(() => stop(tunnelId, "deployer")),
+            "ResourceNotFoundError"
+          )
+          // Its ID outlives it: once deleted it is no tunnel to change,
+          // even for its owner, rather than one with no gateways.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`DELETE FROM ${sql(databaseTableName("tunnel_gateway"))}`
+          yield* sql`DELETE FROM ${sql(databaseTableName("tunnel"))}`
+          assert.strictEqual(
+            yield* refusal(() => stop(tunnelId, "tunnel-owner")),
             "ResourceNotFoundError"
           )
         })
