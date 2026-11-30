@@ -8,6 +8,7 @@ import {
 import { Clock, Effect } from "effect"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { InstanceDirectory } from "@/effect/instance-ids"
 import { databaseTable } from "@/lib/database-config"
 
 export interface PersistedGateway extends Gateway {
@@ -42,6 +43,19 @@ interface DeploymentRow extends RowDataPacket {
   requested_by: string
 }
 
+// The directory learns which Relay each gateway is on, as it does when
+// Hearth reserves one's ID: a gateway a Relay reports that Hearth never
+// reserved, as after a failed connect, is found by its ID all the same. One
+// the directory already holds as something else is left to what holds it.
+// Those it has already cost one read, so reading tunnels stays cheap.
+const placeGateways = (deployments: ReadonlyArray<PersistedGateway>) =>
+  InstanceDirectory.use((directory) =>
+    directory.claimEach(
+      "gateway",
+      deployments.map(({ id, relayId }) => ({ id, relayId }))
+    )
+  )
+
 /**
  * Records the deployments Hearth saw on Relays. Returns how many it hadn't
  * seen before; one belonging to a network being deleted is due for cleanup.
@@ -52,6 +66,7 @@ export const observeGatewaysEffect = Effect.fn(
   if (deployments.length === 0) return 0
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
+  yield* placeGateways(deployments)
   const results = yield* database.transaction(
     "tailscaleCleanup.observeDeployments",
     (tx) =>
@@ -72,6 +87,7 @@ export const reconcileGatewaysEffect = Effect.fn(
 ) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
+  yield* placeGateways(deployments)
   yield* database.transaction("tailscaleCleanup.reconcileDeployments", (tx) =>
     Effect.gen(function* () {
       if (removedRelayIds.length > 0) {
@@ -99,6 +115,7 @@ export const requestTunnelCleanupEffect = Effect.fn("tailscaleCleanup.request")(
   ) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
+    yield* placeGateways(deployments)
     yield* database.transaction("tailscaleCleanup.request", (tx) =>
       Effect.gen(function* () {
         yield* Effect.forEach(

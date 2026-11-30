@@ -4,7 +4,7 @@ import { Clock, Effect, Schedule, Semaphore } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
-import { claimInstanceIdEffect } from "@/effect/instance-ids"
+import { claimInstanceIdEffect, InstanceDirectory } from "@/effect/instance-ids"
 import { runAppEffect } from "@/effect/runtime"
 import {
   instanceDirectoryMetadata,
@@ -432,21 +432,17 @@ export const updateInstanceDirectoryEffect = Effect.fn(
  */
 const claimServerIdsEffect = Effect.fn("instances.registry.claimIds")(
   function* (relayId: string, ids: ReadonlyArray<string>) {
-    const refused = new Set<string>()
-    yield* Effect.forEach(
-      ids,
-      (id) =>
-        claimInstanceIdEffect("server", id, relayId).pipe(
-          Effect.catchTag("InstanceIdTakenError", (error) =>
-            Effect.sync(() => refused.add(id)).pipe(
-              Effect.andThen(
-                Effect.logWarning(error.message, { "relay.id": relayId })
-              )
-            )
-          )
-        ),
-      { concurrency: 8, discard: true }
+    const directory = yield* InstanceDirectory
+    const refused = yield* directory.claimEach(
+      "server",
+      ids.map((id) => ({ id, relayId }))
     )
+    if (refused.size > 0) {
+      yield* Effect.logWarning(
+        "Instance IDs a Relay reported already belong to other instances",
+        { "instance.ids": [...refused].join(" "), "relay.id": relayId }
+      )
+    }
     return refused
   }
 )

@@ -1,6 +1,8 @@
 const EXPECTED_ERROR_TAGS = new Set([
   "AuthenticationError",
   "DomainConfigurationError",
+  // An ID that names no instance, as one deleted since.
+  "InstanceNotFoundError",
   // A Kiln file that can't be used, said to whoever wrote it.
   "KilnFileError",
   // A person's change refused while something else changes what it would:

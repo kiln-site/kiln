@@ -144,6 +144,22 @@ describeMysql("The instance directory", () => {
           kind: "app",
           relayId: here,
         })
+        // Everything a Relay reports at once: what another instance holds
+        // is refused, and the rest is its own from then on.
+        const refused = yield* directory.claimEach("server", [
+          { id: app, relayId: there },
+          { id: server, relayId: there },
+        ])
+        assert.deepStrictEqual([...refused], [app])
+        assert.strictEqual((yield* directory.locate(server)).relayId, there)
+        assert.deepStrictEqual(
+          [
+            ...(yield* directory.claimEach("server", [
+              { id: server, relayId: here },
+            ])),
+          ],
+          [server]
+        )
         // No second App was recorded under it.
         const sql = yield* SqlClient.SqlClient
         const apps = yield* sql<{ relay_id: string }>`

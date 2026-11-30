@@ -100,6 +100,19 @@ export class InstanceDirectory extends Context.Service<
       id: string,
       relayId?: string | null
     ) => Effect.Effect<string, DatabaseError | InstanceIdTakenError>
+    /**
+     * Claims several IDs of one kind, each for its Relay, as a Relay
+     * reporting everything it runs does. What is already held as asked
+     * costs one read between them all. Returns the IDs another instance
+     * holds, each refused as `claim` refuses one.
+     */
+    readonly claimEach: (
+      kind: InstanceIdKind,
+      placements: ReadonlyArray<{
+        readonly id: string
+        readonly relayId: string
+      }>
+    ) => Effect.Effect<ReadonlySet<string>, DatabaseError>
     /** What an ID names and where it is, if it names an instance. */
     readonly find: (
       id: string
@@ -195,6 +208,40 @@ export class InstanceDirectory extends Context.Service<
         return id
       })
 
+      const claimEach = Effect.fn("InstanceDirectory.claimEach")(function* (
+        kind: InstanceIdKind,
+        placements: ReadonlyArray<{
+          readonly id: string
+          readonly relayId: string
+        }>
+      ) {
+        const refused = new Set<string>()
+        if (placements.length === 0) return refused
+        const rows = yield* database.queryRows<
+          RowDataPacket & { id: string; kind: string; relay_id: string | null }
+        >(
+          "instanceIds.claimEach.read",
+          `SELECT id, kind, relay_id FROM ${table}
+            WHERE id IN (${placements.map(() => "?").join(", ")})`,
+          placements.map(({ id }) => id)
+        )
+        const held = new Map(rows.map((row) => [row.id, row]))
+        yield* Effect.forEach(
+          placements.filter(({ id, relayId }) => {
+            const holder = held.get(id)
+            return holder?.kind !== kind || holder.relay_id !== relayId
+          }),
+          ({ id, relayId }) =>
+            claim(kind, id, relayId).pipe(
+              Effect.catchTag("InstanceIdTakenError", () =>
+                Effect.sync(() => refused.add(id))
+              )
+            ),
+          { concurrency: 8, discard: true }
+        )
+        return refused
+      })
+
       const find = Effect.fn("InstanceDirectory.find")(function* (id: string) {
         const rows = yield* database.queryRows<
           RowDataPacket & { kind: string; relay_id: string | null }
@@ -221,7 +268,7 @@ export class InstanceDirectory extends Context.Service<
         return found.value
       })
 
-      return InstanceDirectory.of({ claim, find, locate, reserve })
+      return InstanceDirectory.of({ claim, claimEach, find, locate, reserve })
     })
   )
 }
