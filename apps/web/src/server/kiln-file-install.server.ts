@@ -1,0 +1,341 @@
+import {
+  defaultAppConfig,
+  type AppGitHubBuild,
+  type KilnFile,
+} from "@workspace/contracts"
+import { Effect } from "effect"
+import {
+  getGitHubBranchHeadEffect,
+  getGitHubRepositoryEffect,
+} from "@/effect/github-api"
+import { reserveInstanceIdEffect } from "@/effect/instance-ids"
+import { appNameExistsEffect } from "@/effect/managed-apps"
+import { KilnFileError } from "@/effect/errors"
+import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { runAppEffect, traceAppPromise } from "@/effect/runtime"
+import { requireRelayPermission } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  kilnConfiguration,
+  kilnConfigurationProblem,
+  readKilnMountedFilesEffect,
+  readRepositoryKilnFileEffect,
+  type KilnConfiguration,
+  type RepositoryKilnFile,
+} from "@/lib/kiln-file.server"
+import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
+import {
+  operation,
+  runOperationPromise,
+  signedIn,
+} from "@/operations/operation"
+import {
+  addressNewApp,
+  provisionConfiguredApp,
+} from "@/server/app-create.server"
+import { connectionToken } from "@/server/github-sync.server"
+import { errorText, usable } from "@/server/kiln-file.server"
+import { requiredRelay } from "@/server/managed-database-access"
+
+// An App made from the Kiln file in a repository: what the file would set,
+// shown to whoever is adding the App, and the App itself, initialized with
+// those settings.
+
+/** A repository's Kiln file, as whoever is adding an App from it sees it. */
+export interface KilnFilePreview {
+  /** The commit it was read at: its branch's newest. */
+  commit: { message: string; sha: string }
+  path: string
+  /** What is wrong with it, when it can't be used. */
+  problem: string | null
+  /** What it sets, when it can. */
+  reads: {
+    build: AppGitHubBuild
+    buildPath: string
+    command: boolean
+    environment: Array<string>
+    healthcheck: boolean
+    limits: boolean
+    mounts: Array<{ path: string; what: string }>
+    ports: Array<string>
+  } | null
+}
+
+function previewOf(file: KilnFile): NonNullable<KilnFilePreview["reads"]> {
+  return {
+    build: file.build.type,
+    buildPath: file.build.path,
+    command: file.command !== undefined,
+    environment: Object.keys(file.environment),
+    healthcheck: file.healthcheck !== undefined,
+    limits: Object.keys(file.limits).length > 0,
+    mounts: file.mounts.map((mount) => ({
+      path: mount.path,
+      what:
+        "volume" in mount
+          ? mount.volume
+          : "host" in mount
+            ? mount.host
+            : "file" in mount
+              ? mount.file
+              : "a file written in it",
+    })),
+    ports: file.ports.map((port) => `${port.hostPort}/${port.protocol}`),
+  }
+}
+
+const previewed = (
+  read: RepositoryKilnFile,
+  commit: KilnFilePreview["commit"]
+): KilnFilePreview => ({
+  commit,
+  path: read.path,
+  problem: "problem" in read ? read.problem : null,
+  reads: "file" in read ? previewOf(read.file) : null,
+})
+
+/**
+ * The Kiln file at the top of a repository's branch, for whoever may use
+ * the source it is read through: null when the repository has none.
+ */
+export async function previewKilnFile(
+  user: AuthenticatedUser,
+  data: { branch: string; connectionId: string; repository: string }
+): Promise<KilnFilePreview | null> {
+  const token = await connectionToken(user, data.connectionId)
+  return runAppEffect(
+    "kilnFile.preview",
+    Effect.gen(function* () {
+      const head = yield* getGitHubBranchHeadEffect(
+        token,
+        data.repository,
+        data.branch
+      )
+      const read = yield* readRepositoryKilnFileEffect(
+        token,
+        data.repository,
+        head.sha
+      )
+      return read === null
+        ? null
+        : previewed(read, { message: head.message, sha: head.sha })
+    })
+  )
+}
+
+export interface CreateKilnAppInput {
+  autoDeploy: boolean
+  branch: string
+  connectionId: string
+  // The same for every try of one create, so a retry gets the same ID.
+  idempotencyKey: string
+  name: string
+  relayId: string
+  repository: string
+}
+
+interface PreparedKilnApp {
+  id: string
+  made: KilnConfiguration
+  name: string
+  relayId: string
+}
+
+/**
+ * What an App's settings take of whoever sets them, beyond configuring it,
+ * as setting each by hand does: its limits, and a path on the node.
+ */
+export async function requireKilnSettings(
+  user: AuthenticatedUser,
+  at: { appId?: string; relayId: string },
+  set: { hostPath: boolean; limits: boolean }
+) {
+  if (set.limits) {
+    await requireRelayPermission({
+      ...at,
+      permission: "instance.limits.write",
+      user,
+    })
+  }
+  if (set.hostPath) {
+    await requireRelayPermission({
+      ...at,
+      permission: "relay.files.write",
+      user,
+    })
+  }
+}
+
+// Holds the App it creates and the volumes it names, by the IDs they were
+// given, and its Relay shared, so the Relay isn't removed meanwhile. The
+// file was read before, as the person adding the App, so what it holds is
+// settled when its turn comes.
+const createKilnApp = operation<PreparedKilnApp>()({
+  name: "app.kilnFile.create",
+  doing: "Creating this App",
+  authorize: ({ input, user }) =>
+    signedIn(user).pipe(
+      Effect.tap((person) =>
+        promiseEffect(async () => {
+          await requireRelayPermission({
+            permission: "app.create",
+            relayId: input.relayId,
+            user: person,
+          })
+          // What it deploys is a file in a repository, which can bind the
+          // node's own files and publish its ports: it takes what choosing
+          // a repository for an App does, on its Relay, since the App
+          // isn't there yet to hold it on.
+          await requireRelayPermission({
+            permission: "app.manage",
+            relayId: input.relayId,
+            user: person,
+          })
+          await requireKilnSettings(
+            person,
+            { relayId: input.relayId },
+            {
+              hostPath: input.made.config.mounts.some(
+                (mount) => mount.source.type === "host"
+              ),
+              limits: Object.keys(input.made.config.serviceLimits).length > 0,
+            }
+          )
+        })
+      )
+    ),
+  locks: ({ input }) => [
+    exclusive(resourceKey("app", input.relayId, input.id)),
+    shared(relayKey(input.relayId)),
+    ...input.made.volumes.map(({ id }) =>
+      exclusive(resourceKey("volume", input.relayId, id))
+    ),
+  ],
+  run: ({ context: user, input }) =>
+    promiseEffect(async () => {
+      const relay = await requiredRelay(input.relayId)
+      if (
+        await runAppEffect(
+          "apps.name.preflight",
+          appNameExistsEffect(relay.id, input.name)
+        )
+      ) {
+        throw new Error(
+          `An app named "${input.name}" already exists on ${relay.name}`
+        )
+      }
+      const { environment, mounts, ...deploys } = input.made.config
+      const made = await provisionConfiguredApp(user, relay, {
+        databaseIds: [],
+        deploys,
+        environment,
+        id: input.id,
+        mounts,
+        name: input.name,
+        volumes: input.made.volumes,
+      })
+      return { id: made.id, relayId: relay.id }
+    }),
+  audit: ({ input }) => ({
+    id: input.id,
+    kind: "app",
+    relayId: input.relayId,
+  }),
+})
+
+/**
+ * Creates an App from the Kiln file in a repository, as whoever adds it,
+ * with the settings the file says, then gives it its source and asks for
+ * its first deployment as choosing a repository for any App does
+ * (`saveGitHubSource`). The file is read now and never again: every
+ * setting is its owner's to change in Hearth from then on.
+ */
+export function createAppFromKilnFile(
+  user: AuthenticatedUser,
+  data: CreateKilnAppInput
+) {
+  return traceAppPromise("kilnFile.create", () => createApp(user, data), {
+    "kiln.relay.id": data.relayId,
+  })
+}
+
+async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
+  const token = await connectionToken(user, data.connectionId)
+  const { file, files, path, repository } = await runAppEffect(
+    "kilnFile.install.read",
+    Effect.gen(function* () {
+      const found = yield* getGitHubRepositoryEffect(token, data.repository)
+      const head = yield* getGitHubBranchHeadEffect(
+        token,
+        found.full_name,
+        data.branch
+      )
+      const read = yield* readRepositoryKilnFileEffect(
+        token,
+        found.full_name,
+        head.sha
+      )
+      const usableFile = yield* usable(read, found.full_name)
+      return {
+        file: usableFile,
+        files: yield* readKilnMountedFilesEffect(
+          token,
+          found.full_name,
+          head.sha,
+          usableFile
+        ),
+        path: read?.path ?? "",
+        repository: found,
+      }
+    })
+  )
+  const id = await runAppEffect(
+    "apps.create.reserveId",
+    reserveInstanceIdEffect(
+      "app",
+      `app.kilnFile.create:${user.id}:${data.idempotencyKey}`
+    )
+  )
+  const made = kilnConfiguration({
+    app: { id, name: data.name },
+    config: { ...defaultAppConfig, sourceType: "github" },
+    file,
+    files,
+    held: null,
+  })
+  const unsavable = kilnConfigurationProblem(made)
+  if (unsavable !== null) {
+    throw new KilnFileError({ message: `${path}: ${unsavable}` })
+  }
+  const created = await runOperationPromise(
+    createKilnApp,
+    { id, made, name: data.name, relayId: data.relayId },
+    { user }
+  )
+  // An address of Kiln's, as any new App gets.
+  await addressNewApp(user, created)
+  // Its repository, and its first deployment, by what saves any App's. The
+  // App is made either way: a source that couldn't be saved is said, and
+  // is set on the App's page.
+  const { saveGitHubSource } = await import("@/server/app-deployments.server")
+  const sourceError = await recoverPromise(
+    () =>
+      runOperationPromise(
+        saveGitHubSource,
+        {
+          appId: created.id,
+          autoDeploy: data.autoDeploy,
+          branch: data.branch,
+          build: file.build.type,
+          connectionId: data.connectionId,
+          deploy: true,
+          path: file.build.path,
+          relayId: created.relayId,
+          repository: repository.full_name,
+        },
+        { user }
+      ).then(() => null),
+    errorText
+  )
+  return { ...created, sourceError }
+}

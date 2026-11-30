@@ -94,8 +94,22 @@ none for every service.
 one container, and for a Compose project each service's, under `services`.
 A field it leaves out is its owner's.
 
-## Using it
+## Initializing an App from it
 
-This is the format alone: Hearth doesn't read a repository's Kiln file yet.
-Initializing an App from one, and following it so each commit the App
-deploys is read again, are to come, as are an App's web routes.
+Adding an App from a repository that has a Kiln file offers to initialize
+the App from it. The file is read at the branch's newest commit and the App
+is made with the settings it says. That is all the file does: every setting
+is its owner's to change in Hearth from then on. Following the file, so
+each commit the App deploys is read again, is to come, as are an App's web
+routes.
+
+A volume the file names is made for the App, called after the App and the
+name. Its repository is then saved, and its first deployment asked, as
+choosing a repository for any App does.
+
+Making an App from one takes what making it by hand would:
+
+- `app.create` and `app.manage` on its Relay, as choosing a repository for
+  an App does;
+- `instance.limits.write` when the file sets limits;
+- `relay.files.write` when it mounts a path on the node.

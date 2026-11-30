@@ -19,7 +19,7 @@ import {
   getDeploymentLogHandler,
   getDeploymentsHandler,
   redeployAppDeploymentHandler,
-  saveAppGitHubSourceHandler,
+  saveGitHubSource,
 } from "@/server/app-deployments.server"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -123,17 +123,6 @@ export const getAppDeploymentSummary = createServerFn({ method: "GET" })
 export const getAppGitHubSourceFile = createServerFn({ method: "GET" })
   .validator(appInputSchema)
   .handler(({ data }) => getAppGitHubSourceFileHandler(data))
-
-// Deploying it at once queues a deployment, which takes its own turn.
-const saveGitHubSource = resourceOperation({
-  kind: "app",
-  id: (input: z.infer<typeof saveSourceInputSchema>) => input.appId,
-  name: "app.source.save",
-  doing: "Changing this App's source",
-  permission: () => "app.manage",
-  lock: { part: "config" },
-  run: saveAppGitHubSourceHandler,
-})
 
 export const saveAppGitHubSource = createServerFn({ method: "POST" })
   .validator(saveSourceInputSchema)
