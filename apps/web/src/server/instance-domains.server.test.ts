@@ -1,5 +1,5 @@
 import { assert, layer } from "@effect/vitest"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { addManualDomainEffect } from "@/effect/domains"
@@ -9,6 +9,7 @@ import {
   type AppServices,
 } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { hearthLanes } from "@/operations/lanes"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertUser } from "@/test/seed"
 
@@ -20,10 +21,12 @@ import {
 
 // The Relay is the boundary: it keeps each instance's web routes and a
 // database's public names as it is sent them, and answers reads from what
-// it keeps, taking a moment over each, as a Relay does.
+// it keeps. While a test holds them, its reads wait for the test to let
+// them through.
 const relay = vi.hoisted(() => ({
   routes: new Map<string, Array<Record<string, unknown>>>(),
   databasePublic: null as null | { hostnames: Array<string>; port: number },
+  held: null as null | Array<() => void>,
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
@@ -32,7 +35,14 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     operation: string,
     payload: Record<string, unknown>
   ) => {
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    const held = relay.held
+    if (
+      held &&
+      (operation === "instance.network.routes.read" ||
+        operation === "database.list")
+    ) {
+      await new Promise<void>((resolve) => held.push(resolve))
+    }
     const state = (routes: Array<Record<string, unknown>>) => ({
       edgeConnected: true,
       message: "Ready",
@@ -124,6 +134,27 @@ const run = <A>(effect: Effect.Effect<A, unknown, AppServices>) =>
     catch: (cause) => cause as { _tag: string; message: string },
   })
 
+// Runs changes at once, provably together: the Relay holds their reads
+// until every one is in flight, its read held or waiting on its lane, and
+// then answers them all.
+const together = <A>(
+  changes: ReadonlyArray<Effect.Effect<A, unknown, AppServices>>
+) =>
+  Effect.gen(function* () {
+    const held: Array<() => void> = []
+    relay.held = held
+    const running = yield* Effect.forkChild(
+      Effect.all(changes.map(run), { concurrency: "unbounded" })
+    )
+    yield* Effect.sync(() => held.length + hearthLanes.pending.waiting).pipe(
+      Effect.filterOrFail((inFlight) => inFlight >= changes.length),
+      Effect.eventually
+    )
+    relay.held = null
+    for (const release of held) release()
+    return yield* Fiber.join(running)
+  })
+
 const refusal = <A>(effect: Effect.Effect<A, unknown, AppServices>) =>
   Effect.flip(run(effect)).pipe(
     Effect.map((error) => `${error._tag}: ${error.message}`)
@@ -146,13 +177,10 @@ describeMysql("one of an instance's domains, added or removed", () => {
           ])
 
           // Two at once each land, beside what was there.
-          yield* Effect.all(
+          yield* together(
             ["blog.example.test", "docs.example.test"].map((hostname) =>
-              run(
-                addInstanceDomainFor(caller, server, { hostname, port: 8080 })
-              )
-            ),
-            { concurrency: "unbounded" }
+              addInstanceDomainFor(caller, server, { hostname, port: 8080 })
+            )
           )
           assert.deepStrictEqual(routed(), [
             "api.example.test/v1",
@@ -206,17 +234,11 @@ describeMysql("one of an instance's domains, added or removed", () => {
         yield* addManualDomainEffect("data.example", null)
         relay.databasePublic = null
 
-        yield* run(
-          addInstanceDomainFor(caller, database, {
-            hostname: "orders.data.example",
-            port: 25_432,
-          })
-        )
-        // Another opens nothing new: it joins the first, at its port.
-        yield* run(
-          addInstanceDomainFor(caller, database, {
-            hostname: "reports.data.example",
-          })
+        // Two at once each land: the first opens it, the other joins it.
+        yield* together(
+          ["orders.data.example", "reports.data.example"].map((hostname) =>
+            addInstanceDomainFor(caller, database, { hostname, port: 25_432 })
+          )
         )
         assert.deepStrictEqual(relay.databasePublic, {
           hostnames: ["orders.data.example", "reports.data.example"],
