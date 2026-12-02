@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { once } from "node:events"
+import fs from "node:fs"
 import {
   mkdtemp,
   readdir,
@@ -14,7 +15,7 @@ import { join } from "node:path"
 
 import { assert, describe, it } from "@effect/vitest"
 import type { CliSftp } from "@workspace/contracts"
-import { Cause, Effect, Exit } from "effect"
+import { Cause, Effect, Exit, Fiber } from "effect"
 import { Server, utils, type Connection } from "ssh2"
 import { afterEach, beforeEach } from "vite-plus/test"
 
@@ -50,13 +51,18 @@ const hostKeyFingerprint = `SHA256:${createHash("sha256")
 // An in-process Relay SFTP endpoint that records the connections and
 // passwords it receives. With `serving`, it signs the session's token in
 // and serves one file of that content, whose reading breaks off after the
-// first part when `breaks` is set.
+// first part when `breaks` is set, and is never answered when `stalls` is.
 async function startRelaySftp(serving?: {
   readonly content: string
   readonly breaks: boolean
+  readonly stalls?: boolean
 }) {
   const passwords: Array<string> = []
   const clients: Array<Connection> = []
+  let markReading: () => void = () => undefined
+  const reading = new Promise<void>((resolve) => {
+    markReading = resolve
+  })
 
   const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
     clients.push(client)
@@ -87,6 +93,8 @@ async function startRelaySftp(serving?: {
           })
         )
         sftp.on("READ", (id, _handle, offset, length) => {
+          markReading()
+          if (serving?.stalls) return
           if (offset >= content.length) {
             sftp.status(id, utils.sftp.STATUS_CODE.EOF)
           } else if (serving?.breaks && offset > 0) {
@@ -119,17 +127,20 @@ async function startRelaySftp(serving?: {
     },
     connection,
     passwords,
+    reading,
   }
 }
 
 let directory = ""
 let relay: Awaited<ReturnType<typeof startRelaySftp>> | undefined
+const openFile = fs.open
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "kiln-cli-sftp-"))
 })
 
 afterEach(async () => {
+  fs.open = openFile
   relay?.close()
   relay = undefined
   await rm(directory, { force: true, recursive: true })
@@ -219,5 +230,57 @@ describe("CLI SFTP transfers", () => {
     assert.strictEqual(await readFile(local, "utf8"), "motd=downloaded")
     assert.strictEqual((await stat(local)).mode & 0o777, 0o600)
     assert.deepStrictEqual(await readdir(directory), ["server.properties"])
+  })
+  it("leaves no part behind when a download is interrupted", async () => {
+    relay = await startRelaySftp({
+      content: "motd=downloaded",
+      breaks: false,
+      stalls: true,
+    })
+    const local = join(directory, "server.properties")
+    // The local filesystem as the SSH client reaches it, where opening a
+    // part takes until the download has ended.
+    let release: () => void = () => undefined
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let markOpening: () => void = () => undefined
+    const opening = new Promise<void>((resolve) => {
+      markOpening = resolve
+    })
+    const opened: Array<Promise<void>> = []
+    const open = openFile as (...args: Array<unknown>) => void
+    fs.open = ((...args: Array<unknown>) => {
+      if (!String(args[0]).includes(".kiln-part-")) return open(...args)
+      const callback = args.pop() as (...result: Array<unknown>) => void
+      opened.push(
+        released.then(
+          () =>
+            new Promise<void>((resolve) =>
+              open(...args, (...result: Array<unknown>) => {
+                callback(...result)
+                resolve()
+              })
+            )
+        )
+      )
+      markOpening()
+    }) as typeof fs.open
+
+    const fiber = Effect.runFork(
+      downloadSftpFileEffect({
+        connection: relay.connection,
+        force: false,
+        localPath: local,
+        remotePath: "server.properties",
+        session,
+      })
+    )
+    await Promise.race([relay.reading, opening])
+    await Effect.runPromise(Fiber.interrupt(fiber))
+    release()
+    await Promise.all(opened)
+
+    assert.deepStrictEqual(await readdir(directory), [])
   })
 })

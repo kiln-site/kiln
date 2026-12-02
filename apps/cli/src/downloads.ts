@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto"
-import { link, lstat, open, rename, rm } from "node:fs/promises"
+import {
+  link,
+  lstat,
+  open,
+  rename,
+  rm,
+  type FileHandle,
+} from "node:fs/promises"
 
 import { Effect, Stream } from "effect"
 import { Flag } from "effect/cli"
@@ -51,47 +58,83 @@ const localFailure = (cause: unknown, message: string) =>
   })
 
 // The temporary file beside the destination, created exclusively for its
-// owner alone and removed however the download ends: once it has its name,
-// there is nothing left to remove.
+// owner alone, open for the download alone, and closed and removed however
+// the download ends: once it has its name, there is nothing left to remove.
+// Nothing else opens it by name, so nothing can recreate it after that.
 const temporaryFile = (localPath: string) => {
   const temporaryPath = `${localPath}.kiln-part-${randomUUID()}`
-  const remove = Effect.promise(() => rm(temporaryPath, { force: true }))
   return Effect.acquireRelease(
     Effect.tryPromise({
       try: () => open(temporaryPath, "wx", 0o600),
       catch: (cause) => localFailure(cause, `Could not create ${localPath}.`),
-    }).pipe(
-      Effect.flatMap((file) =>
-        Effect.tryPromise({
-          try: () => file.close(),
-          catch: (cause) =>
-            localFailure(cause, `Could not create ${localPath}.`),
-        }).pipe(Effect.onError(() => remove))
-      ),
-      Effect.as(temporaryPath)
-    ),
-    () => Effect.ignore(remove)
-  )
+    }),
+    (file) =>
+      Effect.tryPromise(() => file.close()).pipe(
+        Effect.ignore,
+        Effect.andThen(
+          Effect.tryPromise(() => rm(temporaryPath, { force: true }))
+        ),
+        Effect.ignore
+      )
+  ).pipe(Effect.map((file) => ({ file, temporaryPath })))
 }
 
 /**
- * Downloads into `localPath` through `write`, which fills the temporary
- * file it is given, by the policy above.
+ * Downloads into `localPath` through `write`, which fills the open file it
+ * is given, by the policy above.
  */
 export const saveDownload = <A, E, R>(
   localPath: string,
   force: boolean,
-  write: (temporaryPath: string) => Effect.Effect<A, E, R>
+  write: (file: FileHandle) => Effect.Effect<A, E, R>
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
       yield* refuseToReplace(localPath, force)
-      const temporaryPath = yield* temporaryFile(localPath)
-      const written = yield* write(temporaryPath)
+      const { file, temporaryPath } = yield* temporaryFile(localPath)
+      const written = yield* write(file)
+      yield* Effect.tryPromise({
+        try: () => file.close(),
+        catch: (cause) => localFailure(cause, `Could not save ${localPath}.`),
+      })
       yield* commit(temporaryPath, localPath, force)
       return written
     })
   )
+
+/**
+ * Writes all of `chunk` to `file` at `position`, or where the last write
+ * ended when it is null.
+ */
+export const writeChunk = (
+  file: FileHandle,
+  localPath: string,
+  chunk: Uint8Array,
+  position: number | null
+) =>
+  Effect.tryPromise({
+    try: async () => {
+      let offset = 0
+      while (offset < chunk.byteLength) {
+        const result = await file.write(
+          chunk,
+          offset,
+          chunk.byteLength - offset,
+          position === null ? null : position + offset
+        )
+        if (result.bytesWritten === 0) {
+          throw new Error("download_write_stalled")
+        }
+        offset += result.bytesWritten
+      }
+    },
+    catch: (cause) =>
+      commandError({
+        cause,
+        code: "download_failed",
+        message: `Could not write ${localPath}.`,
+      }),
+  })
 
 // The whole file takes the destination's name. With --force it is renamed
 // there. Without, it is linked there, which fails if something took the
@@ -142,54 +185,22 @@ export const downloadBackupEffect = Effect.fn("cli.backups.download")(
     const client = (yield* HttpClient.HttpClient).pipe(
       HttpClient.filterStatusOk
     )
-    const bytes = yield* saveDownload(
-      input.localPath,
-      input.force,
-      (temporaryPath) =>
-        Effect.gen(function* () {
-          const response = yield* client
-            .get(input.url)
-            .pipe(Effect.mapError(downloadFailed))
-          return yield* Effect.acquireUseRelease(
-            Effect.tryPromise({
-              try: () => open(temporaryPath, "w"),
-              catch: (cause) =>
-                localFailure(cause, `Could not create ${input.localPath}.`),
-            }),
-            (file) =>
-              response.stream.pipe(
-                Stream.mapError(downloadFailed),
-                Stream.runFoldEffect(
-                  () => 0,
-                  (bytes, chunk) =>
-                    Effect.tryPromise({
-                      try: async () => {
-                        let offset = 0
-                        while (offset < chunk.byteLength) {
-                          const result = await file.write(
-                            chunk,
-                            offset,
-                            chunk.byteLength - offset
-                          )
-                          if (result.bytesWritten === 0) {
-                            throw new Error("download_write_stalled")
-                          }
-                          offset += result.bytesWritten
-                        }
-                        return bytes + chunk.byteLength
-                      },
-                      catch: (cause) =>
-                        commandError({
-                          cause,
-                          code: "download_failed",
-                          message: `Could not write ${input.localPath}.`,
-                        }),
-                    })
+    const bytes = yield* saveDownload(input.localPath, input.force, (file) =>
+      client.get(input.url).pipe(
+        Effect.mapError(downloadFailed),
+        Effect.flatMap((response) =>
+          response.stream.pipe(
+            Stream.mapError(downloadFailed),
+            Stream.runFoldEffect(
+              () => 0,
+              (bytes, chunk) =>
+                writeChunk(file, input.localPath, chunk, null).pipe(
+                  Effect.as(bytes + chunk.byteLength)
                 )
-              ),
-            (file) => Effect.promise(() => file.close()).pipe(Effect.ignore)
+            )
           )
-        })
+        )
+      )
     )
     return { bytes, localPath: input.localPath }
   }

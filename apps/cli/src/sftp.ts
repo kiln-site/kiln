@@ -7,7 +7,7 @@ import { Client } from "ssh2"
 import type { SFTPWrapper } from "ssh2"
 
 import type { KilnSession } from "./config.js"
-import { saveDownload } from "./downloads.js"
+import { saveDownload, writeChunk } from "./downloads.js"
 import { commandError } from "./errors.js"
 
 /**
@@ -26,11 +26,39 @@ export const downloadSftpFileEffect = Effect.fn("cli.sftp.download")(
       input.connection.root,
       input.remotePath
     )
-    yield* saveDownload(input.localPath, input.force, (temporaryPath) =>
+    yield* saveDownload(input.localPath, input.force, (file) =>
       withSftp(input.session, input.connection, (sftp) =>
-        sftpOperation("download", (done) =>
-          sftp.fastGet(remotePath, temporaryPath, { mode: 0o600 }, done)
-        )
+        Effect.gen(function* () {
+          const handle = yield* sftpOperation<Buffer>("download", (done) =>
+            sftp.open(remotePath, "r", done)
+          )
+          const { size } = yield* sftpOperation<{ size: number }>(
+            "download",
+            (done) => sftp.fstat(handle, done)
+          )
+          // As ssh2's fastGet reads, several parts at once, but into the
+          // file the download owns rather than one it opens itself.
+          const parts = Array.from(
+            { length: Math.ceil(size / readSize) },
+            (_, index) => index * readSize
+          )
+          yield* Effect.forEach(
+            parts,
+            (position) =>
+              readPart(
+                sftp,
+                handle,
+                position,
+                Math.min(readSize, size - position)
+              ).pipe(
+                Effect.flatMap((part) =>
+                  writeChunk(file, input.localPath, part, position)
+                )
+              ),
+            { concurrency: concurrentReads, discard: true }
+          )
+          yield* sftpOperation("download", (done) => sftp.close(handle, done))
+        })
       )
     )
     const details = yield* Effect.tryPromise({
@@ -165,18 +193,48 @@ function openSftpEffect(client: Client) {
   )
 }
 
-function sftpOperation(
+function sftpOperation<A = void>(
   operation: string,
-  run: (done: (cause?: Error | null) => void) => void
+  run: (done: (cause: Error | null | undefined, result: A) => void) => void
 ) {
-  return Effect.callback<void, ReturnType<typeof sftpError>>((resume) => {
-    run((cause) =>
+  return Effect.callback<A, ReturnType<typeof sftpError>>((resume) => {
+    run((cause, result) =>
       cause
         ? resume(Effect.fail(sftpError(operation, cause)))
-        : resume(Effect.void)
+        : resume(Effect.succeed(result))
     )
   })
 }
+
+const readSize = 32_768
+const concurrentReads = 64
+
+// `length` bytes from `position`, in as many reads as the server answers
+// them in.
+const readPart = Effect.fnUntraced(function* (
+  sftp: SFTPWrapper,
+  handle: Buffer,
+  position: number,
+  length: number
+) {
+  const part = Buffer.allocUnsafe(length)
+  let filled = 0
+  while (filled < length) {
+    const read = yield* sftpOperation<number>("download", (done) =>
+      sftp.read(handle, part, filled, length - filled, position + filled, done)
+    )
+    if (read === 0) {
+      return yield* commandError({
+        code: "sftp_failed",
+        message: "SFTP download failed.",
+        detail: "The file got shorter while it was downloading.",
+        retryable: true,
+      })
+    }
+    filled += read
+  }
+  return part
+})
 
 function resolveRemotePath(root: string, remotePath: string): string {
   const segments = remotePath.replace(/^\/+|\/+$/gu, "").split("/")
