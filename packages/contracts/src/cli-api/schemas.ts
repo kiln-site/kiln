@@ -478,12 +478,17 @@ export const CliRenamed = Schema.Struct({
   name: Name,
 })
 
+/** A Brick's ID, as its catalog names it: safe to say back, as an address isn't. */
+export const CliBrickId = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,63}$/u)
+)
+
 /**
  * A Brick: its ID in the caller's catalogs, or the HTTPS address of a
  * catalog's or a custom Brick, without credentials.
  */
 export const CliBrick = Schema.Union([
-  Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,63}$/u)),
+  CliBrickId,
   Schema.String.check(
     Schema.isMaxLength(2_048),
     Schema.makeFilter(
@@ -639,11 +644,11 @@ export const CliCreateAppRequest = Schema.Struct({
         source: Schema.optionalKey(CliSourceId),
         // Left out, the repository's default branch.
         branch: Schema.optionalKey(
-          Schema.String.check(Schema.isMaxLength(255))
+          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
         ),
         // Left out, where the Brick says its file is.
         path: Schema.optionalKey(
-          Schema.String.check(Schema.isMaxLength(1_024))
+          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_024))
         ),
         // Deploys every push to its branch unless false.
         autoDeploy: Schema.optionalKey(Schema.Boolean),
@@ -681,8 +686,12 @@ export const CliCreateDatabaseRequest = Schema.Struct({
   name: CliInstanceName,
   variables: Schema.optionalKey(CliVariables),
   // Each generated when left out.
-  databaseName: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(48))),
-  username: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32))),
+  databaseName: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48))
+  ),
+  username: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32))
+  ),
   idempotencyKey: CliIdempotencyKey,
 })
 

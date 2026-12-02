@@ -661,7 +661,8 @@ describeMysql("what the CLI API lets a caller change", () => {
         const refused = yield* askCliApi("/databases", {
           body: {
             relayId,
-            brick: "https://bricks.example/private.yml?token=kiln-marker-7f3a",
+            // Written as an address needn't be, and still one.
+            brick: "HTTPS://bricks.example/private.yml?token=kiln-marker-7f3a",
             name: "Data",
             idempotencyKey: randomUUID(),
           },

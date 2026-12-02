@@ -1,5 +1,6 @@
 import {
   CliApi,
+  CliBrickId,
   CliForbidden,
   CliInvalid,
   CliNotFound,
@@ -443,7 +444,8 @@ const brickSource = (kind: ResourceKind, reference: string, relayId: string) =>
       installableBrickSource(user, kind, reference)
     )
     if (visible) return visible
-    const address = reference.startsWith("https://")
+    // Whatever isn't an ID is an address, however it is written.
+    const address = !Schema.is(CliBrickId)(reference)
     if (kind === "database" || !address) {
       // An ID is said back; an address isn't, since a link can carry a
       // token of its own.
