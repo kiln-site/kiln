@@ -553,6 +553,42 @@ describe("kiln's secrets", () => {
     })
   )
 
+  it.effect(
+    "refuses a value the CLI API's request refuses as usage, sending nothing and naming its field",
+    () =>
+      Effect.gen(function* () {
+        // Longer than a database's user may be: only the request's schema
+        // says so.
+        const args = [
+          "databases",
+          "create",
+          ID,
+          "postgres",
+          "--name",
+          "db",
+          "--username",
+          MARKER.repeat(3),
+        ]
+        for (const json of [[], ["--json"]]) {
+          const result = yield* kiln([...args, ...json, ...auth], {
+            status: 200,
+            body: {},
+          })
+          assert.strictEqual(result.exitCode, 2)
+          assert.strictEqual(result.requests.length, 0)
+          assert.notInclude(result.stdout, MARKER)
+          assert.notInclude(result.stderr, MARKER)
+          assert.include(result.stderr, "username")
+          if (json.length > 0) {
+            assert.strictEqual(
+              JSON.parse(result.stderr).error.code,
+              "invalid_arguments"
+            )
+          }
+        }
+      })
+  )
+
   it.effect("says what is wrong with a config without showing it", () =>
     Effect.gen(function* () {
       const config = process.env.KILN_CONFIG!

@@ -41,7 +41,7 @@ const hostname = Argument.String("hostname").pipe(
 const pathFlag = (description: string) =>
   Flag.String("path").pipe(
     Flag.withDescription(description),
-    Flag.filter(isPath, () => "a path of 1 to 256 characters, such as /api"),
+    Flag.filter(isPath, () => "a path, such as /api"),
     Flag.optional
   )
 
@@ -130,10 +130,6 @@ const add = Command.make(
     port: Flag.Int("port").pipe(
       Flag.withDescription(
         "A web route's target port (on a game server, makes it a web route), or a database's public port, which its first name needs"
-      ),
-      Flag.filter(
-        (port: number) => port >= 1 && port <= 65_535,
-        () => "a port from 1 to 65535"
       ),
       Flag.optional
     ),

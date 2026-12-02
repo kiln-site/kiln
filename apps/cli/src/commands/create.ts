@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto"
 
-import { CliSourceId, isInstanceId } from "@workspace/contracts"
+import {
+  CliGitHubRepository,
+  CliSourceId,
+  isInstanceId,
+  MAXIMUM_APP_FILE_LENGTH,
+} from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
 import { Command, Flag } from "effect/cli"
 
@@ -14,24 +19,24 @@ import { brickArgument, brickFlag, instanceName, relayId } from "../params.js"
 // server. The Brick decides what it runs; the CLI passes its variables on
 // and knows none of them.
 
-// The most `source.file` holds, in bytes, which is never fewer than its
-// characters.
-const MAXIMUM_FILE_BYTES = 400_000
-const fileTooLarge =
-  "A file sent with --file is at most 400 KB. Deploy a larger one from a repository with --repo."
+// The most bytes a file sent with --file can take and still fit: UTF-8
+// spends at most three bytes on each UTF-16 unit a string's length counts.
+// A larger one isn't read further, and one read is measured in characters
+// as the request is, each refused with a word about --repo.
+const MAXIMUM_FILE_BYTES = MAXIMUM_APP_FILE_LENGTH * 3
+const fileTooLarge = `A file sent with --file is at most ${MAXIMUM_APP_FILE_LENGTH.toLocaleString("en-US")} characters. Deploy a larger one from a repository with --repo.`
 
-// A string flag of at most `maximum` characters, none of them blank.
-const textFlag = (name: string, description: string, maximum: number) =>
+// Trimmed, and otherwise left to the CLI API's request, which refuses a
+// value it doesn't take as a usage error before anything is sent. The flags
+// here check only what deserves a message of its own.
+const textFlag = (name: string, description: string) =>
   Flag.String(name).pipe(
     Flag.withDescription(description),
     Flag.map((value) => value.trim()),
-    Flag.filter(
-      (value) => value.length >= 1 && value.length <= maximum,
-      () => `1 to ${maximum} characters`
-    ),
     Flag.optional
   )
 
+const isRepository = Schema.is(CliGitHubRepository)
 const isSourceId = Schema.is(CliSourceId)
 
 // What only a repository source takes, by the flag that sets it.
@@ -50,8 +55,7 @@ export const createApp = Command.make(
         "Deploy the Brick's file from a GitHub repository, owner/name"
       ),
       Flag.filter(
-        (value: string) =>
-          value.length <= 141 && /^[\w.-]+\/[\w.-]+$/u.test(value),
+        isRepository,
         () => "a repository as owner/name, such as kiln-site/kiln"
       ),
       Flag.optional
@@ -68,13 +72,11 @@ export const createApp = Command.make(
     ),
     branch: textFlag(
       "branch",
-      "With --repo, the branch to deploy; its default branch when left out",
-      255
+      "With --repo, the branch to deploy; its default branch when left out"
     ),
     path: textFlag(
       "path",
-      "With --repo, where the file is in it; where the Brick says when left out",
-      1_024
+      "With --repo, where the file is in it; where the Brick says when left out"
     ),
     noAutoDeploy: Flag.Boolean("no-auto-deploy").pipe(
       Flag.withDescription("With --repo, don't deploy each push to the branch"),
@@ -146,6 +148,11 @@ export const createApp = Command.make(
                 input.file.value,
                 MAXIMUM_FILE_BYTES,
                 fileTooLarge
+              ).pipe(
+                Effect.filterOrFail(
+                  (text) => text.length <= MAXIMUM_APP_FILE_LENGTH,
+                  () => usageError(fileTooLarge)
+                )
               ),
             }
           : undefined
@@ -231,10 +238,9 @@ export const createDatabase = Command.make(
     variable: variableFlag,
     databaseName: textFlag(
       "database-name",
-      "The database to make in it; generated when left out",
-      48
+      "The database to make in it; generated when left out"
     ),
-    username: textFlag("username", "Its user; generated when left out", 32),
+    username: textFlag("username", "Its user; generated when left out"),
   },
   asking((input) =>
     Effect.gen(function* () {

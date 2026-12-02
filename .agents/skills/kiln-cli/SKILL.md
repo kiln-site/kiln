@@ -117,8 +117,10 @@ print text. Prefer `--json` when a script or agent reads the output.
 
 The exit code says how a command ended: 0 ok, 1 failed (Hearth refused, as
 `not_found` or `conflict`), 2 a usage error (refused before any request, such
-as a malformed ID or path), 3 not authenticated, 4 forbidden, 5 Hearth
-unreachable or not answering in time, 130 interrupted. A request that timed
+as a malformed ID or path, or a value the CLI API's request doesn't take,
+which the message names by its field: `source.branch` for `--branch`), 3
+not authenticated, 4 forbidden, 5 Hearth unreachable or not answering in
+time, 130 interrupted. A request that timed
 out may still be taking effect: read the instance before retrying a change.
 An answer that isn't Hearth's, such as a proxy's error page, is
 `http_<status>`, retryable for 502, 503 and 504.
@@ -408,8 +410,8 @@ a required one left out. A Brick that builds a file (`dockerfile`,
   nothing), `--branch` the branch (its default branch), `--path` where the
   file is in it (where the Brick says), and `--no-auto-deploy` stops each
   push to the branch deploying it.
-- `--file <path>` sends a local Compose file or Dockerfile, at most 400 KB,
-  or standard input with `-`, saved as the App's own.
+- `--file <path>` sends a local Compose file or Dockerfile, at most 400,000
+  characters, or standard input with `-`, saved as the App's own.
 
 `--repo` and `--file` exclude each other, as `--database` and
 `--new-database` do, and `--source`, `--branch`, `--path` and
