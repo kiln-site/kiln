@@ -23,6 +23,21 @@ import { downloadSftpFileEffect, uploadSftpFileEffect } from "../sftp.js"
 
 type Entry = (typeof CliDirectory.Type)["entries"][number]
 
+// Folders first, then files, each by name whatever its case. `--json`
+// keeps Hearth's order: it is the API's answer, passed on as it is.
+const sortedForPeople = (entries: ReadonlyArray<Entry>) =>
+  [...entries].sort(
+    (left, right) =>
+      Number(right.kind === "directory") - Number(left.kind === "directory") ||
+      compareNames(left.path, right.path)
+  )
+
+const compareNames = (left: string, right: string) => {
+  const a = left.toLowerCase()
+  const b = right.toLowerCase()
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 const list = Command.make(
   "list",
   { id: instanceId, path: directoryPath },
@@ -46,7 +61,7 @@ const list = Command.make(
         tableOr(
           "No files found.",
           ["PATH", "SIZE"],
-          listed.entries.map((entry) => [
+          sortedForPeople(listed.entries).map((entry) => [
             // A directory's path ends in / as Hearth answers it.
             entry.kind === "directory" && !entry.path.endsWith("/")
               ? `${entry.path}/`

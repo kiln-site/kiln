@@ -684,6 +684,9 @@ kiln files list <id> .
 kiln files list <id> plugins
 ```
 
+The table lists folders first, then files, each by name whatever its case;
+`--json` keeps the order Hearth answered in.
+
 Read text to stdout:
 
 ```sh
