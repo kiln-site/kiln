@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 
 import { brickInputKeyPattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
 import {
@@ -589,6 +590,11 @@ export const CliSources = Schema.Struct({ sources: Schema.Array(CliSource) })
 
 export const CliSourceId = Schema.String.check(Schema.isUUID())
 
+/** A GitHub repository, owner/name, as the App page takes it. */
+export const CliGitHubRepository = Schema.String.check(
+  Schema.isPattern(GITHUB_REPOSITORY_NAME_PATTERN)
+)
+
 export const CliRepositories = Schema.Struct({
   repositories: Schema.Array(
     Schema.Struct({
@@ -598,6 +604,9 @@ export const CliRepositories = Schema.Struct({
     })
   ),
 })
+
+/** The most characters an App's file sent whole holds. */
+export const MAXIMUM_APP_FILE_LENGTH = 400_000
 
 /**
  * An App, from an App Brick, with a database it starts connected to (a new
@@ -625,7 +634,7 @@ export const CliCreateAppRequest = Schema.Struct({
   source: Schema.optionalKey(
     Schema.Union([
       Schema.Struct({
-        repository: Schema.String.check(Schema.isMaxLength(141)),
+        repository: CliGitHubRepository,
         // Left out, the caller's one usable source.
         source: Schema.optionalKey(CliSourceId),
         // Left out, the repository's default branch.
@@ -643,7 +652,7 @@ export const CliCreateAppRequest = Schema.Struct({
       Schema.Struct({
         file: Schema.String.check(
           Schema.isMinLength(1),
-          Schema.isMaxLength(400_000)
+          Schema.isMaxLength(MAXIMUM_APP_FILE_LENGTH)
         ),
         ...without("repository"),
       }),
