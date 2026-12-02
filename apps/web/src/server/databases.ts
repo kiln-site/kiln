@@ -51,7 +51,7 @@ import {
   requiredRelay,
 } from "@/server/managed-database-access"
 
-const createDatabaseInputSchema = z.strictObject({
+export const createDatabaseInputSchema = z.strictObject({
   ...newDatabaseNamesShape,
   brick: brickSourceSchema,
   variables: brickVariableValuesSchema.optional(),

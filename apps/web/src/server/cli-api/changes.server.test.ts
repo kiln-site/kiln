@@ -118,6 +118,34 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
 vi.mock("@/lib/realtime-source.server", () => ({
   publishRealtimeChange: () => undefined,
 }))
+// Kiln's own catalog is fetched; its database Bricks are the ones a
+// database is created from. This one, as the repository has it.
+vi.mock("@/server/brick-catalogs.server", async (importOriginal) => {
+  const { readFileSync } = await import("node:fs")
+  const { parse } = await import("yaml")
+  const { brickSchema } = await import("@workspace/contracts")
+  return {
+    ...(await importOriginal<
+      typeof import("@/server/brick-catalogs.server")
+    >()),
+    defaultBrickCatalog: async () => ({
+      bricks: [
+        brickSchema.parse({
+          ...parse(
+            readFileSync(
+              new URL(
+                "../../../../bricks/bricks/postgres.yml",
+                import.meta.url
+              ),
+              "utf8"
+            )
+          ),
+          source: "https://bricks.example/postgres.yml",
+        }),
+      ],
+    }),
+  }
+})
 
 // What Hearth asked the Relay to change: the payload of each request, and
 // who it said asked.
@@ -307,6 +335,40 @@ const seed = Effect.gen(function* () {
           }
           return { cancelled: false, instanceId: id }
         }
+        // An App or a database is made in the background, from a job its
+        // Relay holds until Hearth claims it.
+        case "app.provision.prepare":
+          return {
+            connectedDatabaseIds: [],
+            containers: [],
+            dataDirectory: `/srv/kiln/apps/${String(payload.id)}`,
+            deployment: null,
+            hostname: `app-${String(payload.id)}`,
+            id: payload.id,
+            network: `kiln-app-${String(payload.id)}`,
+            observedState: "provisioning",
+            savedDatabaseIds: [],
+            status: "Waiting for Hearth",
+          }
+        case "database.provision.prepare":
+          return {
+            containerId: null,
+            createdAt: "2026-01-02T00:00:00.000Z",
+            databaseName: payload.databaseName,
+            engine: "postgres",
+            hostname: `database-${String(payload.id)}`,
+            id: payload.id,
+            image: "postgres:17",
+            internalPort: 5432,
+            members: [],
+            name: payload.name,
+            observedState: "provisioning",
+            status: "Waiting for Hearth",
+            supportsImportExport: true,
+          }
+        case "app.provision.claim":
+        case "database.provision.claim":
+          return {}
         case "instance.console.write":
           return { accepted: true, command: payload.command }
         case "instance.files.write":
@@ -510,6 +572,83 @@ describeMysql("what the CLI API lets a caller change", () => {
           assert.deepStrictEqual(
             audited.map((row) => ({ ...row })),
             [{ actor_credential_id: credentialId, actor_kind: "cli" }]
+          )
+        })
+    )
+
+    // Creating an App makes its database as an operation of its own, and
+    // its Relay is asked by what makes each: all of it is the CLI's.
+    it.effect(
+      "creates an App and its database as the CLI, and records both as the CLI's",
+      () =>
+        Effect.gen(function* () {
+          const { credentialId, tokens } = yield* seed
+          // An App Brick of the administrator's own whose file is still to
+          // be written, so nothing is deployed.
+          yield* saveCustomBrickEffect("admin", {
+            format: "kiln.brick/v2",
+            kind: "app",
+            metadata: {
+              id: "kiln-test-site",
+              name: "Site",
+              summary: "An example.",
+              author: "Kiln",
+            },
+            deploy: { type: "compose", path: "compose.yaml" },
+            source: "https://bricks.example/site.yml",
+          })
+
+          const created = yield* askCliApi("/apps", {
+            body: {
+              relayId,
+              brick: "kiln-test-site",
+              name: "Site",
+              idempotencyKey: randomUUID(),
+              database: { brick: "postgres" },
+            },
+            method: "POST",
+            token: tokens.admin,
+          })
+
+          assert.strictEqual(created.status, 200, created.text)
+          const subject = `cli/${credentialId}/admin`
+          assert.deepStrictEqual(
+            [
+              "database.provision.prepare",
+              "database.provision.claim",
+              "app.provision.prepare",
+              "app.provision.claim",
+            ].map((operation) => asked(operation).map((r) => r.subject)),
+            [[subject], [subject], [subject], [subject]]
+          )
+          const sql = yield* SqlClient.SqlClient
+          const audited = yield* sql<{
+            action: string
+            actor_credential_id: string | null
+            actor_kind: string
+          }>`
+            SELECT action, actor_kind, actor_credential_id
+              FROM ${sql(databaseTableName("audit_event"))}
+             WHERE action IN ('app.create', 'database.create')
+             ORDER BY action
+          `.pipe(
+            Effect.filterOrFail((rows) => rows.length === 2),
+            Effect.eventually
+          )
+          assert.deepStrictEqual(
+            audited.map((row) => ({ ...row })),
+            [
+              {
+                action: "app.create",
+                actor_credential_id: credentialId,
+                actor_kind: "cli",
+              },
+              {
+                action: "database.create",
+                actor_credential_id: credentialId,
+                actor_kind: "cli",
+              },
+            ]
           )
         })
     )

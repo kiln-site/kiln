@@ -94,8 +94,9 @@ operation the page that makes the same change runs, for the caller:
 `instance.power`, `instance.deploy`, `instance.rename`,
 `instance.limits.update` and `instance.delete` for any instance's ID;
 `instance.create`, `instance.startup.update` and the console's command for
-a game server's; `files.save` and `files.upload-url` for the files of a game
-server or an App; `backup.run.create`, `backup.sync`, the
+a game server's; `app.create` and `database.create`, with what creating an
+App runs after it (see below); `files.save` and `files.upload-url` for the
+files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
 `backup.delete` for backups; and `cli.credentials.revoke` for the
@@ -129,6 +130,29 @@ takes both:
   Relay kept under a request's bare key, from before keys were scoped, is
   found by the instance reserved for it and continues under the scoped key
   when the same request asks again.
+- Creating an App or a database runs what the Add instance dialog runs
+  (`createAppFor`, `createDatabaseFor`), with a key made once per command:
+  a request sent again reserves the same ID and is refused because the
+  name is taken, so it never makes a second one. Its Brick is named as a
+  game server's is, among the Bricks of its kind (`GET /bricks`); a
+  database's is always one of Kiln's own. An App's database is a new one,
+  named after the App unless named, or one on its Relay. An App whose
+  Brick builds a file takes where the file is, in the same request: a
+  repository, read through one of the caller's GitHub sources (`GET
+  /sources`), which saves it as the App's source and deploys its branch
+  (`app.source.save`); or the file itself, saved as its Compose file or
+  Dockerfile (`app.config.update`) and deployed (`app.deploy.ask`). What
+  the dialog picks in the browser is decided by Hearth when it isn't
+  sent: the file's path is its Brick's, the branch the repository's
+  default, every push deploys, and the source is the caller's one usable
+  source, refused before anything is made when they have none or several.
+  The App is made either way: a source that couldn't be saved or a first
+  deployment that couldn't be asked for is answered as `sourceError` or
+  `deployError`, a refusal in its own words and anything else only that it
+  failed.
+- Not offered from the CLI: creating an App from a repository's Kiln
+  file, installing a group Brick, changing an App's source or settings
+  once it is made, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
