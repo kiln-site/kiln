@@ -147,8 +147,7 @@ Three patterns are in place. Follow them when a capability moves.
   (`resource.delete`). A tunnel is deleted from its own page
   (`tunnel.remove`). A page and the CLI's API ([CLI API](cli-api.md)) run
   the same operations and reads, so each takes the same lanes and tells
-  open pages the same way; only CLI version 1, which the new API replaces,
-  still has paths of its own. A tunnel's
+  open pages the same way. A tunnel's
   act on every gateway it may, and a gateway is asked by its own ID.
 
 A capability usually moves in two steps: first onto one path with no key
@@ -680,5 +679,9 @@ from a tag or an image name today.
     a tunnel, or managed elsewhere) and every name an address under one.
     See [Domains](domains.md#where-this-is-going-one-model-for-every-name).
 
-The CLI is reworked after this, and isn't changed along the way beyond what
-keeps it working.
+16. The CLI on the pages' operations. Done: the CLI asks Hearth's one CLI
+    API ([CLI API](cli-api.md)), whose every endpoint runs the read or the
+    operation a page runs, by an instance's ID alone, for a game server, an
+    App, a database and, where the verb exists, a tunnel. Not offered from
+    the CLI yet: creating an App, a database or a tunnel (only a game
+    server is created from it), and SFTP for anything but a game server.

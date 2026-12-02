@@ -464,31 +464,6 @@ const requireServerIdEffect = Effect.fn("instances.registry.requireId")(
   }
 )
 
-/** Records a server Hearth created outside the provisioning flow. */
-export const recordCreatedInstanceEffect = Effect.fn(
-  "instances.registry.recordCreated"
-)(function* (relayId: string, instance: DirectoryInstance, ownerId: string) {
-  yield* requireServerIdEffect(relayId, instance.id)
-  const database = yield* Database
-  const now = yield* Clock.currentTimeMillis
-  const displaced = yield* lifecycleWrite(relayId, { created: instance.id })(
-    database.transaction("instances.registry.recordCreated", (tx) =>
-      claimInstanceOwnerEffect(
-        tx,
-        { instanceId: instance.id, ownerId, relayId },
-        tx.execute(
-          ...upsertInstancesStatement(relayId, [instance], now, {
-            id: ownerId,
-            standIn: false,
-          })
-        )
-      )
-    )
-  )
-  yield* wakeDisplacedOwnerDelivery(displaced)
-  yield* publishDirectoryChange(relayId)
-})
-
 /** Removes the record of a server its Relay has deleted. */
 export const removeDeletedInstanceEffect = Effect.fn(
   "instances.registry.removeDeleted"

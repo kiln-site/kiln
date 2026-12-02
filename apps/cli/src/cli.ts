@@ -173,7 +173,7 @@ function exitWith(cause: Cause.Cause<unknown>, json: boolean) {
   return reportError(toCommandError(error), json)
 }
 
-/** `kiln help [command]`, as v1 had it: the command's `--help`. */
+/** `kiln help [command]`: the command's `--help`. */
 function withHelp(args: ReadonlyArray<string>): ReadonlyArray<string> {
   return args[0] === "help" ? [...args.slice(1), "--help"] : args
 }

@@ -3,7 +3,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import {
   cliAccessTokenPrefix,
   couldBeCliAccessToken,
-  relaySubject,
   type CliAccessDuration,
   type CliAccessMode,
   type CliDeviceCodeResponse,
@@ -647,29 +646,6 @@ export const revokeCliCredentialEffect = Effect.fn("cli.credentials.revoke")(
     return { revoked: true as const }
   }
 )
-
-export function requireCliWrite(principal: CliPrincipal) {
-  return principal.mode === "read_only"
-    ? Effect.fail(
-        CliAccessError.make({
-          code: "forbidden",
-          message: "This CLI is linked with read-only access.",
-          retryable: false,
-        })
-      )
-    : Effect.void
-}
-
-export function cliRelaySubject(principal: CliPrincipal): string {
-  return relaySubject(principal)
-}
-
-export function bearerToken(headers: Headers): string | null {
-  const authorization = headers.get("authorization")
-  if (!authorization) return null
-  const match = /^Bearer ([^\s]+)$/iu.exec(authorization)
-  return match?.[1] ?? null
-}
 
 function cliCredentialSummary(
   row: CliCredentialRow,

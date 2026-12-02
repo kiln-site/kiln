@@ -188,11 +188,7 @@ export function cliRelayFailure(cause: unknown): CliError | null {
 
 // The refusals Hearth's CLI credential checks make, as typed errors.
 function fromCliAccessError(cause: CliAccessError): CliError | null {
-  const refusal = {
-    message: cause.message,
-    retryable: cause.retryable,
-    ...(cause.detail ? { detail: cause.detail } : {}),
-  }
+  const refusal = { message: cause.message, retryable: cause.retryable }
   switch (cause.code) {
     case "authentication_required":
     case "expired_token":
@@ -204,18 +200,10 @@ function fromCliAccessError(cause: CliAccessError): CliError | null {
     case "not_found":
       return new CliNotFound(refusal)
     case "conflict":
-    case "sftp_unavailable":
       return new CliConflict(refusal)
     case "rate_limited":
     case "slow_down":
       return new CliRateLimited(refusal)
-    // Their words and detail can be a Relay's failure text.
-    case "relay_operation_failed":
-    case "relay_unavailable":
-      return new CliRelayUnavailable({
-        message: "Hearth could not reach the Relay.",
-        retryable: cause.retryable,
-      })
     case "invalid_request":
     case "authorization_pending":
       return new CliInvalid(refusal)

@@ -12,11 +12,10 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
-import { performCliPowerActionEffect } from "@/effect/cli-api"
 import { InstanceDirectory } from "@/effect/instance-ids"
 import { createAppRecordEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
-import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
+import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTableName } from "@/lib/database-config"
 import { auditActorForSubject } from "@/lib/hearth-audit.server"
@@ -629,93 +628,6 @@ describeMysql("what every instance can be asked to do", () => {
           assert.strictEqual(
             yield* refusal(() => stop(tunnelId, "tunnel-owner")),
             "ResourceNotFoundError"
-          )
-        })
-    )
-
-    // The CLI names game servers. Its power command must not reach another
-    // kind by its ID, nor a server through a Relay it isn't on.
-    it.effect(
-      "keeps the CLI's power command to the game server it names, and says the CLI asked",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const principal = {
-            credentialId: "credential",
-            mode: "full_access" as const,
-            user: { ...sessionUser("admin"), role: "admin" as const },
-          }
-          const power = (instanceId: string, on: string) =>
-            runAppEffect(
-              "cli.power",
-              performCliPowerActionEffect(principal, {
-                action: "stop",
-                instanceId,
-                relayId: on,
-              })
-            )
-
-          for (const [id, on] of [
-            [appId, relayId],
-            [databaseId, relayId],
-            [serverId, otherRelayId],
-          ] as const) {
-            const refused = yield* Effect.promise(() =>
-              power(id, on).then(
-                () => null,
-                (cause: { code?: string }) => cause.code
-              )
-            )
-            assert.strictEqual(refused, "not_found")
-          }
-          assert.deepStrictEqual(asked("instance.action"), [])
-
-          // A paused Relay is none the CLI can ask, and not one to retry.
-          const pausedRelayId = "3".repeat(12)
-          const pausedServerId = "b".repeat(12)
-          yield* insertRelay(pausedRelayId, { enabled: 0 })
-          const directory = yield* InstanceDirectory
-          yield* directory.claim("server", pausedServerId, pausedRelayId)
-          assert.deepStrictEqual(
-            yield* Effect.promise(() =>
-              power(pausedServerId, pausedRelayId).then(
-                () => null,
-                (cause: { code?: string; retryable?: boolean }) => ({
-                  code: cause.code,
-                  retryable: cause.retryable,
-                })
-              )
-            ),
-            { code: "not_found", retryable: false }
-          )
-          assert.deepStrictEqual(asked("instance.action"), [])
-
-          const stopped = yield* Effect.promise(() => power(serverId, relayId))
-          assert.strictEqual(stopped.instance.id, serverId)
-          // Its Relay is told the person and the link they asked through.
-          assert.deepStrictEqual(
-            relay.rpc.mock.calls
-              .filter(([, operation]) => operation === "instance.action")
-              .map(([, , , , subject]) => subject),
-            ["cli/credential/admin"]
-          )
-          // And Hearth's own record of the change names the link too. It is
-          // written off the request's path, so it is waited for.
-          const sql = yield* SqlClient.SqlClient
-          const audited = yield* sql<{
-            actor_credential_id: string | null
-            actor_kind: string
-          }>`
-            SELECT actor_kind, actor_credential_id
-              FROM ${sql(databaseTableName("audit_event"))}
-             WHERE action = 'instance.power' AND target_id = ${serverId}
-          `.pipe(
-            Effect.filterOrFail((rows) => rows.length > 0),
-            Effect.eventually
-          )
-          assert.deepStrictEqual(
-            audited.map((row) => ({ ...row })),
-            [{ actor_credential_id: "credential", actor_kind: "cli" }]
           )
         })
     )

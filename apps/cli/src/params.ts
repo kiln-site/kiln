@@ -60,7 +60,7 @@ export const destinationPath = Argument.String("remote").pipe(
 /** A directory inside an instance's files; its root when left out. */
 export const directoryPath = Argument.String("path").pipe(
   Argument.withDescription("A directory relative to the instance's files"),
-  // `.` is its root, as v1 took it.
+  // `.` is its root too.
   Argument.map((path) => (path === "." ? "" : path)),
   Argument.filter(
     (path: string) => isFilePath(path),

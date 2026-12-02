@@ -326,31 +326,6 @@ export const refreshRelayAuthorizationUserEffect = Effect.fn(
   return { revision, user: { ...freshUser, role } }
 })
 
-export async function allowedInstanceIds(
-  user: AuthenticatedUser,
-  relayId: string,
-  instanceIds: Array<string>
-): Promise<Set<string>> {
-  return runAppEffect(
-    "access.allowedInstanceIds",
-    allowedInstanceIdsEffect(user, relayId, instanceIds)
-  )
-}
-
-export const allowedInstanceIdsEffect = Effect.fn("access.allowedInstanceIds")(
-  function* (
-    user: AuthenticatedUser,
-    relayId: string,
-    instanceIds: Array<string>
-  ) {
-    if (!isAccountEnabled(user) || !isAccountVerified(user))
-      return new Set<string>()
-    if (isPlatformAdmin(user)) return new Set(instanceIds)
-    const grants = yield* listUserGrantsEffect(user.id, relayId)
-    return allowedInstanceIdsForUser(user, relayId, instanceIds, grants)
-  }
-)
-
 export function canReadRelayNode(
   user: AuthenticatedUser,
   relayId: string,

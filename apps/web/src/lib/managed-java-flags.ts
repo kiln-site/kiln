@@ -7,7 +7,7 @@ const DEFAULT_MAX_RAM_PERCENTAGE = 75
 const MEBIBYTE = 1024 ** 2
 const GIBIBYTE = 1024 ** 3
 
-export function dockerMemoryBytes(value: string): number | null {
+function dockerMemoryBytes(value: string): number | null {
   const match = value.trim().match(/^(\d+)([bkmgt])$/iu)
   if (!match?.[1] || !match[2]) return null
   const amount = Number(match[1])
