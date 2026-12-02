@@ -758,9 +758,10 @@ and a web route's path, its DNS status, and its last error.
 What `add` makes depends on the kind:
 
 - A game server: without `--port`, a join address under a vanity domain the
-  account may use, generated when the hostname is left out. With
-  `--port`, a web route to that port of the server instead, which is never
-  its primary address.
+  account may use, generated when the hostname is left out; `--primary`
+  makes it the server's primary address, the one players connect with.
+  With `--port`, a web route to that port of the server instead, which is
+  never its primary address.
 - An App: a web route; the hostname and `--port` are required. It reaches
   the App's one service, and a Compose App's must name one with
   `--service`. `--path` makes it answer on one path only; `--primary` makes

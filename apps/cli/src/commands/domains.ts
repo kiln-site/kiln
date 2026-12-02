@@ -142,7 +142,9 @@ const add = Command.make(
     ),
     path: pathFlag("The path a web route answers on; every path when left out"),
     primary: Flag.Boolean("primary").pipe(
-      Flag.withDescription("Make it the App's primary address"),
+      Flag.withDescription(
+        "Make it the primary address: an App's web route, or a game server's join address, which becomes its connect address"
+      ),
       Flag.withoutNegation,
       Flag.withDefault(false)
     ),
