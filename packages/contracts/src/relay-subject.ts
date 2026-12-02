@@ -3,7 +3,12 @@
 // `cli/<credential>/<user>`. Hearth builds it and both sides read it here,
 // so what one writes the other always classifies the same way.
 
-const cliSubjectPattern = /^cli\/([0-9a-f-]{36})\/([0-9A-Za-z_-]{1,64})$/u
+import { z } from "zod"
+
+const cliSubjectPattern = /^cli\/([^/]+)\/([0-9A-Za-z_-]{1,64})$/u
+// A credential's ID is a UUID as Hearth issues it (`randomUUID`), and nothing
+// that only looks like one.
+const credentialIdSchema = z.uuid()
 
 /** The subject for a person, or for a CLI credential acting for them. */
 export function relaySubject(caller: {
@@ -20,7 +25,9 @@ export function parseCliRelaySubject(
   subject: string
 ): { readonly credentialId: string; readonly userId: string } | null {
   const match = cliSubjectPattern.exec(subject)
-  return match?.[1] && match[2]
+  return match?.[1] &&
+    match[2] &&
+    credentialIdSchema.safeParse(match[1]).success
     ? { credentialId: match[1], userId: match[2] }
     : null
 }
