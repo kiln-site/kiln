@@ -57,7 +57,7 @@ import {
   type ResourceLimits,
 } from "@workspace/contracts"
 
-import { RelayStateError } from "./errors.js"
+import { ProvisioningConflictError, RelayStateError } from "./errors.js"
 import { BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS } from "../browser-security.js"
 import {
   makeRelayScheduleState,
@@ -873,7 +873,10 @@ export class RelayStateStore extends Context.Service<
         "attempt" | "createdAt" | "error" | "status" | "updatedAt"
       >,
       now: number
-    ) => Effect.Effect<RelayProvisioningJob, RelayStateError>
+    ) => Effect.Effect<
+      RelayProvisioningJob,
+      ProvisioningConflictError | RelayStateError
+    >
     readonly claimProvisioningJob: (
       kind: RelayProvisioningKind,
       instanceId: string,
@@ -2367,6 +2370,13 @@ const makeRelayStateStore = Effect.gen(function* () {
   yield* sql`PRAGMA synchronous = NORMAL`
   yield* SqliteMigrator.run({ loader: migrations })
 
+  // A provisioning request for a key or an instance whose job another
+  // request made.
+  const provisioningConflict = () =>
+    new ProvisioningConflictError({
+      message:
+        "Another request to create this instance, with different settings, is already under way",
+    })
   const run = <T>(operation: string, effect: Effect.Effect<T, unknown>) =>
     effect.pipe(
       Effect.mapError((cause) => RelayStateError.make({ operation, cause })),
@@ -4149,9 +4159,7 @@ const makeRelayStateStore = Effect.gen(function* () {
               // A key names one request for one instance: the same key for
               // another is another request, never the first one's job.
               if (!sameRequest(existing)) {
-                return yield* Effect.fail(
-                  new Error("Provisioning key already has different input")
-                )
+                return yield* provisioningConflict()
               }
               return existing
             }
@@ -4164,9 +4172,7 @@ const makeRelayStateStore = Effect.gen(function* () {
             }))[0]
             if (kept) {
               if (!sameRequest(kept)) {
-                return yield* Effect.fail(
-                  new Error("Instance already has a different provisioning job")
-                )
+                return yield* provisioningConflict()
               }
               yield* sql`
                 UPDATE relay_instance_provisioning_jobs
@@ -4197,6 +4203,12 @@ const makeRelayStateStore = Effect.gen(function* () {
               ? Effect.succeed(created)
               : Effect.fail(new Error("Provisioning job was not persisted"))
           })
+        )
+      ).pipe(
+        // Refusing a request answers it; the store itself didn't fail.
+        Effect.catchIf(
+          (error) => error.cause instanceof ProvisioningConflictError,
+          (error) => Effect.fail(error.cause as ProvisioningConflictError)
         )
       ),
     claimProvisioningJob: (kind, instanceId, now) =>

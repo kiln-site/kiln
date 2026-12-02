@@ -13,6 +13,7 @@ import {
   type BackupTaskInput,
 } from "@workspace/contracts"
 
+import { ProvisioningConflictError } from "./errors.js"
 import { makeRelayStateLayer, RelayStateStore } from "./state.js"
 import { BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS } from "../browser-security.js"
 
@@ -66,7 +67,7 @@ describe("Relay state", () => {
 
         assert.strictEqual(first.instanceId, "aaaaaaaaaaaa")
         assert.strictEqual(again.instanceId, "aaaaaaaaaaaa")
-        assert.instanceOf(other, Error)
+        assert.instanceOf(other, ProvisioningConflictError)
       })
   )
 
@@ -118,7 +119,7 @@ describe("Relay state", () => {
             5
           )
         )
-        assert.instanceOf(other, Error)
+        assert.instanceOf(other, ProvisioningConflictError)
       })
   )
 

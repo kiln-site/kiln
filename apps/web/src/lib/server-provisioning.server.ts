@@ -13,6 +13,7 @@ import {
   relayInstanceSchema,
 } from "@workspace/contracts"
 
+import { RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { forkAppEffect } from "@/effect/runtime"
 import {
@@ -86,8 +87,14 @@ export async function provisionServer(input: {
             "The Relay answered this request with another game server than Hearth reserved for it"
           )
       ),
-      Effect.tapError(() =>
-        compensatePreparedProvisioning(cancelProvisioning, unregister)
+      Effect.tapError((error) =>
+        // The Relay refused it because another request's job holds the
+        // key or this instance. That job stays and may be claimed yet, so
+        // nothing is undone: a cancel by instance would take it away.
+        error instanceof RelayUnavailableError &&
+        error.code === "state_conflict"
+          ? Effect.void
+          : compensatePreparedProvisioning(cancelProvisioning, unregister)
       )
     )
   )

@@ -89,6 +89,17 @@ export class RelayNotFoundError extends Schema.TaggedError<RelayNotFoundError>()
   { message: Schema.String }
 ) {}
 
+/**
+ * A provisioning request that isn't the one its job was made for: its key,
+ * or the instance it names, already has a job for a request with other
+ * input. Nothing changed, and that job stays, so Hearth must not undo it as
+ * it undoes a prepare that failed. Its message is written for whoever asked.
+ */
+export class ProvisioningConflictError extends Schema.TaggedError<ProvisioningConflictError>()(
+  "ProvisioningConflictError",
+  { message: Schema.String }
+) {}
+
 export class RelayStateError extends Schema.TaggedError<RelayStateError>()(
   "RelayStateError",
   {

@@ -90,7 +90,12 @@ const relay = vi.hoisted(() => ({
   rpc: vi.fn(),
   servers: new Map<string, Record<string, unknown>>(),
   // Provisioning jobs by their key, as the Relay keeps them.
-  jobs: new Map<string, string>(),
+  jobs: new Map<
+    string,
+    { claimed: boolean; instanceId: string; name: unknown }
+  >(),
+  // Requests whose answers are lost on the way back.
+  lost: new Set<string>(),
 }))
 const pushed = () => ({
   ...snapshot,
@@ -223,10 +228,18 @@ const seed = Effect.gen(function* () {
   relay.servers.clear()
   relay.servers.set(serverId, { ...server })
   relay.jobs.clear()
+  relay.lost.clear()
   relay.rpc.mockImplementation(
     async (_relay, operation: string, payload: Record<string, unknown>) => {
       // Changes take their turn, as a Relay's do.
       await new Promise((resolve) => setTimeout(resolve, 5))
+      if (relay.lost.has(operation)) {
+        throw RelayUnavailableError.make({
+          message: "Hearth could not reach the Relay",
+          outcome: "unknown",
+          retryable: true,
+        })
+      }
       const held = (id: unknown) => {
         const instance = relay.servers.get(String(id))
         if (!instance) throw new Error(`No game server ${String(id)}`)
@@ -252,16 +265,30 @@ const seed = Effect.gen(function* () {
           return Object.assign(held(payload.instanceId), {
             variables: payload.variables,
           })
-        // A key is one request's: the same key prepares the same server,
-        // and never another.
+        // A key is one request's: the same request prepares the same
+        // server, and another is refused, its job left as it is.
         case "instance.provision.prepare": {
           const key = String(payload.idempotencyKey)
           const id = String(payload.instanceId)
           const known = relay.jobs.get(key)
-          if (known !== undefined && known !== id) {
-            throw new Error("Provisioning key already has different input")
+          if (
+            known !== undefined &&
+            (known.instanceId !== id || known.name !== payload.name)
+          ) {
+            throw RelayUnavailableError.make({
+              code: "state_conflict",
+              message:
+                "Another request to create this instance, with different settings, is already under way",
+              retryable: false,
+            })
           }
-          relay.jobs.set(key, id)
+          if (!known) {
+            relay.jobs.set(key, {
+              claimed: false,
+              instanceId: id,
+              name: payload.name,
+            })
+          }
           const created = relay.servers.get(id) ?? {
             ...server,
             id,
@@ -271,8 +298,25 @@ const seed = Effect.gen(function* () {
           relay.servers.set(id, created)
           return created
         }
-        case "instance.provision.claim":
-          return held(payload.instanceId ?? payload.id)
+        case "instance.provision.claim": {
+          const id = payload.instanceId ?? payload.id
+          for (const job of relay.jobs.values()) {
+            if (job.instanceId === id) job.claimed = true
+          }
+          return held(id)
+        }
+        // A job not yet claimed is withdrawn, with its placeholder.
+        case "instance.provision.cancel": {
+          const id = String(payload.instanceId)
+          for (const [key, job] of relay.jobs) {
+            if (job.instanceId === id && !job.claimed) {
+              relay.jobs.delete(key)
+              relay.servers.delete(id)
+              return { cancelled: true, instanceId: id }
+            }
+          }
+          return { cancelled: false, instanceId: id }
+        }
         case "instance.console.write":
           return { accepted: true, command: payload.command }
         case "instance.files.write":
@@ -650,6 +694,49 @@ describeMysql("what the CLI API lets a caller change", () => {
             [...relay.servers.keys()],
             [serverId, first.body?.id, theirs.body?.id]
           )
+        })
+    )
+
+    // A request sent again with other settings while the first one's job
+    // waits to be claimed is refused, and that job stays for the first.
+    it.effect(
+      "leaves a create's job alone when the same key comes back changed",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const request = {
+            brick: testBrickSource,
+            idempotencyKey: randomUUID(),
+            name: "Creative",
+            relayId,
+            start: false,
+          }
+          const create = (body: typeof request) =>
+            askCliApi("/servers", { body, method: "POST", token: tokens.admin })
+
+          // Prepared, but whether it was claimed is never heard.
+          relay.lost.add("instance.provision.claim")
+          relay.lost.add("instance.provision.cancel")
+          const unconfirmed = yield* create(request)
+          assert.notStrictEqual(unconfirmed.status, 200, unconfirmed.text)
+          relay.lost.clear()
+          const [job] = [...relay.jobs.values()]
+          assert.deepInclude(job, { claimed: false, name: "Creative" })
+
+          const changed = yield* create({ ...request, name: "Changed" })
+          assert.strictEqual(changed.status, 409, changed.text)
+          assert.strictEqual(changed.body?._tag, "CliConflict")
+          assert.deepStrictEqual([...relay.jobs.values()], [job])
+          assert.strictEqual(
+            relay.servers.get(job!.instanceId)?.name,
+            "Creative"
+          )
+
+          // The first request, sent again, claims its job.
+          const resumed = yield* create(request)
+          assert.strictEqual(resumed.status, 200, resumed.text)
+          assert.strictEqual(resumed.body?.id, job!.instanceId)
+          assert.isTrue(job!.claimed)
         })
     )
 
