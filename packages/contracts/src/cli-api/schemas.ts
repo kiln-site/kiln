@@ -1,7 +1,15 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
 import { cliAccessModes } from "../cli.js"
 import { InstanceId } from "../instance-id.js"
+import {
+  MAXIMUM_INSTANCE_NAME_LENGTH,
+  MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
+} from "../instance-limits.js"
+import {
+  MINIMUM_CPU_LIMIT_MILLIS,
+  MINIMUM_MEMORY_LIMIT_BYTES,
+} from "../resource-limits.js"
 
 // What the CLI API answers. Each is defined for the CLI: small, stable, and
 // safe to show, so a field that isn't here can't leak through it. No
@@ -319,4 +327,297 @@ export const CliActivityEntry = Schema.Struct({
 
 export const CliActivity = Schema.Struct({
   entries: Schema.Array(CliActivityEntry),
+})
+
+// What changing something takes, and answers. A request is checked here
+// before Hearth sees it, and checked again by the operation it runs, which
+// decides what an instance's kind takes.
+
+/** A backup, by its ID. */
+export const CliBackupId = Schema.String.check(Schema.isUUID())
+
+export const CliRevoked = Schema.Struct({ revoked: Schema.Literal(true) })
+
+export const CliPowerAction = Schema.Literals([
+  "start",
+  "stop",
+  "restart",
+  "kill",
+])
+
+export const CliPowerRequest = Schema.Struct({ action: CliPowerAction })
+
+export const CliDeployRequest = Schema.Struct({
+  // Builds every layer afresh, for a kind that builds its image.
+  noCache: Schema.optionalKey(Schema.Boolean),
+})
+
+// Each kind says what a name of its may be.
+export const CliRenameRequest = Schema.Struct({
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+})
+
+const atLeast = (minimum: number) =>
+  Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimum)))
+  )
+
+/**
+ * Limits to change: one left out stays as it is, and null is no limit.
+ */
+export const CliLimitsPatch = Schema.Struct({
+  memoryBytes: atLeast(MINIMUM_MEMORY_LIMIT_BYTES),
+  cpuMillis: atLeast(MINIMUM_CPU_LIMIT_MILLIS),
+  diskBytes: atLeast(MINIMUM_INSTANCE_DISK_LIMIT_BYTES),
+})
+export type CliLimitsPatch = typeof CliLimitsPatch.Type
+
+// What deleting asks in Hearth too: the instance's name, typed, and the
+// account password.
+const confirmed = {
+  confirmation: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(256)
+  ),
+  password: Schema.String.check(Schema.isMaxLength(128)),
+}
+
+/**
+ * Deleting an instance, with a final backup first where its kind takes one,
+ * to a destination or, with `storageId` null, its Relay's own disk; or
+ * without one.
+ */
+export const CliDeleteRequest = Schema.Union([
+  Schema.Struct({
+    ...confirmed,
+    finalBackup: Schema.Literal(true),
+    storageId: Schema.NullOr(InstanceId),
+  }),
+  Schema.Struct({ ...confirmed, finalBackup: Schema.Literal(false) }),
+])
+
+/**
+ * Deleted, or, when it took longer than Hearth waits, still being deleted
+ * in the background, which isn't a failure.
+ */
+export const CliDeleted = Schema.Struct({
+  deleted: Schema.Boolean,
+  continuing: Schema.Boolean,
+})
+
+/** An instance as a change left it, as far as the change says. */
+export const CliInstanceChange = Schema.Struct({
+  kind: Schema.Literals(["server", "app", "database", "tunnel", "gateway"]),
+  id: InstanceId,
+  // Null where the change doesn't say, as for an App's deployment queued.
+  state: State,
+  // A tunnel's change acts on each of its gateways, and says how each went.
+  gateways: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: InstanceId,
+        relayId: InstanceId,
+        error: Schema.NullOr(Schema.String),
+      })
+    )
+  ),
+})
+export type CliInstanceChange = typeof CliInstanceChange.Type
+
+export const CliRenamed = Schema.Struct({
+  kind: Schema.Literals(["server", "app", "database"]),
+  id: InstanceId,
+  name: Name,
+})
+
+/**
+ * A game server's Brick: its ID in the caller's catalogs, or the HTTPS
+ * address of a catalog's or a custom Brick, without credentials.
+ */
+export const CliBrick = Schema.Union([
+  Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,63}$/u)),
+  Schema.String.check(
+    Schema.isMaxLength(2_048),
+    Schema.makeFilter(
+      (value) => {
+        if (!URL.canParse(value)) return false
+        const url = new URL(value)
+        return url.protocol === "https:" && !url.username && !url.password
+      },
+      { expected: "an HTTPS address without credentials" }
+    )
+  ),
+])
+
+const CliVariables = Schema.Record(
+  Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,47}$/u)),
+  Schema.Union([
+    Schema.String.check(Schema.isMaxLength(4_096)),
+    Schema.Finite,
+    Schema.Boolean,
+  ])
+)
+
+export const CliCreateServerRequest = Schema.Struct({
+  relayId: InstanceId,
+  brick: CliBrick,
+  name: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(MAXIMUM_INSTANCE_NAME_LENGTH)
+  ),
+  variables: Schema.optionalKey(CliVariables),
+  // Left out, the Brick's own, and 5 GiB of disk.
+  limits: Schema.optionalKey(CliLimitsPatch),
+  // Started once it's installed, unless false.
+  start: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Made once per command, so a request sent again creates the same game
+   * server rather than a second one.
+   */
+  idempotencyKey: Schema.String.check(Schema.isUUID()),
+})
+
+export const CliCreatedServer = Schema.Struct({
+  id: InstanceId,
+  name: Name,
+  relayId: InstanceId,
+  state: State,
+})
+
+/**
+ * A game server's startup: another Brick, which starts from its defaults
+ * plus the variables given, or variables merged into the ones it has.
+ * Limits are changed on their own (`PATCH /instances/:id/limits`).
+ */
+export const CliStartupRequest = Schema.Struct({
+  brick: Schema.optionalKey(CliBrick),
+  variables: Schema.optionalKey(CliVariables),
+  // Started, or restarted, with it, unless false.
+  start: Schema.optionalKey(Schema.Boolean),
+})
+
+export const CliConsoleRequest = Schema.Struct({
+  command: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(512),
+    Schema.makeFilter(
+      (value) => !/[\r\n]/u.test(value) && value.trim() !== "",
+      {
+        expected: "one line",
+      }
+    )
+  ),
+})
+
+export const CliConsoleSent = Schema.Struct({ command: Schema.String })
+
+/** A file's text, up to the 2 MiB a Relay edits. */
+export const CliFileWriteRequest = Schema.Struct({
+  path: CliFilePath.check(Schema.isMinLength(1)),
+  content: Schema.String.check(Schema.isMaxLength(2 * 1024 * 1024)),
+  // Its `modifiedAt` when read: refused if it changed since.
+  expectedModifiedAt: Schema.optionalKey(Timestamp),
+})
+
+export const CliFileWritten = Schema.Struct({
+  path: Schema.String,
+  size: Schema.Number,
+  modifiedAt: Timestamp,
+})
+
+/** A file the Relay downloads into the instance's files. */
+export const CliUploadUrlRequest = Schema.Struct({
+  path: CliFilePath.check(Schema.isMinLength(1)),
+  url: Schema.String.check(
+    Schema.isMaxLength(2_048),
+    Schema.makeFilter(
+      (value) => {
+        if (!URL.canParse(value)) return false
+        const url = new URL(value)
+        return url.protocol === "https:" && !url.username && !url.password
+      },
+      { expected: "an HTTPS address without credentials" }
+    )
+  ),
+})
+
+export const CliFileUploaded = Schema.Struct({
+  path: Schema.String,
+  size: Schema.Number,
+  sha256: Schema.String,
+  modifiedAt: Timestamp,
+})
+
+/**
+ * Backs up one target, as `GET /backups/targets` names it: a game server's
+ * or a database's ID, or a Relay's for its Kiln platform, to a destination
+ * or, with `storageId` null, the Relay's own disk.
+ */
+export const CliBackupRequest = Schema.Struct({
+  targetId: InstanceId,
+  storageId: Schema.NullOr(InstanceId),
+  mode: Schema.optionalKey(Schema.Literals(["full", "incremental"])),
+  name: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(120)
+  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed("CLI backup"))),
+})
+
+export const CliBackupStarted = Schema.Struct({
+  backupId: Schema.String,
+  // False when the Relay is away: it takes the backup once it's back.
+  relayAccepted: Schema.Boolean,
+})
+
+export const CliBackupsSynced = Schema.Struct({ synced: Schema.Literal(true) })
+
+export const CliRestoreRequest = Schema.Struct({
+  // A backup of what it replaces, kept on its Relay, taken first.
+  safetyBackup: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(true))
+  ),
+  // Another game server or database of the backup's kind to restore into;
+  // left out, the backup's own.
+  to: Schema.optionalKey(InstanceId),
+})
+
+export const CliRestoreStarted = Schema.Struct({
+  restoreTaskId: Schema.String,
+  safetyBackupId: Schema.NullOr(Schema.String),
+  relayAccepted: Schema.Boolean,
+})
+
+export const CliDownloadRequest = Schema.Struct({
+  // For an incremental backup; left out, its target's usual one.
+  format: Schema.optionalKey(
+    Schema.Literals(["sql.gz", "sql.zst", "tar.gz", "tar.zst", "zip"])
+  ),
+  // Asked again while a snapshot's export is being prepared.
+  poll: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false))
+  ),
+})
+
+/**
+ * A link to download a backup from, for a few minutes, or, for a snapshot,
+ * an export being prepared first: ask again until it's ready.
+ */
+export const CliBackupDownload = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("preparing"), taskId: Schema.String }),
+  Schema.Struct({
+    status: Schema.Literal("ready"),
+    url: Schema.String,
+    filename: Schema.String,
+    expiresAt: Timestamp,
+  }),
+])
+
+// The backup's ID, typed again.
+export const CliBackupDeleteRequest = Schema.Struct({
+  confirmation: Schema.String.check(Schema.isMaxLength(64)),
+})
+
+export const CliBackupDeleted = Schema.Struct({
+  backupId: Schema.String,
+  relayAccepted: Schema.Boolean,
 })

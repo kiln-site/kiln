@@ -9,22 +9,50 @@ import {
 import { InstanceId } from "../instance-id.js"
 import {
   CliActivity,
+  CliBackupDeleteRequest,
+  CliBackupDeleted,
+  CliBackupDownload,
+  CliBackupId,
+  CliBackupRequest,
+  CliBackupStarted,
   CliBackupTargets,
   CliBackups,
+  CliBackupsSynced,
+  CliConsoleRequest,
+  CliConsoleSent,
+  CliCreateServerRequest,
+  CliCreatedServer,
+  CliDeleteRequest,
+  CliDeleted,
+  CliDeployRequest,
   CliDirectory,
+  CliDownloadRequest,
   CliFile,
   CliFilePath,
+  CliFileUploaded,
+  CliFileWriteRequest,
+  CliFileWritten,
+  CliInstanceChange,
   CliInstanceInfo,
   CliInstances,
+  CliLimitsPatch,
   CliListKind,
   CliLogEvent,
   CliLogs,
+  CliPowerRequest,
   CliRelayInfo,
   CliRelays,
+  CliRenameRequest,
+  CliRenamed,
+  CliRestoreRequest,
+  CliRestoreStarted,
+  CliRevoked,
   CliSftp,
+  CliStartupRequest,
+  CliUploadUrlRequest,
   CliWhoami,
 } from "./schemas.js"
-import { CliAuthentication, CliRequests } from "./security.js"
+import { CliAuthentication, CliChanges, CliRequests } from "./security.js"
 
 // The CLI API (docs/cli-api.md), defined once: Hearth builds its handlers
 // from it and the CLI its client. Every endpoint is authenticated by its
@@ -41,8 +69,13 @@ const limit = (fallback: number, maximum: number) =>
 // An instance, by its ID alone.
 const instance = { id: InstanceId }
 
+// A backup, by its ID.
+const backup = { backupId: CliBackupId }
+
 export class CliAccountApi extends HttpApiGroup.make("account").add(
-  HttpApiEndpoint.get("whoami", "/whoami", { success: CliWhoami })
+  HttpApiEndpoint.get("whoami", "/whoami", { success: CliWhoami }),
+  // Unlinks the credential that asks, as signing out does.
+  HttpApiEndpoint.delete("revoke", "/credential", { success: CliRevoked })
 ) {}
 
 export class CliRelaysApi extends HttpApiGroup.make("relays").add(
@@ -64,15 +97,54 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
   HttpApiEndpoint.get("info", "/instances/:id", {
     params: instance,
     success: CliInstanceInfo,
-  })
+  }),
+  HttpApiEndpoint.post("power", "/instances/:id/power", {
+    params: instance,
+    payload: CliPowerRequest,
+    success: CliInstanceChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("deploy", "/instances/:id/deploy", {
+    params: instance,
+    payload: CliDeployRequest,
+    success: CliInstanceChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("rename", "/instances/:id/rename", {
+    params: instance,
+    payload: CliRenameRequest,
+    success: CliRenamed,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("limits", "/instances/:id/limits", {
+    params: instance,
+    payload: CliLimitsPatch,
+    success: CliInstanceChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("delete", "/instances/:id", {
+    params: instance,
+    payload: CliDeleteRequest,
+    success: CliDeleted,
+  }).middleware(CliChanges)
 ) {}
 
-/** A game server's own: its SFTP. */
+/** A game server's own: creating one, its startup, console and SFTP. */
 export class CliServersApi extends HttpApiGroup.make("servers").add(
   HttpApiEndpoint.get("sftp", "/instances/:id/sftp", {
     params: instance,
     success: CliSftp,
-  })
+  }),
+  HttpApiEndpoint.post("create", "/servers", {
+    payload: CliCreateServerRequest,
+    success: CliCreatedServer,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("startup", "/instances/:id/startup", {
+    params: instance,
+    payload: CliStartupRequest,
+    success: CliInstanceChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("console", "/instances/:id/console", {
+    params: instance,
+    payload: CliConsoleRequest,
+    success: CliConsoleSent,
+  }).middleware(CliChanges)
 ) {}
 
 export class CliLogsApi extends HttpApiGroup.make("logs").add(
@@ -101,7 +173,17 @@ export class CliFilesApi extends HttpApiGroup.make("files").add(
     params: instance,
     query: { path: CliFilePath.check(Schema.isMinLength(1)) },
     success: CliFile,
-  })
+  }),
+  HttpApiEndpoint.put("write", "/instances/:id/files/content", {
+    params: instance,
+    payload: CliFileWriteRequest,
+    success: CliFileWritten,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("uploadUrl", "/instances/:id/files/upload-url", {
+    params: instance,
+    payload: CliUploadUrlRequest,
+    success: CliFileUploaded,
+  }).middleware(CliChanges)
 ) {}
 
 export class CliBackupsApi extends HttpApiGroup.make("backups").add(
@@ -112,7 +194,32 @@ export class CliBackupsApi extends HttpApiGroup.make("backups").add(
   }),
   HttpApiEndpoint.get("targets", "/backups/targets", {
     success: CliBackupTargets,
-  })
+  }),
+  HttpApiEndpoint.post("create", "/backups", {
+    payload: CliBackupRequest,
+    success: CliBackupStarted,
+  }).middleware(CliChanges),
+  // Catalogs what the Relays report, and sends them what they haven't taken.
+  HttpApiEndpoint.post("sync", "/backups/sync", {
+    success: CliBackupsSynced,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("restore", "/backups/:backupId/restore", {
+    params: backup,
+    payload: CliRestoreRequest,
+    success: CliRestoreStarted,
+  }).middleware(CliChanges),
+  // Signing a link changes nothing a read-only credential may not reach,
+  // so it stays open to one, as reading the backup would.
+  HttpApiEndpoint.post("download", "/backups/:backupId/download", {
+    params: backup,
+    payload: CliDownloadRequest,
+    success: CliBackupDownload,
+  }),
+  HttpApiEndpoint.delete("delete", "/backups/:backupId", {
+    params: backup,
+    payload: CliBackupDeleteRequest,
+    success: CliBackupDeleted,
+  }).middleware(CliChanges)
 ) {}
 
 export class CliActivityApi extends HttpApiGroup.make("activity").add(

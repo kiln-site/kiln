@@ -79,6 +79,57 @@ Files (`/instances/:id/files`) are a game server's and an App's. A
 database has none to browse, and is refused by name: its data is reached
 through its backups.
 
+## Changing things
+
+Every endpoint that isn't a `GET` changes something, and each runs the
+operation the page that makes the same change runs, for the caller:
+`instance.power`, `instance.deploy`, `instance.rename`,
+`instance.limits.update` and `instance.delete` for any instance's ID;
+`instance.create`, `instance.startup.update` and the console's command for
+a game server's; `files.save` and `files.upload-url` for the files of a game
+server, an App or a database; `backup.run.create`, `backup.sync`, the
+restore of the backup's kind (`backup.instance.restore`,
+`backup.database.restore`, `backup.resource.restore`), `backup.download` and
+`backup.delete` for backups; and `cli.credentials.revoke` for the
+credential that asks. Run for a credential, an operation's audit and the
+Relay's record the change as the CLI's (`cli/<credential>/<user>`).
+
+An adapter does four things: takes the caller the middleware gave it,
+resolves the ID, runs the operation for the caller, and shapes the answer.
+It checks no permission, takes no lane, asks no Relay, writes no audit and
+publishes nothing: those are the operation's. Where the CLI's request
+differs from the page's, the adapter fills in the difference before the
+operation runs, and nothing else:
+
+- Limits are a patch (one left out stays, null is no limit); a game
+  server's operation takes all of them, so the adapter reads the current
+  ones first. An App's limits are each service's, which its operation says.
+- A game server's startup variables are merged into the ones it has, and
+  sent whole; another Brick starts from its own defaults. A Brick is named
+  by its ID in the caller's catalogs or its address; an address none of
+  theirs has is saved as their custom Brick first (`customBrick.save`), as
+  the Brick picker does.
+- Creating a game server takes an idempotency key the CLI makes once per
+  command, so a request sent again creates the same server
+  (`createGameServerFor`, which the page uses too).
+- Deleting a backup takes its ID typed again; deleting an instance takes its
+  name and the account password, and a final backup only when asked, with
+  where it goes. One that outlasts Hearth's wait goes on in the background,
+  which is answered as `{ deleted: false, continuing: true }`.
+
+A refusal an operation makes reaches the CLI typed by what it is, never by
+its words: a permission it lacks is `CliForbidden`, a verb an instance's
+kind doesn't have or a value it doesn't take (`InvalidRequestError`) is
+`CliInvalid`, what its state doesn't allow (`StateConflictError`, a Kiln
+file, a backup in use) is `CliConflict`, and a lane in use is a retryable
+`CliConflict`. An operation that refuses something a person can act on
+fails with one of those types rather than a plain `Error`, which the CLI
+can only answer as `CliUnexpected`.
+
+Two changes stay open to a read-only credential: signing itself out, and
+a backup's download link, which reaches only what reading the backup
+would.
+
 ## Adding an endpoint
 
 1. Add it to its group in `packages/contracts/src/cli-api/api.ts`, with an

@@ -29,7 +29,8 @@ import {
   insertUser,
 } from "@/test/seed"
 
-vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+// Before the imports above load Better Auth, which reads it.
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 afterAll(() => disposeAppRuntime())
 
 const relayId = "1".repeat(12)

@@ -1,23 +1,64 @@
 import {
   CliApi,
+  CliForbidden,
   CliInvalid,
   CliNotFound,
   appFileRootId,
   relaySubject,
   aNoun,
   instanceNouns,
+  relaySaveFileInputSchema,
+  resolveResourceLimits,
+  type CliInstanceChange,
   type CliLogEvent,
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
-import { Effect, Layer, Stream } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
+import { z } from "zod"
 
-import type { InstanceLocation } from "@/effect/instance-ids"
+import { getBackupCatalogRecordEffect } from "@/effect/backups"
+import {
+  locateInstanceEffect,
+  type InstanceLocation,
+} from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
+import type {
+  InstanceDeployAnswer,
+  InstanceLimitsAnswer,
+  InstancePowerAnswer,
+} from "@/lib/instance-verbs/registry.server"
+import { ResourceDeletionContinuesError } from "@/lib/resource-deletion.server"
+import {
+  runOperation,
+  type Asker,
+  type Operation,
+} from "@/operations/operation"
+import { revokeCliCredentialOperation } from "@/server/account-access.server"
 import { getActivityForUser } from "@/server/activity-data.server"
+import {
+  backUpTargets,
+  downloadBackup,
+  removeBackup,
+  restoreDatabase,
+  restoreInstance,
+  restoreResource,
+  syncBackups,
+} from "@/server/backup-operations.server"
 import { readBackupTargets } from "@/server/backup-targets.server"
 import { getBackupRunsPageHandler } from "@/server/backups.server"
+import {
+  changeInstanceStartup,
+  createGameServerFor,
+  hearthCreateInstanceInputSchema,
+  hearthUpdateInstanceStartupInputSchema,
+  saveCustom,
+  visibleGameServerBrickSource,
+} from "@/server/bricks"
+import { getInstanceStartupHandler } from "@/server/bricks.server"
+import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
+import { sendConsoleCommand } from "@/server/game-server-console.server"
 import {
   readConsoleHistory,
   readSftpConnection,
@@ -27,13 +68,19 @@ import {
   readInstanceInfo,
   readInstanceList,
 } from "@/server/instance-reads.server"
+import {
+  deleteInstanceFor,
+  instanceDeploy,
+  instanceLimits,
+  instancePower,
+  instanceRename,
+} from "@/server/instance-verbs.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
 import {
   readRelayDirectoryPage,
   readRelayFile,
   readRelayOverviews,
 } from "@/server/relay-snapshots.server"
-import type { Asker } from "@/operations/operation"
 
 import { refusals } from "./errors.server"
 import { cliPrincipal } from "./middleware.server"
@@ -67,13 +114,59 @@ const lacks = (
 const located = (id: string) =>
   Effect.flatMap(person, (user) => locateReadableInstance(user, id))
 
+// Who an operation runs for: the person, and the credential they asked
+// through, which Hearth's audit and the Relay's record as the CLI's.
+const caller = Effect.map(cliPrincipal, ({ credentialId, user }) => ({
+  credentialId,
+  user,
+}))
+
+// Runs the operation Hearth's pages run, for the caller.
+const operationFor = <Input, Context, A, E, R>(
+  definition: Operation<Input, Context, A, E, R>,
+  input: Input
+) => Effect.flatMap(caller, (who) => runOperation(definition, input, who))
+
+// What a page's server function checks its input against, for a request
+// the CLI API built from its own: anything it refuses is the request's.
+const validated = <S extends z.ZodType>(schema: S, input: unknown) =>
+  Effect.try({
+    try: (): z.infer<S> => schema.parse(input),
+    catch: (cause) =>
+      new CliInvalid({
+        message: "The request contains invalid input.",
+        retryable: false,
+        ...(cause instanceof z.ZodError
+          ? {
+              detail: cause.issues
+                .map((issue) => issue.message)
+                .join("; ")
+                .slice(0, 240),
+            }
+          : {}),
+      }),
+  })
+
 const account = HttpApiBuilder.group(CliApi, "account", (handlers) =>
-  handlers.handle("whoami", () =>
-    Effect.map(cliPrincipal, ({ credentialId, mode, user }) => ({
-      credential: { id: credentialId, mode },
-      user: { email: user.email, id: user.id, name: user.name },
-    }))
-  )
+  handlers
+    .handle("whoami", () =>
+      Effect.map(cliPrincipal, ({ credentialId, mode, user }) => ({
+        credential: { id: credentialId, mode },
+        user: { email: user.email, id: user.id, name: user.name },
+      }))
+    )
+    // Only the credential that asks.
+    .handle("revoke", () =>
+      caller.pipe(
+        Effect.flatMap((who) =>
+          operationFor(revokeCliCredentialOperation, {
+            credentialId: who.credentialId,
+          })
+        ),
+        Effect.as({ revoked: true as const }),
+        refusals
+      )
+    )
 )
 
 type RelayOverview = Awaited<ReturnType<typeof readRelayOverviews>>[number]
@@ -134,6 +227,59 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
     )
 )
 
+// The instance a verb changes, as its operation is told to expect it: one
+// whose ID the directory holds as another's by the time it runs is refused
+// before anything changes.
+const verbTarget = (id: string) =>
+  Effect.map(located(id), (target) => ({
+    id: target.id,
+    kind: target.kind,
+    relayId: target.relayId,
+  }))
+
+// What a verb's answer says of the instance, by its kind.
+const changeOf = (
+  id: string,
+  answer: InstancePowerAnswer | InstanceDeployAnswer | InstanceLimitsAnswer
+): CliInstanceChange => {
+  switch (answer.kind) {
+    case "server":
+      return { kind: "server", id, state: answer.server.observedState }
+    case "app":
+      return {
+        kind: "app",
+        id,
+        state: "app" in answer ? answer.app.observedState : null,
+      }
+    case "database":
+      return { kind: "database", id, state: answer.database.observedState }
+    case "gateway":
+      return { kind: "gateway", id, state: answer.gateway.observedState }
+    case "tunnel":
+      return {
+        kind: "tunnel",
+        id,
+        state: null,
+        gateways: answer.outcomes.map((outcome) => ({
+          id: outcome.gatewayId,
+          relayId: outcome.relayId,
+          error: outcome.error,
+        })),
+      }
+  }
+}
+
+// A game server takes all of its limits at once, so what a request leaves
+// out is what it has now.
+const serverLimits = (id: string) =>
+  Effect.flatMap(person, (user) => readInstanceInfo(user, id)).pipe(
+    Effect.flatMap((info) =>
+      info.kind === "server"
+        ? Effect.succeed(info.limits)
+        : Effect.die(new Error(`${id} is no longer a game server`))
+    )
+  )
+
 const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
   handlers
     .handle("list", ({ query }) =>
@@ -154,22 +300,202 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         refusals
       )
     )
+    .handle("power", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* verbTarget(params.id)
+        const answer = yield* operationFor(instancePower, {
+          ...target,
+          action: payload.action,
+        })
+        return changeOf(target.id, answer)
+      }).pipe(refusals)
+    )
+    .handle("deploy", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* verbTarget(params.id)
+        const answer = yield* operationFor(instanceDeploy, {
+          ...target,
+          ...(payload.noCache ? { noCache: true } : {}),
+        })
+        return changeOf(target.id, answer)
+      }).pipe(refusals)
+    )
+    .handle("rename", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* verbTarget(params.id)
+        const answer = yield* operationFor(instanceRename, {
+          ...target,
+          name: payload.name,
+        })
+        return {
+          kind: answer.kind,
+          id: target.id,
+          name: answer.kind === "server" ? answer.server.name : answer.name,
+        }
+      }).pipe(refusals)
+    )
+    // A patch here, whole in a game server's operation; a database's takes
+    // the limits that change, and an App's each of its services', which its
+    // operation says rather than guessing which service is meant.
+    .handle("limits", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* verbTarget(params.id)
+        const limits =
+          target.kind === "server"
+            ? resolveResourceLimits(yield* serverLimits(target.id), payload)
+            : payload
+        const answer = yield* operationFor(instanceLimits, {
+          ...target,
+          limits,
+        })
+        return changeOf(target.id, answer)
+      }).pipe(refusals)
+    )
+    .handle("delete", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* verbTarget(params.id)
+        const who = yield* caller
+        return yield* promiseEffect(() =>
+          deleteInstanceFor(who, {
+            ...target,
+            confirmation: payload.confirmation,
+            password: payload.password,
+            createBackup: payload.finalBackup,
+            storageId: payload.finalBackup ? payload.storageId : null,
+            volumeIds: [],
+          })
+        ).pipe(
+          Effect.as({ deleted: true, continuing: false }),
+          // One that outlasts Hearth's wait goes on in the background.
+          Effect.catchIf(Schema.is(ResourceDeletionContinuesError), () =>
+            Effect.succeed({ deleted: false, continuing: true })
+          )
+        )
+      }).pipe(refusals)
+    )
 )
 
-// Only a game server's files are served over SFTP.
+// A Brick as a game server's operation takes it: the source of one the
+// caller may run, named by that or by its ID in their catalogs. An address
+// none of theirs has is saved as their own custom Brick first, as Hearth's
+// Brick picker does, which takes the permission that does.
+const brickSource = (relayId: string, reference: string) =>
+  Effect.gen(function* () {
+    const user = yield* person
+    const visible = yield* promiseEffect(() =>
+      visibleGameServerBrickSource(user, reference)
+    )
+    if (visible) return visible
+    if (!reference.startsWith("https://")) {
+      return yield* new CliNotFound({
+        message: `None of your catalogs has a Brick ${reference}`,
+        retryable: false,
+      })
+    }
+    const saved = yield* operationFor(saveCustom, {
+      relayId,
+      source: reference,
+    })
+    return saved.brick.source
+  })
+
+// A game server's own, refused by name for any other kind.
+const gameServer = (id: string, lacking: (subject: string) => string) =>
+  Effect.flatMap(located(id), (target) =>
+    target.kind === "server"
+      ? Effect.succeed({ id: target.id, relayId: target.relayId })
+      : Effect.fail(lacks(target, lacking))
+  )
+
 const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
-  handlers.handle("sftp", ({ params }) =>
-    Effect.gen(function* () {
-      const target = yield* located(params.id)
-      if (target.kind !== "server") {
-        return yield* lacks(
-          target,
+  handlers
+    // Only a game server's files are served over SFTP.
+    .handle("sftp", ({ params }) =>
+      Effect.gen(function* () {
+        const server = yield* gameServer(
+          params.id,
           (subject) => `${subject}'s files aren't served over SFTP`
         )
-      }
-      return yield* readSftpConnection(yield* asker, target)
-    }).pipe(refusals)
-  )
+        return yield* readSftpConnection(yield* asker, server)
+      }).pipe(refusals)
+    )
+    .handle("create", ({ payload }) =>
+      Effect.gen(function* () {
+        const recipe = yield* brickSource(payload.relayId, payload.brick)
+        const input = yield* validated(hearthCreateInstanceInputSchema, {
+          idempotencyKey: payload.idempotencyKey,
+          ...(payload.limits ? { limits: payload.limits } : {}),
+          name: payload.name,
+          recipe,
+          relayId: payload.relayId,
+          start: payload.start ?? true,
+          variables: payload.variables ?? {},
+        })
+        const who = yield* caller
+        const server = yield* promiseEffect(() =>
+          createGameServerFor(who, input)
+        )
+        return {
+          id: server.id,
+          name: server.name,
+          relayId: payload.relayId,
+          state: server.observedState,
+        }
+      }).pipe(refusals)
+    )
+    // The variables a request gives are merged into the ones the game
+    // server has, as its page shows them, and sent whole; another Brick
+    // starts from its own defaults plus what's given.
+    .handle("startup", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const server = yield* gameServer(
+          params.id,
+          (subject) => `${subject} has no startup of its own`
+        )
+        const user = yield* person
+        const current = yield* promiseEffect(() =>
+          getInstanceStartupHandler(user, {
+            instanceId: server.id,
+            relayId: server.relayId,
+          })
+        )
+        const recipe =
+          payload.brick === undefined
+            ? undefined
+            : yield* brickSource(server.relayId, payload.brick)
+        const variables =
+          recipe !== undefined && recipe !== current.brickSource
+            ? { ...payload.variables }
+            : { ...current.instance.variables, ...payload.variables }
+        const input = yield* validated(hearthUpdateInstanceStartupInputSchema, {
+          instanceId: server.id,
+          ...(recipe !== undefined ? { recipe } : {}),
+          relayId: server.relayId,
+          start: payload.start ?? true,
+          variables,
+        })
+        const instance = yield* operationFor(changeInstanceStartup, input)
+        return {
+          kind: "server" as const,
+          id: server.id,
+          state: instance.observedState,
+        }
+      }).pipe(refusals)
+    )
+    .handle("console", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const server = yield* gameServer(
+          params.id,
+          (subject) => `${subject} has no console to send commands to`
+        )
+        const sent = yield* sendConsoleCommand(
+          yield* asker,
+          server,
+          payload.command.trim()
+        )
+        return { command: sent.command }
+      }).pipe(refusals)
+    )
 )
 
 type RelayConsoleLine = Extract<
@@ -361,6 +687,47 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
         }
       }).pipe(refusals)
     )
+    .handle("write", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, root } = yield* filesOf(params.id)
+        const { content, expectedModifiedAt } = yield* validated(
+          relaySaveFileInputSchema,
+          {
+            content: payload.content,
+            expectedModifiedAt: payload.expectedModifiedAt,
+          }
+        )
+        const file = yield* operationFor(saveFile, {
+          content,
+          ...(expectedModifiedAt ? { expectedModifiedAt } : {}),
+          instanceId: root,
+          path: payload.path,
+          relayId,
+        })
+        return {
+          path: file.path,
+          size: file.size,
+          modifiedAt: file.modifiedAt,
+        }
+      }).pipe(refusals)
+    )
+    .handle("uploadUrl", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, root } = yield* filesOf(params.id)
+        const uploaded = yield* operationFor(uploadFileFromUrl, {
+          instanceId: root,
+          path: payload.path,
+          relayId,
+          url: payload.url,
+        })
+        return {
+          path: uploaded.path,
+          size: uploaded.size,
+          sha256: uploaded.sha256,
+          modifiedAt: uploaded.modifiedAt,
+        }
+      }).pipe(refusals)
+    )
 )
 
 type BackupRun = Awaited<
@@ -391,6 +758,62 @@ const backupSummary = (backup: BackupRun) => ({
   taskStatus: backup.taskStatus,
   taskError: backup.taskError,
 })
+
+// What a backup of an ID backs up, as `GET /backups/targets` names them:
+// a game server, a database, or for a Relay's ID its Kiln platform.
+const backupTarget = (id: string) =>
+  Effect.gen(function* () {
+    const where = yield* locateInstanceEffect(id)
+    if (where.kind === "relay") {
+      return { id: where.id, kind: "platform" as const, relayId: where.id }
+    }
+    const target = yield* located(id)
+    switch (target.kind) {
+      case "server":
+        return {
+          id: target.id,
+          kind: "instance" as const,
+          relayId: target.relayId,
+        }
+      case "database":
+        return {
+          id: target.id,
+          kind: "database" as const,
+          relayId: target.relayId,
+        }
+      case "app":
+        return yield* new CliInvalid({
+          message: "An App is backed up through its volumes, from its page",
+          retryable: false,
+        })
+      default:
+        return yield* lacks(target, (subject) => `${subject} isn't backed up`)
+    }
+  })
+
+// Where a restore goes instead of the backup's own: another of its kind,
+// on whichever Relay that is on.
+const restoreInto = (
+  id: string,
+  backup: { readonly relayId: string; readonly targetKind: string }
+) =>
+  Effect.flatMap(located(id), (target) =>
+    (target.kind === "server" && backup.targetKind === "instance") ||
+    (target.kind === "database" && backup.targetKind === "database")
+      ? Effect.succeed({
+          targetId: target.id,
+          ...(target.relayId !== backup.relayId
+            ? { relayId: target.relayId }
+            : {}),
+        })
+      : Effect.fail(
+          new CliNotFound({
+            message:
+              "No game server or database of this backup's kind has that ID",
+            retryable: false,
+          })
+        )
+  )
 
 const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
   handlers
@@ -423,6 +846,106 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
         Effect.map((targets) => ({ targets })),
         refusals
       )
+    )
+    .handle("create", ({ payload }) =>
+      Effect.gen(function* () {
+        const target = yield* backupTarget(payload.targetId)
+        const run = yield* operationFor(backUpTargets, {
+          consistency: "live",
+          ...(payload.mode ? { mode: payload.mode } : {}),
+          name: payload.name,
+          storageIds: [payload.storageId],
+          targets: [target],
+        })
+        const [backupId] = run.backupIds
+        if (!backupId) {
+          return yield* Effect.die(new Error("A backup run reserved nothing"))
+        }
+        return { backupId, relayAccepted: run.relayAccepted }
+      }).pipe(refusals)
+    )
+    .handle("sync", () =>
+      operationFor(syncBackups, undefined).pipe(
+        Effect.as({ synced: true as const }),
+        refusals
+      )
+    )
+    // Each kind of backup is restored by its own operation.
+    .handle("restore", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const backup = yield* getBackupCatalogRecordEffect(params.backupId)
+        if (!backup) {
+          return yield* new CliNotFound({
+            message: "Backup not found",
+            retryable: false,
+          })
+        }
+        const input = {
+          backupId: backup.id,
+          safetyBackup: payload.safetyBackup,
+          ...(payload.to ? yield* restoreInto(payload.to, backup) : {}),
+        }
+        const started =
+          backup.targetKind === "instance"
+            ? yield* operationFor(restoreInstance, input)
+            : backup.targetKind === "database"
+              ? yield* operationFor(restoreDatabase, input)
+              : backup.targetKind === "volume"
+                ? yield* operationFor(restoreResource, input)
+                : yield* new CliInvalid({
+                    message: "Kiln's own backups are restored from Hearth",
+                    retryable: false,
+                  })
+        return {
+          restoreTaskId: started.restoreTaskId,
+          safetyBackupId: started.safetyBackupId,
+          relayAccepted: started.relayAccepted,
+        }
+      }).pipe(refusals)
+    )
+    // A link for the caller alone, not a page to share it from.
+    .handle("download", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const link = yield* operationFor(downloadBackup, {
+          afterExport: payload.poll,
+          backupId: params.backupId,
+          expiresInSeconds: 300,
+          ...(payload.format ? { format: payload.format } : {}),
+          preview: false,
+        })
+        if ("preparing" in link) {
+          return { status: "preparing" as const, taskId: link.taskId }
+        }
+        if (!link.filename) {
+          return yield* Effect.die(
+            new Error("An unshared download has no name")
+          )
+        }
+        return {
+          status: "ready" as const,
+          url: link.url,
+          filename: link.filename,
+          expiresAt: link.expiresAt,
+        }
+      }).pipe(refusals)
+    )
+    .handle("delete", ({ params, payload }) =>
+      Effect.gen(function* () {
+        if (payload.confirmation !== params.backupId) {
+          return yield* new CliForbidden({
+            message: "Type the backup's ID to confirm deleting it.",
+            retryable: false,
+          })
+        }
+        const removed = yield* operationFor(removeBackup, {
+          backupId: params.backupId,
+          mode: "delete",
+        })
+        return {
+          backupId: params.backupId,
+          relayAccepted: removed.forgotten || removed.relayAccepted,
+        }
+      }).pipe(refusals)
     )
 )
 

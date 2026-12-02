@@ -35,15 +35,28 @@ export const insertCliCredential = (
 // its answer.
 export const askCliApi = (
   path: string,
-  options: { readonly token?: string; readonly method?: string } = {}
+  options: {
+    readonly token?: string
+    readonly method?: string
+    // Sent as JSON.
+    readonly body?: unknown
+  } = {}
 ) =>
   Effect.promise(async () => {
     const response = await handleCliApiRequest(
       new Request(`https://hearth.test/api/cli/v2${path}`, {
         method: options.method ?? "GET",
-        headers: options.token
-          ? { authorization: `Bearer ${options.token}` }
-          : {},
+        headers: {
+          ...(options.token
+            ? { authorization: `Bearer ${options.token}` }
+            : {}),
+          ...(options.body === undefined
+            ? {}
+            : { "content-type": "application/json" }),
+        },
+        ...(options.body === undefined
+          ? {}
+          : { body: JSON.stringify(options.body) }),
       })
     )
     const text = await response.text()
