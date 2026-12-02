@@ -78,6 +78,7 @@ import {
   isDockerNotFound,
   type DockerEngineError,
 } from "./docker-engine.js"
+import { RelayRefusalError } from "./effect/errors.js"
 import {
   ensuringPromise,
   forkPromise,
@@ -543,7 +544,10 @@ export class AppDriver {
     const app = await this.get(input.appId)
     // Check after the await, so two deploys sent together can't both pass.
     if (this.#deployments.get(input.appId)?.state === "running") {
-      throw new Error("A deployment is already running")
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "A deployment is already running",
+      })
     }
     const deployment: Deployment = {
       abort: new AbortController(),
@@ -710,7 +714,12 @@ export class AppDriver {
     appId: string
   }): Promise<RelayApp> {
     const containers = await this.#appContainers(input.appId)
-    if (containers.length === 0) throw new Error("Deploy the app first")
+    if (containers.length === 0) {
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "Deploy the app first",
+      })
+    }
     // A service that lost its Tailscale address takes it again as it starts.
     if (input.action !== "stop") {
       await this.#networking.reattachTailscale(input.appId)

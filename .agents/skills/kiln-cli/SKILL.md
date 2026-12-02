@@ -292,7 +292,9 @@ limits at least `0.1` cores, disk limits at least `0.1GiB`. A game server
 takes new limits the next time it starts; `kiln info` shows the ones saved.
 An App's limits are each of its services' memory and CPU: name the service
 with `--service` when it has more than one, and Hearth names them when it
-isn't said. Changing limits needs `instance.limits.write`.
+isn't said. Changing limits needs `instance.limits.write`. More than the
+node can give is refused as `invalid_request`, with what it has available
+in the message.
 
 A game server's name is at most 32 characters; other kinds say what a name of
 theirs may be when they refuse one.

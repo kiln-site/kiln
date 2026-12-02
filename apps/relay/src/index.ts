@@ -247,7 +247,11 @@ import { reportRelayMemoryMetrics } from "./relay-memory.js"
 import { sampleRelayCapacity } from "./relay-capacity.js"
 import { sampleNodeMetrics, watchContainerEvents } from "./node-metrics.js"
 import { WorkloadSlice } from "./workload-slice.js"
-import { RelayPairingError, RelaySystemUpdateError } from "./effect/errors.js"
+import {
+  RelayPairingError,
+  RelayRefusalError,
+  RelaySystemUpdateError,
+} from "./effect/errors.js"
 import {
   loadOrCreateRelayIdentity,
   renameRelayIdentity,
@@ -3543,7 +3547,10 @@ async function executeControlRequest(
     }
     case "instance.create": {
       if (!config.canProvisionInstances) {
-        throw new Error("New server provisioning is disabled on this Relay")
+        throw RelayRefusalError.make({
+          code: "operation_refused",
+          message: "New server provisioning is disabled on this Relay",
+        })
       }
       const input = relayCreateInstanceSchema.parse(request.payload)
       const instance = await lifecycle.createInstanceWithId(
@@ -3580,7 +3587,10 @@ async function executeControlRequest(
     }
     case "instance.provision.prepare": {
       if (!config.canProvisionInstances) {
-        throw new Error("New server provisioning is disabled on this Relay")
+        throw RelayRefusalError.make({
+          code: "operation_refused",
+          message: "New server provisioning is disabled on this Relay",
+        })
       }
       const prepared = relayPrepareInstanceSchema.parse(request.payload)
       const { idempotencyKey, instanceId, ...input } = prepared
@@ -3749,9 +3759,11 @@ async function executeControlRequest(
           provisioningManager.cancel("server", instanceId)
         )
         if (!cancelled) {
-          throw new Error(
-            "Wait for server provisioning to finish before deleting it"
-          )
+          throw RelayRefusalError.make({
+            code: "state_conflict",
+            message:
+              "Wait for server provisioning to finish before deleting it",
+          })
         }
         if (
           provisioningJob.status === "failed" &&
@@ -4171,9 +4183,10 @@ async function executeControlRequest(
       )
       const collision = webRouteCollision(owner, routes, configuredRoutes)
       if (collision) {
-        throw new Error(
-          `Another server or app already uses https://${collision}. Hostname and path routes must be unique on a Relay.`
-        )
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `Another server or app already uses https://${collision}. Hostname and path routes must be unique on a Relay.`,
+        })
       }
       const previous = await runRelayEffect(
         "relay.network.routes.previous",

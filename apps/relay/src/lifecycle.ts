@@ -112,7 +112,7 @@ import {
 } from "./relay-resources.js"
 import type { RelayStoredWebRoute } from "./effect/state.js"
 import type { WebCertificates } from "./web-certificates.js"
-import { RelayPortAllocationError } from "./effect/errors.js"
+import { RelayPortAllocationError, RelayRefusalError } from "./effect/errors.js"
 import {
   instanceIdFrom,
   physicalKey,
@@ -183,7 +183,8 @@ function portOperation<TResult>(
   return Effect.tryPromise({
     try: run,
     catch: (cause) =>
-      cause instanceof RelayPortAllocationError
+      cause instanceof RelayPortAllocationError ||
+      cause instanceof RelayRefusalError
         ? cause
         : RelayPortAllocationError.make({
             code: "allocation_failed",
@@ -314,9 +315,10 @@ function requireSupportedArchitecture(
     server.architectures &&
     (!architecture || !server.architectures.includes(architecture))
   ) {
-    throw new Error(
-      `${name} does not support Relay architecture ${architecture}`
-    )
+    throw RelayRefusalError.make({
+      code: "invalid_input",
+      message: `${name} does not support Relay architecture ${architecture}`,
+    })
   }
 }
 
@@ -368,11 +370,12 @@ function resolveInstanceStartupReconfigure(
   }
   const variables = input ? input.variables : existing.variables
   if (!variables) {
-    throw new Error(
-      input
-        ? "Enter startup variables"
-        : "Instance is missing its applied Brick variables"
-    )
+    throw input
+      ? RelayRefusalError.make({
+          code: "invalid_input",
+          message: "Enter startup variables",
+        })
+      : new Error("Instance is missing its applied Brick variables")
   }
   const recipeChanged =
     input?.recipe !== undefined && input.recipe !== existing.brickSource
@@ -1887,9 +1890,10 @@ export class LifecycleDriver {
       )
       const { diskBytes } = pendingLimits ?? instance.limits
       if (diskBytes !== null && usedBytes > diskBytes) {
-        throw new Error(
-          `Cannot ${action} ${instance.name}: its ${formatAllocationBytes(usedBytes)} of files exceed the ${formatAllocationBytes(diskBytes)} disk quota`
-        )
+        throw RelayRefusalError.make({
+          code: "state_conflict",
+          message: `Cannot ${action} ${instance.name}: its ${formatAllocationBytes(usedBytes)} of files exceed the ${formatAllocationBytes(diskBytes)} disk quota`,
+        })
       }
     }
     const settings = await this.proxySettings()
@@ -2032,13 +2036,18 @@ export class LifecycleDriver {
     )
     const primaryInput = requested.find((input) => input.id === "primary")
     if (!hasPrimary && !primaryInput) {
-      throw new Error(
-        "Configure the Default Server before allocating additional ports."
-      )
+      throw RelayRefusalError.make({
+        code: "invalid_input",
+        message:
+          "Configure the Default Server before allocating additional ports.",
+      })
     }
     for (const allocation of systemAllocations) {
       if (!requested.some((input) => input.id === allocation.id)) {
-        throw new Error(`${allocation.name} is required by this server`)
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `${allocation.name} is required by this server`,
+        })
       }
     }
     if (!hasPrimary && primaryInput && instance.desiredState === "running") {
@@ -2057,9 +2066,11 @@ export class LifecycleDriver {
         requested.length !== instance.ports.length + 1 ||
         !unchangedExistingPorts
       ) {
-        throw new Error(
-          "Assign the Default Server separately before changing other ports."
-        )
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message:
+            "Assign the Default Server separately before changing other ports.",
+        })
       }
       return {
         ...instance,
@@ -2488,9 +2499,11 @@ export class LifecycleDriver {
       throw new Error("Relay can only reconfigure containers it created")
     }
     if (!existing.ports.some((allocation) => allocation.kind === "primary")) {
-      throw new Error(
-        "This server does not have a recoverable primary port. Recreate it before changing startup settings."
-      )
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message:
+          "This server does not have a recoverable primary port. Recreate it before changing startup settings.",
+      })
     }
     const {
       forcePull,
@@ -2992,7 +3005,10 @@ export class LifecycleDriver {
   ): Promise<void> {
     for (const protocol of protocols) {
       if (others.some((other) => allocatesPort(other, port, protocol))) {
-        throw new Error(`Public port ${port}/${protocol} is already in use`)
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `Public port ${port}/${protocol} is already in use`,
+        })
       }
     }
     await this.hostPorts.claim(
@@ -3060,12 +3076,16 @@ export class LifecycleDriver {
       !overridePortRange &&
       (requestedPort < start || requestedPort > end)
     ) {
-      throw new Error(
-        `Public port must be between ${start} and ${end} on this Relay`
-      )
+      throw RelayRefusalError.make({
+        code: "invalid_input",
+        message: `Public port must be between ${start} and ${end} on this Relay`,
+      })
     }
     if (requestedPort !== undefined && unavailable.has(requestedPort)) {
-      throw new Error(`Public port ${requestedPort} is already in use`)
+      throw RelayRefusalError.make({
+        code: "invalid_input",
+        message: `Public port ${requestedPort} is already in use`,
+      })
     }
     const port =
       requestedPort ??
@@ -3172,9 +3192,10 @@ export class LifecycleDriver {
         directoryApparentSizeEffect(input.directory)
       )
       if (usedBytes > diskLimitBytes) {
-        throw new Error(
-          `Disk quota is below this server's current ${formatAllocationBytes(usedBytes)} usage`
-        )
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `Disk quota is below this server's current ${formatAllocationBytes(usedBytes)} usage`,
+        })
       }
     }
     return runLifecycle(

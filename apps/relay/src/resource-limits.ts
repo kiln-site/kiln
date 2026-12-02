@@ -9,6 +9,7 @@ import {
 export { widestResourceLimits } from "@workspace/contracts"
 
 import type { RelayConfig } from "./config.js"
+import { RelayRefusalError } from "./effect/errors.js"
 import {
   WORKLOAD_SLICE_LABEL,
   type ContainerSpec,
@@ -255,9 +256,10 @@ export class ResourceAllocations {
 }
 
 /**
- * Refuses limits the node can't honor. Memory and disk are reserved: every
- * container's limit counts against the node's total. CPU is shared, so a
- * limit only has to fit the node's cores.
+ * Refuses limits the node can't honor, in words for whoever asked, who can
+ * ask for less. Memory and disk are reserved: every container's limit
+ * counts against the node's total. CPU is shared, so a limit only has to
+ * fit the node's cores.
  */
 export function assertResourceLimitsFit(input: {
   /** The memory instances may assign on this node. */
@@ -280,7 +282,7 @@ export function assertResourceLimitsFit(input: {
     limits.cpuMillis !== null &&
     limits.cpuMillis > cores * CPU_LIMIT_MILLIS_PER_CORE
   ) {
-    throw new Error(
+    throw tooMuch(
       `CPU limit exceeds the node's ${cores} ${cores === 1 ? "core" : "cores"}`
     )
   }
@@ -291,7 +293,7 @@ export function assertResourceLimitsFit(input: {
     const available =
       input.assignableMemoryBytes - sumLimit(input.others, "memoryBytes")
     if (limits.memoryBytes > available) {
-      throw new Error(
+      throw tooMuch(
         `Memory limit exceeds the node's assignable capacity (${formatAllocationBytes(Math.max(available, 0))} available)`
       )
     }
@@ -303,12 +305,15 @@ export function assertResourceLimitsFit(input: {
       input.currentDiskBytes ?? 0
     )
     if (limits.diskBytes > available) {
-      throw new Error(
+      throw tooMuch(
         `Disk limit exceeds the node's assignable capacity (${formatAllocationBytes(available)} available after the 10 GiB node reserve)`
       )
     }
   }
 }
+
+const tooMuch = (message: string) =>
+  RelayRefusalError.make({ code: "invalid_input", message })
 
 function sumLimit(
   limits: ReadonlyArray<ResourceLimits>,

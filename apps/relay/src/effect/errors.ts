@@ -90,6 +90,28 @@ export class RelayNotFoundError extends Schema.TaggedError<RelayNotFoundError>()
 ) {}
 
 /**
+ * A request the Relay refuses, in a sentence its own code wrote for whoever
+ * asked, which Hearth passes on. It answers the request, so the Relay
+ * doesn't report it as an error. `invalid_input` when asking otherwise
+ * would do, such as a smaller limit or another port; `state_conflict` when
+ * the instance's state is in the way; `operation_refused` when the Relay's
+ * own setting forbids it. Never `state_conflict` for what a game server's
+ * provisioning can refuse: Hearth reads that there as another request's job
+ * (`ProvisioningConflictError`), and leaves what it prepared in place.
+ */
+export class RelayRefusalError extends Schema.TaggedError<RelayRefusalError>()(
+  "RelayRefusalError",
+  {
+    code: Schema.Literals([
+      "invalid_input",
+      "operation_refused",
+      "state_conflict",
+    ]),
+    message: Schema.String,
+  }
+) {}
+
+/**
  * A provisioning request that isn't the one its job was made for: its key,
  * or the instance it names, already has a job for a request with other
  * input. Nothing changed, and that job stays, so Hearth must not undo it as
