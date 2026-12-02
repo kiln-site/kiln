@@ -94,6 +94,13 @@ const read = Command.make(
   )
 ).pipe(Command.withDescription("Print a file"))
 
+// A path as it can be pasted after a command: quoted when a shell would
+// otherwise split or expand it.
+const shellArgument = (value: string) =>
+  /^[A-Za-z0-9._/-]+$/u.test(value)
+    ? value
+    : `'${value.replaceAll("'", "'\\''")}'`
+
 // The Relay hands over a file whole only up to what its editor opens. A
 // game server's larger file comes over SFTP; an App's files aren't served
 // there, so it has no other way to offer.
@@ -111,7 +118,7 @@ const tooLargeToRead = Effect.fn("cli.files.tooLargeToRead")(function* (
     code: "invalid_request",
     message:
       kind === "server"
-        ? `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id} ${path}\`.`
+        ? `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id} ${shellArgument(path)}\`.`
         : `${path} is too large to print with \`kiln files read\`.`,
     ...(refusal.requestId === undefined
       ? {}

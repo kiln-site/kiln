@@ -10,6 +10,7 @@ import {
 import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
+import { couldBeCliAccessToken } from "@workspace/contracts"
 import { Context, Effect } from "effect"
 import { z } from "zod"
 
@@ -40,6 +41,9 @@ const legacyFileCredentialSchema = z.object({
   kind: z.literal("legacy-file"),
   token: tokenSchema,
 })
+
+// A profile's name as people write one: short, and plain enough to say back.
+const profileNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u
 
 const profileSchema = z.object({
   credential: z.union([
@@ -194,13 +198,21 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
     // Signing in again is the answer only once nothing is saved: a profile
     // named wrongly, or one signed out of, isn't the one they're signed in as.
     if (!stored && (saved.length > 0 || input.profile)) {
+      // What was typed is said back only when it reads as a profile's name:
+      // a token pasted after --profile must not land in a terminal or a log.
+      const named =
+        profileNamePattern.test(profile) && !couldBeCliAccessToken(profile)
+      const missing = named
+        ? `No profile named "${profile}" is saved.`
+        : "No profile by that name is saved."
+      const signIn = `kiln login --profile ${named ? profile : "<name>"}`
       return yield* commandError({
         code: "authentication_required",
         exitCode: 3,
         message:
           saved.length > 0
-            ? `No profile named "${profile}" is saved. Saved profiles: ${saved.join(", ")}. Choose one with --profile <name>, or sign in with \`kiln login --profile ${profile}\`.`
-            : `No profile named "${profile}" is saved. Sign in with \`kiln login --profile ${profile}\`, or provide KILN_TOKEN.`,
+            ? `${missing} Saved profiles: ${saved.join(", ")}. Choose one with --profile <name>, or sign in with \`${signIn}\`.`
+            : `${missing} Sign in with \`${signIn}\`, or provide KILN_TOKEN.`,
       })
     }
     // A saved credential is the Hearth's it was saved for: another address
