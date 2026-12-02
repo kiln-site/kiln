@@ -1,4 +1,5 @@
 import {
+  aNoun,
   instanceNouns,
   ResourceKind,
   scopeType,
@@ -70,7 +71,7 @@ const nounOf = (kind: AnyKind) =>
 const locate = <V>(
   input: InstanceTarget,
   of: (verbs: InstanceVerbs<AnyKind>) => V | undefined,
-  lacks: (noun: string) => string
+  lacks: (subject: string) => string
 ) =>
   Effect.gen(function* () {
     const target = yield* locateInstanceEffect(input.id)
@@ -88,7 +89,7 @@ const locate = <V>(
     const verbs = verbsOf(target.kind)
     const verb = verbs && of(verbs)
     if (!verb) {
-      return yield* Effect.fail(new Error(lacks(nounOf(target.kind))))
+      return yield* Effect.fail(new Error(lacks(aNoun(nounOf(target.kind)))))
     }
     return { target, verb }
   })
@@ -110,8 +111,8 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
   readonly of: (
     verbs: InstanceVerbs<AnyKind>
   ) => Verb<AnyKind, Input, unknown> | undefined
-  /** Why a kind that has no such verb can't be asked. */
-  readonly lacks: (noun: string) => string
+  /** Why a kind that has no such verb can't be asked, from "A game server". */
+  readonly lacks: (subject: string) => string
 }) =>
   operation<Input>()<
     Answer,
@@ -144,7 +145,7 @@ export const instancePower = instanceVerb<
 >({
   name: "instance.power",
   of: (verbs) => verbs.power,
-  lacks: (noun) => `A ${noun} isn't started or stopped this way`,
+  lacks: (subject) => `${subject} isn't started or stopped this way`,
 })
 
 /** Deploys an instance again as it is set up. */
@@ -154,7 +155,7 @@ export const instanceDeploy = instanceVerb<
 >({
   name: "instance.deploy",
   of: (verbs) => verbs.deploy,
-  lacks: (noun) => `A ${noun} isn't deployed again this way`,
+  lacks: (subject) => `${subject} isn't deployed again this way`,
 })
 
 /** Changes an instance's resource limits. */
@@ -164,7 +165,7 @@ export const instanceLimits = instanceVerb<
 >({
   name: "instance.limits.update",
   of: (verbs) => verbs.limits,
-  lacks: (noun) => `A ${noun} has no limits of its own`,
+  lacks: (subject) => `${subject} has no limits of its own`,
 })
 
 /** Renames an instance. */
@@ -174,7 +175,7 @@ export const instanceRename = instanceVerb<
 >({
   name: "instance.rename",
   of: (verbs) => verbs.rename,
-  lacks: (noun) => `A ${noun} isn't renamed this way`,
+  lacks: (subject) => `${subject} isn't renamed this way`,
 })
 
 /**
@@ -207,7 +208,7 @@ export const instanceDelete = operation<InstanceTarget & DeleteInput>()<
       const { target, verb } = yield* locate(
         args.input,
         (verbs) => verbs.delete,
-        (noun) => `A ${noun} isn't deleted this way`
+        (subject) => `${subject} isn't deleted this way`
       )
       const deletion = yield* verb(asker, target, args.input)
       // Only a game server, an App or a database has the verb.
