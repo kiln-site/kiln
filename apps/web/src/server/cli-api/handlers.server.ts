@@ -4,7 +4,7 @@ import {
   CliNotFound,
   appFileRootId,
   relaySubject,
-  databaseFileRootId,
+  aNoun,
   instanceNouns,
   type CliLogEvent,
   type RelayConsoleResource,
@@ -53,9 +53,16 @@ const asker = Effect.map(cliPrincipal, (principal): Asker => ({
 const nounOf = (kind: InstanceLocation["kind"]) =>
   kind === "gateway" ? "gateway" : instanceNouns[kind]
 
-// A verb this kind doesn't have, refused by name.
-const lacks = (target: InstanceLocation, message: (noun: string) => string) =>
-  new CliInvalid({ message: message(nounOf(target.kind)), retryable: false })
+// A verb this kind doesn't have, refused by name: the message is built from
+// its noun as a sentence starts with it ("An App").
+const lacks = (
+  target: InstanceLocation,
+  message: (subject: string) => string
+) =>
+  new CliInvalid({
+    message: message(aNoun(nounOf(target.kind))),
+    retryable: false,
+  })
 
 const located = (id: string) =>
   Effect.flatMap(person, (user) => locateReadableInstance(user, id))
@@ -157,7 +164,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
       if (target.kind !== "server") {
         return yield* lacks(
           target,
-          (noun) => `A ${noun}'s files aren't served over SFTP`
+          (subject) => `${subject}'s files aren't served over SFTP`
         )
       }
       return yield* readSftpConnection(yield* asker, target)
@@ -214,15 +221,15 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
         if (!consoleResource(target)) {
           return yield* lacks(
             target,
-            (noun) => `A ${noun} has no log of its own; follow a gateway's`
+            (subject) => `${subject} has no log of its own; follow a gateway's`
           )
         }
         // Only a game server's Relay keeps a console history to read.
         if (target.kind !== "server") {
           return yield* lacks(
             target,
-            (noun) =>
-              `A ${noun}'s log has no history to read; follow it instead (--follow)`
+            (subject) =>
+              `${subject}'s log has no history to read; follow it instead (--follow)`
           )
         }
         const history = yield* readConsoleHistory(
@@ -243,7 +250,7 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
         if (!resource || target.relayId === null) {
           return yield* lacks(
             target,
-            (noun) => `A ${noun} has no log of its own; follow a gateway's`
+            (subject) => `${subject} has no log of its own; follow a gateway's`
           )
         }
         const relayId = target.relayId
@@ -283,15 +290,14 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
     )
 )
 
-// Where each kind's files are, as file roots name them.
+// Where each kind's files are, as file roots name them. A database has
+// none to browse: its data is reached through its backups.
 const fileRoot = (target: InstanceLocation) => {
   switch (target.kind) {
     case "server":
       return target.id
     case "app":
       return appFileRootId(target.id)
-    case "database":
-      return databaseFileRootId(target.id)
     default:
       return null
   }
@@ -300,9 +306,19 @@ const fileRoot = (target: InstanceLocation) => {
 const filesOf = (id: string) =>
   Effect.gen(function* () {
     const target = yield* located(id)
+    if (target.kind === "database") {
+      return yield* lacks(
+        target,
+        (subject) =>
+          `${subject} has no files to browse; its data is reached through its backups`
+      )
+    }
     const root = fileRoot(target)
     if (!root || target.relayId === null) {
-      return yield* lacks(target, (noun) => `A ${noun} has no files of its own`)
+      return yield* lacks(
+        target,
+        (subject) => `${subject} has no files of its own`
+      )
     }
     return { relayId: target.relayId, root }
   })

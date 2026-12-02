@@ -520,6 +520,35 @@ describeMysql("what the CLI API lets a caller read", () => {
       })
     )
 
+    it.effect("refuses a database's files by name, asking no Relay", () =>
+      Effect.gen(function* () {
+        const tokens = yield* seed
+
+        for (const path of ["/files", "/files/content?path=data.sql"]) {
+          const refused = yield* askCliApi(`/instances/${databaseId}${path}`, {
+            token: tokens.admin,
+          })
+          assert.strictEqual(refused.status, 400, path)
+          assert.strictEqual(refused.body?._tag, "CliInvalid")
+          assert.strictEqual(
+            refused.body?.message,
+            "A database has no files to browse; its data is reached through its backups"
+          )
+        }
+        assert.deepStrictEqual(fileOperations(), [])
+
+        // Built from its noun, an App's refusal takes its article.
+        const history = yield* askCliApi(`/instances/${appId}/logs`, {
+          token: tokens.admin,
+        })
+        assert.strictEqual(history.status, 400)
+        assert.strictEqual(
+          history.body?.message,
+          "An App's log has no history to read; follow it instead (--follow)"
+        )
+      })
+    )
+
     it.effect("lists only the Relays and backups the caller may read", () =>
       Effect.gen(function* () {
         const tokens = yield* seed

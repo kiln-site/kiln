@@ -75,6 +75,10 @@ request's scope, which closes it however the request ends. A history
 (`/instances/:id/logs`) is a game server's alone, since only its Relay keeps
 one; another kind's log is followed instead.
 
+Files (`/instances/:id/files`) are a game server's and an App's. A
+database has none to browse, and is refused by name: its data is reached
+through its backups.
+
 ## Adding an endpoint
 
 1. Add it to its group in `packages/contracts/src/cli-api/api.ts`, with an
