@@ -663,6 +663,43 @@ describeMysql("what the CLI API lets a caller read", () => {
       })
     )
 
+    // A tunnel is on a Relay through its gateways: one with none yet is
+    // listed, as the Tunnels page lists it, unless one Relay's are asked for.
+    it.effect("lists a tunnel with no gateways unless a Relay is named", () =>
+      Effect.gen(function* () {
+        const tokens = yield* seed
+        yield* (yield* InstanceDirectory).claim("tunnel", tunnelId)
+        yield* insertRows("tunnel", {
+          created_at: 1,
+          id: tunnelId,
+          name: "Home",
+          owner_id: "tunnel-owner",
+          updated_at: 1,
+        })
+        const listed = (path: string, token: string) =>
+          askCliApi(path, { token }).pipe(
+            Effect.map(({ body }) =>
+              ((body?.instances ?? []) as Array<{ id: string; kind: string }>)
+                .filter(({ kind }) => kind === "tunnel")
+                .map(({ id }) => id)
+            )
+          )
+
+        for (const token of [tokens["tunnel-owner"], tokens.admin]) {
+          assert.deepStrictEqual(yield* listed("/instances", token), [tunnelId])
+          assert.deepStrictEqual(
+            yield* listed("/instances?kind=tunnel", token),
+            [tunnelId]
+          )
+          assert.deepStrictEqual(
+            yield* listed(`/instances?relay=${relayId}`, token),
+            []
+          )
+        }
+        assert.deepStrictEqual(yield* listed("/instances", tokens.outsider), [])
+      })
+    )
+
     // A Relay's words reach the CLI only for the refusals it words for
     // whoever asked, typed by what they are; its own failure is the Relay's,
     // without its text, findable by the Relay's request ID.

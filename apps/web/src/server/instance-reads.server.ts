@@ -127,8 +127,10 @@ export const readInstanceList = Effect.fn("Instances.list")(function* (
       ...located("database", row),
       engine: row.engine,
     })),
+    // A tunnel is on a Relay through its gateways, so one with none is
+    // listed unless only one Relay's are asked for.
     ...tunnels.flatMap((tunnel) =>
-      tunnel.gateways.some(onRelay)
+      !filter.relayId || tunnel.gateways.some(onRelay)
         ? [
             {
               kind: "tunnel" as const,
