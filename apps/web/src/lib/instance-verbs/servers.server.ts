@@ -11,7 +11,6 @@ import { Effect } from "effect"
 import { z } from "zod"
 
 import { promiseEffect } from "@/effect/promise"
-import { requireRelayPermissionEffect } from "@/lib/access-control"
 import {
   instanceDeletionNameEffect,
   requireDeleteConfirmationEffect,
@@ -21,6 +20,10 @@ import { updateInstanceSourceNameEffect } from "@/lib/instance-registry"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { invalidateRelayCache, relayCachePolicy } from "@/lib/relay-client"
 import type { PersistedRelay } from "@/lib/relay-registry"
+import {
+  instanceScope,
+  resolveScopeAuthorization,
+} from "@/lib/scope-authorization.server"
 import { exclusive } from "@/operations/lanes"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
 import { redeployServer } from "@/server/instance-deploy.server"
@@ -175,14 +178,16 @@ export const servers = {
   delete: Effect.fnUntraced(function* (asker, target, input) {
     yield* withoutVolumes(input, instanceNouns.server)
     const relay = yield* relayOf(target)
-    const scope = {
-      instanceId: target.id,
-      relayId: target.relayId,
-      user: asker.person,
-    }
-    yield* requireRelayPermissionEffect({
-      ...scope,
-      permission: "instance.delete",
+    // Deletion weighs delete and backup authority; resolve the grants once.
+    const authorization = yield* promiseEffect(() =>
+      resolveScopeAuthorization({
+        scope: instanceScope(relay.id, target.id),
+        user: asker.person,
+      })
+    )
+    yield* Effect.try({
+      try: () => authorization.require("instance.delete"),
+      catch: (denied) => denied,
     })
     yield* requireDeleteConfirmationEffect({
       confirmation: input.confirmation,
@@ -191,9 +196,9 @@ export const servers = {
       user: asker.person,
     })
     if (input.createBackup) {
-      yield* requireRelayPermissionEffect({
-        ...scope,
-        permission: "backup.create",
+      yield* Effect.try({
+        try: () => authorization.require("backup.create"),
+        catch: (denied) => denied,
       })
     }
     return { finalBackup: input.createBackup, storageId: input.storageId }

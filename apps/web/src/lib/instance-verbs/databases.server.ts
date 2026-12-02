@@ -169,9 +169,12 @@ export const databases = {
       password: input.password,
       user: asker.person,
     })
+    // Asked whether a backup is wanted or not, so a Relay that is away
+    // refuses the deletion now rather than leave it to run on reconnect.
+    const present = yield* onRelay(relay, target.id, asker.subject)
     const finalBackup =
       input.createBackup &&
-      (yield* onRelay(relay, target.id, asker.subject)) === "running" &&
+      present === "running" &&
       databaseEngineSupportsLogicalBackups(database.engine)
     if (finalBackup) {
       yield* requireRelayPermissionEffect({
