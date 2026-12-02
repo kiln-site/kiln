@@ -63,6 +63,12 @@ const observe = (
 const stateOf = (result: InstanceInventoryResult | undefined) =>
   result && "value" in result ? result.value.observation.runtime : null
 
+// A Brick's source as the CLI shows it: an HTTPS URL, already without its
+// credentials, query or fragment, and never a path on the Relay's disk. A
+// Brick read from there is named by its ID alone.
+const httpsBrickSource = (source: string | undefined) =>
+  source && URL.parse(source)?.protocol === "https:" ? source : null
+
 /**
  * The instances a person can see, of every kind or `kind` alone, on every
  * Relay or `relayId` alone. One on a Relay that is away is listed with no
@@ -252,7 +258,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         version: server.version,
         javaVersion: server.javaVersion,
         brickId: server.brickId ?? null,
-        brickSource: server.brickSource ?? null,
+        brickSource: httpsBrickSource(server.brickSource),
         connectAddress: server.connectAddress,
         publicAddress:
           server.publicHost && server.publicPort

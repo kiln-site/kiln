@@ -462,6 +462,27 @@ describeMysql("what the CLI API lets a caller read", () => {
           info.body?.brickSource,
           "https://bricks.example.test/private.yml"
         )
+
+        // A Brick read from the Relay's own disk is named by its ID alone.
+        const remote = snapshot.instances[0]!
+        snapshot.instances[0] = {
+          ...remote,
+          brickId: "paper",
+          brickSource: "file:///srv/kiln/bricks/paper.yml",
+        }
+        const local = yield* askCliApi(`/instances/${serverId}`, {
+          token: tokens.admin,
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              snapshot.instances[0] = remote
+            })
+          )
+        )
+        assert.strictEqual(local.status, 200, local.text)
+        assert.strictEqual(local.body?.brickId, "paper")
+        assert.strictEqual(local.body?.brickSource, null)
+        assert.notInclude(local.text, "/srv/kiln")
       })
     )
 

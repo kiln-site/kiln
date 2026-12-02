@@ -129,7 +129,8 @@ export const CliInstanceInfo = Schema.Union([
     version: Schema.String,
     javaVersion: Schema.String,
     brickId: Schema.NullOr(Schema.String),
-    // Without the credentials, query or fragment its URL can carry.
+    // Only an HTTPS URL, without the credentials, query or fragment it can
+    // carry; null for a Brick read from the Relay's own disk.
     brickSource: Schema.NullOr(Schema.String),
     connectAddress: Schema.String,
     publicAddress: Schema.NullOr(Schema.String),
