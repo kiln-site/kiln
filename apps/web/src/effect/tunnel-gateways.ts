@@ -8,6 +8,7 @@ import {
 import { Clock, Effect } from "effect"
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { InstanceDirectory } from "@/effect/instance-ids"
 import { databaseTable } from "@/lib/database-config"
 
 export interface PersistedGateway extends Gateway {
@@ -42,6 +43,35 @@ interface DeploymentRow extends RowDataPacket {
   requested_by: string
 }
 
+// The directory learns which Relay each gateway is on, as it does when
+// Hearth reserves one's ID: a gateway a Relay reports that Hearth never
+// reserved, as after a failed connect, is found by its ID all the same.
+// Those it has already cost one read, so reading tunnels stays cheap.
+//
+// An ID the directory holds as something else stays what it is there, so
+// nothing reaches such a gateway by its ID. Hearth hands out every ID, so
+// only a Relay that misreports its own does this; it is logged, and the
+// gateway is recorded as it was before the directory placed any.
+const placeGateways = Effect.fnUntraced(function* (
+  deployments: ReadonlyArray<PersistedGateway>
+) {
+  const directory = yield* InstanceDirectory
+  const refused = yield* directory.claimEach(
+    "gateway",
+    deployments.map(({ id, relayId }) => ({ id, relayId }))
+  )
+  if (refused.length === 0) return
+  yield* Effect.logWarning(
+    "Gateways a Relay reported have IDs that belong to other instances",
+    {
+      "instance.ids": refused.map(({ id }) => id).join(" "),
+      "relay.ids": [...new Set(refused.map(({ relayId }) => relayId))].join(
+        " "
+      ),
+    }
+  )
+})
+
 /**
  * Records the deployments Hearth saw on Relays. Returns how many it hadn't
  * seen before; one belonging to a network being deleted is due for cleanup.
@@ -52,6 +82,7 @@ export const observeGatewaysEffect = Effect.fn(
   if (deployments.length === 0) return 0
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
+  yield* placeGateways(deployments)
   const results = yield* database.transaction(
     "tailscaleCleanup.observeDeployments",
     (tx) =>
@@ -72,6 +103,7 @@ export const reconcileGatewaysEffect = Effect.fn(
 ) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
+  yield* placeGateways(deployments)
   yield* database.transaction("tailscaleCleanup.reconcileDeployments", (tx) =>
     Effect.gen(function* () {
       if (removedRelayIds.length > 0) {
@@ -99,6 +131,7 @@ export const requestTunnelCleanupEffect = Effect.fn("tailscaleCleanup.request")(
   ) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
+    yield* placeGateways(deployments)
     yield* database.transaction("tailscaleCleanup.request", (tx) =>
       Effect.gen(function* () {
         yield* Effect.forEach(

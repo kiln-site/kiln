@@ -9,6 +9,7 @@ import {
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { Database } from "@/effect/database"
+import { claimInstanceIdEffect } from "@/effect/instance-ids"
 import { CredentialError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
@@ -151,6 +152,9 @@ export const createManagedDatabaseRecordEffect = Effect.fn(
 }) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
+  // The directory says where it is from here on; an ID another Relay's
+  // instance holds makes no database.
+  yield* claimInstanceIdEffect("database", input.databaseId, input.relayId)
   const ciphertext = yield* encryptPassword(input.password)
   yield* database.execute(
     "managed_databases_create",

@@ -28,7 +28,7 @@ import {
   verifyS3BackupCredential,
   type S3BackupCredential,
 } from "@/backups/destinations/s3"
-import { reserveInstanceId } from "@/effect/instance-ids"
+import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { backupStorageKey, backupStorageSettingsKey } from "@/lib/backup-lanes"
 import { exclusive } from "@/operations/lanes"
 import {

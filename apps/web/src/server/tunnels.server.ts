@@ -45,7 +45,7 @@ import {
   type TunnelDefinition,
   type TailscaleOAuthCredential,
 } from "@/effect/tunnels"
-import { reserveInstanceId } from "@/effect/instance-ids"
+import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { tunnelDomainConflictEffect } from "@/effect/domains"
 import { recoverPromise } from "@/effect/promise"
 import {
@@ -779,7 +779,10 @@ async function saveTunnelHandler(
             memberId,
           })),
           hostname: gatewayHostname(data.name, relay.name, relay.id),
-          id: gatewayOn.get(relayId) ?? (await reserveInstanceId("gateway")),
+          // The directory knows a gateway's Relay from the start.
+          id:
+            gatewayOn.get(relayId) ??
+            (await reserveInstanceId("gateway", null, relayId)),
           relayId,
           relayName: relay.name,
         }

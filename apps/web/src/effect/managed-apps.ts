@@ -15,6 +15,7 @@ import { z } from "zod"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { Database } from "@/effect/database"
+import { claimInstanceIdEffect } from "@/effect/instance-ids"
 import { CredentialError, KilnFileError } from "@/effect/errors"
 import { removeIconsEffect } from "@/effect/icons"
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
@@ -196,6 +197,9 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
   }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
+    // The directory says where it is from here on; an ID another Relay's
+    // instance holds makes no App.
+    yield* claimInstanceIdEffect("app", input.appId, input.relayId)
     // Before its Relay hears anything of it.
     const kilnFile = yield* kilnFileText(input.kilnFile)
     const config = appConfigSchema.parse({

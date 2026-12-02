@@ -16,6 +16,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { listResourceAddressesEffect } from "@/effect/addresses"
 import type { AppCache } from "@/effect/cache"
 import { Database } from "@/effect/database"
+import type { InstanceDirectory } from "@/effect/instance-ids"
 import {
   forgetPrimaryAddressEffect,
   loadPrimaryAddressEffect,
@@ -171,7 +172,7 @@ export interface MigratedKind {
   /** Reserves the copy's ID, under the key it is made with. */
   readonly reserveId: (
     createKey: string
-  ) => Effect.Effect<string, unknown, Database>
+  ) => Effect.Effect<string, unknown, InstanceDirectory>
   /** One as the dialog shows it, or null when its Relay has none. */
   readonly describe: (
     relay: PersistedRelay,

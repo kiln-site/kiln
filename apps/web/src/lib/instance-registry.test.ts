@@ -3,11 +3,13 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import * as TestClock from "effect/testing/TestClock"
 
+import { InstanceDirectory } from "@/effect/instance-ids"
 import {
   registerPreparedInstanceEffect,
   recordCreatedInstanceEffect,
   reservePreparedInstanceEffect,
   syncInstanceRegistryEffect,
+  updateInstanceDirectoryEffect,
 } from "@/lib/instance-registry"
 import { databaseTableName } from "@/lib/database-config"
 import type { DirectoryInstance } from "@/lib/instance-directory"
@@ -177,6 +179,35 @@ describeMysql("instance registry", () => {
             "recipient"
           )
         })
+    )
+
+    // A Relay is paired while Hearth runs, with game servers already on
+    // it. What it reports must be found by its ID from then on, not from
+    // Hearth's next start, and still never under an ID another Relay holds.
+    it.effect("places the game servers a Relay reports while Hearth runs", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        const here = "1".repeat(12)
+        const there = "2".repeat(12)
+        const id = "a".repeat(12)
+        yield* insertRelay(here)
+        yield* insertRelay(there)
+        const directory = yield* InstanceDirectory
+
+        yield* updateInstanceDirectoryEffect(here, [
+          server({ id, name: "Survival" }),
+        ])
+        assert.deepStrictEqual(yield* directory.locate(id), {
+          id,
+          kind: "server",
+          relayId: here,
+        })
+
+        yield* updateInstanceDirectoryEffect(there, [
+          server({ id, name: "Impostor" }),
+        ])
+        assert.strictEqual((yield* directory.locate(id)).relayId, here)
+      })
     )
   })
 })
