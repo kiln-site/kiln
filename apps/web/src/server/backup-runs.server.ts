@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto"
 
 import {
+  InvalidRequestError,
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
+import {
   backupTargetSupportsIncremental,
   databaseEngineSupportsLogicalBackups,
   relaySnapshotSchema,
@@ -63,7 +69,9 @@ export async function requireRunTargetPermission(
 ): Promise<void> {
   if (target.kind === "platform") {
     if (isPlatformAdmin(user)) return
-    throw new Error("Platform backups require administrator access")
+    throw new PermissionDeniedError({
+      message: "Platform backups require administrator access",
+    })
   }
   if (target.kind === "volume") {
     return requireBackupTargetPermission(user, target.relayId, target, action)
@@ -100,7 +108,7 @@ async function requireRunStorage(
       { platformTarget, userId: user.id }
     )
     if (use === "unavailable" || use === "platform_only") {
-      throw new Error(backupDestinationRefusal(use))
+      throw new InvalidRequestError({ message: backupDestinationRefusal(use) })
     }
     personal ||= use === "personal"
   }
@@ -139,7 +147,11 @@ async function relayMembers(
     )
     const known = new Set(snapshot.instances.map((instance) => instance.id))
     for (const { id } of instances) {
-      if (!known.has(id)) throw new Error("Server not found on this Relay")
+      if (!known.has(id))
+        throw ResourceNotFoundError.make({
+          message: "Server not found on this Relay",
+          resource: "instance",
+        })
       members.push({
         artifactKind: "archive",
         mode,
@@ -165,11 +177,15 @@ async function relayMembers(
       const database = records.find(
         (record) => record.relayId === relay.id && record.databaseId === id
       )
-      if (!database) throw new Error("Database not found on this Relay")
+      if (!database)
+        throw ResourceNotFoundError.make({
+          message: "Database not found on this Relay",
+          resource: "database",
+        })
       if (!databaseEngineSupportsLogicalBackups(database.engine)) {
-        throw new Error(
-          `${database.engine} logical backups are not supported yet`
-        )
+        throw new InvalidRequestError({
+          message: `${database.engine} logical backups are not supported yet`,
+        })
       }
       members.push({
         artifactKind: "database_dump",
@@ -186,14 +202,18 @@ async function relayMembers(
     // Every App that uses any of them stops, so each takes permission.
     const listing = await readRelayVolumes(relay, subject)
     if (!listing.protection.ready) {
-      throw new Error(
-        `The Relay doesn't know yet which Apps use these volumes${listing.protection.reason ? `: ${listing.protection.reason}` : ""}`
-      )
+      throw new StateConflictError({
+        message: `The Relay doesn't know yet which Apps use these volumes${listing.protection.reason ? `: ${listing.protection.reason}` : ""}`,
+      })
     }
     const users = new Set<string>()
     for (const { id } of volumes) {
       const volume = listing.volumes.find((candidate) => candidate.id === id)
-      if (!volume) throw new Error("Volume not found on this Relay")
+      if (!volume)
+        throw ResourceNotFoundError.make({
+          message: "Volume not found on this Relay",
+          resource: "volume",
+        })
       for (const user of volume.users) users.add(user.appId)
     }
     await requireAppsPermission(
@@ -244,7 +264,9 @@ export async function createBackupRunHandler(
     data.mode === "incremental" &&
     !data.targets.some(({ kind }) => backupTargetSupportsIncremental(kind))
   ) {
-    throw new Error("None of these can be backed up incrementally")
+    throw new InvalidRequestError({
+      message: "None of these can be backed up incrementally",
+    })
   }
   await requireRunStorage(user, data)
   const members: Array<Member> = []

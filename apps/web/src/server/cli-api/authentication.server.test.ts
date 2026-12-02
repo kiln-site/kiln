@@ -23,7 +23,8 @@ import { insertUser } from "@/test/seed"
 import { refusals } from "./errors.server"
 import { CliApiMiddlewareLive } from "./middleware.server"
 
-vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+// Before the imports above load Better Auth, which reads it.
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 afterAll(() => disposeAppRuntime())
 
 const verified = { emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)) }

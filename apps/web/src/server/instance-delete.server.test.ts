@@ -222,6 +222,15 @@ const refusal = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
     )
   )
 
+// What a refused deletion told whoever asked.
+const refusalMessage = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
+  deletion.pipe(
+    Effect.flip,
+    Effect.map((cause) =>
+      cause instanceof Error ? cause.message : String(cause)
+    )
+  )
+
 const deletions = selectRows<{ resource_id: string }>("resource_deletion")
 
 // The owner's wrong passwords, as the attempt limit counts them.
@@ -352,26 +361,50 @@ describeMysql("Deleting an instance", () => {
       60_000
     )
 
-    // A database is backed up first only when that's asked, its Relay runs
-    // it, and a dump can reach its data; only then does it take backing up.
+    // A database is backed up first when that's asked, which takes backing
+    // it up and a live dump: an engine that has one, of a database that
+    // runs. One asked of anything else is refused, recording nothing,
+    // rather than skipped.
     it.effect(
-      "backs a database up first only when it can, taking backing up only then",
+      "backs a database up first when asked, and refuses a backup it can't take",
       () =>
         Effect.gen(function* () {
           // An engine whose data no dump reaches.
           yield* seed("redis")
           relay.databases.add(databaseId)
-          yield* remove("database", { createBackup: true })
+          assert.strictEqual(
+            yield* refusal(remove("database", { createBackup: true })),
+            "InvalidRequestError"
+          )
+          assert.lengthOf(yield* deletions, 0)
+          yield* remove("database", { createBackup: false })
           const redis = yield* until(databaseId, ["completed", "failed"])
           assert.strictEqual(redis?.status, "completed")
 
           // One its Relay lists nothing of, as after a delete that stopped
           // partway.
           yield* seed()
-          yield* remove("database", { createBackup: true })
+          assert.strictEqual(
+            yield* refusal(remove("database", { createBackup: true })),
+            "InvalidRequestError"
+          )
+          assert.lengthOf(yield* deletions, 0)
+          yield* remove("database", { createBackup: false })
           const missing = yield* until(databaseId, ["completed", "failed"])
           assert.strictEqual(missing?.status, "completed")
           assert.lengthOf(yield* selectRows("backup"), 0)
+
+          // One it has stopped: no live dump to take.
+          yield* seed()
+          relay.databases.add(databaseId)
+          relay.stoppedDatabases.add(databaseId)
+          yield* alsoOn(databaseId, "backup.create")
+          assert.strictEqual(
+            yield* refusal(remove("database", { createBackup: true })),
+            "InvalidRequestError"
+          )
+          assert.lengthOf(yield* deletions, 0)
+          relay.stoppedDatabases.delete(databaseId)
 
           // One it runs: refused without backing up, then backed up first.
           yield* seed()
@@ -486,7 +519,7 @@ describeMysql("Deleting an instance", () => {
         yield* directory.claim("tunnel", tunnelId, null)
 
         assert.strictEqual(
-          yield* refusal(
+          yield* refusalMessage(
             runOperation(
               instanceDelete,
               {

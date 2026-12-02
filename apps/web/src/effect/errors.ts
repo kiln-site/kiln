@@ -164,6 +164,26 @@ export class PermissionDeniedError extends Schema.TaggedError<PermissionDeniedEr
   { message: Schema.String }
 ) {}
 
+/**
+ * What was asked can't be done as asked, as a verb an instance's kind
+ * doesn't have or a value its kind doesn't take. Its message says why, for
+ * whoever asked.
+ */
+export class InvalidRequestError extends Schema.TaggedError<InvalidRequestError>()(
+  "InvalidRequestError",
+  { message: Schema.String }
+) {}
+
+/**
+ * What was asked can't be done while its target is as it is, as restoring
+ * into a game server that runs. Its message says what to do, for whoever
+ * asked.
+ */
+export class StateConflictError extends Schema.TaggedError<StateConflictError>()(
+  "StateConflictError",
+  { message: Schema.String }
+) {}
+
 export class ResourceNotFoundError extends Schema.TaggedError<ResourceNotFoundError>()(
   "ResourceNotFoundError",
   {
@@ -246,10 +266,12 @@ export type AppError =
   | DatabaseError
   | ExternalServiceError
   | FilePinLimitError
+  | InvalidRequestError
   | PermissionDeniedError
   | RelayResponseError
   | RelayUnavailableError
   | ResourceNotFoundError
+  | StateConflictError
   | TailscaleOrchestrationError
 
 /**

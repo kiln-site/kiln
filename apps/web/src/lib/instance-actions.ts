@@ -106,16 +106,16 @@ export async function renameInstanceTo<
 
 /**
  * Deletes an instance: a game server, an App or a database. A game server
- * or a database is backed up first unless `createBackup` is false, to
- * `storageId` or its Relay's disk; an App takes the volumes named in
- * `volumeIds` with it.
+ * or a database is backed up first when `createBackup` says so, to
+ * `storageId` or its Relay's disk; an App, which has no final backup, takes
+ * the volumes named in `volumeIds` with it.
  */
 export async function deleteInstanceConfirmed<
   Kind extends "server" | "app" | "database",
 >(
   instance: ShownInstance<Kind>,
   options: DeleteConfirmation & {
-    readonly createBackup?: boolean
+    readonly createBackup: boolean
     readonly storageId?: string | null
     readonly volumeIds?: ReadonlyArray<string>
   }

@@ -1,11 +1,8 @@
 import { createServerFn } from "@tanstack/react-start"
 import { Effect } from "effect"
 import {
-  appIdFromFileRoot,
-  isRelayFileRoot,
   projectRelayInstanceOverview,
   relayFileActivitySchema,
-  relayFileContentSchema,
   relayDirectoryPageInputSchema,
   relayDirectorySizesInputSchema,
   relayDirectorySizesSchema,
@@ -15,7 +12,6 @@ import {
   relayFileMutationInputSchema,
   relayFileMutationResultSchema,
   relayFileTreeSchema,
-  relayConsoleCommandResultSchema,
   relayConsoleCommandSchema,
   relayConsoleCompletionInputSchema,
   relayConsoleCompletionSchema,
@@ -36,6 +32,7 @@ import {
   databaseQueryResultSchema,
   databaseRowsInputSchema,
   databaseRowsSchema,
+  relaySubject,
   type DatabaseReadRequest,
   type DatabaseWriteRequest,
 } from "@workspace/contracts"
@@ -98,12 +95,18 @@ import { dnsKey } from "@/lib/dns-operations"
 import { filePinsKey, fileRootKey } from "@/lib/file-lanes"
 import { exclusive, resourceKey, shared } from "@/operations/lanes"
 import {
-  asking,
   operation,
   runOperationPromise,
   signedIn,
 } from "@/operations/operation"
 import { promiseEffect } from "@/effect/promise"
+import { sendConsoleCommand } from "@/server/game-server-console.server"
+import {
+  fileOperation,
+  publishFileActivityChange,
+  recordFileActivityBestEffort,
+  saveFile,
+} from "@/server/file-changes.server"
 
 const instanceInputSchema = z.object({
   instanceId: z.string().min(1),
@@ -342,18 +345,15 @@ const instanceDnsKey = (input: { instanceId: string; relayId: string }) =>
 export const sendRelayConsoleCommand = createServerFn({ method: "POST" })
   .validator(consoleCommandInputSchema)
   .handler(async ({ data }) => {
-    const value = await relayRequest(
-      `/v1/instances/${encodeURIComponent(data.instanceId)}/console`,
-      {
-        body: JSON.stringify({ command: data.command }),
-        headers: { "Content-Type": "application/json" },
-        method: "POST",
-      },
-      "instance.console.write",
-      data.instanceId,
-      data.relayId
+    const user = await instanceSessionUser()
+    return runAppEffect(
+      "relay.console.write",
+      sendConsoleCommand(
+        { person: user, subject: relaySubject({ user }) },
+        { id: data.instanceId, relayId: data.relayId },
+        data.command
+      )
     )
-    return relayConsoleCommandResultSchema.parse(value)
   })
 
 export const completeRelayConsoleCommand = createServerFn({ method: "POST" })
@@ -708,92 +708,11 @@ export const recordRelayFileView = createServerFn({ method: "POST" })
     })
   )
 
-/**
- * A change to the files of a game server, an App's folder or a Relay's host
- * files, holding what they belong to shared (`fileRootKey`): the Relay
- * orders the writes, and a deletion or restore of it waits for them.
- */
-const fileOperation = <
-  Input extends { readonly instanceId: string; readonly relayId: string },
-  A,
->(definition: {
-  readonly name: string
-  readonly doing: string
-  readonly access: (input: Input) => FileRootAccess
-  /** The change, for the person who asked and as a Relay is told they did. */
-  readonly run: (
-    user: AuthenticatedUser,
-    input: Input,
-    subject: string
-  ) => Promise<A>
-}) =>
-  operation<Input>()({
-    name: definition.name,
-    doing: definition.doing,
-    authorize: (args) =>
-      asking(args).pipe(
-        Effect.tap(({ person }) =>
-          promiseEffect(() =>
-            requireFileRootPermission(
-              person,
-              args.input.relayId,
-              args.input.instanceId,
-              definition.access(args.input)
-            )
-          )
-        )
-      ),
-    locks: ({ input }) => [
-      shared(fileRootKey(input.relayId, input.instanceId)),
-    ],
-    run: ({ context: { person, subject }, input }) =>
-      promiseEffect(() => definition.run(person, input, subject)),
-    audit: ({ input }) => {
-      const appId = appIdFromFileRoot(input.instanceId)
-      return isRelayFileRoot(input.instanceId)
-        ? { id: input.relayId, kind: "relay", relayId: input.relayId }
-        : appId
-          ? { id: appId, kind: "app", relayId: input.relayId }
-          : { id: input.instanceId, kind: "instance", relayId: input.relayId }
-    },
-  })
-
-const saveFile = fileOperation({
-  name: "files.save",
-  doing: "Saving a file here",
-  access: () => "write",
-  run: saveFileHandler,
-})
-
 export const saveRelayFile = createServerFn({ method: "POST" })
   .validator(saveFileInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(saveFile, data, { user: await instanceSessionUser() })
   )
-
-async function saveFileHandler(
-  _user: AuthenticatedUser,
-  data: z.infer<typeof saveFileInputSchema>,
-  subject: string
-) {
-  const { instanceId, path, relayId, ...input } = data
-  const relay = await instanceRelay(relayId)
-  const response = await relayFetch(
-    relay,
-    `/v1/instances/${encodeURIComponent(instanceId)}/file?path=${encodeURIComponent(path)}`,
-    { method: "PUT", body: JSON.stringify(input) },
-    undefined,
-    subject
-  )
-  const file = relayFileContentSchema.parse(await response.json())
-  await recordFileActivityBestEffort(
-    "edit",
-    recordFileEdited(relay.id, instanceId, path),
-    relay.id,
-    instanceId
-  )
-  return file
-}
 
 // A SQLite file in a file root: reads, and the writes `changeSqliteFile`
 // makes, asked as `writer`.
@@ -1186,41 +1105,6 @@ const uploadLogEffect = Effect.fn("mclogs.upload")(function* (
 
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause)
-}
-
-async function recordFileActivityBestEffort(
-  kind: "edit" | "view",
-  operation: Promise<void>,
-  relayId: string,
-  instanceId: string
-): Promise<void> {
-  await Effect.runPromise(
-    Effect.tryPromise({
-      try: () => operation,
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.tap(() =>
-        Effect.sync(() => publishFileActivityChange(relayId, instanceId))
-      ),
-      Effect.catch((cause) =>
-        Effect.sync(() => {
-          console.warn(
-            `[Kiln Files] The ${kind} succeeded, but its recent-file activity could not be recorded:`,
-            cause
-          )
-        })
-      )
-    )
-  )
-}
-
-function publishFileActivityChange(relayId: string, instanceId: string): void {
-  publishRealtimeChange({
-    audience: { kind: "relays", relayIds: [relayId] },
-    scope: { instanceId, relayId },
-    topics: ["file-activity"],
-    type: "hearth.invalidate",
-  })
 }
 
 async function relayRequest(

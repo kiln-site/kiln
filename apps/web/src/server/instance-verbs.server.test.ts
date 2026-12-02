@@ -202,6 +202,16 @@ const refusal = (run: () => Promise<unknown>) =>
     )
   )
 
+// What a refused change told whoever asked, or null if it went through.
+const refusalMessage = (run: () => Promise<unknown>) =>
+  Effect.promise(() =>
+    run().then(
+      () => null,
+      (cause: unknown) =>
+        cause instanceof Error ? cause.message : String(cause)
+    )
+  )
+
 describeMysql("what every instance can be asked to do", () => {
   afterEach(() => relay.rpc.mockReset())
 
@@ -461,7 +471,7 @@ describeMysql("what every instance can be asked to do", () => {
           )
           // A tunnel has no limits of its own, and a Relay isn't renamed here.
           assert.match(
-            (yield* refusal(() =>
+            (yield* refusalMessage(() =>
               runOperationPromise(
                 instanceLimits,
                 { id: tunnel, limits: {} },
@@ -471,7 +481,7 @@ describeMysql("what every instance can be asked to do", () => {
             /tunnel has no limits/u
           )
           assert.match(
-            (yield* refusal(() =>
+            (yield* refusalMessage(() =>
               runOperationPromise(
                 instanceRename,
                 { id: relayId, name: "Elsewhere" },
@@ -571,9 +581,15 @@ describeMysql("what every instance can be asked to do", () => {
           )
           assert.deepStrictEqual(whole, {
             kind: "tunnel",
+            name: "Home",
             outcomes: [
-              { error: null, gatewayId, relayId },
-              { error: null, gatewayId: otherGatewayId, relayId: otherRelayId },
+              { error: null, failure: null, gatewayId, relayId },
+              {
+                error: null,
+                failure: null,
+                gatewayId: otherGatewayId,
+                relayId: otherRelayId,
+              },
             ],
           })
 
@@ -585,7 +601,8 @@ describeMysql("what every instance can be asked to do", () => {
           )
           assert.deepStrictEqual(part, {
             kind: "tunnel",
-            outcomes: [{ error: null, gatewayId, relayId }],
+            name: "Home",
+            outcomes: [{ error: null, failure: null, gatewayId, relayId }],
           })
           assert.strictEqual(
             (yield* Effect.promise(() => stop(gatewayId, "relay-operator")))

@@ -49,10 +49,17 @@ const readOnlyCliCalls: Record<string, string> = {
 
 // CLI API endpoints (`group.endpoint`) that change something yet stay open
 // to read-only credentials.
-const readOnlyCliEndpoints: Record<string, string> = {}
+const readOnlyCliEndpoints: Record<string, string> = {
+  "account.revoke": "Signs this CLI out: it takes away only its own access",
+  "backups.download":
+    "Signs a short-lived link to a backup the caller may download",
+}
 
 // CLI API endpoints that change something without running an operation.
-const cliEndpointsNotOperations: Record<string, string> = {}
+const cliEndpointsNotOperations: Record<string, string> = {
+  "servers.console":
+    "Console input, which the Relay orders in the game server's lifecycle lane",
+}
 
 // Deleting a game server, database, App, or volume asks its name and the
 // account password, from the browser and the CLI alike: each of these must

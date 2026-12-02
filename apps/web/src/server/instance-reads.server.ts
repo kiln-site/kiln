@@ -264,7 +264,9 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
           server.publicHost && server.publicPort
             ? `${server.publicHost}:${server.publicPort}`
             : null,
-        limits: server.limits,
+        // What's saved, as its page shows them: limits changed since it
+        // last started are its pending ones until it next restarts.
+        limits: server.pendingLimits ?? server.limits,
         resources: server.resources
           ? {
               cpuPercent: server.resources.cpu.percent,

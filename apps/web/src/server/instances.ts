@@ -85,7 +85,9 @@ export const renameInstance = createServerFn({ method: "POST" })
 export const deleteInstance = createServerFn({ method: "POST" })
   .validator(
     instanceInput.extend(deleteConfirmationSchema.shape).extend({
-      createBackup: z.boolean().default(true),
+      // Said every time: a final backup asked of a kind or an instance that
+      // has none is refused, never skipped.
+      createBackup: z.boolean(),
       storageId: instanceIdSchema.nullable().default(null),
       volumeIds: z.array(relayVolumeIdSchema).max(32).default([]),
     })

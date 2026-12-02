@@ -3,6 +3,8 @@ const EXPECTED_ERROR_TAGS = new Set([
   "DomainConfigurationError",
   // An ID that names no instance, as one mistyped or never made.
   "InstanceNotFoundError",
+  // A request its target can't take, said to whoever asked.
+  "InvalidRequestError",
   // A Kiln file that can't be used, said to whoever wrote it.
   "KilnFileError",
   // A person's change refused while something else changes what it would:
@@ -13,6 +15,8 @@ const EXPECTED_ERROR_TAGS = new Set([
   "ResourceBeingDeletedError",
   "ResourceDeletionConflictError",
   "ResourceNotFoundError",
+  // A request its target's state doesn't allow now, said to whoever asked.
+  "StateConflictError",
 ])
 
 /** Outcomes the app handles on purpose, so they are not reported as errors. */

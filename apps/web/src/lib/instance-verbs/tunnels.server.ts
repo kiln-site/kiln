@@ -2,19 +2,22 @@ import {
   instanceNouns,
   instancePowerPermission,
   relayControlDeadlineMs,
+  relayRefusalOf,
   tunnelSchema,
   type AccessPermission,
   type RelayPowerAction,
 } from "@workspace/contracts"
-import { Effect } from "effect"
+import { logException } from "@workspace/telemetry"
+import { Effect, Predicate } from "effect"
 
-import { ResourceNotFoundError } from "@/effect/errors"
+import { RelayUnavailableError, ResourceNotFoundError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayRpc } from "@/lib/relay-connection"
 import { asGatewayDeployment } from "@/lib/server-deployments.server"
 import { tunnelKey } from "@/lib/tunnel-lanes"
+import { isExpectedAppError } from "@/observability/error-policy"
 import { exclusive, partKey } from "@/operations/lanes"
 import {
   loadTunnelRecordEffect,
@@ -47,9 +50,85 @@ const tunnelGatewaysKey = (id: string) => partKey(tunnelKey(id), "gateways")
 
 /** What a change to every gateway did on each, in the tunnel's order. */
 export interface GatewayOutcome {
+  /** Why it failed, as the page shows it; null where it went through. */
   error: string | null
+  /**
+   * Why it failed, as safe to tell whoever asked anywhere: the refusal's own
+   * words, Hearth's or a Relay's written for people (`relayRefusals`), and
+   * otherwise only that it failed, with the Relay's request ID to find it
+   * by. Null where it went through.
+   */
+  failure: GatewayFailure | null
   gatewayId: string
   relayId: string
+}
+
+export interface GatewayFailure {
+  /** A refusal's kind, or `failed` for a failure only telemetry explains. */
+  readonly kind:
+    | "busy"
+    | "conflict"
+    | "failed"
+    | "forbidden"
+    | "invalid"
+    | "not_found"
+    | "unavailable"
+  readonly message: string
+  readonly retryable: boolean
+  readonly requestId: string | null
+}
+
+// A gateway's failure as `GatewayFailure` tells it. One that is no refusal
+// is reported, as Hearth reports any unexpected failure.
+const failureOf = (cause: unknown): Effect.Effect<GatewayFailure> => {
+  if (cause instanceof RelayUnavailableError) {
+    const requestId = cause.requestId ?? null
+    if (!cause.code) {
+      return Effect.succeed({
+        kind: "unavailable",
+        message: "Hearth could not reach the Relay.",
+        requestId,
+        retryable: cause.retryable ?? true,
+      })
+    }
+    const refusal = relayRefusalOf(cause.code)
+    if (refusal) {
+      return Effect.succeed({
+        kind: refusal,
+        message: cause.message,
+        requestId,
+        retryable: refusal === "busy" || (cause.retryable ?? false),
+      })
+    }
+    return logException(cause, { operation: "Instances.gateway" }).pipe(
+      Effect.as({
+        kind: "failed" as const,
+        message: "The Relay could not complete the request.",
+        requestId,
+        retryable: false,
+      })
+    )
+  }
+  if (isExpectedAppError(cause) && cause instanceof Error) {
+    return Effect.succeed({
+      kind:
+        Predicate.hasProperty(cause, "_tag") &&
+        cause._tag === "PermissionDeniedError"
+          ? "forbidden"
+          : "invalid",
+      message: cause.message,
+      requestId: null,
+      retryable: false,
+    })
+  }
+  return logException(cause, { operation: "Instances.gateway" }).pipe(
+    Effect.as({
+      kind: "failed" as const,
+      message: "Hearth could not change this gateway.",
+      requestId: null,
+      retryable: false,
+    })
+  )
 }
 
 const powerGateway = Effect.fnUntraced(function* (
@@ -154,27 +233,26 @@ const acrossGateways = (
     gateway: GatewayRecord
   ) => Effect.Effect<unknown, unknown, AppServices>
 ): Effect.Effect<
-  Prepared<{ kind: "tunnel"; outcomes: Array<GatewayOutcome> }>,
+  Prepared<{ kind: "tunnel"; name: string; outcomes: Array<GatewayOutcome> }>,
   unknown,
   AppServices
 > =>
   // Its ID outlives it in the directory: one deleted since is no tunnel
   // to change, rather than one with no gateways.
-  loadTunnelRecordEffect(tunnelId).pipe(
-    Effect.filterOrFail(
-      (tunnel) => tunnel !== null,
-      () =>
-        ResourceNotFoundError.make({
-          message: "Tunnel not found",
-          resource: "tunnel",
-        })
-    ),
-    Effect.andThen(
-      promiseEffect(() =>
-        requireTunnelGateways(asker.person, tunnelId, permission)
-      )
-    ),
-    Effect.map((gateways) => ({
+  Effect.gen(function* () {
+    const tunnel = yield* loadTunnelRecordEffect(tunnelId)
+    if (!tunnel) {
+      return yield* ResourceNotFoundError.make({
+        message: "Tunnel not found",
+        resource: "tunnel",
+      })
+    }
+    const gateways = yield* promiseEffect(() =>
+      requireTunnelGateways(asker.person, tunnelId, permission)
+    )
+    return { gateways, tunnel }
+  }).pipe(
+    Effect.map(({ gateways, tunnel }) => ({
       doing,
       locks: [
         exclusive(tunnelGatewaysKey(tunnelId)),
@@ -182,19 +260,28 @@ const acrossGateways = (
       ],
       run: Effect.forEach(gateways, (gateway) =>
         change(gateway).pipe(
-          Effect.match({
+          Effect.matchEffect({
             onFailure: (cause) =>
-              cause instanceof Error ? cause.message : String(cause),
-            onSuccess: () => null,
+              failureOf(cause).pipe(
+                Effect.map((failure) => ({
+                  error: cause instanceof Error ? cause.message : String(cause),
+                  failure,
+                }))
+              ),
+            onSuccess: () => Effect.succeed({ error: null, failure: null }),
           }),
-          Effect.map((error): GatewayOutcome => ({
-            error,
+          Effect.map((outcome): GatewayOutcome => ({
+            ...outcome,
             gatewayId: gateway.id,
             relayId: gateway.relayId,
           }))
         )
       ).pipe(
-        Effect.map((outcomes) => ({ kind: "tunnel" as const, outcomes })),
+        Effect.map((outcomes) => ({
+          kind: "tunnel" as const,
+          name: tunnel.name,
+          outcomes,
+        })),
         Effect.ensuring(tunnelChanged)
       ),
     }))

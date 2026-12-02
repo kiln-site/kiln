@@ -57,7 +57,7 @@ import {
   type ResourceLimits,
 } from "@workspace/contracts"
 
-import { RelayStateError } from "./errors.js"
+import { ProvisioningConflictError, RelayStateError } from "./errors.js"
 import { BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS } from "../browser-security.js"
 import {
   makeRelayScheduleState,
@@ -873,7 +873,10 @@ export class RelayStateStore extends Context.Service<
         "attempt" | "createdAt" | "error" | "status" | "updatedAt"
       >,
       now: number
-    ) => Effect.Effect<RelayProvisioningJob, RelayStateError>
+    ) => Effect.Effect<
+      RelayProvisioningJob,
+      ProvisioningConflictError | RelayStateError
+    >
     readonly claimProvisioningJob: (
       kind: RelayProvisioningKind,
       instanceId: string,
@@ -2367,6 +2370,13 @@ const makeRelayStateStore = Effect.gen(function* () {
   yield* sql`PRAGMA synchronous = NORMAL`
   yield* SqliteMigrator.run({ loader: migrations })
 
+  // A provisioning request for a key or an instance whose job another
+  // request made.
+  const provisioningConflict = () =>
+    new ProvisioningConflictError({
+      message:
+        "Another request to create this instance, with different settings, is already under way",
+    })
   const run = <T>(operation: string, effect: Effect.Effect<T, unknown>) =>
     effect.pipe(
       Effect.mapError((cause) => RelayStateError.make({ operation, cause })),
@@ -4138,18 +4148,38 @@ const makeRelayStateStore = Effect.gen(function* () {
         "enqueue_provisioning_job",
         sql.withTransaction(
           Effect.gen(function* () {
+            const sameRequest = (job: RelayProvisioningJob) =>
+              job.kind === input.kind &&
+              job.instanceId === input.instanceId &&
+              JSON.stringify(job.input) === JSON.stringify(input.input)
             const existing = (yield* provisioningJobs({
               idempotencyKey: input.idempotencyKey,
             }))[0]
             if (existing) {
-              if (
-                JSON.stringify(existing.input) !== JSON.stringify(input.input)
-              ) {
-                return yield* Effect.fail(
-                  new Error("Provisioning key already has different input")
-                )
+              // A key names one request for one instance: the same key for
+              // another is another request, never the first one's job.
+              if (!sameRequest(existing)) {
+                return yield* provisioningConflict()
               }
               return existing
+            }
+            // A job kept under the key's earlier form, before Hearth scoped
+            // game servers' keys to who asked: the instance Hearth reserved
+            // for the request finds it, and the same request takes it over
+            // under its key now.
+            const kept = (yield* provisioningJobs({
+              instanceId: input.instanceId,
+            }))[0]
+            if (kept) {
+              if (!sameRequest(kept)) {
+                return yield* provisioningConflict()
+              }
+              yield* sql`
+                UPDATE relay_instance_provisioning_jobs
+                SET idempotency_key = ${input.idempotencyKey}
+                WHERE instance_id = ${input.instanceId}
+              `
+              return { ...kept, idempotencyKey: input.idempotencyKey }
             }
             yield* sql`
               INSERT INTO relay_instance_provisioning_jobs (
@@ -4173,6 +4203,12 @@ const makeRelayStateStore = Effect.gen(function* () {
               ? Effect.succeed(created)
               : Effect.fail(new Error("Provisioning job was not persisted"))
           })
+        )
+      ).pipe(
+        // Refusing a request answers it; the store itself didn't fail.
+        Effect.catchIf(
+          (error) => error.cause instanceof ProvisioningConflictError,
+          (error) => Effect.fail(error.cause as ProvisioningConflictError)
         )
       ),
     claimProvisioningJob: (kind, instanceId, now) =>

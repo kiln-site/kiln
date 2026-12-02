@@ -324,7 +324,9 @@ ended. Ended ones are kept for 30 days.
    A read is `GET`, unless its input is too large or too secret for a URL
    (`readsOverPost`); sessions, keystrokes and capability signing change
    nothing an operation orders (`notOperations`). Each exception gives its
-   reason.
+   reason. The same test reads the CLI API's definition: every endpoint
+   that isn't a `GET` must run an operation, unless it's in
+   `cliEndpointsNotOperations`, as console input is.
 
 For a step several features share that must not interleave with itself,
 such as a DNS update, `inLanes(name, doing, locks, effect)` runs it as an

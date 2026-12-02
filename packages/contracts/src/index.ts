@@ -210,7 +210,13 @@ export const databaseEngineSchema = z.enum([
 
 export const databaseIdSchema = instanceIdSchema
 
-export const relayDatabaseNameSchema = z.string().trim().min(1).max(120)
+/** The longest name a database or an App may have. */
+export const MAXIMUM_RESOURCE_NAME_LENGTH = 120
+export const relayDatabaseNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAXIMUM_RESOURCE_NAME_LENGTH)
 
 // What joins a database's network, by its kind's code name: a game server,
 // an App (every service of it), or another database.
@@ -3526,6 +3532,33 @@ export function databaseEngineSupportsLogicalBackups(
   engine: DatabaseEngine
 ): boolean {
   return engine === "mysql" || engine === "mariadb" || engine === "postgres"
+}
+
+/**
+ * Why a database's final backup can't be taken, or null when nothing known
+ * of it says so. A final backup is a live dump: its engine has to have dumps
+ * and the database has to be running. `state` is what its Relay holds of it:
+ * `missing`, `provisioning` while it is set up, or its observed state; null
+ * where that isn't known, which only the backup itself can then refuse.
+ */
+export function databaseFinalBackupProblem(
+  engine: DatabaseEngine,
+  state: string | null
+): string | null {
+  if (!databaseEngineSupportsLogicalBackups(engine)) {
+    return `A ${engine} database has no dump to back up`
+  }
+  switch (state) {
+    case null:
+    case "running":
+      return null
+    case "missing":
+      return "Its Relay has nothing of this database left to back up"
+    case "provisioning":
+      return "This database hasn't finished being set up, so it has nothing to back up"
+    default:
+      return "A final backup is a live dump, and this database isn't running"
+  }
 }
 
 // SQL engines whose tables the database viewer can browse and edit.

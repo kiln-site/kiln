@@ -26,7 +26,7 @@ import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import {
-  databaseEngineSupportsLogicalBackups,
+  databaseFinalBackupProblem,
   databaseFileRootId,
 } from "@workspace/contracts"
 
@@ -541,10 +541,18 @@ export function DeleteDatabaseDialog({
   onDeleted,
   onOpenChange,
 }: {
+  // What its Relay holds of it, where the page knows. Hearth refuses a
+  // backup that can't be taken by the same rule, saying why.
   database: Pick<
     ManagedDatabase,
     "id" | "name" | "relayId" | "permissions" | "engine" | "databaseName"
-  >
+  > &
+    Partial<
+      Pick<
+        ManagedDatabase,
+        "inventoryStatus" | "observedState" | "provisioning"
+      >
+    >
   open: boolean
   // Runs before the database lists refresh, so a page showing the database
   // can leave first.
@@ -553,7 +561,20 @@ export function DeleteDatabaseDialog({
 }) {
   const queryClient = useQueryClient()
   const confirmation = useDeleteConfirmation(database.name)
-  const supportsBackup = databaseEngineSupportsLogicalBackups(database.engine)
+  // A final backup is offered only when a live dump can be taken, by the
+  // rule Hearth refuses one asked of anything else.
+  const backupProblem = databaseFinalBackupProblem(
+    database.engine,
+    database.inventoryStatus === "missing"
+      ? "missing"
+      : database.provisioning
+        ? "provisioning"
+        : database.inventoryStatus === "available"
+          ? (database.observedState ?? null)
+          : null
+  )
+  const backupUnavailable = backupProblem && `${backupProblem}.`
+  const supportsBackup = backupUnavailable === null
   const [createBackup, setCreateBackup] = React.useState(supportsBackup)
   const [backupDestination, setBackupDestination] = React.useState("local")
   const remove = useMutation({
@@ -614,7 +635,7 @@ export function DeleteDatabaseDialog({
             label="Back up database before deleting"
             open={open}
             pending={remove.isPending}
-            unavailable="This database engine does not support logical backups."
+            unavailable={backupUnavailable ?? undefined}
             onCreateBackupChange={setCreateBackup}
             onDestinationChange={setBackupDestination}
           />

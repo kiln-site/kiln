@@ -60,7 +60,7 @@ export function DeleteAppDialog({
     mutationFn: () =>
       deleteInstanceConfirmed(
         { id: app.id, kind: "app", relayId: app.relayId },
-        { ...confirmation.input, volumeIds }
+        { ...confirmation.input, createBackup: false, volumeIds }
       ),
     onSuccess: async () => {
       onDeleted?.()

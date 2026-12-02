@@ -237,8 +237,9 @@ export const serverRecords = selectRows<{ instance_id: string }>(
 export const deletionRelay = {
   apps: new Set<string>(),
   changes: [] as Array<string>,
-  // The databases it lists.
+  // The databases it lists, running unless they are among those stopped.
   databases: new Set<string>(),
+  stoppedDatabases: new Set<string>(),
   frozen: new Map<string, string>(),
   journal: new Map<string, unknown>(),
   servers: new Set<string>(),
@@ -299,6 +300,7 @@ function resetDeletionRelay(servers: ReadonlyArray<string>): void {
   deletionRelay.apps.clear()
   deletionRelay.changes.length = 0
   deletionRelay.databases.clear()
+  deletionRelay.stoppedDatabases.clear()
   deletionRelay.frozen.clear()
   deletionRelay.journal.clear()
   deletionRelay.servers.clear()
@@ -339,8 +341,16 @@ export const deletionRelayConnection = {
       const id = String(
         (payload.requests as Array<{ id: string }>)[0]?.id ?? ""
       )
-      return (operation === "app.list" ? state.apps : state.databases).has(id)
-        ? [{ id }]
+      if (operation === "app.list") return state.apps.has(id) ? [{ id }] : []
+      return state.databases.has(id)
+        ? [
+            {
+              id,
+              observedState: state.stoppedDatabases.has(id)
+                ? "stopped"
+                : "running",
+            },
+          ]
         : []
     }
     if (operation === "relay.volumes.read") return listedVolumes()

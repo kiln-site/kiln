@@ -110,6 +110,23 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "This is being deleted."),
         retryable: false,
       })
+    // A verb the instance's kind doesn't have, or a value it doesn't take.
+    case "InvalidRequestError":
+      return new CliInvalid({
+        message: messageOf(cause, "This can't be done as asked."),
+        retryable: false,
+      })
+    // What its state, its Kiln file, a deletion that stopped partway or the
+    // backups catalog doesn't allow now, said as the operation says it.
+    case "StateConflictError":
+    case "KilnFileError":
+    case "ResourceDeletionError":
+    case "BackupLimitError":
+    case "BackupStorageError":
+      return new CliConflict({
+        message: messageOf(cause, "This can't be done now."),
+        retryable: false,
+      })
     default:
       return null
   }

@@ -4,6 +4,11 @@ import {
   type BackupTargetKind,
 } from "@workspace/contracts"
 
+import {
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
 import { isPlatformAdmin, listUserGrants } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
@@ -42,9 +47,9 @@ export async function requireBackupTargetPermission(
   if (isPlatformAdmin(user)) return
   const grants = await listUserGrants(user.id, relayId)
   if (!grantsAllowBackup(grants, { ...target, relayId }, action)) {
-    throw new Error(
-      `You do not have permission to ${actionVerbs[action]} ${kindNames[target.kind]}`
-    )
+    throw new PermissionDeniedError({
+      message: `You do not have permission to ${actionVerbs[action]} ${kindNames[target.kind]}`,
+    })
   }
 }
 
@@ -62,11 +67,15 @@ export async function backupTargetUsers(
     await relayRpc(relay, "relay.volumes.read", {}, 30_000, userId)
   )
   const volume = volumes.find((candidate) => candidate.id === target.id)
-  if (!volume) throw new Error("Volume not found on this Relay")
+  if (!volume)
+    throw ResourceNotFoundError.make({
+      message: "Volume not found on this Relay",
+      resource: "volume",
+    })
   if (!protection.ready) {
-    throw new Error(
-      `The Relay doesn't know yet which Apps use this volume${protection.reason ? `: ${protection.reason}` : ""}`
-    )
+    throw new StateConflictError({
+      message: `The Relay doesn't know yet which Apps use this volume${protection.reason ? `: ${protection.reason}` : ""}`,
+    })
   }
   return [...new Set(volume.users.map((user) => user.appId))]
 }
@@ -96,7 +105,7 @@ export async function requireAppsPermission(
             (grant.resourceType === "app" && grant.resourceId === appId))
       )
   )
-  if (denied) throw new Error(reason)
+  if (denied) throw new PermissionDeniedError({ message: reason })
 }
 
 /**

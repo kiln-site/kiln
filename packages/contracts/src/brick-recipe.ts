@@ -35,11 +35,12 @@ export const brickTypes = {
 } as const satisfies Record<BrickKind, ReadonlyArray<string>>
 export type BrickType = (typeof brickTypes)[BrickKind][number]
 
-const inputKeyPattern = /^[a-z][a-z0-9_]{0,47}$/u
+/** A Brick input's key, which is the name its variable is given by. */
+export const brickInputKeyPattern = /^[a-z][a-z0-9_]{0,47}$/u
 const namePattern = /^[a-z][a-z0-9-]{0,31}$/u
 const environmentNamePattern = /^[A-Z_][A-Z0-9_]*$/u
 
-const inputKeySchema = z.string().regex(inputKeyPattern)
+const inputKeySchema = z.string().regex(brickInputKeyPattern)
 const nameSchema = z.string().regex(namePattern)
 const templateSchema = z.string().max(8_192)
 

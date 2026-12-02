@@ -52,6 +52,7 @@ import type {
 
 import {
   BrickRecipeError,
+  ProvisioningConflictError,
   RelayFilesystemError,
   RelayNotFoundError,
 } from "./effect/errors.js"
@@ -2375,6 +2376,11 @@ function controlFailureFor(
   }
   if (cause instanceof RelayNotFoundError) {
     return { code: "not_found", message: cause.message, retryable: false }
+  }
+  // Another request's provisioning job holds the key or the instance; it
+  // stays, so Hearth leaves it alone.
+  if (cause instanceof ProvisioningConflictError) {
+    return { code: "state_conflict", message: cause.message, retryable: false }
   }
   // A Brick's answers or a file request that can't be done as asked, in
   // words the Relay wrote for whoever asked (`refusal`), which Hearth may
