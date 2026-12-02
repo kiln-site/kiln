@@ -3,7 +3,7 @@ import { Effect } from "effect"
 
 import { Database } from "@/effect/database"
 import { PermissionDeniedError, ResourceNotFoundError } from "@/effect/errors"
-import { recoverPromise } from "@/effect/promise"
+import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin, requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -199,13 +199,17 @@ export async function requireTunnelVisible(
   user: AuthenticatedUser,
   target: { readonly kind: "gateway" | "tunnel"; readonly id: string }
 ): Promise<void> {
-  await (target.kind === "tunnel"
-    ? requireTunnelGateways(user, target.id, "instance.read")
-    : requireGatewayPermission(user, target.id, "instance.read").catch(
-        (cause: unknown) => {
-          throw cause instanceof PermissionDeniedError
-            ? notFound("gateway")
-            : cause
-        }
-      ))
+  if (target.kind === "tunnel") {
+    await requireTunnelGateways(user, target.id, "instance.read")
+    return
+  }
+  await Effect.runPromise(
+    promiseEffect(() =>
+      requireGatewayPermission(user, target.id, "instance.read")
+    ).pipe(
+      Effect.mapError((cause) =>
+        cause instanceof PermissionDeniedError ? notFound("gateway") : cause
+      )
+    )
+  )
 }
