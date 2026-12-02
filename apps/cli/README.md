@@ -131,6 +131,9 @@ selected with the positional URL or `--url`. Named profiles are available
 through `--profile`.
 
 `KILN_URL` and `KILN_TOKEN` can bypass the saved profile in CI or scripts.
+A saved credential is sent only to the Hearth it was saved for: a `--url` or
+`KILN_URL` with another scheme, host or port needs `--token` or `KILN_TOKEN`
+too, and the CLI never follows a redirect from Hearth.
 Interactive logins store credentials in macOS Keychain or Windows Credential
 Manager. The profile URL and credential reference remain in the owner-only Kiln
 config file. Existing plaintext profiles migrate automatically the next time the
@@ -183,6 +186,7 @@ kiln backups create server <server-id> --storage local --mode full
 kiln backups sync
 kiln backup restore <backup-id>
 kiln backup download <backup-id>
+kiln backup download <backup-id> ./backup.zip --force
 kiln backup delete <backup-id> --confirm <backup-id>
 ```
 
@@ -214,14 +218,21 @@ servers' files, and verify its advertised SSH host-key fingerprint. HTTPS
 upload sources are downloaded directly by the Relay through the
 authenticated control channel and reject private or reserved network
 destinations. Everything else uses the CLI API. A backup download's signed
-link is never printed. Read-only credentials can discover authorized
+link is never printed. Both downloads save into an owner-only temporary file
+that takes the destination's name once it is whole, and replace an existing
+file only with `--force`. Read-only credentials can discover authorized
 resources, follow logs, read files and download backups, but cannot change
 anything.
 
 Add `--json` to any command for one JSON document on stdout, with errors as
-JSON on stderr. The exit code is 0 on success, 1 when Hearth refuses, 2 for
-a usage error, 3 when not signed in, 4 when forbidden, 5 when Hearth can't
-be reached, and 130 when interrupted.
+one JSON object on stderr (help and `--version` print text). A command
+prints no progress then, except `login`, whose sign-in URL and code are one
+JSON line on stderr. The exit code is 0 on success, 1 when Hearth refuses
+(or a tunnel's change failed on a gateway), 2 for a usage error, 3 when not
+signed in, 4 when forbidden, 5 when Hearth can't be reached or doesn't
+answer in time, and 130 when interrupted. `relays list` shows no count of
+game servers (`kiln list --relay <id>` does), and `activity list` names the
+`TARGET` of any kind.
 
 Run `kiln help` for the complete command reference.
 

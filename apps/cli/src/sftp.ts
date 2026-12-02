@@ -7,11 +7,17 @@ import { Client } from "ssh2"
 import type { SFTPWrapper } from "ssh2"
 
 import type { KilnSession } from "./config.js"
+import { saveDownload } from "./downloads.js"
 import { commandError } from "./errors.js"
 
+/**
+ * Downloads a file, saved as every download is (`saveDownload`): whole, or
+ * not at all.
+ */
 export const downloadSftpFileEffect = Effect.fn("cli.sftp.download")(
   function* (input: {
     connection: typeof CliSftp.Type
+    force: boolean
     localPath: string
     remotePath: string
     session: KilnSession
@@ -20,9 +26,11 @@ export const downloadSftpFileEffect = Effect.fn("cli.sftp.download")(
       input.connection.root,
       input.remotePath
     )
-    yield* withSftp(input.session, input.connection, (sftp) =>
-      sftpOperation("download", (done) =>
-        sftp.fastGet(remotePath, input.localPath, done)
+    yield* saveDownload(input.localPath, input.force, (temporaryPath) =>
+      withSftp(input.session, input.connection, (sftp) =>
+        sftpOperation("download", (done) =>
+          sftp.fastGet(remotePath, temporaryPath, { mode: 0o600 }, done)
+        )
       )
     )
     const details = yield* Effect.tryPromise({

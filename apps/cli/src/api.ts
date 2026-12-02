@@ -5,6 +5,7 @@ import {
 } from "@workspace/contracts"
 import { Context, Duration, Effect, Layer, Option, Stream } from "effect"
 import {
+  FetchHttpClient,
   HttpClient,
   HttpClientError,
   HttpClientRequest,
@@ -15,7 +16,12 @@ import type { z } from "zod"
 
 import { resolveSessionEffect, type KilnSession } from "./config.js"
 import { cliVersion } from "./distribution.js"
-import { commandError, exitCodes, toCommandError } from "./errors.js"
+import {
+  commandError,
+  exitCodes,
+  RequestTimedOut,
+  toCommandError,
+} from "./errors.js"
 import { Profile, Token, Url } from "./globals.js"
 import { answering, streaming, type Answer } from "./output.js"
 
@@ -28,7 +34,10 @@ export const RequestTimeout = Context.Reference<Duration.Duration>(
   { defaultValue: () => Duration.seconds(30) }
 )
 
-// Every request the CLI sends Hearth: who is asking, and how long it waits.
+// Every request the CLI sends Hearth: who is asking, how long it waits, and
+// that it goes to Hearth alone. A redirect is never followed: fetch would
+// send the body again to wherever it points, and a deletion's carries the
+// account password.
 const hearthClient = (client: HttpClient.HttpClient) =>
   client.pipe(
     HttpClient.mapRequest(
@@ -36,18 +45,33 @@ const hearthClient = (client: HttpClient.HttpClient) =>
     ),
     HttpClient.transform((response, request) =>
       RequestTimeout.use((timeout) =>
-        Effect.timeoutOrElse(response, {
-          duration: timeout,
-          orElse: () =>
-            Effect.fail(
+        response.pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, {
+            redirect: "manual",
+          }),
+          Effect.timeoutOrElse({
+            duration: timeout,
+            orElse: () =>
+              Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({
+                    request,
+                    cause: new RequestTimedOut({ timeout }),
+                  }),
+                })
+              ),
+          }),
+          Effect.filterOrFail(
+            (answered) => answered.status < 300 || answered.status >= 400,
+            (answered) =>
               new HttpClientError.HttpClientError({
-                reason: new HttpClientError.TransportError({
+                reason: new HttpClientError.StatusCodeError({
                   request,
-                  description: `No answer within ${Duration.format(timeout)}`,
+                  response: answered,
                 }),
               })
-            ),
-        })
+          )
+        )
       )
     )
   )
@@ -128,8 +152,8 @@ export const requestOutsideApi = Effect.fn("Hearth.requestOutsideApi")(
     if (response.status >= 200 && response.status < 300) {
       const parsed = schema.safeParse(body)
       if (parsed.success) return parsed.data
+      // The parser's issues quote the answer; they aren't shown.
       return yield* commandError({
-        cause: parsed.error,
         code: "invalid_response",
         message: "Hearth returned a response the CLI does not understand.",
       })

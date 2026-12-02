@@ -69,15 +69,24 @@ const login = Command.make(
         ),
         cliDeviceCodeResponseSchema
       )
-      // With --json, stdout is for the answer alone.
-      const say = (yield* Json) ? writeErr : writeOut
-      yield* say(
-        lines([
-          "Complete sign-in in your browser.",
-          `URL: ${device.verificationUriComplete}`,
-          `Code: ${device.userCode}`,
-        ])
-      )
+      // Signing in can't go on without these. With --json, stdout is for the
+      // answer alone, so they are one JSON line on stderr, before any error.
+      yield* (yield* Json)
+        ? writeErr(
+            `${JSON.stringify({
+              signIn: {
+                url: device.verificationUriComplete,
+                code: device.userCode,
+              },
+            })}\n`
+          )
+        : writeOut(
+            lines([
+              "Complete sign-in in your browser.",
+              `URL: ${device.verificationUriComplete}`,
+              `Code: ${device.userCode}`,
+            ])
+          )
       const stdio = yield* Stdio.Stdio
       if (
         input.open &&

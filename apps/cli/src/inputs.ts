@@ -3,6 +3,7 @@ import { basename } from "node:path"
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   CliFilePath,
+  CliVariableName,
   isInstanceId,
   MINIMUM_CPU_LIMIT_MILLIS,
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
@@ -146,6 +147,9 @@ export function limitsPatch(input: LimitInput) {
 
 type Variable = string | number | boolean
 
+// A name as the CLI API takes it, which is a Brick input's key.
+const isVariableName = Schema.is(CliVariableName)
+
 /**
  * `name=value` pairs. The value is everything after the first `=`, so it may
  * hold `=` itself; `json:` makes it a number or a boolean.
@@ -158,9 +162,9 @@ function parseVariableAssignments(
     const separator = assignment.indexOf("=")
     const name = assignment.slice(0, separator).trim()
     const input = assignment.slice(separator + 1)
-    if (separator <= 0 || !/^[a-z][a-z0-9_]{0,47}$/u.test(name)) {
+    if (separator <= 0 || !isVariableName(name)) {
       throw new Refused(
-        "name=value, with a name of lowercase letters, digits and underscores, such as max_players=20"
+        "name=value, with the name a Brick gives the variable (lowercase letters, digits and underscores, up to 48), such as max_players=20"
       )
     }
     variables[name] = input.startsWith("json:")

@@ -3,7 +3,7 @@ import { Effect, Option, Stdio } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { usageError } from "../errors.js"
+import { commandError, usageError } from "../errors.js"
 import { limitFlags, limitsPatch, readStdin, storageFlag } from "../inputs.js"
 import { aNoun, type InstanceKind } from "../kinds.js"
 import { answer, formatBytes, line, lines } from "../output.js"
@@ -41,6 +41,21 @@ export function stateLine(change: CliInstanceChange): string {
       ? change.state
       : `${change.state} (desired ${change.desiredState})`
   }.`
+}
+
+/**
+ * A tunnel's change that failed on some of its gateways: the answer lists
+ * each, and the command ends with this error, exit 1.
+ */
+function gatewayFailure(change: CliInstanceChange) {
+  const gateways = change.gateways ?? []
+  const failed = gateways.filter((gateway) => gateway.failure).length
+  return failed === 0
+    ? undefined
+    : commandError({
+        code: "gateway_failed",
+        message: `The change failed on ${failed} of ${gateways.length} gateways of ${change.name}.`,
+      })
 }
 
 // A tunnel's change acts on each of its gateways, and says how each went.
@@ -97,11 +112,14 @@ export const power = (kind?: InstanceKind) =>
         const change = yield* api.instances
           .power({ params: { id }, payload: { action } })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
-        return answer(change, (changed) =>
-          lines([
-            `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
-            ...gatewayLines(changed),
-          ])
+        return answer(
+          change,
+          (changed) =>
+            lines([
+              `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
+              ...gatewayLines(changed),
+            ]),
+          gatewayFailure(change)
         )
       })
     )
@@ -134,13 +152,16 @@ export const deploy = (kind?: InstanceKind) =>
         // An App's deployment is queued and follows on its own; any other
         // kind is deployed again by the time Hearth answers, left running
         // or stopped as it was asked to be.
-        return answer(change, (changed) =>
-          lines([
-            changed.kind === "app"
-              ? `Deploy queued for ${changed.name}; its page in Hearth follows it.`
-              : `Deployed ${changed.name} again.${stateLine(changed)}`,
-            ...gatewayLines(changed),
-          ])
+        return answer(
+          change,
+          (changed) =>
+            lines([
+              changed.kind === "app"
+                ? `Deploy queued for ${changed.name}; its page in Hearth follows it.`
+                : `Deployed ${changed.name} again.${stateLine(changed)}`,
+              ...gatewayLines(changed),
+            ]),
+          gatewayFailure(change)
         )
       })
     )
@@ -237,6 +258,13 @@ const accountPassword = Effect.fn("cli.delete.password")(function* (
   fromStdin: boolean
 ) {
   const stdio = yield* Stdio.Stdio
+  // A terminal would show the password as it is typed, and wait for an end
+  // of input nobody knows to give.
+  if (fromStdin && (yield* stdio.stdinIsTerminal)) {
+    return yield* usageError(
+      "--password-stdin reads a piped password. Leave it out to be asked for it without echo."
+    )
+  }
   const password = fromStdin
     ? (yield* readStdin(
         PASSWORD_INPUT_BYTES,

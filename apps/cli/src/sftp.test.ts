@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -41,8 +48,13 @@ const hostKeyFingerprint = `SHA256:${createHash("sha256")
   .digest("base64")}`
 
 // An in-process Relay SFTP endpoint that records the connections and
-// passwords it receives.
-async function startRelaySftp() {
+// passwords it receives. With `serving`, it signs the session's token in
+// and serves one file of that content, whose reading breaks off after the
+// first part when `breaks` is set.
+async function startRelaySftp(serving?: {
+  readonly content: string
+  readonly breaks: boolean
+}) {
   const passwords: Array<string> = []
   const clients: Array<Connection> = []
 
@@ -55,7 +67,39 @@ async function startRelaySftp() {
         return
       }
       passwords.push(context.password)
-      context.reject()
+      if (serving && context.password === session.token) context.accept()
+      else context.reject()
+    })
+    client.on("session", (accept) => {
+      accept().on("sftp", (acceptSftp) => {
+        const sftp = acceptSftp()
+        const content = Buffer.from(serving?.content ?? "")
+        const handle = Buffer.from("file")
+        sftp.on("OPEN", (id) => sftp.handle(id, handle))
+        sftp.on("FSTAT", (id) =>
+          sftp.attrs(id, {
+            atime: 0,
+            gid: 0,
+            mode: 0o100644,
+            mtime: 0,
+            size: content.length,
+            uid: 0,
+          })
+        )
+        sftp.on("READ", (id, _handle, offset, length) => {
+          if (offset >= content.length) {
+            sftp.status(id, utils.sftp.STATUS_CODE.EOF)
+          } else if (serving?.breaks && offset > 0) {
+            sftp.status(id, utils.sftp.STATUS_CODE.FAILURE)
+          } else {
+            sftp.data(
+              id,
+              content.subarray(offset, offset + Math.min(length, 4))
+            )
+          }
+        })
+        sftp.on("CLOSE", (id) => sftp.status(id, utils.sftp.STATUS_CODE.OK))
+      })
     })
   })
   server.listen(0, "127.0.0.1")
@@ -115,6 +159,7 @@ describe("CLI SFTP transfers", () => {
       const download = await Effect.runPromiseExit(
         downloadSftpFileEffect({
           connection: relay.connection,
+          force: false,
           localPath: join(directory, "download"),
           remotePath,
           session,
@@ -131,6 +176,7 @@ describe("CLI SFTP transfers", () => {
 
     const exit = await Effect.runPromiseExit(
       downloadSftpFileEffect({
+        force: false,
         connection: {
           ...relay.connection,
           hostKeyFingerprint: `SHA256:${Buffer.alloc(32).toString("base64")}`,
@@ -143,5 +189,35 @@ describe("CLI SFTP transfers", () => {
 
     assert.strictEqual(defectCode(exit), "sftp_failed")
     assert.deepStrictEqual(relay.passwords, [])
+  })
+
+  it("replaces a file only when the download is whole, and with --force", async () => {
+    const local = join(directory, "server.properties")
+    await writeFile(local, "kept")
+    const download = (force: boolean) =>
+      Effect.runPromiseExit(
+        downloadSftpFileEffect({
+          connection: relay!.connection,
+          force,
+          localPath: local,
+          remotePath: "server.properties",
+          session,
+        })
+      )
+
+    // A transfer that breaks off leaves the file as it was, and no part.
+    relay = await startRelaySftp({ content: "motd=downloaded", breaks: true })
+    assert.strictEqual(defectCode(await download(true)), "sftp_failed")
+    assert.strictEqual(await readFile(local, "utf8"), "kept")
+    assert.deepStrictEqual(await readdir(directory), ["server.properties"])
+    relay.close()
+
+    relay = await startRelaySftp({ content: "motd=downloaded", breaks: false })
+    assert.strictEqual(defectCode(await download(false)), "local_file_exists")
+    assert.strictEqual(await readFile(local, "utf8"), "kept")
+    assert.strictEqual(defectCode(await download(true)), "success")
+    assert.strictEqual(await readFile(local, "utf8"), "motd=downloaded")
+    assert.strictEqual((await stat(local)).mode & 0o777, 0o600)
+    assert.deepStrictEqual(await readdir(directory), ["server.properties"])
   })
 })

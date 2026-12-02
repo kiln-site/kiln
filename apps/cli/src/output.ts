@@ -13,14 +13,22 @@ import { Json } from "./globals.js"
 // `--json`, stdout carries exactly one JSON document (or NDJSON for a
 // stream) and errors go to stderr as one JSON object.
 
-/** What a command answers, and how a person reads it. */
+/**
+ * What a command answers, and how a person reads it; with `failure`, an
+ * answer that is shown and still ends the command as that error, as a
+ * change that failed in part.
+ */
 export interface Answer<A = unknown> {
   readonly data: A
   readonly human: (data: A) => string
+  readonly failure?: CliCommandError | undefined
 }
 
-export const answer = <A>(data: A, human: (data: A) => string): Answer =>
-  ({ data, human }) as Answer
+export const answer = <A>(
+  data: A,
+  human: (data: A) => string,
+  failure?: CliCommandError
+): Answer => ({ data, human, failure }) as Answer
 
 /**
  * A failure already shown to the person, ending the command with its exit
@@ -44,8 +52,10 @@ const write = (text: string, to: "stdout" | "stderr") =>
 export const writeOut = (text: string) => write(text, "stdout")
 export const writeErr = (text: string) => write(text, "stderr")
 
-const show = (json: boolean, { data, human }: Answer) =>
-  writeOut(json ? `${JSON.stringify(data)}\n` : human(data))
+const show = (json: boolean, { data, failure, human }: Answer) =>
+  writeOut(json ? `${JSON.stringify(data)}\n` : human(data)).pipe(
+    Effect.andThen(failure ? Effect.fail(failure) : Effect.void)
+  )
 
 /** A command's handler, printing what `run` answers. */
 export const answering =

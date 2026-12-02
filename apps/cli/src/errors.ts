@@ -1,5 +1,5 @@
 import { cliErrors, type CliError } from "@workspace/contracts"
-import { Predicate, Schema } from "effect"
+import { Duration, Predicate, Schema } from "effect"
 import { CliError as ParseError } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
@@ -62,6 +62,15 @@ export function usageError(message: string): CliCommandError {
   })
 }
 
+/**
+ * Why a request to Hearth gave up: no answer within `timeout`. What it asked
+ * may still be in progress.
+ */
+export class RequestTimedOut extends Schema.TaggedError<RequestTimedOut>()(
+  "RequestTimedOut",
+  { timeout: Schema.Duration }
+) {}
+
 // Each API refusal's code, as v1 named it, and how the CLI exits on it.
 const refusals: Record<CliError["_tag"], { code: string; exitCode: number }> = {
   CliUnauthenticated: {
@@ -96,11 +105,12 @@ export function toCommandError(error: unknown): CliCommandError {
     })
   }
   if (HttpClientError.isHttpClientError(error)) return httpError(error)
+  // Its text quotes what didn't fit, which is the answer itself.
   if (error instanceof Schema.SchemaError) {
     return commandError({
-      cause: error,
       code: "invalid_response",
       message: "Hearth returned a response the CLI does not understand.",
+      detail: "The answer doesn't match what this version of the CLI expects.",
     })
   }
   if (ParseError.isCliError(error)) {
@@ -117,49 +127,114 @@ export function toCommandError(error: unknown): CliCommandError {
   })
 }
 
+/**
+ * A request that failed, said without its URL: a request's or a redirect's
+ * query can carry a signature, and a cause's or a response's text can quote
+ * them.
+ */
 function httpError(error: HttpClientError.HttpClientError): CliCommandError {
   const { reason } = error
   switch (reason._tag) {
     case "TransportError":
-    case "InvalidUrlError":
+    case "InvalidUrlError": {
+      if (reason.cause instanceof RequestTimedOut) {
+        return commandError({
+          code: "network_error",
+          exitCode: exitCodes.network,
+          message: `${origin(reason.request.url)} didn't answer within ${Duration.format(reason.cause.timeout)}.`,
+          detail:
+            "What was asked may still be in progress; check before trying again.",
+        })
+      }
+      const code = systemCode(reason.cause)
       return commandError({
-        cause: reason.cause,
         code: "network_error",
         exitCode: exitCodes.network,
         message: `Could not reach ${origin(reason.request.url)}.`,
         retryable: true,
-      })
-    case "StatusCodeError": {
-      const status = reason.response.status
-      return commandError({
-        code: `http_${status}`,
-        exitCode:
-          status === 401
-            ? exitCodes.unauthenticated
-            : status === 403
-              ? exitCodes.forbidden
-              : exitCodes.failure,
-        message: `Hearth returned HTTP ${status}.`,
-        retryable: status === 502 || status === 503 || status === 504,
-        ...(status === 502
-          ? {
-              detail:
-                "No Kiln error details were returned; the request may have failed at Hearth's proxy.",
-            }
-          : {}),
+        ...(code ? { detail: code } : {}),
       })
     }
+    case "StatusCodeError":
+      return statusError(reason.response, reason.request)
     default:
-      return commandError({
-        cause: reason.cause,
-        code: "invalid_response",
-        message: "Hearth returned a response the CLI does not understand.",
-      })
+      // An answer with a status no endpoint declares, such as a proxy's
+      // error page, keeps its status; one that succeeded but can't be read
+      // is a response the CLI doesn't understand.
+      return "response" in reason && !isSuccess(reason.response.status)
+        ? statusError(reason.response, reason.request)
+        : commandError({
+            code: "invalid_response",
+            message: "Hearth returned a response the CLI does not understand.",
+          })
   }
 }
 
+function statusError(
+  response: {
+    readonly status: number
+    readonly headers: Record<string, string>
+  },
+  request: { readonly url: string }
+): CliCommandError {
+  const status = response.status
+  if (status >= 300 && status < 400) {
+    const location = publicLocation(response.headers.location, request.url)
+    return commandError({
+      code: `http_${status}`,
+      message: `Hearth answered HTTP ${status}, a redirect, which the CLI doesn't follow.`,
+      detail: location
+        ? `It points to ${location}; use that address with --url or \`kiln login\`.`
+        : "Use Hearth's own address with --url or `kiln login`.",
+    })
+  }
+  return commandError({
+    code: `http_${status}`,
+    exitCode:
+      status === 401
+        ? exitCodes.unauthenticated
+        : status === 403
+          ? exitCodes.forbidden
+          : exitCodes.failure,
+    message: `Hearth returned HTTP ${status}.`,
+    retryable: status === 502 || status === 503 || status === 504,
+    ...(status === 502 || status === 503 || status === 504
+      ? {
+          detail:
+            "No Kiln error details were returned; the request may have failed at a proxy in front of Hearth.",
+        }
+      : {}),
+  })
+}
+
+const isSuccess = (status: number) => status >= 200 && status < 300
+
 function origin(url: string): string {
   return URL.canParse(url) ? new URL(url).origin : "Hearth"
+}
+
+// Where a redirect points, without credentials, query or fragment.
+function publicLocation(
+  location: string | undefined,
+  from: string
+): string | null {
+  if (!location || !URL.canParse(location, from)) return null
+  const url = new URL(location, from)
+  return `${url.origin}${url.pathname}`
+}
+
+// A system error's code, such as ECONNREFUSED: what went wrong, without the
+// message, which can name the address.
+function systemCode(cause: unknown, depth = 0): string | null {
+  if (!Predicate.isObject(cause) || depth >= 5) return null
+  if (
+    "code" in cause &&
+    Predicate.isString(cause.code) &&
+    /^[A-Z][A-Z0-9_]{2,40}$/u.test(cause.code)
+  ) {
+    return cause.code
+  }
+  return "cause" in cause ? systemCode(cause.cause, depth + 1) : null
 }
 
 /**
@@ -168,7 +243,14 @@ function origin(url: string): string {
  */
 export function describeCause(cause: unknown, depth = 0): Array<string> {
   if (cause === undefined || cause === null || depth >= 5) return []
-  if (cause instanceof Schema.SchemaError) return [normalize(cause.message)]
+  // A request's text names its URL, query and all, and a decoding error's
+  // quotes what it decoded: neither is ever shown.
+  if (
+    HttpClientError.isHttpClientError(cause) ||
+    cause instanceof Schema.SchemaError
+  ) {
+    return []
+  }
   if (Predicate.isObject(cause) && "issues" in cause) {
     const issues = describeIssues(cause.issues)
     if (issues.length > 0) return issues

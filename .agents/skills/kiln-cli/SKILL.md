@@ -25,6 +25,12 @@ available; do not stop at providing command examples.
 - Never print, copy, or commit a Kiln token. Prefer saved profiles. Use
   `KILN_TOKEN` or `--token` only when the user deliberately provides an
   ephemeral credential, and keep it out of reported command output.
+- A saved profile's credential goes only to the Hearth it was saved for.
+  `--url` or `KILN_URL` naming another scheme, host or port gets no token
+  from the profile: the command asks nothing and exits 3
+  (`authentication_required`) unless `--token` or `KILN_TOKEN` is given for
+  it. The CLI never follows a redirect from Hearth; it answers `http_3xx`
+  and names where it points, without its query. Use that address instead.
 - Interactive login stores credentials in macOS Keychain or Windows Credential
   Manager. Existing plaintext profiles migrate when their saved credential is
   next used; explicit tokens bypass migration, and login or logout can replace
@@ -100,13 +106,21 @@ Hearth reads from each Relay), backups 1–1000 (default 50).
 `--json`, on any command, prints exactly one JSON document on stdout, the CLI
 API's answer, and nothing else; `logs --follow --json` prints one JSON event
 per line. Errors then go to stderr as one JSON object,
-`{"error":{"code","message","retryable","requestId"?,"detail"?}}`. Prefer
-`--json` when a script or agent reads the output.
+`{"error":{"code","message","retryable","requestId"?,"detail"?}}`; with
+several command-line errors it is the first, the rest in its `detail`. A
+command prints no progress with `--json`. `login --json` is the one
+exception, since signing in can't finish without them: it prints the
+sign-in URL and code as one JSON line on stderr, `{"signIn":{"url","code"}}`,
+before any error line. `--json` doesn't apply to help or `--version`, which
+print text. Prefer `--json` when a script or agent reads the output.
 
 The exit code says how a command ended: 0 ok, 1 failed (Hearth refused, as
 `not_found` or `conflict`), 2 a usage error (refused before any request, such
 as a malformed ID or path), 3 not authenticated, 4 forbidden, 5 Hearth
-unreachable, 130 interrupted.
+unreachable or not answering in time, 130 interrupted. A request that timed
+out may still be taking effect: read the instance before retrying a change.
+An answer that isn't Hearth's, such as a proxy's error page, is
+`http_<status>`, retryable for 502, 503 and 504.
 
 ## Account and resource permissions
 
@@ -191,7 +205,8 @@ kiln relays list
 ```
 
 Copy the Relay ID (12 lowercase hex characters) from that output when another
-command requires it.
+command requires it. It has no count of game servers; `kiln list --relay
+<relay-id>` lists what runs on one.
 Inspect safe Relay/node metadata and resource capacity with:
 
 ```sh
@@ -208,7 +223,8 @@ kiln activity list --limit 200
 ```
 
 Activity is scoped server-side. Missing entries may belong to resources the
-current account cannot access.
+current account cannot access. Its `TARGET` column names the instance of
+any kind an entry is about.
 
 ## Inspect an instance
 
@@ -250,7 +266,9 @@ kiln limits <app-id> --service web --memory 1GiB
 Treat `kill` as destructive and reserve it for an explicit request or an
 instance that cannot stop normally. Each prints the instance's name and its
 state, beside what it was asked to be where that differs, such as
-`Stop requested for Survival. State: failed (desired stopped).` `deploy`
+`Stop requested for Survival. State: failed (desired stopped).` A tunnel's
+`power` or `deploy` lists how it went on each gateway, and exits 1
+(`gateway_failed`, after the answer) when it failed on any. `deploy`
 pulls a game server's or a database's image anew and replaces its container,
 leaving it running or stopped as it was asked to be; an App's deployment is
 queued and follows on its own, and `--no-cache` rebuilds every layer.
@@ -286,7 +304,8 @@ does a database whose engine has no dumps (Redis, Valkey) or that its Relay
 holds nothing of; delete those with `--no-backup`.
 These are checked before anything is sent. The CLI then asks for the account
 password without echoing it; pipe it with `--password-stdin` when there's no
-terminal. A wrong name or password deletes nothing (exit 4). After five
+terminal (`--password-stdin` is refused when standard input is a terminal,
+which would show the password). A wrong name or password deletes nothing (exit 4). After five
 wrong passwords in 15 minutes, the account's password checks are refused
 (`rate_limited`) until the oldest ages out; don't retry in a loop. Deletion
 requires full CLI access and `instance.delete`, plus `backup.create` for a
@@ -351,8 +370,9 @@ kiln server startup <id> \
 
 `--brick <id|url>` on `server startup` replaces the Brick too. Use
 `--variable name=value`, repeatable; the value is everything after the first
-`=`, so it may contain `=` itself. Names are lowercase letters, digits and
-underscores. Prefix the value with `json:` for numbers or booleans, such as
+`=`, so it may contain `=` itself. A name is the variable's as its Brick
+declares it: lowercase letters, digits and underscores, starting with a
+letter, up to 48 characters. Prefix the value with `json:` for numbers or booleans, such as
 `slots=json:20` or `debug=json:true`. `--game-version` sets `version` and
 `--java-version` sets `java_version`, overriding a `--variable` for the same
 name. A Brick refuses a variable it doesn't declare.
@@ -361,7 +381,9 @@ A Brick or variable change starts the server again unless `--no-start` is
 given, which leaves it stopped. `--memory`, `--cpu` and `--disk` are sent as
 their own change, first, so the server starts with them; settings omitted
 are preserved. If the limits change but the startup change is then refused,
-the error says that the limits were changed. Startup changes require full
+the error says that the limits were changed and the startup settings were
+not; if the startup request got no answer, it says whether they changed is
+unknown: check `kiln info <id>` before retrying. Startup changes require full
 CLI access, read access to the configuration and
 `instance.configuration.write`, plus `instance.limits.write` to change limits
 and power permission to start it. Use `--no-start` on a stopped server when
@@ -454,8 +476,15 @@ default is `tar.gz`:
 ```sh
 kiln backup download <backup-id>
 kiln backup download <backup-id> --format tar.zst
-kiln backup download <backup-id> ./before-update.zip
+kiln backup download <backup-id> ./before-update.zip --force
 ```
+
+Both download commands, `backup download` and `files download`, save the
+same way: into a temporary file beside the destination, readable by its
+owner alone (0600), which takes the destination's name only once it is
+whole, so an interrupted download leaves what was there. An existing file
+is replaced only with `--force`; otherwise the command refuses
+(`local_file_exists`, exit 2) before downloading anything.
 
 Downloading is open to read-only credentials. Permanently remove a retained
 or failed backup only after confirming the exact UUID:
@@ -529,7 +558,8 @@ kiln files download <id> plugins/example.jar ./example.jar
 ```
 
 If the local destination is omitted, the CLI uses the remote basename in the
-current directory.
+current directory. It replaces an existing file only with `--force`, as
+`backup download` does.
 
 Upload one regular local file to a game server over SFTP:
 
@@ -573,7 +603,11 @@ kiln logs <id> --follow
 Only a game server keeps a console history; another kind's `logs` without
 `--follow` is refused with a message saying to follow it. Any instance's log
 can be followed with `--follow` (`-f`), which prints what the log holds so
-far, up to `--limit` lines, then each new line until interrupted.
+far, up to `--limit` lines (with `--json` too), then each new line until
+interrupted. When the log comes again whole, after a reconnect or once it
+was replaced, the CLI prints what follows the last line it showed, or a
+marker and the latest `--limit` lines when that line isn't there; `--json`
+passes that `reset` event on whole.
 
 Send a one-line console command to a game server:
 

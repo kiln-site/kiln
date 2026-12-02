@@ -5,7 +5,7 @@ import {
   MAXIMUM_INSTANCE_NAME_LENGTH,
   type CliInstanceChange,
 } from "@workspace/contracts"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Predicate, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
@@ -154,7 +154,7 @@ const changeStartup = (
           })
           .pipe(
             Effect.mapError((cause) =>
-              limits === null ? cause : limitsOnly(toCommandError(cause))
+              limits === null ? cause : limitsOnly(id, cause)
             )
           )
       : null
@@ -172,17 +172,43 @@ const changeStartup = (
     )
   }).pipe(Effect.provideService(RequestTimeout, longRequest))
 
+// Refusals Hearth answers before changing anything.
+const refusedUnchanged = new Set<string>([
+  "CliUnauthenticated",
+  "CliForbidden",
+  "CliNotFound",
+  "CliConflict",
+  "CliInvalid",
+  "CliRateLimited",
+])
+
 // The second request failed after the first changed something: say so, so
-// nobody retries the whole command believing nothing changed.
-const limitsOnly = (error: ReturnType<typeof toCommandError>) =>
-  commandError({
+// nobody retries the whole command believing nothing changed. A refusal
+// changed nothing; a request that got no answer, or one Hearth failed,
+// may have changed the startup settings anyway.
+const limitsOnly = (id: string, cause: unknown) => {
+  const error = toCommandError(cause)
+  const refused =
+    Predicate.hasProperty(cause, "_tag") &&
+    Predicate.isString(cause._tag) &&
+    refusedUnchanged.has(cause._tag)
+  return commandError({
     code: error.code,
     exitCode: error.exitCode,
-    message: `The limits were changed, but the startup settings were not: ${error.message}`,
-    retryable: error.retryable,
+    message: refused
+      ? `The limits were changed, but the startup settings were not: ${error.message}`
+      : `The limits were changed; whether the startup settings were is unknown: ${error.message}`,
+    retryable: refused && error.retryable,
     ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
-    ...(error.detail === undefined ? {} : { detail: error.detail }),
+    ...(refused
+      ? error.detail === undefined
+        ? {}
+        : { detail: error.detail }
+      : {
+          detail: `${error.detail ? `${error.detail} ` : ""}Check them with \`kiln info ${id}\` before trying again.`,
+        }),
   })
+}
 
 const startupFlags = { ...limitFlags, ...variableFlags, start: startFlag }
 

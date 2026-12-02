@@ -10,7 +10,11 @@ import { Duration, Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { downloadBackupEffect } from "../downloads.js"
+import {
+  downloadBackupEffect,
+  forceFlag,
+  refuseToReplace,
+} from "../downloads.js"
 import { commandError, usageError } from "../errors.js"
 import { storageFlag } from "../inputs.js"
 import { Json } from "../globals.js"
@@ -20,7 +24,6 @@ import {
   line,
   lines,
   tableOr,
-  writeErr,
   writeOut,
 } from "../output.js"
 import { backupId, limit } from "../params.js"
@@ -302,9 +305,13 @@ const download = Command.make(
       ),
       Flag.optional
     ),
+    force: forceFlag,
   },
   asking((input) =>
     Effect.gen(function* () {
+      if (Option.isSome(input.local)) {
+        yield* refuseToReplace(input.local.value, input.force)
+      }
       const { api } = yield* Hearth
       const json = yield* Json
       const format: Format | undefined = Option.getOrUndefined(input.format)
@@ -319,10 +326,9 @@ const download = Command.make(
       // ready, for so long.
       const link = yield* Effect.gen(function* () {
         let answered = yield* ask(false)
-        if (answered.status === "preparing") {
-          yield* (json ? writeErr : writeOut)(
-            line("Preparing snapshot export…")
-          )
+        // With --json, stderr is for one error alone.
+        if (answered.status === "preparing" && !json) {
+          yield* writeOut(line("Preparing snapshot export…"))
         }
         while (answered.status === "preparing") {
           yield* Effect.sleep(PREPARING_POLL)
@@ -347,6 +353,7 @@ const download = Command.make(
       // The signed link is never shown: anyone holding it can download the
       // backup until it expires.
       const downloaded = yield* downloadBackupEffect({
+        force: input.force,
         localPath: Option.getOrElse(input.local, () => basename(link.filename)),
         url: link.url,
       })

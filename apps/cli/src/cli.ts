@@ -11,7 +11,12 @@ import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
 import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
 import { cliVersion } from "./distribution.js"
-import { exitCodes, toCommandError, usageError } from "./errors.js"
+import {
+  commandError,
+  exitCodes,
+  toCommandError,
+  usageError,
+} from "./errors.js"
 import { globalFlags } from "./globals.js"
 import {
   instanceKinds,
@@ -139,14 +144,30 @@ function exitWith(cause: Cause.Cause<unknown>, json: boolean) {
   const error = Cause.squash(cause)
   if (error instanceof Reported) return Effect.succeed(error.exitCode)
   if (CliError.isCliError(error) && error._tag === "ShowHelp") {
-    return error.errors.length === 0
-      ? Effect.succeed(exitCodes.ok as number)
-      : Effect.as(
-          Effect.forEach(error.errors, (each) =>
-            reportError(usageError(each.message), json)
+    const [first, ...others] = error.errors
+    if (first === undefined) return Effect.succeed(exitCodes.ok as number)
+    // With --json, stderr is one document: the first error, naming the
+    // rest in its detail. A person reads each on its own.
+    return Effect.as(
+      json
+        ? reportError(
+            others.length === 0
+              ? usageError(first.message)
+              : commandError({
+                  code: "invalid_arguments",
+                  exitCode: exitCodes.usage,
+                  message: first.message,
+                  detail: others.map((each) => each.message).join("; "),
+                }),
+            json
+          )
+        : Effect.forEach(
+            error.errors,
+            (each) => reportError(usageError(each.message), json),
+            { discard: true }
           ),
-          exitCodes.usage as number
-        )
+      exitCodes.usage as number
+    )
   }
   return reportError(toCommandError(error), json)
 }

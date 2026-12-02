@@ -188,6 +188,15 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
     if (explicitToken) {
       return { profile, token: explicitToken, url } satisfies KilnSession
     }
+    // A saved credential is the Hearth's it was saved for: another address
+    // given with --url or KILN_URL gets no token unless one is given too.
+    if (stored && new URL(stored.url).origin !== new URL(url).origin) {
+      return yield* commandError({
+        code: "authentication_required",
+        exitCode: 3,
+        message: `Profile "${profile}" is signed in to ${new URL(stored.url).origin}, not ${new URL(url).origin}. Provide --token or KILN_TOKEN for it, or run \`kiln login ${new URL(url).origin}\`.`,
+      })
+    }
     let token: string | null = null
     if (config.version === 1) {
       const legacyStored = config.profiles[profile]

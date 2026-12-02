@@ -1,5 +1,5 @@
 import type { CliLogEvent } from "@workspace/contracts"
-import { Effect, Stream } from "effect"
+import { Array as Arr, Effect, Option, Stream } from "effect"
 import { Command, Flag } from "effect/cli"
 
 import { asking, askingStream, Hearth } from "../api.js"
@@ -23,10 +23,17 @@ const history = (id: string, kind: InstanceKind | undefined, count: number) =>
     )
   })
 
+type LogLine = Extract<CliLogEvent, { type: "line" }>["line"]
+
+const sameLine = (a: LogLine, b: LogLine) =>
+  a.timestamp === b.timestamp && a.level === b.level && a.text === b.text
+
 /**
  * Follows a log: what it holds so far, up to `count` lines, then each new
- * line. A batch after the first is the log again from its start, which the
- * person already saw, so only `--json` passes it on.
+ * line. A later batch (`reset`) is the log again from its start, after a
+ * reconnect or once it was replaced: `--json` passes it on whole, and a
+ * person is shown what follows the last line they saw in it, or, when it
+ * isn't there, a marker and the batch's last `count` lines.
  */
 const follow = (id: string, kind: InstanceKind | undefined, count: number) =>
   Stream.unwrap(
@@ -35,13 +42,31 @@ const follow = (id: string, kind: InstanceKind | undefined, count: number) =>
       const { api } = yield* Hearth
       const events = yield* api.logs.stream({ params: { id } })
       let first = true
-      const human = (event: CliLogEvent) => {
-        if (event.type === "line") return line(event.line.text)
-        if (!first) return ""
-        first = false
-        return lines(event.lines.slice(-count).map((logLine) => logLine.text))
+      let last: LogLine | undefined
+      const shown = (shownLines: ReadonlyArray<LogLine>) => {
+        last = shownLines.at(-1) ?? last
+        return lines(shownLines.map((logLine) => logLine.text))
       }
-      return Stream.map(events, (event) => answer(event, human))
+      const human = (event: CliLogEvent) => {
+        if (event.type === "line") return shown([event.line])
+        const seen = last
+        const at = seen
+          ? Arr.findLastIndex(event.lines, (logLine) => sameLine(logLine, seen))
+          : Option.none<number>()
+        if (Option.isSome(at)) return shown(event.lines.slice(at.value + 1))
+        return `${seen ? line("--- The log was replaced; its latest lines follow ---") : ""}${shown(event.lines.slice(-count))}`
+      }
+      return Stream.map(events, (event) => {
+        if (event.type === "line" || !first) return answer(event, human)
+        first = false
+        // The first batch, to as many lines as were asked for.
+        const limited = {
+          ...event,
+          lines: event.lines.slice(-count),
+          truncated: event.truncated || event.lines.length > count,
+        }
+        return answer(limited, human)
+      })
     })
   )
 

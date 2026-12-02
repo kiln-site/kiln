@@ -6,6 +6,7 @@ import { Effect, Option } from "effect"
 import { Argument, Command } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import { forceFlag, refuseToReplace } from "../downloads.js"
 import { commandError, exitCodes, usageError } from "../errors.js"
 import { defaultRemotePath, readStdin } from "../inputs.js"
 import { answer, formatBytes, line, tableOr } from "../output.js"
@@ -82,14 +83,18 @@ const download = Command.make(
       ),
       Argument.optional
     ),
+    force: forceFlag,
   },
-  asking(({ id, local, remote }) =>
+  asking(({ force, id, local, remote }) =>
     Effect.gen(function* () {
+      const localPath = local._tag === "Some" ? local.value : basename(remote)
+      yield* refuseToReplace(localPath, force)
       const { api, session } = yield* Hearth
       const connection = yield* api.servers.sftp({ params: { id } })
       const downloaded = yield* downloadSftpFileEffect({
         connection,
-        localPath: local._tag === "Some" ? local.value : basename(remote),
+        force,
+        localPath,
         remotePath: remote,
         session,
       })
