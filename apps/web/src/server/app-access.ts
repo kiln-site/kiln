@@ -6,6 +6,7 @@ import {
 } from "@workspace/contracts"
 import type { AppConfig, AppMount } from "@workspace/contracts"
 import { Effect } from "effect"
+import type { z } from "zod"
 
 import {
   listAppRecordsEffect,
@@ -33,6 +34,7 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { requiredRelay } from "@/server/managed-database-access"
+import { resourceOperation } from "@/server/resource-operation.server"
 
 // Server-only helpers for app requests, kept apart from the server functions
 // in apps.ts so their server imports stay out of the client bundle. App
@@ -385,3 +387,31 @@ export function publishAppChange(
     type: "hearth.invalidate",
   })
 }
+
+// A host mount it adds also needs relay.files.write, which the run checks.
+export const changeAppConfig = resourceOperation({
+  kind: "app",
+  id: (input: {
+    appId: string
+    config: z.infer<typeof appConfigPatchSchema>
+    relayId: string
+  }) => input.appId,
+  name: "app.config.update",
+  lock: { part: "config" },
+  doing: "Changing this App's configuration",
+  permission: () => "app.manage",
+  run: async (user, data) => {
+    const config = await updateAppConfigHandler(user, data)
+    publishAppChange(data.relayId, false)
+    // Which volumes the app uses shows on the Relay's Volumes page.
+    if (data.config.mounts) {
+      publishRealtimeChange({
+        audience: { kind: "relays", relayIds: [data.relayId] },
+        scope: { relayId: data.relayId },
+        topics: ["relay-volumes"],
+        type: "hearth.invalidate",
+      })
+    }
+    return { config }
+  },
+})

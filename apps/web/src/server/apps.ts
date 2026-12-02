@@ -2,9 +2,12 @@ import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
   appNameSchema,
+  appRepositoryPathSchema,
   brickSourceSchema,
   brickVariableValuesSchema,
   databaseIdSchema,
+  githubBranchNameSchema,
+  githubRepositoryNameSchema,
   newDatabaseNamesShape,
   relayDatabaseNameSchema,
   relayIdSchema,
@@ -15,19 +18,18 @@ import { z } from "zod"
 import { detachAppBrickEffect } from "@/effect/managed-apps"
 import { runAppEffect } from "@/effect/runtime"
 import type { AccessPermission } from "@/lib/permissions"
-import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import {
   appConfigPatchSchema,
   authorizedAppFor,
+  changeAppConfig,
   getAppConfigHandler,
   getAppDirectoryHandler,
   getAppOwnerHandler,
   publishAppChange,
-  updateAppConfigHandler,
 } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { resourceOperation } from "@/server/resource-operation.server"
-import { createAppFor } from "@/server/app-create.server"
+import { createAppFor, failureMessage } from "@/server/app-create.server"
 import { connectDatabase } from "@/server/database-connections.server"
 import { runOperationPromise } from "@/operations/operation"
 
@@ -55,6 +57,23 @@ const createAppInputSchema = z.strictObject({
   idempotencyKey: z.uuid(),
   name: appNameSchema,
   relayId: relayIdSchema,
+  // Where the file its Brick builds is: a repository branch, or the file.
+  source: z
+    .discriminatedUnion("kind", [
+      z.strictObject({
+        autoDeploy: z.boolean().optional(),
+        branch: githubBranchNameSchema.optional(),
+        connectionId: z.uuid().optional(),
+        kind: z.literal("repository"),
+        path: appRepositoryPathSchema.optional(),
+        repository: githubRepositoryNameSchema,
+      }),
+      z.strictObject({
+        content: z.string().max(400_000),
+        kind: z.literal("file"),
+      }),
+    ])
+    .optional(),
   variables: brickVariableValuesSchema.optional(),
 })
 const appConfigInputSchema = appInputSchema.extend({
@@ -106,26 +125,17 @@ export const getAppBricks = createServerFn({ method: "GET" }).handler(
 
 export const createApp = createServerFn({ method: "POST" })
   .validator(createAppInputSchema)
-  .handler(async ({ data }) =>
-    createAppFor({ user: await requireEligibleResourceUser() }, data)
-  )
-
-// A host mount it adds also needs relay.files.write, which the run checks.
-const changeAppConfig = resourceOperation({
-  kind: "app",
-  id: (input: z.infer<typeof appConfigInputSchema>) => input.appId,
-  name: "app.config.update",
-  lock: { part: "config" },
-  doing: "Changing this App's configuration",
-  permission: () => "app.manage",
-  run: async (user, data) => {
-    const config = await updateAppConfigHandler(user, data)
-    publishAppChange(data.relayId, false)
-    // Which volumes the app uses shows on the Relay's Volumes page.
-    if (data.config.mounts) publishRelayVolumesChange(data.relayId)
-    return { config }
-  },
-})
+  .handler(async ({ data }) => {
+    const { deployFailure, sourceFailure, ...created } = await createAppFor(
+      { user: await requireEligibleResourceUser() },
+      data
+    )
+    return {
+      ...created,
+      deployError: failureMessage(deployFailure),
+      sourceError: failureMessage(sourceFailure),
+    }
+  })
 
 export const updateAppConfig = createServerFn({ method: "POST" })
   .validator(appConfigInputSchema)
@@ -189,12 +199,3 @@ export const updateAppNetwork = createServerFn({ method: "POST" })
       { user: await requireEligibleResourceUser() }
     )
   )
-
-function publishRelayVolumesChange(relayId: string): void {
-  publishRealtimeChange({
-    audience: { kind: "relays", relayIds: [relayId] },
-    scope: { relayId },
-    topics: ["relay-volumes"],
-    type: "hearth.invalidate",
-  })
-}

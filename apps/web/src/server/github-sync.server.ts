@@ -39,7 +39,11 @@ import {
   type GitHubSyncRun,
 } from "@/effect/github-sync"
 import { countAppGitHubSourcesEffect } from "@/effect/app-deployments"
-import { ResourceNotFoundError, StateConflictError } from "@/effect/errors"
+import {
+  InvalidRequestError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
 import {
   deleteSourceTrustedAccountEffect,
   insertSourceTrustedAccountEffect,
@@ -907,6 +911,32 @@ async function usableConnection(user: AuthenticatedUser, id: string) {
     })
   }
   return connection
+}
+
+/**
+ * The connection someone deploys a repository from when they name none:
+ * the one they may use whose GitHub App is installed and not suspended.
+ * With none, or several, they name one.
+ */
+export async function onlyUsableConnection(
+  user: AuthenticatedUser
+): Promise<string> {
+  const usable = (
+    await runAppEffect("github.connections.load", loadGitHubConnectionsEffect())
+  ).filter(
+    (connection) =>
+      (isPlatformAdmin(user) || connection.ownerUserId === user.id) &&
+      connection.installation &&
+      !connection.installation.suspended
+  )
+  const [only] = usable
+  if (only && usable.length === 1) return only.id
+  throw new InvalidRequestError({
+    message:
+      usable.length === 0
+        ? "No GitHub source of yours can read repositories. Add one under Sources first."
+        : "More than one GitHub source of yours can read repositories; name the one to deploy from.",
+  })
 }
 
 /** A token for a connection the person may use: theirs, or any for admins. */

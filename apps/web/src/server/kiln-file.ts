@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
   appNameSchema,
+  githubBranchNameSchema,
   githubRepositoryNameSchema,
   relayIdSchema,
 } from "@workspace/contracts"
@@ -12,20 +13,13 @@ import { requireEligibleResourceUser } from "@/server/auth"
 // The Kiln file in a repository: what it would make, and an App made from
 // it.
 
-const branchSchema = z
-  .string()
-  .trim()
-  .min(1, "Choose a branch")
-  .max(255)
-  .refine((branch) => !branch.includes(".."), "Invalid branch name")
-
 const appInputSchema = z.strictObject({
   appId: appIdSchema,
   relayId: relayIdSchema,
 })
 
 const repositoryInputSchema = z.strictObject({
-  branch: branchSchema,
+  branch: githubBranchNameSchema,
   connectionId: z.uuid(),
   repository: githubRepositoryNameSchema,
 })

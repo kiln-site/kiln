@@ -668,7 +668,8 @@ export async function saveAppGitHubSourceHandler(
   data: {
     appId: string
     autoDeploy: boolean
-    branch: string
+    /** Its repository's default branch when none is named. */
+    branch?: string
     build: AppGitHubBuild
     connectionId: string
     deploy: boolean
@@ -718,7 +719,7 @@ export async function saveAppGitHubSourceHandler(
     saveAppGitHubSourceEffect({
       appId: data.appId,
       autoDeploy: data.autoDeploy,
-      branch: data.branch,
+      branch: data.branch ?? repository.default_branch,
       build: data.build,
       connectionId: data.connectionId,
       createdBy: user.id,
