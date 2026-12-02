@@ -54,7 +54,8 @@ const previous = globalThis as typeof globalThis & {
 // be cut short, so it runs on its own fiber and is waited on.
 const SHUTDOWN_GRACE = Duration.seconds(5)
 
-const closeEngine = (scope: Scope.Closeable) =>
+/** Closes an engine's scope, waiting no longer than the shutdown grace. */
+export const closeEngine = (scope: Scope.Closeable) =>
   Scope.close(scope, Exit.void).pipe(
     Effect.forkDetach,
     Effect.flatMap((closing) =>
