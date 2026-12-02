@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { Effect, Result, Scope } from "effect"
 
-import { fileTransferAction } from "@workspace/contracts"
+import { fileTransferAction, relayAuditSubject } from "@workspace/contracts"
 
 import { decodeCapability, validateCapability } from "../browser-capability.js"
 import { authorityFromCapability } from "../browser-session-registry.js"
@@ -308,7 +308,7 @@ const audit = (
         outcome: sent.completed ? "completed" : "aborted",
         permission: fileTransferAction(authentication.instanceId, "download"),
         preview: true,
-        subject: authentication.subject,
+        ...relayAuditSubject(authentication.subject),
       },
       event: "browser.file.download",
       id: randomUUID(),
