@@ -9,9 +9,14 @@ import {
 import { Effect, Option, Result, Stdio } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { HttpClientRequest } from "effect/http"
-import { z } from "zod"
 
-import { asking, Hearth, requestOutsideApi, selected } from "../api.js"
+import {
+  asking,
+  Hearth,
+  hearthApi,
+  requestOutsideApi,
+  selected,
+} from "../api.js"
 import {
   removeSessionEffect,
   resolveLoginTargetEffect,
@@ -162,15 +167,12 @@ const logout = Command.make(
         ...chosen,
         migrateStoredCredential: false,
       }).pipe(Effect.option)
-      // Revoking is best effort: the profile goes either way. It uses v1's
-      // endpoint until the CLI API has its own.
+      // Revoking is best effort: the profile goes either way.
       if (Option.isSome(session)) {
-        yield* requestOutsideApi(
-          HttpClientRequest.delete(
-            `${session.value.url}/api/cli/v1/credential`
-          ).pipe(HttpClientRequest.bearerToken(session.value.token)),
-          z.object({ revoked: z.literal(true) })
-        ).pipe(Effect.ignore)
+        yield* hearthApi(session.value).pipe(
+          Effect.flatMap((api) => api.account.revoke()),
+          Effect.ignore
+        )
       }
       const result = yield* removeSessionEffect(chosen.profile)
       return answer(result, () =>

@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, inspect Relays, activity, backups, and server metadata, create or delete servers, create, restore, download, or delete backups, change Bricks and startup settings, inspect logs, send console or power commands, and manage server files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI Relay/server references, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers and change their Bricks and startup settings, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -11,13 +11,15 @@ available; do not stop at providing command examples.
 
 ## Safety and credentials
 
-- Treat server creation/deletion, Brick or startup changes, power actions,
-  console commands, file writes, and uploads as remote mutations. Verify an
-  ambiguous target or destination before running them. An explicit user
-  request naming the Relay/server, action, and path is sufficient
-  authorization. Server deletion additionally requires the server's exact
-  name through `--confirm` and the account password, as deleting in Hearth
-  does. Never type, store, or echo a user's password yourself: let them enter
+- Treat creating or deleting instances, renames, limits, deploys, Brick or
+  startup changes, power actions, console commands, file writes, uploads,
+  and backup restores or deletions as remote mutations. Verify an ambiguous
+  target or destination before running them. An explicit user request
+  naming the instance, action, and path is sufficient authorization.
+  Deleting an instance additionally requires its exact name through
+  `--confirm` and the account password, as deleting in Hearth does, and
+  deleting it without a final backup (`--no-backup`) needs the user to have
+  asked for exactly that. Never type, store, or echo a user's password yourself: let them enter
   it at the prompt, or pipe it from where they keep it with
   `--password-stdin`.
 - Never print, copy, or commit a Kiln token. Prefer saved profiles. Use
@@ -38,7 +40,9 @@ available; do not stop at providing command examples.
 - Interrupting the CLI closes local HTTP and SFTP work, but it does not roll
   back a mutation that Hearth or a Relay already accepted. After interrupting
   a power, console, file-write, or other mutation, read the affected resource
-  before deciding whether to retry.
+  before deciding whether to retry. A refusal that says part of a command
+  already took effect (such as limits changed before a startup change was
+  refused) means only the rest needs retrying.
 
 ## Preflight
 
@@ -169,11 +173,13 @@ Instance IDs are unique across every Relay, so Hearth finds the Relay that
 runs the instance itself. Don't pass a Relay ID with it, part of an ID, or the
 display name; anything but a full ID is refused before any request.
 
-Generic verbs take any instance's ID: `kiln info <id>`, `kiln logs <id>`,
-`kiln files ... <id>`. The kind nouns are the same verbs with the kind
-checked: `kiln server info <id>`, `kiln app info <id>`,
-`kiln database info <id>`, and `logs` the same way. An ID of another kind is
-refused (`not_found`), saying what it is.
+Generic verbs take any instance's ID: `kiln info`, `power`, `deploy`,
+`rename`, `limits`, `delete`, `logs`, `console` and `files`. The kind nouns
+are the same verbs with the kind checked: `kiln server info <id>`,
+`kiln app deploy <id>`, `kiln database limits <id> ...`. An ID of another
+kind is refused (`not_found`), saying what it is. A game server has commands
+no other kind has: `kiln servers create`, `kiln server brick`,
+`kiln server startup` and `kiln server console`.
 
 ## Relays and activity
 
@@ -203,24 +209,85 @@ kiln activity list --limit 200
 Activity is scoped server-side. Missing entries may belong to resources the
 current account cannot access.
 
-## Server metadata and lifecycle
+## Inspect an instance
 
-Inspect safe server metadata, limits, state, and current resource usage:
+Inspect safe metadata, limits, state, and current resource usage:
 
 ```sh
-kiln server info <server>
 kiln info <id>
+kiln server info <id>
 ```
 
 `kiln info` shows any kind: a game server, an App (its deployment and
 containers), a database (its engine and limits), a tunnel (its domains and
 gateways), or a gateway.
 
-The response omits Brick variables, container identifiers, and internal paths.
-For custom Brick sources, credentials, query parameters, and fragments are
-removed from the displayed URL.
+The response omits Brick variables, container identifiers, internal paths,
+and secrets. For custom Brick sources, credentials, query parameters, and
+fragments are removed from the displayed URL.
 
-Create a server on a provisioning-enabled Relay with a Brick ID from the
+## Change any instance
+
+These verbs take any instance's ID, and each is also under its kind's noun
+(`kiln server power <id> ...`, `kiln app deploy <id>`,
+`kiln database limits <id> ...`), which checks the kind first. A kind
+without the verb is refused by Hearth, which says what it lacks (exit 1):
+
+```sh
+kiln power <id> start
+kiln power <id> stop
+kiln power <id> restart
+kiln power <id> kill
+kiln deploy <id>
+kiln deploy <id> --no-cache
+kiln rename <id> "New name"
+kiln limits <id> --memory 6GiB --cpu 2
+kiln limits <id> --disk none
+```
+
+Treat `kill` as destructive and reserve it for an explicit request or an
+instance that cannot stop normally. `deploy` builds or pulls an App's image
+again; `--no-cache` rebuilds every layer.
+
+`limits` changes only the limits it names; at least one of `--memory`,
+`--cpu` (cores, such as `1.5`) or `--disk` is required, and `none` removes
+that limit. Memory limits must be at least `64MiB` (`4G` means `4GiB`), CPU
+limits at least `0.1` cores, disk limits at least `0.1GiB`. A game server
+takes new limits the next time it starts. An App's limits are each of its
+services', which `kiln limits` doesn't set: Hearth refuses it with a message
+saying so. Changing limits needs `instance.limits.write`.
+
+A game server's name is at most 32 characters; other kinds say what a name of
+theirs may be when they refuse one.
+
+Permanently delete an instance and its data only after verifying the full
+target:
+
+```sh
+kiln delete <id> --confirm <name> --storage <local|destination-id>
+kiln delete <id> --confirm <name> --no-backup
+kiln server delete <id> --confirm <name> --storage local
+```
+
+`--confirm` takes the instance's name exactly as `kiln info <id>` shows it,
+the same confirmation Hearth asks for. Then either `--storage`, where the
+final backup goes (`local` for the Relay, or a destination's 12-character
+ID), or `--no-backup` to delete it without one; one of them is required.
+These are checked before anything is sent. The CLI then asks for the account
+password without echoing it; pipe it with `--password-stdin` when there's no
+terminal. A wrong name or password deletes nothing (exit 4). After five
+wrong passwords in 15 minutes, the account's password checks are refused
+(`rate_limited`) until the oldest ages out; don't retry in a loop. Deletion
+requires full CLI access and `instance.delete`, plus `backup.create` for a
+final backup: the instance is frozen and backed up in full first, then
+deleted. A deletion that outlasts Hearth's wait goes on in the background:
+the CLI says so and exits 0, and the instance's page in Hearth shows how it
+ends. One that stops, such as when the final backup fails, deletes nothing
+and shows on that page, to try again or keep it.
+
+## Create a game server
+
+Create a game server on a provisioning-enabled Relay with a Brick ID from the
 account's Hearth catalogs or a custom HTTPS recipe:
 
 ```sh
@@ -228,40 +295,66 @@ kiln servers create <relay-id> paper --name survival --memory 4GiB --disk 25GiB
 kiln servers create <relay-id> paper --name capped --cpu 1.5 --memory 6GiB
 kiln servers create <relay-id> https://example.com/custom-brick.yml \
   --name custom --variable version=1.0.0
+kiln servers create <relay-id> --brick paper --name quiet --no-start
 ```
 
-`--brick <id|url>` can name the Brick instead of the positional argument, here
-and in `server startup`, where it replaces the server's Brick.
+`--brick <id|url>` can name the Brick instead of the positional argument.
+An HTTPS address none of the account's catalogs has is saved as its custom
+Brick first, as Hearth's Brick picker does.
 
 Server creation requires a full-access CLI credential. Platform administrators
 can create on any Relay; Bring Your Own Relays users can create only on Relays
 they paired. Omitting `--disk` provisions `5GiB` of storage, and omitting
-`--memory` takes the Brick's recommended memory. `--cpu` takes cores, such as
-`1.5`; servers have no CPU limit unless one is set. Pass `none` to `--memory`,
-`--cpu`, or `--disk` for no limit. Disk limits must be at least `0.1GiB`,
-memory limits at least `64MiB`, and CPU limits at least `0.1` cores.
-Memory, CPU, and no-limit settings need an up-to-date Relay. New and renamed server names are limited to 32 characters;
-read commands still accept legacy stored names up to 120 characters.
-`--no-start` leaves the new server stopped.
+`--memory` takes the Brick's recommended memory. Servers have no CPU limit
+unless one is set. The limits take the values `kiln limits` does. Names are
+at most 32 characters. `--no-start` leaves the new server stopped.
+`--variable`, `--game-version` and `--java-version` work as in
+`server startup` below. Each command sends Hearth one key for the server it
+creates, so a request that is retried can't create two.
 
-Permanently delete a server and its data only after verifying the full target:
+## Bricks and startup settings
+
+Change a game server's Brick with an ID from the account's Hearth catalogs or
+a custom HTTPS recipe:
 
 ```sh
-kiln server delete <server> --confirm <name> --storage <local|destination-id>
+kiln server brick <id> paper --memory 4GiB --game-version 1.21.11
+kiln server brick <id> https://example.com/custom-brick.yml \
+  --variable channel=stable
 ```
 
-`--confirm` takes the server's name exactly as `kiln server info <server>`
-shows it, the same confirmation Hearth asks for. `--storage` says where the
-final backup goes: `local` for the Relay, or a destination's 12-character ID. The CLI then
-asks for the account password without echoing it; pipe it with `--password-stdin` when
-there's no terminal. A wrong name or password deletes nothing. After five
-wrong passwords in 15 minutes, the account's password checks are refused
-(`rate_limited`) until the oldest ages out; don't retry in a loop. Deletion
-requires full CLI access and the `instance.delete` and `backup.create`
-permissions: the server is frozen and backed up in full first, then deleted.
-A deletion that outlasts the request carries on in the background; one that
-stops, such as when the final backup fails, deletes nothing and shows on the
-server's page in Hearth, to try again or keep it.
+Changing Bricks starts from the new recipe's defaults plus variables supplied
+on the command. It does not carry old Brick variables into the new recipe.
+
+Patch settings on the current Brick while preserving variables that are not
+mentioned:
+
+```sh
+kiln server startup <id> --memory 6GiB --cpu 2
+kiln server startup <id> --disk none --java-version 25
+kiln server startup <id> --game-version 1.21.11 \
+  --variable online_mode=json:false
+kiln server startup <id> \
+  --variable java_args="-XX:+UseG1GC -XX:+AlwaysPreTouch"
+```
+
+`--brick <id|url>` on `server startup` replaces the Brick too. Use
+`--variable name=value`, repeatable; the value is everything after the first
+`=`, so it may contain `=` itself. Names are lowercase letters, digits and
+underscores. Prefix the value with `json:` for numbers or booleans, such as
+`slots=json:20` or `debug=json:true`. `--game-version` sets `version` and
+`--java-version` sets `java_version`, overriding a `--variable` for the same
+name. A Brick refuses a variable it doesn't declare.
+
+A Brick or variable change starts the server again unless `--no-start` is
+given, which leaves it stopped. `--memory`, `--cpu` and `--disk` are sent as
+their own change, first, so the server starts with them; settings omitted
+are preserved. If the limits change but the startup change is then refused,
+the error says that the limits were changed. Startup changes require full
+CLI access, read access to the configuration and
+`instance.configuration.write`, plus `instance.limits.write` to change limits
+and power permission to start it. Use `--no-start` on a stopped server when
+no power permission is granted.
 
 ## Backups
 
@@ -281,25 +374,29 @@ kiln backups list --limit 200
 The `TARGET` column is `kind:id`: `instance`, `database`, `platform`, `app`
 (an App's folder), or `volume`, whose ID is a Kiln volume's or
 `<App ID>/<name>` for one an App's Compose project declares, up to 200
-characters. The CLI lists App and volume backups but doesn't create or
-restore them yet.
+characters. The CLI lists App and volume backups and restores volume
+backups, but doesn't create them: an App is backed up through its volumes,
+from its page in Hearth, and `backups create` with an App's ID is refused
+with a message saying so.
 
 The `DEST` column consolidates the logical backup's destinations, such as
 `local+s3`; it does not repeat a backup once per destination. The `MODE`
-column is `incremental` (restic snapshots, the default) or `full`
-(portable zip archives, or gzipped tar archives for Apps and volumes). Below the table, each backup whose latest finished task reports an error
-gets a line with the reason. When the cause is known, such as a storage
-provider's cap being reached, the line says what happened and where to fix it,
-followed by the Relay's own message.
+column is `incremental` (restic snapshots) or `full` (portable zip archives,
+or gzipped tar archives for Apps and volumes). Below the table, each backup
+whose latest finished task reports an error gets a line with the reason.
+When the cause is known, such as a storage provider's cap being reached, the
+line says what happened and where to fix it, followed by the Relay's own
+message.
 
 Create a manual backup with a reference from `backups targets`: a game
-server's or database's ID, or for the platform, its Relay's ID. Server and
-database backups default to incremental restic snapshots stored on the Relay or
-an S3 destination. Pass `--mode full` for a portable zip, or a database's gzipped
-dump, which can also use local or S3 storage. The platform's backups are always
-full. `--storage` is required, and takes `local` for the
-Relay or a destination's 12-character ID; pass one `--storage` value at most. A backup
-without `--name` is named `CLI backup`.
+server's or database's ID, or for the platform, its Relay's ID. Without
+`--mode`, a target gets its usual backup: incremental restic snapshots for
+servers and databases, stored on the Relay or an S3 destination. Pass
+`--mode full` for a portable zip, or a database's gzipped dump. The
+platform's backups are always full. `--storage` is required, and takes
+`local` for the Relay or a destination's 12-character ID. A backup without
+`--name` is named `CLI backup`. An ID of another kind than the command names
+is refused before the backup is asked for.
 
 ```sh
 kiln backups create server <instance-id> --storage local --name "Before update"
@@ -309,11 +406,18 @@ kiln backups create database <database-id> --storage local --name "Before migrat
 kiln backups create platform <relay-id> --storage local --name "Before Hearth update"
 ```
 
-Restore a complete server or database backup by UUID, including incremental
-snapshots. A full safety backup is created first, on the Relay, unless explicitly
-disabled.
-Game servers must be stopped; managed databases remain online for their
-logical import:
+Hearth reconciles its backup list with a Relay when it connects. To do it
+now, cataloging what the Relays hold and sending them what they haven't
+taken:
+
+```sh
+kiln backups sync
+```
+
+Restore a game server, database or volume backup by UUID, including
+incremental snapshots. A full safety backup is created first, on the Relay,
+unless explicitly disabled. Game servers must be stopped; managed databases
+remain online for their logical import:
 
 ```sh
 kiln backup restore <backup-id>
@@ -321,17 +425,20 @@ kiln backup restore <backup-id> --no-safety-backup
 kiln backup restore <backup-id> --to <instance-id>
 ```
 
-`--to` restores into another game server or database of the backup's kind on
-the backup's Relay, as when the one it was taken of is gone. It takes
-permission to download the backup and to restore the destination, and the
-safety backup is of the destination.
+`--to` restores into another game server or database of the backup's kind,
+as when the one it was taken of is gone. It takes permission to download the
+backup and to restore the destination, and the safety backup is of the
+destination. Kiln's own (platform) backups are restored from Hearth, not the
+CLI.
 
-Download through a temporary signed URL without printing the URL itself. The
-backup filename is used when the local path is omitted. An incremental backup is
-put together into one file first; the command waits until it is ready.
-`--format` picks which: `zip` (a server's default), `tar.gz` or `tar.zst`, or for
-a database `sql.gz` (its default), `sql.zst` or `zip`; a volume's default is
-`tar.gz`:
+Download through a temporary signed URL, which the CLI never prints, not
+even with `--json` (which prints where the file went and its size). The
+backup filename is used when the local path is omitted. An incremental
+backup is put together into one file first; the command waits until it is
+ready, for up to 30 minutes, and running it again picks up the same export.
+`--format` picks which: `zip` (a server's default), `tar.gz` or `tar.zst`,
+or for a database `sql.gz` (its default), `sql.zst` or `zip`; a volume's
+default is `tar.gz`:
 
 ```sh
 kiln backup download <backup-id>
@@ -339,67 +446,26 @@ kiln backup download <backup-id> --format tar.zst
 kiln backup download <backup-id> ./before-update.zip
 ```
 
-Permanently remove a retained or failed backup only after confirming the exact
-UUID:
+Downloading is open to read-only credentials. Permanently remove a retained
+or failed backup only after confirming the exact UUID:
 
 ```sh
 kiln backup delete <backup-id> --confirm <backup-id>
 ```
 
-Create, restore, and delete require a full-access CLI credential and the
-matching backup permission. Relay owns the durable single-worker queue, so a
-successful reservation can report that it will resume after Relay reconnects.
-Platform restores remain an offline Hearth operation and are not exposed as a
-CLI restore command.
-
-## Bricks and startup settings
-
-Change a server's Brick with an ID from the account's Hearth catalogs or a
-custom HTTPS recipe:
-
-```sh
-kiln server brick <server> paper --memory 4GiB --game-version 1.21.11
-kiln server brick <server> https://example.com/custom-brick.yml \
-  --variable channel=stable
-```
-
-Changing Bricks starts from the new recipe's defaults plus variables supplied
-on the command. It does not carry old Brick variables into the new recipe.
-
-Patch settings on the current Brick while preserving variables that are not
-mentioned:
-
-```sh
-kiln server startup <server> --memory 6GiB --cpu 2
-kiln server startup <server> --disk none --java-version 25
-kiln server startup <server> --game-version 1.21.11 \
-  --variable online_mode=json:false
-kiln server startup <server> \
-  --variable java_args="-XX:+UseG1GC -XX:+AlwaysPreTouch"
-```
-
-Settings omitted from a startup patch, including resource limits, are
-preserved. Pass `--memory`, `--cpu`, or `--disk` only when that limit should
-change. `kiln server info` shows `No limit` for an unlimited memory or disk
-limit.
-
-Use `--variable name=value`, repeatable, for string variables. Prefix the value
-with `json:` for numbers or booleans, such as `slots=json:20` or
-`debug=json:true`. `--game-version` sets `version` and `--java-version` sets
-`java_version`, overriding a `--variable` for the same name. `--no-start`
-leaves the reconfigured server stopped. Startup changes require full CLI
-access, read access to the configuration and `instance.configuration.write`,
-plus `instance.limits.write` to change limits and power permission to start
-it.
+Create, sync, restore, and delete require a full-access CLI credential and
+the matching backup permission. Relay owns the durable single-worker queue,
+so a successful reservation can report that it will resume after Relay
+reconnects.
 
 ## Remote path rules
 
-Treat all remote paths as relative to the selected server root.
+Treat all remote paths as relative to the selected instance's files.
 
 - Use `bukkit.yml`, `logs/latest.log`, or `plugins/example.jar`.
 - Do not prefix a path with `/`.
 - Do not include the host/container prefix `/data`; the CLI already scopes the
-  operation to the server root.
+  operation to the instance's files.
 - Do not use `.` or `..` as a file path. `.` is valid only as the directory
   argument to `files list`, meaning the root, which it lists when the
   directory is left out.
@@ -407,60 +473,67 @@ Treat all remote paths as relative to the selected server root.
 For example, read the root-level Bukkit configuration with:
 
 ```sh
-kiln files read <server> bukkit.yml
+kiln files read <id> bukkit.yml
 ```
 
 ## Files
 
+`kiln files` works on the files of a game server, an App or a database by
+its ID. Transfers of local files go over SFTP, which only a game server's
+files are served by.
+
 List a directory before acting when the requested path is uncertain:
 
 ```sh
-kiln files list <server> .
-kiln files list <server> plugins
+kiln files list <id> .
+kiln files list <id> plugins
 ```
 
 Read text to stdout:
 
 ```sh
-kiln files read <server> bukkit.yml
+kiln files read <id> bukkit.yml
 ```
 
 Use `files read` for text inspection. Use `files download` for binary files or
 when preserving exact bytes matters.
 
-Write text from a local file, or from standard input when the source is `-`
-or left out:
+Replace a text file from a local file, or from standard input when the
+source is `-` or left out:
 
 ```sh
-kiln files write <server> server.properties ./server.properties
-kiln files write <server> whitelist.json -
+kiln files write <id> server.properties ./server.properties
+kiln files write <id> whitelist.json -
 ```
 
-Text writes use the CLI API and accept at most 16 MiB from standard input.
+Text writes go through the CLI API and take at most 2 MiB; larger input is
+refused before anything is sent. Send a larger file with `files upload`.
+The file must already exist; put a new one there with `files upload`.
 
-Download one remote file over SFTP:
+Download one remote file of a game server over SFTP:
 
 ```sh
-kiln files download <server> plugins/example.jar ./example.jar
+kiln files download <id> plugins/example.jar ./example.jar
 ```
 
 If the local destination is omitted, the CLI uses the remote basename in the
 current directory.
 
-Upload one regular local file over SFTP:
+Upload one regular local file to a game server over SFTP:
 
 ```sh
-kiln files upload <server> ./example.jar plugins/example.jar
+kiln files upload <id> ./example.jar plugins/example.jar
 ```
 
 If the remote destination is omitted, the CLI uses the local basename in the
-server root. The remote parent directory must already exist. Uploads and
-downloads verify the Relay's advertised SSH host-key fingerprint.
+root. The remote parent directory must already exist. Uploads and downloads
+verify the Relay's advertised SSH host-key fingerprint.
 
-Ask the Relay to download a file directly from an HTTPS URL:
+Ask the Relay to download a file directly from an HTTPS URL, into any
+instance's files:
 
 ```sh
-kiln files upload <server> https://example.com/plugin.jar plugins/plugin.jar
+kiln files upload <id> https://example.com/plugin.jar plugins/plugin.jar
 ```
 
 If the destination is omitted, the CLI uses the URL path's decoded basename.
@@ -475,13 +548,13 @@ client policy.
 After a mutation, verify with the least expensive read operation, such as
 `files list` or `files read`. Do not print binary content for verification.
 
-## Logs, console, and power
+## Logs and console
 
 Read recent logs or follow the stream:
 
 ```sh
-kiln server logs <server> --limit 200
-kiln server logs <server> --limit 200 --follow
+kiln server logs <id> --limit 200
+kiln server logs <id> --limit 200 --follow
 kiln logs <id> --follow
 ```
 
@@ -489,39 +562,29 @@ Only a game server keeps a console history; any instance's log can be
 followed with `--follow` (`-f`), which prints what the log holds so far and
 then each new line until interrupted.
 
-Send a one-line console command:
+Send a one-line console command to a game server:
 
 ```sh
-kiln server console <server> "say deploy complete"
+kiln console <id> "say deploy complete"
+kiln server console <id> "say deploy complete"
 ```
 
-If the command argument is omitted, the CLI reads it from standard input.
-
-Use only the supported power actions:
-
-```sh
-kiln server power <server> start
-kiln server power <server> stop
-kiln server power <server> restart
-kiln server power <server> kill
-```
-
-Treat `kill` as destructive and reserve it for an explicit request or a server
-that cannot stop normally.
+If the command argument is omitted, the CLI reads it from standard input. It
+is one line of at most 512 characters.
 
 ## Diagnose failures
 
-Preserve the exact failing command, CLI version, active Hearth URL, server
-reference, error code, request ID when shown, cause details, and message. Never
+Preserve the exact failing command, CLI version, active Hearth URL, instance
+ID, error code, request ID when shown, cause details, and message. Never
 include the token.
 
 Use this sequence to isolate the layer:
 
 1. Run `kiln whoami` to verify authentication, profile, access mode, and URL.
-2. Run `kiln relays list` or `kiln servers list` to confirm the full target is
-   still available.
-3. Run `kiln files list <server> .` to test the normal CLI API and Relay.
-4. For a text path, run `kiln files read <server> <path>` to test file reads.
+2. Run `kiln relays list` or `kiln list` to confirm the full target is still
+   available.
+3. Run `kiln files list <id> .` to test the normal CLI API and Relay.
+4. For a text path, run `kiln files read <id> <path>` to test file reads.
 5. Run the requested upload or download. Local transfers test SFTP bootstrap
    and transport; HTTPS sources test the authenticated Hearth-to-Relay control
    path and Relay egress policy.
@@ -541,23 +604,29 @@ Interpret the result narrowly:
   redirect chain, public DNS resolution, Relay egress, remote HTTP status, and
   the Relay client's `instance.files.upload-url` action.
 - If all file operations fail, check the profile URL, credential access,
-  server reference, Relay availability, and root-relative path first.
+  instance ID, Relay availability, and root-relative path first.
 - If a root file is not found, retry the path without `/` or `/data/`.
 - If an upload reports a local-file error, confirm the source exists and is one
   regular file. Directory uploads are not supported.
 - If Hearth returns HTTP 500, treat it as a server-side defect. Correlate the
   request with application logs or traces when available; do not add
   proxy or routing workarounds without evidence that routing is the cause.
-- If a console write reports `relay_operation_failed`, use its request ID to
+- Hearth's refusals carry one of these codes: `authentication_required`
+  (exit 3), `forbidden` (exit 4: a permission, a read-only credential, or a
+  wrong confirmation or password), `not_found`, `conflict` (its state doesn't
+  allow it; retryable when it is only busy), `invalid_request` (a value it
+  doesn't take, or a verb the instance's kind doesn't have),
+  `rate_limited`, `relay_unavailable`, and `unexpected_error`.
+- If a console write reports `relay_unavailable`, use its request ID to
   correlate Relay logs; no activity entry means the Relay did not accept the
   command. A bare `http_502` has no Kiln error details and may have been
   generated by the Hearth proxy before the request reached Hearth.
 - If a requested power stop returns `failed (desired stopped)`, run
-  `kiln server info <server>` and read its `Reason`. If it reports an
+  `kiln server info <id>` and read its `Reason`. If it reports an
   out-of-memory kill, the process may not have shut down gracefully. Increase
   the memory limit before the next start or use the server's console stop
   command.
 
-When reporting completion, state the operation, server, remote path, local path
+When reporting completion, state the operation, instance, remote path, local path
 when applicable, and observed result. Call out partial success and roadblocks
 explicitly.

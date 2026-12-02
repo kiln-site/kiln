@@ -68,6 +68,26 @@ export const selected = Effect.gen(function* () {
 })
 
 /**
+ * How long a request that waits on a Relay may take: creating a game server,
+ * changing its startup, a backup, a deletion. Hearth gives up on most before
+ * this; a deletion goes on in the background after it.
+ */
+export const longRequest = Duration.minutes(11)
+
+/** The CLI API's client for one Hearth and credential. */
+export const hearthApi = (session: KilnSession) =>
+  HttpApiClient.make(CliApi, {
+    baseUrl: session.url,
+    transformClient: hearthClient,
+  }).pipe(
+    Effect.provide(
+      HttpApiMiddleware.layerClient(CliAuthentication, ({ next, request }) =>
+        next(HttpClientRequest.bearerToken(request, session.token))
+      )
+    )
+  )
+
+/**
  * The CLI API (`/api/cli/v2`), its client derived from the definition in
  * contracts, for the Hearth and credential the command line selects: `--url`,
  * `--token` and `--profile`, then `KILN_URL` and `KILN_TOKEN`, then the saved
@@ -84,19 +104,7 @@ export class Hearth extends Context.Service<
     Hearth,
     Effect.gen(function* () {
       const session = yield* resolveSessionEffect(yield* selected)
-      const api = yield* HttpApiClient.make(CliApi, {
-        baseUrl: session.url,
-        transformClient: hearthClient,
-      }).pipe(
-        Effect.provide(
-          HttpApiMiddleware.layerClient(
-            CliAuthentication,
-            ({ next, request }) =>
-              next(HttpClientRequest.bearerToken(request, session.token))
-          )
-        )
-      )
-      return { api, session }
+      return { api: yield* hearthApi(session), session }
     })
   )
 }

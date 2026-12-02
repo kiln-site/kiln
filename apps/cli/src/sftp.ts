@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises"
 import { basename, posix } from "node:path"
 
-import type { CliSftpResponse } from "@workspace/contracts"
+import type { CliSftp } from "@workspace/contracts"
 import { Effect } from "effect"
 import { Client } from "ssh2"
 import type { SFTPWrapper } from "ssh2"
@@ -11,7 +11,7 @@ import { commandError } from "./errors.js"
 
 export const downloadSftpFileEffect = Effect.fn("cli.sftp.download")(
   function* (input: {
-    connection: CliSftpResponse
+    connection: typeof CliSftp.Type
     localPath: string
     remotePath: string
     session: KilnSession
@@ -40,7 +40,7 @@ export const downloadSftpFileEffect = Effect.fn("cli.sftp.download")(
 
 export const uploadSftpFileEffect = Effect.fn("cli.sftp.upload")(
   function* (input: {
-    connection: CliSftpResponse
+    connection: typeof CliSftp.Type
     localPath: string
     remotePath: string
     session: KilnSession
@@ -82,7 +82,7 @@ export const uploadSftpFileEffect = Effect.fn("cli.sftp.upload")(
 
 function withSftp<TResult>(
   session: KilnSession,
-  connection: CliSftpResponse,
+  connection: typeof CliSftp.Type,
   use: (
     sftp: SFTPWrapper
   ) => Effect.Effect<TResult, ReturnType<typeof sftpError>>
@@ -99,7 +99,7 @@ function withSftp<TResult>(
   )
 }
 
-function connectEffect(session: KilnSession, connection: CliSftpResponse) {
+function connectEffect(session: KilnSession, connection: typeof CliSftp.Type) {
   return Effect.callback<Client, ReturnType<typeof sftpError>>((resume) => {
     const client = new Client()
     let settled = false
@@ -191,7 +191,7 @@ function resolveRemotePath(root: string, remotePath: string): string {
   return posix.join(root, ...segments)
 }
 
-function expectedHostHash(connection: CliSftpResponse): string {
+function expectedHostHash(connection: typeof CliSftp.Type): string {
   return Buffer.from(
     connection.hostKeyFingerprint.slice("SHA256:".length),
     "base64"

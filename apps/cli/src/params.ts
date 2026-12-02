@@ -1,4 +1,4 @@
-import { CliFilePath, isInstanceId } from "@workspace/contracts"
+import { CliBackupId, CliFilePath, isInstanceId } from "@workspace/contracts"
 import { Schema } from "effect"
 import { Argument, Flag } from "effect/cli"
 
@@ -6,6 +6,7 @@ import { Argument, Flag } from "effect/cli"
 // it can't be valid, as a usage error.
 
 const isFilePath = Schema.is(CliFilePath)
+const isBackupId = Schema.is(CliBackupId)
 
 /** Any instance, by its ID alone. */
 export const instanceId = Argument.String("id").pipe(
@@ -26,16 +27,34 @@ export const relayId = Argument.String("relay-id").pipe(
   )
 )
 
+/** A backup, by its complete ID. */
+export const backupId = Argument.String("backup-id").pipe(
+  Argument.withDescription("The backup's complete ID"),
+  Argument.filter(
+    (value: string) => isBackupId(value),
+    () => "a backup's complete ID. Run `kiln backups list` to find it"
+  )
+)
+
 const filePathExpectation =
   "a path relative to the instance's files, such as logs/latest.log, without / at the start or .."
+
+const isRemotePath = (path: string) =>
+  path !== "" && path !== "." && isFilePath(path)
 
 /** A file inside an instance's files. */
 export const remotePath = Argument.String("remote").pipe(
   Argument.withDescription("A path relative to the instance's files"),
-  Argument.filter(
-    (path) => path !== "" && path !== "." && isFilePath(path),
-    () => filePathExpectation
-  )
+  Argument.filter(isRemotePath, () => filePathExpectation)
+)
+
+/** Where a file goes in an instance's files; named after it when left out. */
+export const destinationPath = Argument.String("remote").pipe(
+  Argument.withDescription(
+    "A path relative to the instance's files; the source's name when left out"
+  ),
+  Argument.filter(isRemotePath, () => filePathExpectation),
+  Argument.optional
 )
 
 /** A directory inside an instance's files; its root when left out. */

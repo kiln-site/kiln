@@ -1,7 +1,9 @@
 # CLI API
 
-The CLI talks to Hearth over `/api/cli/v2`. Version 1 (`/api/cli/v1`) still
-serves today's CLI until it moves over; nothing bridges the two.
+The CLI talks to Hearth over `/api/cli/v2`, and to nothing else but the
+device sign-in (`/api/cli/auth/device`, `/api/cli/auth/token`), a backup's
+signed download link and a game server's SFTP. Version 1 (`/api/cli/v1`) still answers until it is removed;
+no CLI calls it, and nothing bridges the two.
 
 ## Defined once
 

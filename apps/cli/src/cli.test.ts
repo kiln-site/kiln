@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer, Sink, Stdio } from "effect"
+import { Effect, Layer, Sink, Stdio, Stream } from "effect"
 import {
   HttpClient,
   HttpClientError,
@@ -40,8 +40,11 @@ type Answer =
   | { readonly status: number; readonly body: unknown }
   | { readonly unreachable: true }
 
-/** Runs `kiln <args>` against Hearth answering `answer`. */
-const kiln = (args: ReadonlyArray<string>, answer: Answer) =>
+/**
+ * Runs `kiln <args>` against Hearth answering `answer`, with `stdin` on
+ * standard input.
+ */
+const kiln = (args: ReadonlyArray<string>, answer: Answer, stdin = "") =>
   Effect.gen(function* () {
     const requests: Array<HttpClientRequest.HttpClientRequest> = []
     const stdout: Array<string> = []
@@ -81,6 +84,7 @@ const kiln = (args: ReadonlyArray<string>, answer: Answer) =>
           NodeServices.layer,
           Stdio.layerTest({
             args: Effect.succeed(args),
+            stdin: Stream.make(new TextEncoder().encode(stdin)),
             stdout: collect(stdout),
             stderr: collect(stderr),
           }),
@@ -95,6 +99,12 @@ const kiln = (args: ReadonlyArray<string>, answer: Answer) =>
       stderr: stderr.join(""),
     }
   })
+
+/** What a request carried as its body, as text. */
+const bodyOf = (request: HttpClientRequest.HttpClientRequest) =>
+  request.body._tag === "Uint8Array"
+    ? new TextDecoder().decode(request.body.body)
+    : ""
 
 const whoami = {
   credential: { id: "4b0c9c4e-0a63-4e0b-9a45-1f0f2b9cbb71", mode: "read_only" },
@@ -239,5 +249,276 @@ describe("kiln", () => {
           }
         }
       })
+  )
+
+  const ID = "a7c39f204bd1"
+  const BACKUP = "0f8e2c7a-5b1d-4e3f-9a6c-2d4b8e1f7a30"
+  const auth = ["--url", HEARTH, "--token", TOKEN]
+
+  for (const [args, stdin] of [
+    [["delete", ID, "--no-backup"], ""],
+    [["delete", ID, "--confirm", "survival"], ""],
+    [
+      [
+        "delete",
+        ID,
+        "--confirm",
+        "survival",
+        "--storage",
+        "local",
+        "--no-backup",
+      ],
+      "",
+    ],
+    [["delete", ID, "--confirm", "survival", "--storage", "elsewhere"], ""],
+    // No terminal to ask for the password on, and none piped.
+    [["delete", ID, "--confirm", "survival", "--no-backup"], ""],
+    [
+      [
+        "delete",
+        ID,
+        "--confirm",
+        "survival",
+        "--no-backup",
+        "--password-stdin",
+      ],
+      "\n",
+    ],
+    [["backup", "delete", BACKUP], ""],
+    [["backup", "delete", BACKUP, "--confirm", ID], ""],
+    [["limits", ID], ""],
+    [["files", "write", ID, "big.txt"], "x".repeat(2 * 1024 * 1024 + 1)],
+  ] as const) {
+    it.effect(`refuses \`${args.join(" ")}\` as usage, asking nothing`, () =>
+      Effect.gen(function* () {
+        const result = yield* kiln(
+          [...args, "--json", ...auth],
+          { status: 200, body: {} },
+          stdin
+        )
+        assert.strictEqual(result.exitCode, 2)
+        assert.strictEqual(result.requests.length, 0)
+        assert.strictEqual(result.stdout, "")
+        assert.include(
+          ["invalid_arguments", "input_too_large"],
+          JSON.parse(result.stderr).error.code
+        )
+      })
+    )
+  }
+
+  it.effect(
+    "sends the account password only in the deletion's body, and never prints it",
+    () =>
+      Effect.gen(function* () {
+        const password = "correct horse=battery staple"
+        const args = [
+          "delete",
+          ID,
+          "--confirm",
+          "survival",
+          "--no-backup",
+          "--password-stdin",
+        ]
+        const runs = [
+          yield* kiln(
+            [...args, ...auth],
+            { status: 200, body: { deleted: true, continuing: false } },
+            `${password}\n`
+          ),
+          yield* kiln(
+            [...args, "--json", ...auth],
+            { status: 200, body: { deleted: false, continuing: true } },
+            `${password}\n`
+          ),
+          yield* kiln(
+            [...args, ...auth],
+            refusal("CliForbidden", 403),
+            password
+          ),
+          yield* kiln(
+            [...args, "--json", ...auth],
+            refusal("CliRateLimited", 429),
+            password
+          ),
+          yield* kiln([...args, ...auth], { unreachable: true }, password),
+        ]
+        for (const run of runs) {
+          assert.isFalse(run.stdout.includes(password))
+          assert.isFalse(run.stderr.includes(password))
+          assert.strictEqual(run.requests.length, 1)
+          const [request] = run.requests
+          assert.strictEqual(request!.method, "DELETE")
+          assert.isFalse(decodeURIComponent(request!.url).includes("horse"))
+          assert.isFalse(
+            Object.values(request!.headers).some((value) =>
+              value.includes("horse")
+            )
+          )
+          assert.deepStrictEqual(JSON.parse(bodyOf(request!)), {
+            confirmation: "survival",
+            password,
+            finalBackup: false,
+          })
+        }
+        assert.deepStrictEqual(
+          runs.map((run) => run.exitCode),
+          [0, 0, 4, 1, 5]
+        )
+        assert.deepStrictEqual(JSON.parse(runs[1]!.stdout), {
+          deleted: false,
+          continuing: true,
+        })
+      })
+  )
+
+  it.effect("sends a final backup's destination with a deletion", () =>
+    Effect.gen(function* () {
+      const result = yield* kiln(
+        [
+          "delete",
+          ID,
+          "--confirm",
+          "survival",
+          "--storage",
+          "b81d4fe20c37",
+          "--password-stdin",
+          ...auth,
+        ],
+        { status: 200, body: { deleted: true, continuing: false } },
+        "pw"
+      )
+      assert.strictEqual(result.exitCode, 0)
+      assert.deepStrictEqual(JSON.parse(bodyOf(result.requests[0]!)), {
+        confirmation: "survival",
+        password: "pw",
+        finalBackup: true,
+        storageId: "b81d4fe20c37",
+      })
+    })
+  )
+
+  it.effect(
+    "keeps a variable's value whole, = and all, however the flag is written",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* kiln(
+          [
+            "servers",
+            "create",
+            "b81d4fe20c37",
+            "paper",
+            "--name",
+            "survival",
+            "--variable",
+            "motd=a=b",
+            "--variable=level_seed=c=d",
+            "--variable",
+            "max_players=json:20",
+            "--variable",
+            "online_mode=json:false",
+            "--variable",
+            "version=1.20",
+            "--game-version",
+            "1.21.11",
+            "--no-start",
+            "--json",
+            ...auth,
+          ],
+          {
+            status: 200,
+            body: {
+              id: ID,
+              name: "survival",
+              relayId: "b81d4fe20c37",
+              state: "installing",
+            },
+          }
+        )
+        assert.strictEqual(result.exitCode, 0)
+        const body = JSON.parse(bodyOf(result.requests[0]!))
+        assert.deepStrictEqual(body.variables, {
+          motd: "a=b",
+          level_seed: "c=d",
+          max_players: 20,
+          online_mode: false,
+          version: "1.21.11",
+        })
+        assert.strictEqual(body.start, false)
+        assert.match(body.idempotencyKey, /^[0-9a-f-]{36}$/u)
+      })
+  )
+
+  for (const variable of [
+    "=value",
+    "Max=1",
+    "max_players",
+    "slots=json:{",
+    "slots=json:[1]",
+  ]) {
+    it.effect(`refuses --variable ${variable} as usage, asking nothing`, () =>
+      Effect.gen(function* () {
+        const result = yield* kiln(
+          [
+            "servers",
+            "create",
+            "b81d4fe20c37",
+            "paper",
+            "--name",
+            "x",
+            "--variable",
+            variable,
+            "--json",
+            ...auth,
+          ],
+          { status: 200, body: {} }
+        )
+        assert.strictEqual(result.exitCode, 2)
+        assert.strictEqual(result.requests.length, 0)
+      })
+    )
+  }
+
+  for (const [flag, value, patch] of [
+    ["--memory", "64MiB", { memoryBytes: 64 * 1024 ** 2 }],
+    ["--memory", "4G", { memoryBytes: 4 * 1024 ** 3 }],
+    ["--memory", "none", { memoryBytes: null }],
+    ["--cpu", "0.1", { cpuMillis: 100 }],
+    ["--cpu", "1.5", { cpuMillis: 1_500 }],
+    ["--disk", "0.1GiB", { diskBytes: Math.round(0.1 * 1024 ** 3) }],
+    ["--disk", "NONE", { diskBytes: null }],
+    ["--memory", "63MiB", null],
+    ["--memory", "4096", null],
+    ["--cpu", "0.09", null],
+    ["--cpu", "-1", null],
+    ["--disk", "0.09GiB", null],
+    ["--disk", "0GiB", null],
+  ] as const) {
+    it.effect(`${patch ? "sends" : "refuses"} ${flag} ${value}`, () =>
+      Effect.gen(function* () {
+        const result = yield* kiln(
+          ["limits", ID, flag, value, "--json", ...auth],
+          { status: 200, body: { kind: "server", id: ID, state: "running" } }
+        )
+        if (patch === null) {
+          assert.strictEqual(result.exitCode, 2)
+          assert.strictEqual(result.requests.length, 0)
+          return
+        }
+        assert.strictEqual(result.exitCode, 0)
+        assert.deepStrictEqual(JSON.parse(bodyOf(result.requests[0]!)), patch)
+      })
+    )
+  }
+
+  it.effect("exits 4 when a read-only credential is refused a change", () =>
+    Effect.gen(function* () {
+      const result = yield* kiln(
+        ["power", ID, "stop", "--json", ...auth],
+        refusal("CliForbidden", 403)
+      )
+      assert.strictEqual(result.exitCode, 4)
+      assert.strictEqual(JSON.parse(result.stderr).error.code, "forbidden")
+    })
   )
 })

@@ -43,6 +43,9 @@ export function aNoun(kind: InfoKind): string {
   return `${/^[aeiou]/iu.test(noun(kind)) ? "an" : "a"} ${noun(kind)}`
 }
 
+/** What only `kiln server` offers, as no other kind has it. */
+const gameServerVerbs = new Set(["brick", "console", "startup"])
+
 /**
  * Refuses an instance of another kind than the command's noun names,
  * saying what it is and what to run instead.
@@ -56,8 +59,10 @@ export function wrongKind(
   return commandError({
     code: "not_found",
     message: `${info.id} is ${aNoun(info.kind)}, not ${aNoun(expected)}.`,
-    detail: own
-      ? `Run \`kiln ${own} ${verb} ${info.id}\` or \`kiln ${verb} ${info.id}\`.`
-      : `Run \`kiln ${verb} ${info.id}\`.`,
+    detail: gameServerVerbs.has(verb)
+      ? `Only a game server has \`${verb}\`.`
+      : own
+        ? `Run \`kiln ${own} ${verb} ${info.id}\` or \`kiln ${verb} ${info.id}\`.`
+        : `Run \`kiln ${verb} ${info.id}\`.`,
   })
 }

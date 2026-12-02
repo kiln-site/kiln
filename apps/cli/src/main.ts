@@ -17,6 +17,10 @@ runCli.pipe(
   NodeRuntime.runMain({
     disableErrorReporting: true,
     teardown: (exit, onExit) => {
+      // Standard input stays open after a command stops reading it part-way,
+      // as when it refuses input too large to send, which would keep the
+      // process from exiting.
+      process.stdin.destroy()
       if (Exit.isSuccess(exit)) {
         process.exitCode = exit.value as number
         return

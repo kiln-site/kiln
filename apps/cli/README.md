@@ -157,52 +157,67 @@ kiln list
 kiln list --kind app
 kiln info <id>
 kiln logs <id> --follow
+kiln power <id> restart
+kiln deploy <id> --no-cache
+kiln rename <id> "New name"
+kiln limits <id> --memory 6GiB --cpu 2
+kiln delete <id> --confirm "<name>" --storage local
+kiln delete <id> --confirm "<name>" --no-backup
 kiln servers list
 kiln servers create <relay-id> paper --name survival --memory 4GiB --disk 25GiB
 kiln server info <server-id>
 kiln server startup <server-id> --memory 6GiB --java-version 25
 kiln server brick <server-id> fabric --game-version 1.21.11
-kiln server power <server-id> restart
-kiln server logs <server-id> --follow
 kiln server console <server-id> "say deploy complete"
-kiln files list <server-id> .
-kiln files read <server-id> server.properties
-kiln files write <server-id> server.properties ./server.properties
+kiln files list <id> .
+kiln files read <id> server.properties
+kiln files write <id> server.properties ./server.properties
 kiln files download <server-id> logs/latest.log ./latest.log
 kiln files upload <server-id> ./plugins/example.jar plugins/example.jar
-kiln files upload <server-id> https://example.com/example.jar plugins/example.jar
+kiln files upload <id> https://example.com/example.jar plugins/example.jar
 kiln backups list --limit 200
 kiln backups create server <server-id> --storage local --name "Before update"
-kiln backups create server <server-id> --storage <destination-uuid>
+kiln backups create database <database-id> --storage <destination-id>
 kiln backups create server <server-id> --storage local --mode full
+kiln backups sync
+kiln backup restore <backup-id>
 kiln backup download <backup-id>
-kiln server delete <server-id> --confirm "<server name>" --storage local
+kiln backup delete <backup-id> --confirm <backup-id>
 ```
 
-Deleting a server asks for its exact name with `--confirm` and your account
+Every instance is addressed by its 12-character ID alone. The generic verbs
+(`list`, `info`, `power`, `deploy`, `rename`, `limits`, `delete`, `logs`,
+`console`, `files`) take any kind; the kind nouns (`kiln servers list`,
+`kiln app deploy <id>`, `kiln database limits <id>`) are the same with the
+kind checked. A kind without a verb, such as an App's limits, is refused by
+Hearth with its reason. Creating a game server, its Brick and startup, and
+its console are a game server's alone.
+
+Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin`, and
-`--storage` for where its final backup goes.
+either `--storage` for where its final backup goes or `--no-backup` to
+delete it without one. A deletion that outlasts Hearth's wait goes on in the
+background; the CLI says so and succeeds.
 
-Disk quotas must be at least `0.1GiB`, matching the Relay allocation minimum.
-Server backups default to incremental restic snapshots and accept exactly one
-Relay-local or S3-compatible destination. Full archives can use multiple
-destinations.
+Limits take `none` for no limit; memory is at least `64MiB`, CPU at least
+`0.1` cores and disk at least `0.1GiB`, matching the Relay's allocation
+minimum. Server backups default to incremental restic snapshots and go to
+the Relay or one S3-compatible destination. `files write` replaces a text
+file of at most 2 MiB; larger files go through `files upload`.
 
-Uploads and downloads use the Relay SFTP endpoint and verify its advertised
-SSH host-key fingerprint. HTTPS upload sources are downloaded directly by the
-Relay through the authenticated control channel and reject private or reserved
-network destinations. Other file operations use the versioned CLI API.
-Read-only credentials can discover authorized resources, follow logs, and read
-files, but cannot create or delete servers, change startup settings, power
-servers, send console commands, modify files, or upload.
+Local uploads and downloads use the Relay SFTP endpoint, which serves game
+servers' files, and verify its advertised SSH host-key fingerprint. HTTPS
+upload sources are downloaded directly by the Relay through the
+authenticated control channel and reject private or reserved network
+destinations. Everything else uses the CLI API. A backup download's signed
+link is never printed. Read-only credentials can discover authorized
+resources, follow logs, read files and download backups, but cannot change
+anything.
 
-Every instance is addressed by its 12-character ID alone; the generic verbs
-(`list`, `info`, `logs`, `files`) take any kind, and the kind nouns
-(`kiln servers list`, `kiln app info <id>`) are the same with the kind
-checked. Add `--json` to any command for one JSON document on stdout, with
-errors as JSON on stderr. The exit code is 0 on success, 1 when Hearth
-refuses, 2 for a usage error, 3 when not signed in, 4 when forbidden, 5 when
-Hearth can't be reached, and 130 when interrupted.
+Add `--json` to any command for one JSON document on stdout, with errors as
+JSON on stderr. The exit code is 0 on success, 1 when Hearth refuses, 2 for
+a usage error, 3 when not signed in, 4 when forbidden, 5 when Hearth can't
+be reached, and 130 when interrupted.
 
 Run `kiln help` for the complete command reference.
 

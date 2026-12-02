@@ -3,11 +3,13 @@ import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 
 import { accountCommands } from "./commands/account.js"
 import { activity } from "./commands/activity.js"
-import { backups } from "./commands/backups.js"
+import { backup, backups } from "./commands/backups.js"
 import { files } from "./commands/files.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
 import { relay, relays } from "./commands/relays.js"
+import { brick, consoleCommand, create, startup } from "./commands/servers.js"
+import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
 import { cliVersion } from "./distribution.js"
 import { exitCodes, toCommandError, usageError } from "./errors.js"
 import { globalFlags } from "./globals.js"
@@ -25,7 +27,17 @@ import { Reported, reportError, writeOut } from "./output.js"
 // kind has is one entry in `verbs` (and, if it's generic, one in the tree).
 
 /** What `kiln <kind> ...` offers for one instance of that kind. */
-const verbs = (kind: InstanceKind) => [info(kind), logs(kind)] as const
+const verbs = (kind: InstanceKind) => [
+  info(kind),
+  power(kind),
+  deploy(kind),
+  rename(kind),
+  limits(kind),
+  remove(kind),
+  logs(kind),
+  // A game server's own.
+  ...(kind === "server" ? [consoleCommand(kind), brick, startup] : []),
+]
 
 const kindNouns = instanceKinds.map((kind) =>
   Command.make(kind).pipe(
@@ -38,7 +50,9 @@ const kindLists = (Object.keys(listKinds) as Array<keyof typeof listKinds>).map(
   (kind) =>
     Command.make(listKinds[kind]).pipe(
       Command.withDescription(`Your ${nounPlural(kind)}`),
-      Command.withSubcommands([list(kind)])
+      Command.withSubcommands(
+        kind === "server" ? [list(kind), create] : [list(kind)]
+      )
     )
 )
 
@@ -50,12 +64,23 @@ export const kiln = Command.make("kiln").pipe(
     { group: "Account", commands: accountCommands },
     {
       group: "Instances",
-      commands: [list(), info(), logs(), files],
+      commands: [
+        list(),
+        info(),
+        power(),
+        deploy(),
+        rename(),
+        limits(),
+        remove(),
+        logs(),
+        consoleCommand(),
+        files,
+      ],
     },
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },
     {
       group: "Kiln",
-      commands: [relays, relay, activity, backups],
+      commands: [relays, relay, activity, backups, backup],
     },
   ]),
   Command.withGlobalFlags(globalFlags)

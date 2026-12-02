@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { assert, describe, it } from "@effect/vitest"
-import type { CliSftpResponse } from "@workspace/contracts"
+import type { CliSftp } from "@workspace/contracts"
 import { Cause, Effect, Exit } from "effect"
 import { Server, utils, type Connection } from "ssh2"
 import { afterEach, beforeEach } from "vite-plus/test"
@@ -60,7 +60,7 @@ async function startRelaySftp() {
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
-  const connection: CliSftpResponse = {
+  const connection: typeof CliSftp.Type = {
     host: "127.0.0.1",
     hostKeyFingerprint,
     port: (server.address() as AddressInfo).port,
