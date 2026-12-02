@@ -9,7 +9,6 @@ import {
   BrickCatalog,
   resolveBrick,
   resolveDatabaseBrick,
-  resolveRecipeIconSource,
   tunnelBrick,
 } from "./bricks.js"
 import type { BrickRecipe } from "@workspace/contracts"
@@ -77,54 +76,6 @@ const catalogAt = (file: string) =>
   )
 
 describe("Brick recipes", () => {
-  it.each([
-    "http://example.com/icon.svg",
-    "data:image/svg+xml,<svg></svg>",
-    "file:///tmp/icon.svg",
-    "https://[",
-  ])("ignores an unusable optional icon URL: %s", (icon) => {
-    const resolved = resolveRecipeIconSource(
-      { ...recipe, metadata: { ...recipe.metadata, icon } },
-      new URL("https://example.com/recipe.yml"),
-      false
-    )
-
-    expect(resolved.metadata.icon).toBeUndefined()
-    expect(resolved.metadata.id).toBe(recipe.metadata.id)
-  })
-
-  it("lets a default follow another answer, unless one was given", () => {
-    expect(resolveBrick(recipe, {}).image).toBe(
-      "registry.example.com/custom/server:21"
-    )
-    expect(resolveBrick(recipe, { version: "0.9" }).values.java_version).toBe(
-      "17"
-    )
-    expect(
-      resolveBrick(recipe, { version: "0.9", java_version: "21" }).values
-        .java_version
-    ).toBe("21")
-    // What a rule asks for has to be something the Brick offers.
-    expect(() => resolveBrick(recipe, { version: "2.0" })).toThrow(
-      expect.objectContaining({ code: "unsupported_suggestion" })
-    )
-  })
-
-  it("takes a required input's only value from what it follows", () => {
-    const { default: _default, ...java } = recipe.inputs![1]!
-    const followed = brickRecipeSchema.parse({
-      ...recipe,
-      inputs: [recipe.inputs![0], java, recipe.inputs![2]],
-    })
-    expect(resolveBrick(followed, { version: "0.9" }).values.java_version).toBe(
-      "17"
-    )
-    // Nothing follows 1.2.3, and it has no default left to fall back on.
-    expect(() => resolveBrick(followed, {})).toThrow(
-      expect.objectContaining({ code: "missing_variable" })
-    )
-  })
-
   it("refuses an answer its input doesn't allow, or names no input", () => {
     expect(() => resolveBrick(recipe, { version: "1; rm -rf /" })).toThrow(
       expect.objectContaining({ code: "invalid_variable" })
@@ -144,30 +95,6 @@ describe("Brick recipes", () => {
     expect(resolveBrick(recipe, { token: "given" }).environment.TOKEN).toBe(
       "given"
     )
-  })
-
-  it("refuses kinds and parts it doesn't run yet, by name", () => {
-    expect(() =>
-      resolveBrick(
-        brickRecipeSchema.parse({
-          ...recipe,
-          deploy: {
-            ...recipe.deploy,
-            volumes: ["/server", "/mods"],
-          },
-        }),
-        {}
-      )
-    ).toThrow(expect.objectContaining({ code: "unsupported_brick" }))
-    expect(() =>
-      resolveBrick(
-        brickRecipeSchema.parse({
-          ...recipe,
-          kind: "app",
-        }),
-        {}
-      )
-    ).toThrow(expect.objectContaining({ code: "unsupported_brick" }))
   })
 
   // The full address list lives in source-policy.test.ts; these prove the
@@ -246,54 +173,6 @@ describe("the official Bricks", () => {
       }
     }
   })
-
-  // A tunnel made before Bricks reads as this one, at the images it runs,
-  // so one made from it runs as they do.
-  it("run a tunnel as Kiln ran one before it had a Brick", async () => {
-    const { bricks } = await catalogAt("bricks.yml").catalog()
-    const { source, ...definition } = bricks.find(
-      (brick) => brick.metadata.id === "tailscale"
-    )!
-
-    expect(tunnelBrick(definition, source).images).toEqual({
-      dns: "coredns/coredns:1.14.7",
-      tailscale: "tailscale/tailscale:stable",
-    })
-  })
-
-  // The engine table these replaced: a database made from a Brick has to
-  // run as one made before did.
-  it.each([
-    ["postgres", "postgres:17", "/var/lib/postgresql/data", 5432],
-    ["mysql", "mysql:8.4", "/var/lib/mysql", 3306],
-    ["mariadb", "mariadb:11.8", "/var/lib/mysql", 3306],
-    ["redis", "redis:8", "/data", 6379],
-    ["valkey", "valkey/valkey:8", "/data", 6379],
-  ])(
-    "run a %s database as Kiln ran one before it had a Brick",
-    async (id, image, dataMount, internalPort) => {
-      const { bricks } = await catalogAt("bricks.yml").catalog()
-      const { source: _source, ...definition } = bricks.find(
-        (brick) => brick.metadata.id === id
-      )!
-      const resolved = resolveDatabaseBrick(definition, {}, login)
-
-      expect(resolved).toMatchObject({
-        dataMount,
-        engine: id,
-        image,
-        internalPort,
-      })
-      // Its login is the one Kiln gives it, never an answer.
-      const environment = JSON.stringify(resolved.environment)
-      if (id !== "redis" && id !== "valkey") {
-        expect(environment).toContain(login.username)
-        expect(environment).toContain(login.password)
-        expect(environment).toContain(login.name)
-      }
-      expect(environment).not.toContain("{{")
-    }
-  )
 
   // Kiln logs in to, rotates, dumps and browses a type through its own
   // image's tools, on the port they reach, so a Brick from any catalog

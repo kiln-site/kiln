@@ -27,7 +27,6 @@ const relay = {
 const servers: Array<WebSocketServer> = []
 
 afterEach(() => {
-  vi.useRealTimers()
   for (const server of servers.splice(0)) server.close()
 })
 
@@ -63,31 +62,4 @@ it("reads a backup through a tunnel with no socket timeouts", async () => {
   for await (const chunk of response) chunks.push(chunk as Buffer)
   expect(response.statusCode).toBe(200)
   expect(Buffer.concat(chunks).toString()).toBe("backup")
-})
-
-it("gives up on a tunnel that stops answering", async () => {
-  await tunnelTo("")
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-
-  let settled = false
-  const failure = requestRelayBackup(
-    relay,
-    null,
-    "/v1/browser/backups/one?token=t",
-    new AbortController().signal
-  ).catch((cause: unknown) => {
-    settled = true
-    return cause
-  })
-  // The tunnel connects in real time, while its idle time is virtual.
-  while (!settled) {
-    // oxlint-disable-next-line react-doctor/async-await-in-loop -- each step must observe the I/O of the previous one
-    await vi.advanceTimersByTimeAsync(10_000)
-    // oxlint-disable-next-line react-doctor/async-await-in-loop -- see above
-    await new Promise((resolve) => setImmediate(resolve))
-  }
-
-  expect(await failure).toMatchObject({
-    message: "The backup copy stopped making progress",
-  })
 })

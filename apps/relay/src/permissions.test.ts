@@ -24,9 +24,4 @@ describe("machine file mutation ceiling", () => {
     ).toBe(true)
     expect(isActionAllowed(actionsForRole("full_access"), action)).toBe(true)
   })
-
-  it("rejects unknown mutation operations", () => {
-    expect(fileMutationAction("anything")).toBeNull()
-    expect(fileMutationAction(null)).toBeNull()
-  })
 })

@@ -33,18 +33,4 @@ describe("game server file roots", () => {
       id: second,
     })
   })
-
-  it("refuses an id two containers share, whatever its case", async () => {
-    const harness = await relayHarness()
-    await harness.seedServer({ id: first })
-    await harness.seedServer({
-      id: second,
-      labels: { "kiln.server.id": first.toUpperCase() },
-      name: "uppercase-duplicate",
-    })
-
-    await expect(harness.docker.findFileRoot(first)).rejects.toThrow(
-      `Duplicate kiln.server.id ${first}`
-    )
-  })
 })

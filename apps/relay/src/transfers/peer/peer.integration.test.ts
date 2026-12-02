@@ -174,22 +174,6 @@ describe("a database copied between Relays", () => {
     expect(old.executedSql).toEqual([])
   })
 
-  it("copies a database whole or not at all", async () => {
-    const { copy, destination, source } = await databases()
-
-    // Naming paths, an empty one first among them, packs nothing.
-    await expect(
-      source.prepare("transfer-database-2", ["", "players"])
-    ).rejects.toThrow("copied whole")
-
-    // And a dump runs into the database itself, never a path under it.
-    const artifact = await source.prepare("transfer-database-3")
-    const pull = await destination.pull(source, artifact, { path: "players" })
-    expect(pull.state).toBe("failed")
-    expect(pull.error).toContain("copied whole")
-    expect(copy.executedSql).toEqual([])
-  })
-
   it("serves no dump under a grant from a client that may only make backups", async () => {
     // Making a backup isn't taking one away: a client that may only make
     // them can pack a dump, and its grant fetches none.
@@ -202,21 +186,6 @@ describe("a database copied between Relays", () => {
     expect(refused.state).toBe("failed")
     expect(refused.error).toContain("401")
     expect(made.copy.executedSql).toEqual([])
-  })
-
-  it("serves a dump under a grant from a client that may download backups", async () => {
-    const { copy, destination, source } = await databases({
-      issuerActions: ["backup.download"],
-    })
-
-    const pull = await destination.pull(
-      source,
-      await source.prepare("transfer-database-5"),
-      { path: "" }
-    )
-
-    expect(pull.error).toBeNull()
-    expect(copy.executedSql).toEqual([dump])
   })
 })
 

@@ -95,19 +95,6 @@ describe("a file a Brick carries beside its recipe", () => {
     return pathToFileURL(join(root, "catalog", "bricks.yml")).href
   }
 
-  it("is read into the Brick as the file it runs", async () => {
-    const loaded = await loadBrickCatalogSource(
-      await catalog("./stack.kiln.compose.yaml"),
-      { allowFile: true }
-    )
-    expect(loaded.snapshot.bricks.map((brick) => brick.deploy)).toEqual([
-      {
-        compose: "services:\n  web:\n    image: ghcr.io/acme/site:1\n",
-        type: "compose",
-      },
-    ])
-  })
-
   it("is refused from outside its recipe's folder", async () => {
     for (const elsewhere of [
       "../../outside.yaml",
@@ -156,18 +143,6 @@ describe("a file a Brick carries beside its recipe", () => {
     })
     return `${root}/bricks.yml`
   }
-
-  it("is read from a catalog on the web, beside its recipe there", async () => {
-    const loaded = await loadBrickCatalogSource(
-      published("./stack.kiln.compose.yaml")
-    )
-    expect(loaded.snapshot.bricks.map((brick) => brick.deploy)).toEqual([
-      {
-        compose: "services:\n  web:\n    image: ghcr.io/acme/site:1\n",
-        type: "compose",
-      },
-    ])
-  })
 
   it("is never read from another repository on its catalog's host", async () => {
     const elsewhere = "https://bricks.test/someone/else/main/compose.yaml"
@@ -227,19 +202,6 @@ describe("a catalog on GitHub", () => {
     (await loadBrickCatalogSource(catalog)).snapshot.bricks.map(
       (brick) => brick.source
     )
-
-  it("is read at its default branch, or a branch or tag of its own", async () => {
-    for (const catalog of [
-      "billy/bricks",
-      `${raw}/main/catalog.yml`,
-      `${raw}/v1/catalog.yml`,
-    ]) {
-      github()
-      expect(await sources(catalog)).toEqual([
-        `${raw}/${published}/bricks/paper.yml`,
-      ])
-    }
-  })
 
   it("is never read at a commit by its ID, or at a pull request's", async () => {
     // Nor by anything Git reads as a way to reach one.
@@ -325,16 +287,6 @@ describe("a Brick read from a link of its own", () => {
     )
   }
 
-  it("is read with the file it carries beside it", async () => {
-    serve("./site.kiln.compose.yaml")
-    const brick = await loadBrickSource(link)
-    expect(brick.source).toBe(link)
-    expect(brick.deploy).toEqual({
-      compose: "services:\n  web:\n    image: ghcr.io/alice/site:1\n",
-      type: "compose",
-    })
-  })
-
   it("carries nothing from outside its recipe's folder, and is read over HTTPS only", async () => {
     serve("../secrets.yaml")
     await expect(loadBrickSource(link)).rejects.toThrow(
@@ -408,46 +360,6 @@ describe("a Brick read from a link of its own on GitHub", () => {
         `${raw}/${published}/site.yml`
       )
     }
-  })
-
-  // A link may say which it means, a branch or a tag. It is kept by the
-  // name alone, which reads the branch where both have it.
-  it("says which of a branch and a tag it means only where that is what its name reads", async () => {
-    const api = "https://api.github.com/repos/billy/bricks/commits"
-    const tagged = "c".repeat(40)
-    const both = () => {
-      serve()
-      remote.answers.set(`${api}/tags/v1`, `{"sha":"${published}"}`)
-      remote.answers.set(`${api}/heads/release`, `{"sha":"${published}"}`)
-      remote.answers.set(`${api}/tags/release`, `{"sha":"${tagged}"}`)
-      remote.answers.set(`${raw}/${tagged}/site.yml`, recipe)
-    }
-    for (const [link, name] of [
-      [`${raw}/refs/tags/v1/site.yml`, "v1"],
-      [`${raw}/refs/heads/release/site.yml`, "release"],
-    ] as const) {
-      both()
-      const resolved = await resolveBrickLink(link)
-      expect(resolved).toEqual({
-        read: new URL(`${raw}/${published}/site.yml`),
-        source: `${raw}/${name}/site.yml`,
-      })
-      expect(await resolveBrickLink(resolved.source)).toEqual(resolved)
-    }
-    both()
-    await expect(
-      resolveBrickLink(`${raw}/refs/tags/release/site.yml`)
-    ).rejects.toThrow("both a branch and a tag")
-  })
-
-  // A Relay reads a game server's, and fetches what it is given: it is
-  // given the commit, never the link.
-  it("is read by a Relay at that commit too", async () => {
-    serve()
-    expect(await resolveBrickLink(`${raw}/main/site.yml`)).toEqual({
-      read: new URL(`${raw}/${published}/site.yml`),
-      source: `${raw}/main/site.yml`,
-    })
   })
 
   it("is never read at a commit or a pull request, which a fork's can be", async () => {

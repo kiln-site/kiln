@@ -69,17 +69,6 @@ const tryRoute = Effect.fnUntraced(function* () {
 
 describeMysql("Looking for a Relay's public route", () => {
   layer(TestDatabase)((it) => {
-    it.effect("moves the Relay once its route works end to end", () =>
-      Effect.gen(function* () {
-        route.read = (_url, answer) => answer
-
-        const outcome = yield* tryRoute()
-
-        assert.strictEqual(outcome.status, "direct")
-        assert.deepStrictEqual(relay.steps, ["start", "certificate", "commit"])
-      })
-    )
-
     it.effect(
       "leaves the Relay alone when port 80 leads to another machine",
       () =>

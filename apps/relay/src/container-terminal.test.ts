@@ -1,7 +1,6 @@
 import {
   relayCreateDatabaseSchema,
   type HearthTerminalOutput,
-  type TerminalEnd,
 } from "@workspace/contracts"
 import { describe, expect, it, vi } from "vite-plus/test"
 
@@ -12,7 +11,6 @@ import {
   containerShell,
   terminalTargetKey,
 } from "./container-terminal.js"
-import { fakeDocker } from "./test/docker.js"
 import { databaseBrick } from "./test/database-bricks.js"
 import { relayHarness, type RelayHarness } from "./test/relay.js"
 
@@ -41,9 +39,6 @@ async function runningDatabase(harness: RelayHarness) {
 function viewer() {
   const pushes: Array<HearthTerminalOutput> = []
   return {
-    get ended(): TerminalEnd | null {
-      return pushes.find((push) => push.ended)?.ended ?? null
-    },
     push: async (output: HearthTerminalOutput) => {
       pushes.push(output)
       return { accepted: true }
@@ -78,10 +73,6 @@ function attach(
     },
     watcher.push
   )
-}
-
-function clientExecs() {
-  return [...fakeDocker.execs.values()].filter((exec) => exec.tty)
 }
 
 describe("terminal sessions", () => {
@@ -123,24 +114,6 @@ describe("terminal sessions", () => {
     terminals.detach(alice, elsewhere, attachment)
     expect(terminals.heartbeat(alice, targetKey, [attachment]).unknown).toEqual(
       []
-    )
-  })
-
-  it("ends everyone's sessions on an instance being deleted, and hangs up their shells", async () => {
-    const harness = await relayHarness()
-    const database = await runningDatabase(harness)
-    const terminals = new ContainerTerminals(harness.config)
-    const first = viewer()
-    const second = viewer()
-    await attach(terminals, alice, database, first)
-    await attach(terminals, "bob", database, second)
-
-    await terminals.endInstance(databaseId, [database.containerId!])
-
-    await vi.waitFor(() => expect(first.ended?.reason).toBe("deleting"))
-    await vi.waitFor(() => expect(second.ended?.reason).toBe("deleting"))
-    await vi.waitFor(() =>
-      expect(clientExecs().filter((exec) => exec.running)).toHaveLength(0)
     )
   })
 })

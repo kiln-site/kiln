@@ -60,7 +60,7 @@ export interface AuditEvent {
  * The actor a Relay request's subject names: a user, a CLI credential acting
  * for a user (`cli/<credential>/<user>`), or Hearth itself.
  */
-export function auditActorForSubject(subject: string | undefined): AuditActor {
+function auditActorForSubject(subject: string | undefined): AuditActor {
   if (!subject) return { credentialId: null, kind: "system", userId: null }
   const cli = parseCliRelaySubject(subject)
   return cli

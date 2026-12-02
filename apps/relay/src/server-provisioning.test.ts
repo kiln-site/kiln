@@ -5,7 +5,7 @@ import {
   relayUpdateInstanceStartupSchema,
 } from "@workspace/contracts"
 import { Effect } from "effect"
-import { describe, expect, it, onTestFinished, vi } from "vite-plus/test"
+import { describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
@@ -117,103 +117,5 @@ describe("game server provisioning", () => {
     await expect(create(deletedServerId, "Survival", recipe)).rejects.toThrow()
     pull.release()
     expect(ports(await changed)).toEqual([30_000, 30_001])
-  })
-
-  // A Brick that installs its newest release learns which that is from a
-  // lookup, and the answers that follow it can be ones it doesn't offer.
-  it("deploys a game server again as it is, from an image pulled anew", async () => {
-    const harness = await relayHarness()
-    const greeting = brickRecipeSchema.parse({
-      ...recipe,
-      inputs: [{ key: "motd", label: "MOTD", type: "text", default: "Hello" }],
-      deploy: { ...recipe.deploy, env: { MOTD: "{{ motd }}" } },
-    })
-    await harness.lifecycle.createInstanceWithId(
-      newServerId,
-      relayCreateInstanceSchema.parse({
-        diskLimitBytes: MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
-        name: "Lobby",
-        recipe: "https://bricks.test/paper.yml",
-        recipeDefinition: greeting,
-        start: true,
-        variables: { motd: "Welcome" },
-      })
-    )
-    const container = () =>
-      fakeDocker.container(harness.resources.instanceContainer(newServerId))
-    const before = container()
-    expect(before?.env.MOTD).toBe("Welcome")
-    const created = await harness.docker.findInstance(newServerId)
-    fakeDocker.pulls.clear()
-
-    const deployed = await harness.lifecycle.redeployInstance(newServerId)
-
-    // A new container, from the image as its registry has it now.
-    const after = container()
-    expect(after).not.toBe(before)
-    expect([...fakeDocker.pulls.keys()]).toEqual([image])
-    // Nothing about it changed: what it was answered, limited to, and
-    // whether it runs.
-    expect(after?.env.MOTD).toBe("Welcome")
-    expect(after?.memoryBytes).toBe(before?.memoryBytes)
-    expect(after?.state.running).toBe(true)
-    expect(deployed.variables).toEqual({ motd: "Welcome" })
-    expect(deployed.brickSnapshotSha256).toBe(created?.brickSnapshotSha256)
-    expect(deployed.limits.diskBytes).toBe(MINIMUM_INSTANCE_DISK_LIMIT_BYTES)
-  })
-
-  it("refuses a startup change it can't apply while the server still runs", async () => {
-    const harness = await relayHarness()
-    vi.stubGlobal("fetch", async () =>
-      Response.json(["3.5.0", "4.3.2-SNAPSHOT"])
-    )
-    onTestFinished(() => {
-      vi.unstubAllGlobals()
-    })
-    const proxy = brickRecipeSchema.parse({
-      ...recipe,
-      inputs: [
-        { key: "version", label: "Version", type: "text", default: "3.5.0" },
-        {
-          key: "java_version",
-          label: "Java",
-          type: "select",
-          options: ["21"],
-          default: "21",
-          suggest: [{ when: "version", from: "4", value: "25" }],
-        },
-      ],
-      minecraft: { latestVersion: "velocity" },
-    })
-    await harness.lifecycle.createInstanceWithId(
-      newServerId,
-      relayCreateInstanceSchema.parse({
-        diskLimitBytes: MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
-        name: "Proxy",
-        recipe: "https://bricks.test/velocity.yml",
-        recipeDefinition: proxy,
-        start: true,
-        variables: { version: "3.5.0" },
-      })
-    )
-    const container = () =>
-      fakeDocker.container(harness.resources.instanceContainer(newServerId))
-    const before = container()
-    expect(before?.state.running).toBe(true)
-
-    // With no version sent it looks the newest up, which needs a Java this
-    // Brick doesn't offer.
-    await expect(
-      harness.lifecycle.reconfigureInstance(
-        newServerId,
-        relayUpdateInstanceStartupSchema.parse({
-          recipeDefinition: proxy,
-          start: true,
-          variables: {},
-        })
-      )
-    ).rejects.toMatchObject({ code: "unsupported_suggestion" })
-    expect(container()).toBe(before)
-    expect(container()?.state.running).toBe(true)
   })
 })

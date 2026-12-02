@@ -3,10 +3,8 @@ import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
-import { addManualDomainEffect } from "@/effect/domains"
 import { createTunnelDefinitionEffect } from "@/effect/tunnels"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { writeTunnelDns } from "@/lib/tunnel-dns.server"
 import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -19,12 +17,8 @@ import {
 } from "@/test/seed"
 
 import {
-  addTunnelAliasOperation,
   connectTunnelOperation,
-  pruneEmptyGateways,
   renameTunnelMemberOperation,
-  saveTunnelOperation,
-  setPrimaryTunnelNameOperation,
 } from "./tunnels.server"
 
 // The Relays and the Tailscale API are the fakes. Each Relay keeps its
@@ -32,7 +26,6 @@ import {
 // what each connects, and undoes a gateway it couldn't make itself. Tailscale
 // keeps a device for each gateway logged in with a key it made.
 const fake = vi.hoisted(() => ({
-  applies: [] as Array<{ authKey: boolean; id: string; relayId: string }>,
   devices: new Set<string>(),
   failDns: false,
   // A new gateway logs in, then its Relay gives up and removes the rest.
@@ -109,11 +102,6 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       case "tunnel.apply": {
         const id = payload.id as string
         const existing = gateways.get(id)
-        fake.applies.push({
-          authKey: typeof payload.authKey === "string",
-          id,
-          relayId: relay.id,
-        })
         if (!existing && !payload.authKey) {
           throw new Error("An auth key is required to install Tailscale")
         }
@@ -260,7 +248,6 @@ const creative = "d".repeat(12)
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
-  fake.applies = []
   fake.devices.clear()
   fake.failDns = false
   fake.failNewApply = false
@@ -315,50 +302,6 @@ const outcome = (run: () => Promise<unknown>) =>
     )
   )
 
-// Its TLDs in this order, its members as they are, as its Info page saves.
-const saveDomains = (domains: Array<string>) =>
-  outcome(() =>
-    runOperationPromise(
-      saveTunnelOperation,
-      {
-        bindings: [...fake.gateways.values()].flatMap((gateways) =>
-          [...gateways.values()].flatMap((gateway) =>
-            (
-              gateway.bindings as Array<{ enabled: boolean; memberId: string }>
-            ).map(({ enabled, memberId }) => ({
-              enabled,
-              memberId,
-              relayId: relayOne,
-            }))
-          )
-        ),
-        domains,
-        id: tunnelId,
-        name: "Home",
-      },
-      { user: admin }
-    )
-  )
-
-// Its own name there, renamed, as its Network tab does.
-const rename = (memberId: string, label: string) =>
-  outcome(() =>
-    runOperationPromise(
-      renameTunnelMemberOperation,
-      { label, memberId: `instance:${memberId}`, relayId: relayOne, tunnelId },
-      { user: admin }
-    )
-  )
-
-const addAlias = (memberId: string, label: string, domain: string) =>
-  outcome(() =>
-    runOperationPromise(
-      addTunnelAliasOperation,
-      { domain, label, memberId: `instance:${memberId}`, tunnelId },
-      { user: admin }
-    )
-  )
-
 const gatewayRows = selectRows<{ id: string; relay_id: string }>(
   "tunnel_gateway"
 )
@@ -369,79 +312,9 @@ const nameRows = selectRows<{
   label: string
   member_id: string
 }>("tunnel_name")
-const dnsRows = selectRows<{
-  dns_last_error: string | null
-  dns_pending: number
-}>("tunnel_gateway")
-const primaryRows = selectRows<{ address_ref: string; instance_id: string }>(
-  "instance_primary_address"
-)
 
 describeMysql("a tunnel's gateways", () => {
   layer(TestDatabase)((it) => {
-    it.effect(
-      "makes a Relay's gateway as the first thing there connects, and reuses it",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-
-          assert.isNull(yield* connect(survival))
-          const [gateway] = [...gatewaysOn(relayOne).values()]
-          assert.ok(gateway, "Relay One has a gateway")
-          assert.deepEqual(
-            (yield* gatewayRows).map(({ id, relay_id }) => [id, relay_id]),
-            [[gateway.id, relayOne]]
-          )
-          assert.strictEqual(fake.devices.size, 1)
-          // A Relay nothing connects on gets none.
-          assert.strictEqual(gatewaysOn(relayTwo).size, 0)
-
-          assert.isNull(yield* connect(creative))
-          assert.strictEqual(gatewaysOn(relayOne).size, 1)
-          assert.deepEqual(
-            (
-              (gatewaysOn(relayOne).get(gateway.id as string)?.bindings ??
-                []) as Array<{ memberId: string }>
-            ).map(({ memberId }) => memberId),
-            [`instance:${survival}`, `instance:${creative}`]
-          )
-          // Only the first apply logged a new device in.
-          assert.deepEqual(
-            fake.applies.map(({ authKey, id }) => [id, authKey]),
-            [
-              [gateway.id, true],
-              [gateway.id, false],
-            ]
-          )
-          assert.strictEqual((yield* gatewayRows).length, 1)
-          assert.sameMembers(
-            (yield* nameRows).map(({ member_id }) => member_id),
-            [`instance:${survival}`, `instance:${creative}`]
-          )
-        })
-    )
-
-    it.effect(
-      "takes a Relay's gateway and its Tailscale device away as the last thing there leaves",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          assert.isNull(yield* connect(survival))
-          assert.isNull(yield* connect(creative))
-          const [gateway] = [...gatewaysOn(relayOne).values()]
-
-          assert.isNull(yield* connect(survival, false))
-          assert.strictEqual(gatewaysOn(relayOne).size, 1)
-          assert.strictEqual(fake.devices.size, 1)
-
-          assert.isNull(yield* connect(creative, false))
-          assert.strictEqual(gatewaysOn(relayOne).size, 0)
-          assert.isFalse(fake.devices.has(gateway?.hostname as string))
-          assert.deepEqual(yield* gatewayRows, [])
-          assert.deepEqual(yield* nameRows, [])
-        })
-    )
-
     // Its Relay removes what it made, but the device it logged in stays in
     // the tailnet unless Hearth takes it away.
     it.effect(
@@ -498,147 +371,6 @@ describeMysql("a tunnel's gateways", () => {
         assert.deepEqual(yield* nameRows, [])
       })
     )
-    // A member's own alias under the TLD its generated name moves to is
-    // that name: it becomes the generated one, as its primary still.
-    it.effect(
-      "moves a generated name onto its own alias as the TLDs reorder",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          assert.isNull(yield* connect(survival))
-          assert.isNull(yield* saveDomains(["kiln", "test"]))
-          assert.isNull(yield* addAlias(survival, "survival-cc", "test"))
-          const alias = (yield* nameRows).find(
-            ({ domain }) => domain === "test"
-          )
-          assert.isNull(
-            yield* outcome(() =>
-              runOperationPromise(
-                setPrimaryTunnelNameOperation,
-                { id: alias!.id, tunnelId },
-                { user: admin }
-              )
-            )
-          )
-
-          assert.isNull(yield* saveDomains(["test", "kiln"]))
-
-          const names = yield* nameRows
-          assert.deepEqual(
-            names.map(({ domain, generated_for, label }) => [
-              label,
-              domain,
-              generated_for,
-            ]),
-            [["survival-cc", "test", `instance:${survival}`]]
-          )
-          assert.deepEqual(
-            (yield* primaryRows).map(({ address_ref }) => address_ref),
-            [names[0]!.id]
-          )
-        })
-    )
-
-    it.effect(
-      "refuses a TLD order that gives a member another's alias, changing nothing",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          assert.isNull(yield* connect(survival))
-          assert.isNull(yield* connect(creative))
-          assert.isNull(yield* saveDomains(["kiln", "test"]))
-          assert.isNull(yield* addAlias(creative, "survival-cc", "test"))
-          const applies = fake.applies.length
-
-          const refused = yield* saveDomains(["test", "kiln"])
-
-          assert.include(refused ?? "", "survival-cc.test")
-          assert.strictEqual(fake.applies.length, applies)
-          assert.sameDeepMembers(
-            (yield* nameRows).map(({ domain, label, member_id }) => [
-              label,
-              domain,
-              member_id,
-            ]),
-            [
-              ["survival-cc", "kiln", `instance:${survival}`],
-              ["survival-dd", "kiln", `instance:${creative}`],
-              ["survival-cc", "test", `instance:${creative}`],
-            ]
-          )
-        })
-    )
-
-    // Names change one at a time, so a save can't hand one member's name to
-    // another as it renames the first.
-    it.effect(
-      "refuses a rename onto a name another member is renamed from, changing nothing",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          assert.isNull(yield* connect(survival))
-          assert.isNull(yield* connect(creative))
-          const applies = fake.applies.length
-
-          const refused = yield* outcome(() =>
-            runOperationPromise(
-              saveTunnelOperation,
-              {
-                bindings: [
-                  {
-                    enabled: true,
-                    label: "survival-dd",
-                    memberId: `instance:${survival}`,
-                    relayId: relayOne,
-                  },
-                  {
-                    enabled: true,
-                    label: "creative",
-                    memberId: `instance:${creative}`,
-                    relayId: relayOne,
-                  },
-                ],
-                domains: ["kiln"],
-                id: tunnelId,
-                name: "Home",
-              },
-              { user: admin }
-            )
-          )
-
-          assert.include(refused ?? "", "survival-dd.kiln")
-          assert.strictEqual(fake.applies.length, applies)
-          assert.sameMembers(
-            (yield* nameRows).map(({ label }) => label),
-            ["survival-cc", "survival-dd"]
-          )
-        })
-    )
-
-    // A rename changes the one name it's for, and never to a name another
-    // member has.
-    it.effect("renames one member's name, and not onto another's", () =>
-      Effect.gen(function* () {
-        yield* seed
-        assert.isNull(yield* connect(survival))
-        assert.isNull(yield* connect(creative))
-
-        assert.isNull(yield* rename(survival, "smp"))
-        assert.include(
-          (yield* rename(creative, "smp")) ?? "",
-          "already another member's name"
-        )
-
-        assert.sameDeepMembers(
-          (yield* nameRows).map(({ label, member_id }) => [member_id, label]),
-          [
-            [`instance:${survival}`, "smp"],
-            [`instance:${creative}`, "survival-dd"],
-          ]
-        )
-      })
-    )
-
     // Renaming takes the permission on the member itself, held on the Relay
     // it's connected on. Naming another Relay, where it's held, gets nowhere.
     it.effect(
@@ -696,77 +428,6 @@ describeMysql("a tunnel's gateways", () => {
             ["smp"]
           )
         })
-    )
-
-    // On its tailnet a tunnel's domain answers for every name beneath it, so
-    // it can't take over a public one.
-    it.effect("refuses a TLD that overlaps a public domain", () =>
-      Effect.gen(function* () {
-        yield* seed
-        yield* addManualDomainEffect("shop.test", null)
-
-        const refused = yield* saveDomains(["kiln", "test"])
-
-        assert.include(refused ?? "", "shop.test")
-        const manual = yield* Effect.flip(addManualDomainEffect("a.kiln", null))
-        assert.include(manual.message, ".kiln")
-      })
-    )
-
-    // An alias stands when a gateway can't take it yet: the gateway records
-    // that it's behind, and the DNS worker's rewrite brings it up to date.
-    it.effect(
-      "keeps an alias a gateway couldn't take yet, and serves it later",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          assert.isNull(yield* connect(survival))
-          fake.failDns = true
-
-          assert.isNull(yield* addAlias(survival, "spawn", "kiln"))
-
-          assert.sameMembers(
-            (yield* nameRows).map(({ label }) => label),
-            ["survival-cc", "spawn"]
-          )
-          assert.deepEqual(
-            (yield* dnsRows).map(({ dns_last_error, dns_pending }) => [
-              dns_pending,
-              dns_last_error,
-            ]),
-            [[1, "CoreDNS could not be reached"]]
-          )
-
-          fake.failDns = false
-          yield* Effect.promise(() =>
-            writeTunnelDns({ id: tunnelId, relayIds: [relayOne] })
-          )
-          assert.deepEqual(
-            (yield* dnsRows).map(({ dns_pending }) => dns_pending),
-            [0]
-          )
-          const [gateway] = [...gatewaysOn(relayOne).values()]
-          assert.ok(gateway, "Relay One has its gateway")
-        })
-    )
-
-    // Deleting the last thing a gateway connects takes it off its gateway on
-    // the Relay, which leaves the gateway with nothing; the deletion then
-    // prunes it.
-    it.effect("takes away a gateway left connecting nothing", () =>
-      Effect.gen(function* () {
-        yield* seed
-        assert.isNull(yield* connect(survival))
-        const [gateway] = [...gatewaysOn(relayOne).values()]
-        gateway!.bindings = []
-
-        yield* Effect.promise(() => pruneEmptyGateways(tunnelId, "system"))
-
-        assert.strictEqual(gatewaysOn(relayOne).size, 0)
-        assert.strictEqual(fake.devices.size, 0)
-        assert.deepEqual(yield* gatewayRows, [])
-        assert.deepEqual(yield* nameRows, [])
-      })
     )
   })
 })

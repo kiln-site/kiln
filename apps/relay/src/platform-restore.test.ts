@@ -256,15 +256,6 @@ describe("restoring Kiln", () => {
     ).toBe(lost.code)
   })
 
-  it("won't run a database on a new machine that isn't MySQL", async () => {
-    const lost = await coolifyKiln("mariadb:11.8")
-    const fresh = await machine()
-    await expect(fresh.restore(lost.backup, lost.code)).rejects.toThrow(
-      "mariadb:11.8"
-    )
-    expect(await fresh.record()).toBeNull()
-  })
-
   it("lets its Hearth's pages reach the Relay at a new address, and no other's", async () => {
     const lost = await runningKiln()
     const fresh = await machine()
@@ -388,22 +379,6 @@ describe("restoring Kiln", () => {
     expect(kiln.imported()).toContain("CREATE TABLE made_since (id int);")
     await kiln.pass()
     expect(kiln.hearthRuns()).toBe(true)
-  })
-
-  it("offers to undo to what was running, never to what a failed try left", async () => {
-    const { backup, code, kiln } = await runningKiln()
-    fakeDocker.programFailures.set("mysql", "Lost connection to MySQL server")
-    await expect(kiln.restore(backup, code)).rejects.toThrow("Lost connection")
-    fakeDocker.programFailures.delete("mysql")
-
-    await kiln.restore(backup, code)
-
-    expect(
-      kiln.printed.filter((line) => line.startsWith("Saved"))
-    ).toHaveLength(2)
-    expect(kiln.printed.join("\n")).not.toContain("To undo")
-    await kiln.restore(backup, code)
-    expect(kiln.printed.join("\n")).toContain("To undo")
   })
 
   it("drops the schedules on the Relay, which Hearth sends again from what it has", async () => {

@@ -25,7 +25,7 @@ import { operation, runOperation } from "@/operations/operation"
  * nothing, and the first version seen is only recorded. They commit together,
  * so an update is told once.
  */
-export const recordRelayVersionEffect = Effect.fn(
+const recordRelayVersionEffect = Effect.fn(
   "notifications.recordRelayVersion"
 )(function* (relayId: string, version: string) {
   const database = yield* Database

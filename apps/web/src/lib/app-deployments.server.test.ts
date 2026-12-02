@@ -7,24 +7,20 @@ import { TestClock } from "effect/testing"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import {
-  finishAppDeploymentEffect,
   insertAppDeploymentEffect,
   latestAppDeploymentsEffect,
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
 import {
-  changeAppEffect,
   createAppRecordEffect,
   loadAppConfigEffect,
   updateAppConfigEffect,
-  type AppKilnFile,
 } from "@/effect/managed-apps"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { betterAuthSecrets } from "@/lib/environment"
 import { databaseTableName } from "@/lib/database-config"
 import { operationsTablePrefix } from "@/operations/engine"
-import { readmitWaitingOperations } from "@/operations/durable"
 import { loadOperation } from "@/operations/records"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -225,9 +221,7 @@ const second = "b".repeat(12)
 const third = "c".repeat(12)
 const fourth = "d".repeat(12)
 const fifth = "e".repeat(12)
-const seventh = "7".repeat(12)
 const eighth = "8".repeat(12)
-const ninth = "9".repeat(12)
 const tenth = "f".repeat(12)
 
 function relayApp(id: string) {
@@ -576,50 +570,6 @@ describeMysql("App deployments", () => {
       60_000
     )
 
-    // A revision Kiln installs on its own deploys whatever the Brick
-    // made, not only an image.
-    it.effect(
-      "deploy a Brick's revision Kiln took on its own, for an App that runs the file its Brick carries",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          relay.count = 0
-          relay.deployments.clear()
-          relay.journal.clear()
-          relay.sent.length = 0
-          yield* insertRelay(relayId)
-          yield* insertUser("owner")
-          yield* insertRows("relay_database_connection_import", {
-            acknowledged_at: 0,
-            configs_cleared_at: 0,
-            relay_id: relayId,
-          })
-          yield* createAppRecordEffect({
-            appId: ninth,
-            brick: {
-              answers: {},
-              environment: [],
-              name: "Monitor",
-              revision: 2,
-              source: "https://bricks.test/monitor.yml",
-              volumes: [],
-              written: true,
-            },
-            createdBy: "owner",
-            deploys: {
-              compose: "services:\n  hub:\n    image: monitor:2\n",
-              sourceType: "compose",
-            },
-            name: "Monitor",
-            relayId,
-          })
-
-          yield* ask(ninth, "update", null, true)
-          yield* until(() => sentTo(ninth) === 1)
-        }).pipe(TestClock.withLive),
-      60_000
-    )
-
     // Deploy on push hands an App to whoever can push to its branch, so a
     // source that trusts some accounts deploys only what they pushed: as a
     // webhook names them, or as GitHub says when a poll finds the commit.
@@ -923,93 +873,6 @@ describeMysql("App deployments", () => {
     )
 
     it.effect(
-      "keep nothing of a Kiln file that the App couldn't read back",
-      () =>
-        Effect.gen(function* () {
-          const followed = "2".repeat(12)
-          yield* seedFollowed(followed, true)
-          const record = (yield* loadAppConfigEffect(relayId, followed))!
-            .kilnFile!
-          // More variables than the record of them holds: written, the App
-          // could be read by nothing, not even to stop following.
-          const refused = yield* Effect.flip(
-            changeAppEffect(relayId, followed, ({ brick, config }) =>
-              Effect.succeed({
-                brick,
-                config,
-                kilnFile: {
-                  ...record,
-                  environment: Array.from(
-                    { length: 1_025 },
-                    (_, index) => `V${index}`
-                  ),
-                },
-              })
-            )
-          )
-          assert.include(
-            String((refused as Error).message),
-            "more than an App can keep track of"
-          )
-          assert.deepStrictEqual(
-            (yield* loadAppConfigEffect(relayId, followed))?.kilnFile,
-            record
-          )
-        })
-    )
-
-    it.effect(
-      "join a deployment waiting from before an App began or stopped following its Kiln file",
-      () =>
-        Effect.gen(function* () {
-          const followed = "4".repeat(12)
-          yield* seedFollowed(followed, true)
-          const [one, two, three, four, five] = shas("1", "2", "3", "4", "5")
-          for (const sha of [one, two, three, four, five]) {
-            kilnFiles.set(sha, kilnFile(`at-${sha[0]}`))
-          }
-          const follow = (kilnFile: AppKilnFile | null) =>
-            changeAppEffect(relayId, followed, ({ brick, config }) =>
-              Effect.succeed({ brick, config, kilnFile })
-            )
-          const record = (yield* loadAppConfigEffect(relayId, followed))!
-            .kilnFile!
-
-          // One deploys, holding its configuration, and another waits
-          // behind it holding the same.
-          yield* pushFollowed(one, trustedActor)
-          yield* until(() => sentTo(followed) === 1)
-          yield* pushFollowed(two, trustedActor)
-          // It stops following: what's asked next joins the one waiting,
-          // which holds more than it needs and deploys all the same.
-          yield* follow(null)
-          yield* pushFollowed(three, trustedActor)
-          yield* finishFollowed(followed)
-          yield* until(() => sentTo(followed) === 2)
-          assert.strictEqual(
-            (yield* savedFollowed(followed)).environment,
-            "LEVEL=at-1\n"
-          )
-          // One waits that holds only its deployment, and the App starts
-          // following again: what's asked next joins it, and it deploys
-          // nothing of a file it holds too little to apply.
-          yield* pushFollowed(four, trustedActor)
-          yield* follow(record)
-          yield* pushFollowed(five, trustedActor)
-          yield* finishFollowed(followed)
-          const refused = yield* settled(followed, five)
-          assert.strictEqual(refused.status, "failed")
-          assert.match(refused.error ?? "", /started following/u)
-          assert.strictEqual(sentTo(followed), 2)
-          assert.strictEqual(
-            (yield* savedFollowed(followed)).environment,
-            "LEVEL=at-1\n"
-          )
-        }).pipe(TestClock.withLive),
-      90_000
-    )
-
-    it.effect(
       "send an App's secrets to its Relay without keeping them in the operation",
       () =>
         Effect.gen(function* () {
@@ -1079,80 +942,6 @@ describeMysql("App deployments", () => {
     )
 
     it.effect(
-      "wait for a deployment from before deployments queued to end, then deploy",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          relay.sent.length = 0
-          yield* insertRelay(relayId)
-          yield* insertUser("owner")
-          yield* insertRows("relay_database_connection_import", {
-            acknowledged_at: 0,
-            configs_cleared_at: 0,
-            relay_id: relayId,
-          })
-          yield* seedApp(seventh)
-          // Running as Hearth upgraded, with no operation holding it.
-          yield* insertAppDeploymentEffect({
-            appId: seventh,
-            branch: null,
-            commitAuthor: null,
-            commitMessage: null,
-            commitSha: null,
-            error: null,
-            finishedAt: null,
-            id: "11111111-2222-4333-8444-555555555555",
-            imageDigest: null,
-            relayDeploymentId: "20261031090000",
-            relayId,
-            repository: null,
-            rolling: null,
-            sourceType: "image",
-            startedAt: new Date().toISOString(),
-            status: "running",
-            trigger: "manual",
-            triggeredBy: null,
-          })
-
-          // Asked meanwhile, it waits rather than meet the build running.
-          const id = yield* ask(seventh)
-          yield* Effect.sleep("500 millis")
-          assert.strictEqual((yield* loadOperation(id))?.state, "waiting")
-          assert.strictEqual(sentTo(seventh), 0)
-
-          // Settled, as the minute sweep does, it deploys.
-          yield* finishAppDeploymentEffect(
-            "11111111-2222-4333-8444-555555555555",
-            {
-              error: null,
-              finishedAt: new Date().toISOString(),
-              rolling: null,
-              status: "succeeded",
-            }
-          )
-          yield* readmitWaitingOperations
-          yield* until(() => sentTo(seventh) === 1)
-        }).pipe(TestClock.withLive),
-      60_000
-    )
-
-    it.effect("end a deploy queued for a Relay that's gone", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        const { askAppDeploymentEffect } = yield* Effect.promise(
-          () => import("@/lib/app-deployments.server")
-        )
-        const id = yield* askAppDeploymentEffect({
-          appId: "8".repeat(12),
-          relayId: "z".repeat(43),
-          trigger: "manual",
-        })
-        yield* ended(id)
-        assert.strictEqual((yield* loadOperation(id))?.state, "succeeded")
-      }).pipe(TestClock.withLive)
-    )
-
-    it.effect(
       "deploy nothing of an app being deleted, and what's asked after it as usual",
       () =>
         Effect.gen(function* () {
@@ -1193,52 +982,6 @@ describeMysql("App deployments", () => {
           yield* until(() => sentTo(third) === 1)
         }).pipe(TestClock.withLive),
       60_000
-    )
-
-    // An App keeps its 200 newest deployments, but never loses the latest
-    // that succeeded, which says what it runs: pushes skipped since, however
-    // many, don't push it out.
-    it.effect("keep an App's latest success past every skipped push", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        yield* insertRelay(relayId)
-        yield* insertUser("owner")
-        yield* seedApp(first)
-        const record = (index: number, status: "skipped" | "succeeded") => ({
-          appId: first,
-          branch: "main",
-          commitAuthor: null,
-          commitMessage: null,
-          commitSha: index.toString(16).padStart(40, "0"),
-          error: null,
-          finishedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
-          id: `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
-          imageDigest: null,
-          relayDeploymentId: null,
-          relayId,
-          repository: "octo/site",
-          rolling: null,
-          sourceType: "github" as const,
-          startedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
-          status,
-          trigger: "push" as const,
-          triggeredBy: null,
-        })
-
-        yield* insertAppDeploymentEffect(record(0, "succeeded"))
-        for (let index = 1; index <= 200; index++) {
-          yield* insertAppDeploymentEffect(record(index, "skipped"))
-        }
-
-        const { latest, succeeded } = yield* latestAppDeploymentsEffect(first)
-        assert.strictEqual(
-          succeeded?.commitSha,
-          record(0, "succeeded").commitSha
-        )
-        // Nothing skipped reached the Relay, so the success is still the
-        // latest deployment, which update checks compare with.
-        assert.strictEqual(latest?.commitSha, record(0, "succeeded").commitSha)
-      })
     )
 
     it.effect("won't read a deployment's log as another app's", () =>

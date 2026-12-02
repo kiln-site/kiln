@@ -107,7 +107,7 @@ function parseDelimitedText(
 
 // A table bigger than this is left to the source view: padding every row to
 // the widest one would otherwise turn a small file into millions of cells.
-export const MAX_TABLE_COLUMNS = 1_000
+const MAX_TABLE_COLUMNS = 1_000
 export const MAX_TABLE_CELLS = 2_000_000
 
 export type DelimitedTable =

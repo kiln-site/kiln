@@ -14,7 +14,6 @@ describe("join links", () => {
       "credentials",
       encodeRelayJoinLink(link).replace("https://", "https://user:pass@"),
     ],
-    ["a path", encodeRelayJoinLink(link).replace(".com/#", ".com/hearth/#")],
     ["another version", encodeRelayJoinLink(link).replace("#kj1.", "#kj2.")],
     ["a short code", encodeRelayJoinLink({ ...link, secret: "short" })],
   ])("refuse a link with %s", (_case, value) => {

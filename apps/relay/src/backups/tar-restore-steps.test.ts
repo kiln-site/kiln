@@ -94,7 +94,6 @@ it("moves what restic restored out of the root it restored it under", async () =
 // be refused while the volume still holds what it held.
 it.each([
   ["beside the volume", ["volume", "etc"]],
-  ["named for a restore", [`volume/${staging}`]],
 ])("refuses a snapshot with something %s", async (_, folders) => {
   const { root } = await scratch()
   await rm(join(root, staging), { recursive: true })

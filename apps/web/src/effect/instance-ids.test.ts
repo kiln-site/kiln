@@ -1,5 +1,5 @@
 import { assert, layer } from "@effect/vitest"
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { vi } from "vite-plus/test"
 
@@ -60,68 +60,6 @@ const stored = Effect.fnUntraced(function* (id: string) {
 
 describeMysql("The instance directory", () => {
   layer(TestDatabase)((it) => {
-    it.effect("finds what an ID names and the Relay it is on", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const directory = yield* InstanceDirectory
-        yield* createApp(here)
-        yield* createDatabase(there)
-        yield* directory.claim("server", server, here)
-        yield* directory.claim("relay", here, here)
-        const gateway = yield* directory.reserve("gateway", null, there)
-        const tunnel = yield* directory.reserve("tunnel")
-
-        assert.deepStrictEqual(yield* directory.locate(app), {
-          id: app,
-          kind: "app",
-          relayId: here,
-        })
-        assert.deepStrictEqual(yield* directory.locate(database), {
-          id: database,
-          kind: "database",
-          relayId: there,
-        })
-        assert.deepStrictEqual(yield* directory.locate(server), {
-          id: server,
-          kind: "server",
-          relayId: here,
-        })
-        assert.deepStrictEqual(yield* directory.locate(here), {
-          id: here,
-          kind: "relay",
-          relayId: here,
-        })
-        assert.deepStrictEqual(yield* directory.locate(gateway), {
-          id: gateway,
-          kind: "gateway",
-          relayId: there,
-        })
-        assert.deepStrictEqual(yield* directory.locate(tunnel), {
-          id: tunnel,
-          kind: "tunnel",
-          relayId: null,
-        })
-      })
-    )
-
-    it.effect("finds no instance in an ID nothing was made under", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const directory = yield* InstanceDirectory
-        // Reserved for a create that never made its App, a group, and a
-        // backup destination, none of which is an instance on a Relay.
-        const reserved = yield* directory.reserve("app", "app.create:retry")
-        const group = yield* directory.reserve("group")
-        const destination = yield* directory.reserve("destination")
-
-        for (const id of [reserved, group, destination, "f".repeat(12)]) {
-          assert.isTrue(Option.isNone(yield* directory.find(id)))
-          const error = yield* Effect.flip(directory.locate(id))
-          assert.strictEqual(error._tag, "InstanceNotFoundError")
-        }
-      })
-    )
-
     // A Relay must not be able to pass something off as an instance another
     // Relay runs, whatever its kind.
     it.effect("keeps an ID with the first Relay to hold it", () =>

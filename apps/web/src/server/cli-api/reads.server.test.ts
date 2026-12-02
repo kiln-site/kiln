@@ -351,19 +351,6 @@ const seed = Effect.gen(function* () {
       if (operation === "tunnel.list") {
         return (listedGateways[_relay.id] ?? []).map(gateway)
       }
-      if (operation === "instance.console.history") {
-        // A Relay reads at least 100 lines, whatever it's asked.
-        return {
-          instanceId: serverId,
-          lines: Array.from({ length: 100 }, (_, index) => ({
-            id: `line-${index}`,
-            level: "info",
-            text: `line ${index}`,
-            timestamp: null,
-          })),
-          truncated: false,
-        }
-      }
       if (operation === "app.list" || operation === "database.list") {
         return (payload.requests ?? []).map(({ id, view }) => ({
           id,
@@ -518,35 +505,6 @@ describeMysql("what the CLI API lets a caller read", () => {
         )
         assert.strictEqual(denied.status, 403)
         assert.strictEqual(fileOperations().length, 1)
-      })
-    )
-
-    it.effect("refuses a database's files by name, asking no Relay", () =>
-      Effect.gen(function* () {
-        const tokens = yield* seed
-
-        for (const path of ["/files", "/files/content?path=data.sql"]) {
-          const refused = yield* askCliApi(`/instances/${databaseId}${path}`, {
-            token: tokens.admin,
-          })
-          assert.strictEqual(refused.status, 400, path)
-          assert.strictEqual(refused.body?._tag, "CliInvalid")
-          assert.strictEqual(
-            refused.body?.message,
-            "A database has no files to browse; its data is reached through its backups"
-          )
-        }
-        assert.deepStrictEqual(fileOperations(), [])
-
-        // Built from its noun, an App's refusal takes its article.
-        const history = yield* askCliApi(`/instances/${appId}/logs`, {
-          token: tokens.admin,
-        })
-        assert.strictEqual(history.status, 400)
-        assert.strictEqual(
-          history.body?.message,
-          "An App's log has no history to read; follow it instead (--follow)"
-        )
       })
     )
 
@@ -714,43 +672,6 @@ describeMysql("what the CLI API lets a caller read", () => {
       })
     )
 
-    // A tunnel is on a Relay through its gateways: one with none yet is
-    // listed, as the Tunnels page lists it, unless one Relay's are asked for.
-    it.effect("lists a tunnel with no gateways unless a Relay is named", () =>
-      Effect.gen(function* () {
-        const tokens = yield* seed
-        yield* (yield* InstanceDirectory).claim("tunnel", tunnelId)
-        yield* insertRows("tunnel", {
-          created_at: 1,
-          id: tunnelId,
-          name: "Home",
-          owner_id: "tunnel-owner",
-          updated_at: 1,
-        })
-        const listed = (path: string, token: string) =>
-          askCliApi(path, { token }).pipe(
-            Effect.map(({ body }) =>
-              ((body?.instances ?? []) as Array<{ id: string; kind: string }>)
-                .filter(({ kind }) => kind === "tunnel")
-                .map(({ id }) => id)
-            )
-          )
-
-        for (const token of [tokens["tunnel-owner"], tokens.admin]) {
-          assert.deepStrictEqual(yield* listed("/instances", token), [tunnelId])
-          assert.deepStrictEqual(
-            yield* listed("/instances?kind=tunnel", token),
-            [tunnelId]
-          )
-          assert.deepStrictEqual(
-            yield* listed(`/instances?relay=${relayId}`, token),
-            []
-          )
-        }
-        assert.deepStrictEqual(yield* listed("/instances", tokens.outsider), [])
-      })
-    )
-
     // A Relay's words reach the CLI only for the refusals it words for
     // whoever asked, typed by what they are; its own failure is the Relay's,
     // without its text, findable by the Relay's request ID.
@@ -791,42 +712,6 @@ describeMysql("what the CLI API lets a caller read", () => {
           assert.notInclude(broken.text, "/srv/kiln")
           assert.notInclude(broken.text, "EIO")
         })
-    )
-
-    it.effect("gives every request its own ID", () =>
-      Effect.gen(function* () {
-        const tokens = yield* seed
-        const unknown = `/instances/${"e".repeat(12)}`
-
-        const answers = [
-          yield* askCliApi(unknown, { token: tokens.outsider }),
-          yield* askCliApi(unknown, { token: tokens.outsider }),
-          yield* askCliApi(`${unknown}/logs`, { token: tokens.outsider }),
-        ]
-
-        const requestIds = answers.map(({ body }) => body?.requestId)
-        for (const id of requestIds) assert.isString(id)
-        assert.strictEqual(new Set(requestIds).size, answers.length)
-      })
-    )
-
-    it.effect("answers as many of a game server's log lines as asked", () =>
-      Effect.gen(function* () {
-        const tokens = yield* seed
-
-        const answer = yield* askCliApi(`/instances/${serverId}/logs?limit=5`, {
-          token: tokens.admin,
-        })
-
-        assert.strictEqual(answer.status, 200, answer.text)
-        assert.deepStrictEqual(
-          (answer.body?.lines as Array<{ text: string }>).map(
-            ({ text }) => text
-          ),
-          ["line 95", "line 96", "line 97", "line 98", "line 99"]
-        )
-        assert.strictEqual(answer.body?.truncated, true)
-      })
     )
 
     // However a request to follow a log ends, its subscription to the

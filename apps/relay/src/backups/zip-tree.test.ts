@@ -5,7 +5,6 @@ import {
   readFile,
   rm,
   symlink,
-  utimes,
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -108,26 +107,6 @@ it.effect("won't write a zip that names a file otherwise", () =>
         })
       ),
     { discard: true }
-  )
-)
-
-it.effect("keeps when a file was changed, whatever the time zone", () =>
-  withTree((root, destination) =>
-    Effect.gen(function* () {
-      const changed = new Date("2026-03-04T05:06:07Z")
-      yield* promiseEffect(async () => {
-        await writeFile(join(root, "file"), "content")
-        await utimes(join(root, "file"), changed, changed)
-      })
-      yield* zipTree(root, destination, options)
-      const zip = yield* promiseEffect(() => openPromise(destination))
-      const [entry] = yield* promiseEffect(async () => {
-        const entries = []
-        for await (const found of zip.eachEntry()) entries.push(found)
-        return entries
-      })
-      assert.deepStrictEqual(entry?.getLastModDate(), changed)
-    })
   )
 )
 

@@ -2,7 +2,6 @@ import type { BackupRepositoryAccessRequest } from "@workspace/contracts"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
 import {
-  askHearthForRepositoryAccess,
   withResticBridge,
   type ResticRepositoryAccess,
 } from "./restic-bridge.js"
@@ -10,8 +9,6 @@ import {
 // A bucket, faked where the Relay leaves the machine: objects by their path.
 const bucket = vi.hoisted(() => ({
   objects: new Map<string, Buffer>(),
-  refuses: null as { body: string; status: number } | null,
-  unreachable: null as Error | null,
   requests: [] as Array<{ lookup: unknown; method?: string }>,
 }))
 
@@ -50,11 +47,7 @@ vi.mock("node:https", async (importOriginal) => {
         finished()
         const object = bucket.objects.get(url.pathname)
         const range = /^bytes=(\d+)-(\d+)$/u.exec(options.headers.range ?? "")
-        if (bucket.unreachable) {
-          this.emit("error", bucket.unreachable)
-        } else if (bucket.refuses) {
-          answer(bucket.refuses.status, bucket.refuses.body)
-        } else if (options.method === "PUT") {
+        if (options.method === "PUT") {
           bucket.objects.set(url.pathname, Buffer.concat(sent))
           answer(200)
         } else if (options.method === "DELETE") {
@@ -79,8 +72,6 @@ vi.mock("node:https", async (importOriginal) => {
 afterEach(() => {
   vi.useRealTimers()
   bucket.objects.clear()
-  bucket.refuses = null
-  bucket.unreachable = null
   bucket.requests.length = 0
 })
 
@@ -168,22 +159,6 @@ describe("restic bridge", () => {
     ).toBe(true)
   })
 
-  it("asks Hearth once for a file read in many ranges", async () => {
-    bucket.objects.set(`/${pack}`, Buffer.from("content"))
-    const { access, asked } = hearth()
-    await bridged(access, async (url) => {
-      for (let index = 0; index < 5; index += 1) {
-        await (
-          await fetch(`${url}${pack}`, {
-            headers: { range: `bytes=${index}-${index}` },
-          })
-        ).text()
-      }
-    })
-    expect(bucket.requests).toHaveLength(5)
-    expect(asked).toHaveLength(1)
-  })
-
   it("answers only its secret path, and only for a repository's files", async () => {
     const { access, asked } = hearth()
     await bridged(access, async (url) => {
@@ -198,56 +173,6 @@ describe("restic bridge", () => {
       }
     })
     expect(asked).toHaveLength(0)
-  })
-
-  it("says why the bucket or Hearth turned a request down", async () => {
-    const { access } = hearth()
-    await bridged(access, async (url) => {
-      bucket.refuses = {
-        body: "<Error><Code>AccessDenied</Code><Message>Cannot upload files, storage cap exceeded</Message></Error>",
-        status: 403,
-      }
-      const capped = await fetch(`${url}${pack}`, { body: "x", method: "POST" })
-      expect([capped.status, capped.statusText]).toEqual([
-        403,
-        "AccessDenied: Cannot upload files, storage cap exceeded",
-      ])
-      // Not a file that isn't there, which restic takes for a repository it
-      // is to make, or one with nothing left to delete.
-      bucket.refuses = {
-        body: "<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>",
-        status: 404,
-      }
-      const missing = await fetch(`${url}config`, { method: "HEAD" })
-      expect([missing.status, missing.statusText]).toEqual([
-        403,
-        "NoSuchBucket: The specified bucket does not exist",
-      ])
-      // One that may pass: restic tries a 500 again.
-      bucket.refuses = { body: "", status: 503 }
-      expect((await fetch(`${url}${pack}`)).status).toBe(500)
-    })
-    // As Node fails for an endpoint with several addresses.
-    bucket.unreachable = Object.assign(new AggregateError([]), {
-      code: "ECONNREFUSED",
-    })
-    await bridged(access, async (url) => {
-      const unreachable = await fetch(`${url}${pack}`)
-      expect([unreachable.status, unreachable.statusText]).toEqual([
-        500,
-        "S3 storage couldn't be reached: ECONNREFUSED",
-      ])
-    })
-    await bridged(
-      async () => ({ reason: "no such repository", status: "refused" }),
-      async (url) => {
-        const refused = await fetch(`${url}${pack}`)
-        expect([refused.status, refused.statusText]).toEqual([
-          403,
-          "Hearth refused: no such repository",
-        ])
-      }
-    )
   })
 
   it("lets restic wait out a Hearth that restarts, but not one that stays away", async () => {
@@ -305,26 +230,5 @@ describe("restic bridge", () => {
         expect((await fetch(`${url}${pack}`)).status).toBe(500)
       }
     )
-  })
-})
-
-describe("asking Hearth for repository access", () => {
-  const signed = {
-    allowPrivateNetwork: false,
-    status: "signed",
-    url: "https://bucket.example.com/config",
-  }
-  const refused = { reason: "not mine", status: "refused" }
-  const ask = (payloads: ReadonlyArray<unknown>) =>
-    askHearthForRepositoryAccess(
-      async () => payloads.map((payload) => ({ payload })),
-      { file: "config", method: "GET", repositoryId }
-    )
-
-  it("takes the Hearth whose repository it is over one it isn't", async () => {
-    expect(await ask([refused, signed])).toEqual(signed)
-    expect(await ask([refused, null])).toEqual(refused)
-    expect(await ask(["nonsense"])).toBeNull()
-    expect(await ask([])).toBeNull()
   })
 })

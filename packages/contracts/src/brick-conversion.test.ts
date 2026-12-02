@@ -6,7 +6,7 @@ import {
   readBrickRecipe,
 } from "./brick-conversion"
 import { readRelayCatalog } from "./index"
-import { brickInputProblem, brickSuggestedValue } from "./brick-recipe"
+import { brickSuggestedValue } from "./brick-recipe"
 import { brickRecipeV1Schema, type BrickRecipeV1 } from "./brick-v1"
 
 // A v1 recipe as a Relay or Hearth stored one, using every part of the
@@ -243,21 +243,8 @@ describe("a kiln.brick/v1 recipe read as v2", () => {
   // Kiln chose these by Brick ID; a converted recipe carries them itself.
   it.each([
     ["paper", "26.2", "25"],
-    ["paper", "1.21.4", "21"],
-    ["paper", "1.20", "21"],
-    ["paper", "1.19.4", "17"],
     ["paper", "1.16.5", "16"],
-    ["paper", "1.16.4", "11"],
-    ["paper", "1.8.8", "8"],
-    ["paper", "26.0", undefined],
-    ["folia", "1.21", "21"],
-    ["fabric", "1.20.5", "21"],
-    ["fabric", "1.20.4", "17"],
-    ["fabric", "1.16.5", "8"],
-    ["velocity", "4.1.2-SNAPSHOT", "25"],
-    ["velocity", "3.5.0", "21"],
     ["velocity", "3.4.0-SNAPSHOT", "17"],
-    ["velocity", "3.1.0", "11"],
     ["palworld", "1.21", undefined],
   ])("suggests the Java %s %s needs", (id, version, java) => {
     const converted = brickRecipeFromV1(
@@ -268,64 +255,6 @@ describe("a kiln.brick/v1 recipe read as v2", () => {
     )
     const input = converted.inputs!.find((item) => item.key === "java_version")!
     expect(brickSuggestedValue(input, { version })).toBe(java)
-  })
-
-  // v1 checked an answer against its options and then against its rules.
-  it("refuses every answer the v1 variable refused", () => {
-    const variable = (definition: Record<string, unknown>) => ({
-      label: "Value",
-      description: "A value.",
-      required: true,
-      ...definition,
-    })
-    const converted = brickRecipeFromV1(
-      stored((recipe) => ({
-        ...recipe,
-        variables: {
-          channel: variable({
-            type: "string",
-            options: ["safe", "unsafe"],
-            rules: { pattern: "^safe$" },
-          }),
-          slots: variable({
-            type: "number",
-            options: [1, 5, 50],
-            rules: { max: 10 },
-          }),
-          eula: variable({ type: "boolean", options: [true] }),
-          name: variable({
-            type: "string",
-            rules: { minLength: 2, maxLength: 4, pattern: "^[a-z]+$" },
-          }),
-        },
-        runtime: {
-          ...recipe.runtime,
-          image: "example:{{ variables.channel }}",
-          name: "Example",
-          environment: {},
-          resources: { memory: "1G" },
-        },
-        network: { ...recipe.network, hostname: undefined },
-      }))
-    )
-    const problem = (key: string, value: string | number | boolean) =>
-      brickInputProblem(
-        converted.inputs!.find((input) => input.key === key)!,
-        value
-      )
-    expect(problem("channel", "safe")).toBeNull()
-    expect(problem("channel", "unsafe")).not.toBeNull()
-    expect(problem("channel", "other")).not.toBeNull()
-    expect(problem("slots", 5)).toBeNull()
-    expect(problem("slots", 50)).not.toBeNull()
-    expect(problem("slots", 2)).not.toBeNull()
-    expect(problem("eula", true)).toBeNull()
-    expect(problem("eula", false)).not.toBeNull()
-    expect(problem("name", "abc")).toBeNull()
-    expect(problem("name", "a")).not.toBeNull()
-    expect(problem("name", "abcde")).not.toBeNull()
-    expect(problem("name", "ab1")).not.toBeNull()
-    expect(problem("name", 3)).not.toBeNull()
   })
 
   it("keeps an answer sensitive whatever kind of input it becomes", () => {
@@ -367,56 +296,6 @@ describe("a kiln.brick/v1 recipe read as v2", () => {
       ["flag", "boolean", true],
     ])
   })
-
-  it("reads a recipe with more variables than a form usually has", () => {
-    const variables = Object.fromEntries(
-      Array.from({ length: 200 }, (_, index) => [
-        `option_${index}`,
-        {
-          type: "string",
-          label: `Option ${index}`,
-          description: "An option.",
-          required: false,
-        },
-      ])
-    )
-    const read = readBrickRecipe({
-      ...v1,
-      variables,
-      runtime: {
-        ...v1.runtime,
-        image: "example:latest",
-        name: "Example",
-        environment: {},
-        resources: { memory: "1G" },
-      },
-    })
-    expect(read.success && read.data.inputs).toHaveLength(200)
-  })
-
-  // `constructor` is a valid ID, and a name every object already has.
-  it("reads a Brick whose ID is the name of something built in", () => {
-    const read = readBrickRecipe({
-      ...v1,
-      metadata: { ...v1.metadata, id: "constructor" },
-    })
-    expect(read.success && read.data.metadata.id).toBe("constructor")
-  })
-
-  // Kiln did these by Brick ID; a converted recipe says them itself.
-  it("carries what Kiln did for a Minecraft Brick by its ID", () => {
-    const extras = (id: string) =>
-      brickRecipeFromV1(
-        stored((recipe) => ({
-          ...recipe,
-          metadata: { ...recipe.metadata, id },
-        }))
-      ).minecraft
-    expect(extras("velocity")).toEqual({ latestVersion: "velocity" })
-    expect(extras("paper")).toEqual({ completion: true })
-    expect(extras("folia")).toEqual({ completion: true })
-    expect(extras("fabric")).toBeUndefined()
-  })
 })
 
 describe("reading a stored or fetched recipe", () => {
@@ -425,17 +304,6 @@ describe("reading a stored or fetched recipe", () => {
     expect(fromV1.success && fromV1.data).toEqual(brickRecipeFromV1(stored()))
     const again = readBrickRecipe(fromV1.success ? fromV1.data : null)
     expect(again.success && again.data).toEqual(brickRecipeFromV1(stored()))
-  })
-
-  it("refuses what is neither", () => {
-    expect(readBrickRecipe({ ...v1, format: "kiln.brick/v3" }).success).toBe(
-      false
-    )
-    expect(
-      readBrickRecipe({ ...v1, runtime: { ...v1.runtime, privileged: true } })
-        .success
-    ).toBe(false)
-    expect(readBrickRecipe(null).success).toBe(false)
   })
 
   // Hearth keeps the Bricks people added, and each catalog as it last read

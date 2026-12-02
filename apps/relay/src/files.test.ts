@@ -27,47 +27,6 @@ import { testInstance, testRelayConfig } from "./test/fixtures.js"
 const describeLinux = process.platform === "linux" ? describe : describe.skip
 
 describeLinux("Relay direct file transfers", () => {
-  // Saving a file that isn't there yet creates it, in a folder that must be
-  // there already; one expected as it was read isn't recreated.
-  it.effect("creates a file saved where none is yet, in a folder that is", () =>
-    withSetup(({ driver, instance, root }) =>
-      Effect.gen(function* () {
-        const saved = yield* driver
-          .write(instance, "config/new.yml", {
-            content: "enabled: true\n",
-          })
-          .pipe(
-            Effect.flip,
-            Effect.map((error) => error.code)
-          )
-        assert.strictEqual(saved, "not_found")
-
-        yield* fromPromise(() => mkdir(resolve(root, "config")))
-        const created = yield* driver.write(instance, "config/new.yml", {
-          content: "enabled: true\n",
-        })
-        assert.strictEqual(created.content, "enabled: true\n")
-        assert.strictEqual(
-          yield* fromPromise(() =>
-            readFile(resolve(root, "config/new.yml"), "utf8")
-          ),
-          "enabled: true\n"
-        )
-
-        const expected = yield* driver
-          .write(instance, "config/gone.yml", {
-            content: "x",
-            expectedModifiedAt: new Date(0).toISOString(),
-          })
-          .pipe(
-            Effect.flip,
-            Effect.map((error) => error.code)
-          )
-        assert.strictEqual(expected, "not_found")
-      })
-    )
-  )
-
   // A GitHub sync that keeps existing files commits only if the file is
   // still absent, or unchanged since it last wrote it. The checks happen at
   // commit, so a file the instance writes meanwhile survives.

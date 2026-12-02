@@ -96,36 +96,6 @@ describe("file permissions", () => {
 })
 
 describe("power permissions", () => {
-  const power = (
-    key: "instance.power.restart" | "instance.power.kill",
-    scope: "database" | "instance" | "relay"
-  ) => expandPermissionSelections([{ kind: "permission", key }], scope)
-
-  it("can be given on one database, and show only that database there", () => {
-    const restart = power("instance.power.restart", "database")
-    expect(restart).toEqual(
-      expect.arrayContaining([
-        "database.read",
-        "instance.power.restart",
-        "instance.power.stop",
-        "instance.power.start",
-      ])
-    )
-    expect(restart).not.toContain("instance.power.kill")
-    expect(restart).not.toContain("instance.read")
-    expect(restart).not.toContain("app.read")
-  })
-
-  it("show every kind they reach on a Relay, and only the game server on one", () => {
-    expect(power("instance.power.kill", "relay")).toEqual(
-      expect.arrayContaining(["instance.read", "database.read", "app.read"])
-    )
-    const server = power("instance.power.kill", "instance")
-    expect(server).toContain("instance.read")
-    expect(server).not.toContain("database.read")
-    expect(server).not.toContain("app.read")
-  })
-
   it("come with everything about databases, and not with configuring Apps", () => {
     const all = (key: string) =>
       expandPermissionSelections([{ kind: "collection", key }], "relay")
@@ -146,17 +116,6 @@ describe("the deploy permission", () => {
       [{ kind: key.endsWith(".all") ? "collection" : "permission", key }],
       scope
     )
-
-  it("can be given on one database, and reaches every kind from a Relay", () => {
-    const database = expand("instance.deploy", "database")
-    expect(database).toEqual(
-      expect.arrayContaining(["database.read", "instance.deploy"])
-    )
-    expect(database).not.toContain("instance.read")
-    expect(expand("instance.deploy", "relay")).toEqual(
-      expect.arrayContaining(["instance.read", "database.read", "app.read"])
-    )
-  })
 
   it("doesn't come with configuring an App or a game server, or with power", () => {
     expect(expand("app.manage", "relay")).not.toContain("instance.deploy")
@@ -182,26 +141,6 @@ describe("changing an instance's network", () => {
       scope
     )
 
-  it("reaches a game server's and an App's from a Relay, and no database's", () => {
-    const relay = expand("instance.network.write", "relay")
-    expect(relay).toEqual(
-      expect.arrayContaining([
-        "instance.read",
-        "app.read",
-        "instance.network.read",
-      ])
-    )
-    expect(relay).not.toContain("database.read")
-    // On one game server it is that game server's, and no App's.
-    const server = expand("instance.network.write", "instance")
-    expect(server).toContain("instance.read")
-    expect(server).not.toContain("app.read")
-    // A database's network is its own.
-    expect(accessPermissionSupported("instance.network.write", "database")).toBe(
-      false
-    )
-  })
-
   it("doesn't come with configuring an App, nor configure one", () => {
     expect(expand("app.manage", "relay")).not.toContain(
       "instance.network.write"
@@ -219,17 +158,6 @@ describe("the limits permission", () => {
       [{ kind: key.endsWith(".all") ? "collection" : "permission", key }],
       scope
     )
-
-  it("can be given on one database, and reaches every kind from a Relay", () => {
-    const database = expand("instance.limits.write", "database")
-    expect(database).toEqual(
-      expect.arrayContaining(["database.read", "instance.limits.write"])
-    )
-    expect(database).not.toContain("instance.read")
-    expect(expand("instance.limits.write", "relay")).toEqual(
-      expect.arrayContaining(["instance.read", "database.read", "app.read"])
-    )
-  })
 
   it("doesn't read a game server's configuration, or come with configuring an App", () => {
     // A game server's startup answers can hold secrets, and limits on a

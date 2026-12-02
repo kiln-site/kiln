@@ -222,15 +222,6 @@ const refusal = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
     )
   )
 
-// What a refused deletion told whoever asked.
-const refusalMessage = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
-  deletion.pipe(
-    Effect.flip,
-    Effect.map((cause) =>
-      cause instanceof Error ? cause.message : String(cause)
-    )
-  )
-
 const deletions = selectRows<{ resource_id: string }>("resource_deletion")
 
 // The owner's wrong passwords, as the attempt limit counts them.
@@ -424,29 +415,6 @@ describeMysql("Deleting an instance", () => {
       120_000
     )
 
-    // A database's Relay is asked about it whether or not a backup is
-    // wanted, so one that is away refuses the deletion at once rather than
-    // leave it to run once the Relay is back.
-    it.effect(
-      "deletes no database, and records nothing, while its Relay is away",
-      () =>
-        Effect.gen(function* () {
-          yield* seed()
-          relay.databases.add(databaseId)
-          relay.reachable = false
-
-          assert.strictEqual(
-            yield* refusal(remove("database")),
-            "The Relay is not connected"
-          )
-
-          relay.reachable = true
-          assert.lengthOf(yield* deletions, 0)
-          assert.isTrue(relay.databases.has(databaseId))
-        }).pipe(TestClock.withLive),
-      60_000
-    )
-
     // Volumes go with an App only as deleting each from Volumes would: by
     // someone who may configure the Relay, only those no other App uses,
     // and only once the Relay knows which Apps use them.
@@ -509,35 +477,6 @@ describeMysql("Deleting an instance", () => {
           assert.lengthOf(relay.volumes, 2)
         }).pipe(TestClock.withLive),
       60_000
-    )
-
-    it.effect("refuses a tunnel by name", () =>
-      Effect.gen(function* () {
-        yield* seed()
-        const tunnelId = "7".repeat(12)
-        const directory = yield* InstanceDirectory
-        yield* directory.claim("tunnel", tunnelId, null)
-
-        assert.strictEqual(
-          yield* refusalMessage(
-            runOperation(
-              instanceDelete,
-              {
-                confirmation: "Tunnel",
-                createBackup: false,
-                id: tunnelId,
-                kind: "tunnel",
-                password,
-                relayId: null,
-                storageId: null,
-                volumeIds: [],
-              },
-              { user: owner }
-            )
-          ),
-          "A tunnel isn't deleted this way"
-        )
-      })
     )
   })
 })

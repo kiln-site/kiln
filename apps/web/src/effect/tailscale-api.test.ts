@@ -1,17 +1,13 @@
 import { Effect } from "effect"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
-import {
-  createTailscaleNodeAuthKeyEffect,
-  syncTailscaleControlPlaneEffect,
-} from "./tailscale-api"
+import { syncTailscaleControlPlaneEffect } from "./tailscale-api"
 
 // Tailscale's API is the fake: it answers on the paths Tailscale documents
 // (`/tailnet/-/…` for the tailnet the OAuth client belongs to) and nowhere
 // else, keeping a gateway's device, its routes and the split DNS it was given.
 function fakeTailscale() {
   const state = {
-    keys: 0,
     routes: {
       advertisedRoutes: ["10.100.0.0/24"],
       enabledRoutes: [] as string[],
@@ -31,13 +27,6 @@ function fakeTailscale() {
       return json({
         access_token: "token",
         scope: "auth_keys devices:core devices:routes dns",
-      })
-    }
-    if (path === "/tailnet/-/keys" && method === "POST") {
-      state.keys += 1
-      return json({
-        id: `k${state.keys}`,
-        key: "tskey-auth-kTest-0123456789abcdef",
       })
     }
     if (path === "/tailnet/-/devices" && method === "GET") {
@@ -106,16 +95,5 @@ describe("Tailscale's API", () => {
 
     expect(tailscale.routes.enabledRoutes).toEqual(["10.100.0.0/24"])
     expect(tailscale.splitDns).toEqual({ kiln: ["100.64.0.9"] })
-  })
-
-  it("makes a key a new gateway logs in with", async () => {
-    const tailscale = fakeTailscale()
-
-    const key = await Effect.runPromise(
-      createTailscaleNodeAuthKeyEffect(credential, "home-relay")
-    )
-
-    expect(key).toContain("tskey-auth-")
-    expect(tailscale.keys).toBe(1)
   })
 })

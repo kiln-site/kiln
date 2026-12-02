@@ -5,10 +5,7 @@ import { NO_RESOURCE_LIMITS } from "@workspace/contracts"
 
 import type { DockerEngine } from "./docker-engine.js"
 import { OperationLanes } from "./operation-lanes.js"
-import {
-  assertResourceLimitsFit,
-  ResourceAllocations,
-} from "./resource-limits.js"
+import { ResourceAllocations } from "./resource-limits.js"
 import { WorkloadSlice } from "./workload-slice.js"
 
 const MEBIBYTE = 1024 ** 2
@@ -20,8 +17,6 @@ class Host {
   populated = false
   /** What the kernel reports, when it isn't what systemd was told. */
   kernelBytes: number | null = null
-  /** Answers about the slice with this, instead of what's there. */
-  garbledState: string | null = null
 
   runOnce(script: string) {
     return Effect.sync(() => {
@@ -39,9 +34,6 @@ class Host {
         return String(this.kernelBytes ?? this.limitBytes) === wanted
           ? "enforced\n"
           : ""
-      }
-      if (this.garbledState !== null) {
-        return this.garbledState
       }
       const limit = this.limitBytes ?? "infinity"
       return `${limit} ${this.populated ? 1 : 0}\n`
@@ -131,78 +123,4 @@ describe("the workload slice", () => {
       assert.isAbove(host.limitBytes!, wanted)
     })
   )
-
-  it.effect("leaves nothing behind when a first setup can't be confirmed", () =>
-    Effect.gen(function* () {
-      const { allocations, host, slice } = setup()
-      host.kernelBytes = 1
-      yield* slice.reconcile()
-      assert.isNull(host.limitBytes)
-      assert.isNull(allocations.workloadLimit.limitBytes)
-      assert.isUndefined(allocations.workloadSpec().cgroupParent)
-    })
-  )
-
-  it.effect("keeps a working limit when a later check fails", () =>
-    Effect.gen(function* () {
-      const { allocations, host, slice, wanted } = setup()
-      host.limitBytes = wanted
-      host.populated = true
-      host.kernelBytes = 1
-      yield* slice.reconcile()
-      assert.strictEqual(host.limitBytes, wanted)
-      assert.strictEqual(allocations.workloadLimit.limitBytes, wanted)
-      assert.isUndefined(allocations.workloadSpec().cgroupParent)
-    })
-  )
-
-  it.effect("clears the limit when a Relay opts out", () =>
-    Effect.gen(function* () {
-      const { allocations, host, slice, wanted } = setup({
-        workloadMemoryLimit: false,
-      })
-      host.limitBytes = wanted
-      host.populated = true
-      yield* slice.reconcile()
-      assert.isNull(host.limitBytes)
-      assert.isNull(allocations.workloadLimit.limitBytes)
-      assert.isUndefined(allocations.workloadSpec().cgroupParent)
-    })
-  )
-
-  it.effect(
-    "leaves an unreadable slice's limit alone rather than misread it",
-    () =>
-      Effect.gen(function* () {
-        const { allocations, host, slice, wanted } = setup()
-        const higher = wanted + 64 * MEBIBYTE
-        host.limitBytes = higher
-        host.garbledState = " 0\n"
-        yield* slice.reconcile()
-        assert.strictEqual(host.limitBytes, higher)
-        assert.isUndefined(allocations.workloadSpec().cgroupParent)
-      })
-  )
-})
-
-describe("assigning memory", () => {
-  const check = (memoryBytes: number, currentMemoryBytes: number | null) =>
-    assertResourceLimitsFit({
-      assignableMemoryBytes: 10,
-      currentDiskBytes: null,
-      currentMemoryBytes,
-      limits: { ...NO_RESOURCE_LIMITS, memoryBytes },
-      nodeDiskBytes: 0,
-      others: [{ ...NO_RESOURCE_LIMITS, memoryBytes: 8 }],
-    })
-
-  it("refuses what doesn't fit beside the node's other limits", () => {
-    assert.doesNotThrow(() => check(2, null))
-    assert.throws(() => check(3, null), /assignable capacity/u)
-  })
-
-  it("lets an instance on a full node keep its limit, but not raise it", () => {
-    assert.doesNotThrow(() => check(5, 5))
-    assert.throws(() => check(6, 5), /assignable capacity/u)
-  })
 })

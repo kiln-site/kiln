@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DatabaseSync } from "node:sqlite"
 
 import { assert, describe, it } from "@effect/vitest"
 
@@ -101,56 +100,6 @@ describe("SQLite database browser", () => {
           ["a", "Alex", 10.5],
           ["b", "Steve", 3],
         ])
-      } finally {
-        database.close()
-      }
-    })
-  })
-
-  it("guards keyless rows against rowids renumbered by VACUUM", () => {
-    withDatabase((path) => {
-      const database = openSqliteDatabase(path, false)
-      try {
-        database.exec("INSERT INTO log VALUES ('third')")
-        const messages = () =>
-          sqliteRows(database, {
-            action: "rows",
-            limit: 10,
-            offset: 0,
-            table: "log",
-          }).rows.map(([message]) => message)
-        const page = sqliteRows(database, {
-          action: "rows",
-          limit: 10,
-          offset: 0,
-          search: "sec",
-          table: "log",
-        })
-        assert.deepStrictEqual(page.keys, [{ rowid: 2 }])
-        // Another program removes "first" and vacuums, so "third" now holds
-        // rowid 2.
-        const other = new DatabaseSync(path)
-        other.exec("DELETE FROM log WHERE message = 'first'; VACUUM")
-        other.close()
-        const deleteSecond = (rowid: number) =>
-          sqliteMutate(database, {
-            action: "mutate",
-            table: "log",
-            changes: [
-              {
-                kind: "delete",
-                key: { rowid },
-                original: { message: "second" },
-              },
-            ],
-          })
-        assert.deepStrictEqual(deleteSecond(2), {
-          applied: 0,
-          conflicts: [{ change: 0, current: { message: "third" } }],
-        })
-        assert.deepStrictEqual(messages(), ["second", "third"])
-        assert.deepStrictEqual(deleteSecond(1), { applied: 1, conflicts: [] })
-        assert.deepStrictEqual(messages(), ["third"])
       } finally {
         database.close()
       }

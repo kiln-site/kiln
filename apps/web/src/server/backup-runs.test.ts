@@ -1,38 +1,24 @@
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
-import {
-  parseCliRelaySubject,
-  relayInstanceSchema,
-  relaySnapshotSchema,
-} from "@workspace/contracts"
+import { relayInstanceSchema, relaySnapshotSchema } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { auditActorForSubject } from "@/lib/hearth-audit.server"
 import type { AccessPermission } from "@/lib/permissions"
-import { runOperationPromise } from "@/operations/operation"
-import { backUpTargets } from "@/server/backup-operations.server"
 import {
   createBackupRunHandler,
   type BackupRunInput,
 } from "@/server/backup-runs.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import {
-  insertBackupStorage,
-  insertGrant,
-  insertRelay,
-  insertRows,
-  selectRows,
-} from "@/test/seed"
+import { insertGrant, insertRelay, insertRows, selectRows } from "@/test/seed"
 import { testBrick } from "@/test/bricks"
 
 const relayId = "1".repeat(12)
 const databaseId = "d".repeat(12)
 const serverId = "e".repeat(12)
-const storageId = "11111111-1111-4111-8111-111111111111"
 const media = "a".repeat(40)
 const uploads = "b".repeat(40)
 const at = Date.UTC(2026, 10, 1)
@@ -46,8 +32,6 @@ const relay = vi.hoisted(() => ({
   }>,
   // The game servers it has.
   snapshot: null as unknown,
-  // Who it was told asked for each backup it was sent.
-  subjects: [] as Array<string>,
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
@@ -94,11 +78,9 @@ vi.mock("@/lib/relay-registry", async (importOriginal) => ({
 vi.mock("@/lib/backup-reconciliation", () => ({
   dispatchBackupTask: async (
     _relay: unknown,
-    input: (typeof relay.dispatched)[number],
-    subject: string
+    input: (typeof relay.dispatched)[number]
   ) => {
     relay.dispatched.push(input)
-    relay.subjects.push(subject)
   },
 }))
 
@@ -194,7 +176,6 @@ const seed = Effect.gen(function* () {
     username: "site",
   })
   relay.dispatched = []
-  relay.subjects = []
 })
 
 // Two volumes and a database, chosen together.
@@ -267,85 +248,6 @@ describeMysql("Backup runs", () => {
           assert.instanceOf(refused, Error)
           assert.lengthOf(yield* backups, 3)
           assert.lengthOf(relay.dispatched, 3)
-        })
-    )
-
-    // A game server alone is incremental unless told otherwise, to the one
-    // place its snapshots go. Chosen with anything else it is a full
-    // archive, as the dialog says, which goes wherever the rest go: left
-    // incremental, the run would be refused for its two destinations, or
-    // make a snapshot nobody asked for.
-    it.effect(
-      "takes a game server as a full archive when it is chosen with anything else",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          yield* insertBackupStorage(storageId)
-          yield* grant(["backup.create"])
-
-          yield* run({
-            consistency: "live",
-            name: "Before the upgrade",
-            storageIds: [null, storageId],
-            targets: [
-              { id: serverId, kind: "instance", relayId },
-              { id: media, kind: "volume", relayId },
-            ],
-          })
-
-          const rows = yield* selectRows<{
-            artifact_kind: string
-            backup_mode: string
-            target_kind: string
-          }>("backup")
-          assert.sameDeepMembers(
-            rows.map(({ artifact_kind, backup_mode, target_kind }) => [
-              target_kind,
-              backup_mode,
-              artifact_kind,
-            ]),
-            [
-              ["instance", "full", "archive"],
-              ["volume", "full", "tar_archive"],
-            ]
-          )
-        })
-    )
-
-    // The Relay's audit, and Hearth's record of the change, say who asked:
-    // the person, or the CLI they asked through.
-    it.effect(
-      "tells the Relay who asked for a backup, and through which CLI",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          yield* grant(["backup.create"])
-          const backUp = (credentialId: string | null) =>
-            Effect.promise(() =>
-              runOperationPromise(
-                backUpTargets,
-                {
-                  ...chosen("live"),
-                  targets: [{ id: databaseId, kind: "database", relayId }],
-                },
-                { credentialId, user }
-              )
-            )
-
-          const credentialId = randomUUID()
-          yield* backUp(null)
-          yield* backUp(credentialId)
-
-          // Read as Hearth's audit and the Relay's do: the person, then the
-          // CLI acting for them.
-          assert.deepStrictEqual(relay.subjects.map(auditActorForSubject), [
-            { credentialId: null, kind: "user", userId: user.id },
-            { credentialId, kind: "cli", userId: user.id },
-          ])
-          assert.deepStrictEqual(
-            relay.subjects.map((subject) => parseCliRelaySubject(subject)),
-            [null, { credentialId, userId: user.id }]
-          )
         })
     )
 

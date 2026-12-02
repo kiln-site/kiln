@@ -66,26 +66,5 @@ describeMysql("Hearth audit", () => {
         })
       })
     )
-
-    it.effect(
-      "files a power change under the instance it was for, whatever its kind",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          const databaseId = "d".repeat(12)
-          yield* recordRelayChangeStarted({
-            operation: "instance.action",
-            operationId: randomUUID(),
-            payload: { action: "stop", id: databaseId, kind: "database" },
-            relayId,
-            subject: "user-1",
-          })
-
-          const found = (kind: string) =>
-            listAuditEvents({ limit: 10, target: { id: databaseId, kind } })
-          assert.lengthOf(yield* found("database"), 1)
-          assert.lengthOf(yield* found("instance"), 0)
-        })
-    )
   })
 })

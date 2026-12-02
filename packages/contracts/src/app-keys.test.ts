@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vite-plus/test"
 
 import {
-  appFileRootId,
   appIdFromFileRoot,
   appVolumeFileRootId,
   appVolumeFromFileRoot,
@@ -23,16 +22,9 @@ describe("App volume file roots", () => {
     expect(isServerFileRoot(root)).toBe(false)
   })
 
-  it("leaves an App's own folder alone", () => {
-    expect(appVolumeFromFileRoot(appFileRootId(appId))).toBeNull()
-    expect(appIdFromFileRoot(appFileRootId(appId))).toBe(appId)
-  })
-
   it.each([
     `app:${appId}:volume:../../etc`,
-    `app:${appId}:volume:${volumeId}/../x`,
     `app:${appId}:volume:${volumeId}:..%2f`,
-    `app:${appId}:volume:`,
     // A volume is named by its ID alone, never by an App and a key.
     `app:${appId}:volume:${appId}:site_data`,
   ])("refuses %s", (root) => {

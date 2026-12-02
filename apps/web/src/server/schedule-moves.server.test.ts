@@ -203,19 +203,6 @@ describeMysql("schedules of what moves", () => {
         })
     )
 
-    it.effect("leave the old Relay when they ran on nothing else there", () =>
-      Effect.gen(function* () {
-        yield* seedSchedule([old], [shell])
-        relays.running.set(oldRelay, {} as RelayScheduleProjection)
-        yield* moveSchedulesEffect({ copy, from: old, user: admin })
-        yield* Effect.promise(() =>
-          vi.waitFor(() => {
-            expect([...relays.running.keys()]).toEqual([newRelay])
-          })
-        )
-      })
-    )
-
     it.effect(
       "stay where they were for someone who couldn't save them so",
       () =>

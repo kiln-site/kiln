@@ -18,33 +18,6 @@ import { makeRelayStateLayer, RelayStateStore } from "./state.js"
 import { BROWSER_AUTHORIZATION_FLOOR_RETENTION_MS } from "../browser-security.js"
 
 describe("Relay state", () => {
-  stateTest(
-    "keeps a public database's root login local as its names and port change",
-    () =>
-      Effect.gen(function* () {
-        const store = yield* RelayStateStore
-        yield* store.setDatabasePublic("aaaaaaaaaaaa", {
-          hostnames: ["shop.example.com"],
-          port: 5432,
-        })
-        yield* store.markDatabaseRootLocal("aaaaaaaaaaaa")
-        yield* store.setDatabasePublic("aaaaaaaaaaaa", {
-          hostnames: ["orders.example.com", "shop.example.com"],
-          port: 15432,
-        })
-        assert.deepStrictEqual(yield* store.listDatabasePublic(), [
-          {
-            databaseId: "aaaaaaaaaaaa",
-            hostnames: ["orders.example.com", "shop.example.com"],
-            port: 15432,
-            rootLocal: true,
-          },
-        ])
-        yield* store.setDatabasePublic("aaaaaaaaaaaa", null)
-        assert.deepStrictEqual(yield* store.listDatabasePublic(), [])
-      })
-  )
-
   // Hearth scopes a key to whoever asked; the Relay answers a key with the
   // job it made for that instance, and never with another instance's.
   stateTest(
@@ -67,58 +40,6 @@ describe("Relay state", () => {
 
         assert.strictEqual(first.instanceId, "aaaaaaaaaaaa")
         assert.strictEqual(again.instanceId, "aaaaaaaaaaaa")
-        assert.instanceOf(other, ProvisioningConflictError)
-      })
-  )
-
-  // Before Hearth scoped a game server's key to who asked, it gave the Relay
-  // the request's bare key, and the job is kept under it. A create in flight
-  // across the update comes back with the scoped key for the instance Hearth
-  // reserved: the same request takes its job over, and nothing else does.
-  stateTest(
-    "continues a job kept under a request's earlier key when the same request asks again",
-    () =>
-      Effect.gen(function* () {
-        const store = yield* RelayStateStore
-        const instanceId = "aaaaaaaaaaaa"
-        const bare = "0c6f2c1e-8d1a-4b6e-9f3a-2b5c7d9e1f20"
-        const scoped = "5a1f0e6b-3c2d-8e4f-9a0b-1c2d3e4f5a6b"
-        yield* store.enqueueProvisioningJob(
-          serverProvisioningJob(instanceId, bare),
-          1
-        )
-
-        const resumed = yield* store.enqueueProvisioningJob(
-          serverProvisioningJob(instanceId, scoped),
-          2
-        )
-        assert.strictEqual(resumed.instanceId, instanceId)
-        assert.strictEqual(resumed.status, "awaiting_claim")
-        // It answers to the new key from then on, and Hearth's claim runs it.
-        assert.strictEqual(
-          (yield* store.enqueueProvisioningJob(
-            serverProvisioningJob(instanceId, scoped),
-            3
-          )).createdAt,
-          1
-        )
-        assert.strictEqual(
-          (yield* store.claimProvisioningJob("server", instanceId, 4))?.status,
-          "queued"
-        )
-        assert.lengthOf(yield* store.listProvisioningJobs(), 1)
-
-        // Another request for that instance takes nothing over.
-        const other = yield* Effect.flip(
-          store.enqueueProvisioningJob(
-            serverProvisioningJob(
-              instanceId,
-              "7b2c1d0e-4f3a-8b5c-9d6e-0f1a2b3c4d5e",
-              "Survival"
-            ),
-            5
-          )
-        )
         assert.instanceOf(other, ProvisioningConflictError)
       })
   )

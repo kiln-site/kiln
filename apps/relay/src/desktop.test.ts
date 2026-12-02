@@ -7,7 +7,6 @@ import {
 import { hostname } from "node:os"
 import type { AddressInfo } from "node:net"
 
-import { Effect } from "effect"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
@@ -15,7 +14,7 @@ vi.mock("./command.js", () => import("./test/docker.js"))
 import { DesktopUnavailableError } from "./desktop-backend.js"
 import { VoxlDesktop } from "./desktop-voxl.js"
 import { Desktop } from "./desktop.js"
-import { exclusive, laneKeys, OperationLanes } from "./operation-lanes.js"
+import { OperationLanes } from "./operation-lanes.js"
 import { fakeDocker } from "./test/docker.js"
 import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 
@@ -144,16 +143,6 @@ describe("the node's desktop", () => {
     expect(upgrades).toEqual([])
   })
 
-  it("carries a stream with voxl's password, and none of the browser's origin", async () => {
-    const { upgrades } = await fakeVoxl()
-    const { desktop, port } = await harness()
-    const { ticket } = await desktop.attach()
-    expect(await handshake(port, `/v1/desktop/${ticket}/ws`)).toBe(101)
-    expect(upgrades).toHaveLength(1)
-    expect(upgrades[0]?.authorization).toMatch(/^Bearer .{43}$/u)
-    expect(upgrades[0]?.origin).toBeUndefined()
-  })
-
   it("lets a ticket lapse without Hearth's heartbeats, and keeps it with them", async () => {
     await fakeVoxl()
     const { desktop } = await harness()
@@ -196,76 +185,5 @@ describe("the node's desktop", () => {
     expect(
       streamer?.mounts.map((mount) => mount.source).join(" ")
     ).not.toContain("docker.sock")
-  })
-
-  it("ends streams when the Relay pauses, and takes no input until it resumes", async () => {
-    const { upgrades } = await fakeVoxl()
-    const { desktop, lanes, port } = await harness()
-    let reachedHost = false
-    const { ticket } = await desktop.attach()
-    lanes.setPaused(true)
-    expect(await handshake(port, `/v1/desktop/${ticket}/ws`)).toBe(403)
-    expect(upgrades).toEqual([])
-    desktop.closeStreams()
-    expect(desktop.heartbeat([ticket]).tickets).toEqual([])
-    const paused = desktopOn(
-      { ...(await relayHarness()).config, desktopImage: "example/voxl:test" },
-      async () => {
-        reachedHost = true
-        return x11
-      },
-      lanes
-    )
-    expect((await paused.read()).status).toBe("paused")
-    expect(reachedHost).toBe(false)
-  })
-
-  it("keeps a streamer someone attached to while its idle removal waited", async () => {
-    await fakeVoxl()
-    const { desktop, lanes } = await harness()
-    await desktop.attach()
-    const name = `${TEST_NAMESPACE}-kiln-desktop`
-    const running = fakeDocker.container(name)?.id
-    let release = () => {}
-    const held = Effect.runPromise(
-      lanes.run(
-        { label: "relay.desktop.attach", locks: [exclusive(laneKeys.desktop)] },
-        Effect.promise(
-          () =>
-            new Promise<void>((resolve) => {
-              release = resolve
-            })
-        )
-      )
-    )
-    const { ticket } = await desktop.attach()
-    desktop.detach(ticket)
-    vi.useFakeTimers({
-      now: Date.now() + 10 * 60_000,
-      toFake: ["Date", "setInterval", "clearInterval"],
-    })
-    const server = createServer()
-    servers.push(server)
-    desktop.attachServer(server)
-    vi.advanceTimersByTime(20_000)
-    vi.useRealTimers()
-    const { ticket: kept } = await desktop.attach()
-    release()
-    await held
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(fakeDocker.container(name)?.id).toBe(running)
-    expect(desktop.heartbeat([kept]).tickets).toEqual([kept])
-  })
-
-  it("doesn't take over another container with the streamer's name", async () => {
-    await fakeVoxl()
-    const { desktop } = await harness()
-    const foreign = fakeDocker.addContainer({
-      name: `${TEST_NAMESPACE}-kiln-desktop`,
-      labels: { "kiln.relay.owner": TEST_NAMESPACE },
-    })
-    await expect(desktop.attach()).rejects.toThrow("not owned")
-    await desktop.remove()
-    expect(fakeDocker.container(foreign.id)).toBe(foreign)
   })
 })

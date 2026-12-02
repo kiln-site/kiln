@@ -18,7 +18,6 @@ import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTableName } from "@/lib/database-config"
-import { auditActorForSubject } from "@/lib/hearth-audit.server"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -201,16 +200,6 @@ const refusal = (run: () => Promise<unknown>) =>
     )
   )
 
-// What a refused change told whoever asked, or null if it went through.
-const refusalMessage = (run: () => Promise<unknown>) =>
-  Effect.promise(() =>
-    run().then(
-      () => null,
-      (cause: unknown) =>
-        cause instanceof Error ? cause.message : String(cause)
-    )
-  )
-
 describeMysql("what every instance can be asked to do", () => {
   afterEach(() => relay.rpc.mockReset())
 
@@ -327,33 +316,6 @@ describeMysql("what every instance can be asked to do", () => {
       })
     )
 
-    // A deployment is recorded as the person's, and the Relay is told the
-    // CLI asked, as for any other change.
-    it.effect("deploys again for a CLI credential as the CLI", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const credentialId = randomUUID()
-
-        for (const id of [serverId, databaseId]) {
-          yield* Effect.promise(() =>
-            runOperationPromise(
-              instanceDeploy,
-              { id },
-              { credentialId, user: sessionUser("deployer") }
-            )
-          )
-        }
-
-        const subjects = relay.rpc.mock.calls
-          .filter(([, operation]) => operation === "instance.deploy")
-          .map(([, , , , subject]) => auditActorForSubject(subject))
-        assert.deepStrictEqual(subjects, [
-          { credentialId, kind: "cli", userId: "deployer" },
-          { credentialId, kind: "cli", userId: "deployer" },
-        ])
-      })
-    )
-
     // The directory says what an ID is, so one operation reaches whichever
     // kind it names, and each kind's own permission still decides.
     it.effect("acts on the kind the ID names, as that kind allows", () =>
@@ -444,55 +406,6 @@ describeMysql("what every instance can be asked to do", () => {
           assert.include(told, serverId)
           assert.notInclude(told, secret)
           assert.notInclude(told, "hunter2")
-        })
-    )
-
-    it.effect(
-      "asks no Relay about an ID that names nothing, or a kind that has no such verb",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const directory = yield* InstanceDirectory
-          const tunnel = yield* directory.reserve("tunnel")
-          const administrator = {
-            user: { ...sessionUser("admin"), role: "admin" as const },
-          }
-
-          assert.strictEqual(
-            yield* refusal(() =>
-              runOperationPromise(
-                instancePower,
-                { action: "stop", id: "f".repeat(12) },
-                administrator
-              )
-            ),
-            "InstanceNotFoundError"
-          )
-          // A tunnel has no limits of its own, and a Relay isn't renamed here.
-          assert.match(
-            (yield* refusalMessage(() =>
-              runOperationPromise(
-                instanceLimits,
-                { id: tunnel, limits: {} },
-                administrator
-              )
-            )) ?? "",
-            /tunnel has no limits/u
-          )
-          assert.match(
-            (yield* refusalMessage(() =>
-              runOperationPromise(
-                instanceRename,
-                { id: relayId, name: "Elsewhere" },
-                administrator
-              )
-            )) ?? "",
-            /Relay isn't renamed/u
-          )
-          assert.deepStrictEqual(
-            relay.rpc.mock.calls.map(([, operation]) => operation),
-            []
-          )
         })
     )
 

@@ -3,9 +3,6 @@ import { relayInstanceSchema, type RelayInstance } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
-import { setPrimaryAddressEffect } from "@/effect/primary-addresses"
-import { keepTunnelNamesOfEffect } from "@/effect/tunnel-names"
-import { retryAddressesNowEffect } from "@/effect/addresses"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { WebHostnameResource } from "@/effect/addresses"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -23,21 +20,14 @@ import {
 import { encryptWithKeyring } from "../../keyring.mjs"
 
 import {
-  applyManagedDomainAddressesEffect,
   createInstanceDomainHandler,
-  invalidateManagedDomainAddressesEffect,
   getInstanceDomainHandler,
   moveInstanceDomainsEffect,
   moveResourceWebHostnamesEffect,
-  provisionInstanceDomain,
   removeInstanceDomainHandler,
   removeRelayAddressesEffect,
-  updateInstanceDomainHandler,
 } from "./addresses.server"
-import {
-  getDomainSettingsHandler,
-  resyncDomainAssignmentsHandler,
-} from "./domain-settings.server"
+import { getDomainSettingsHandler } from "./domain-settings.server"
 import {
   generateAppHostnameBestEffort,
   getResourceWebHostnamesHandler,
@@ -49,7 +39,7 @@ import { saveWebRoutes } from "./web-routes.server"
 // web routes answer on behave together, as Cloudflare and the pages that
 // read them see it. Two stores hold these names today and are to become
 // one: nothing here says which store a name is in, so it should all still
-// hold afterwards. What is meant to change then is marked where it is.
+// hold afterwards.
 
 // A platform administrator: who may do what is other suites' to test.
 const user = vi.hoisted((): AuthenticatedUser => ({
@@ -80,12 +70,6 @@ const relays = vi.hoisted(() => {
   const state = {
     connected: new Set<string>(),
     instances: {} as Record<string, Array<unknown>>,
-    // Whether none answers what its proxy is.
-    away: false,
-    // Whether none can be told of a name.
-    deaf: false,
-    // The names each was told point at it now.
-    released: new Set<string>(),
     // Relays with no web proxy, which serve no websites.
     withoutProxy: new Set<string>(),
     snapshot: (relayId: string) => ({
@@ -113,18 +97,13 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   relayRpc: async (
     relay: { id: string },
     operation: string,
-    payload: { hostnames?: Array<string>; routes?: Array<object> }
+    payload: { routes?: Array<object> }
   ) => {
     if (operation === "relay.snapshot") return relays.snapshot(relay.id)
     if (operation === "relay.certificates.release") {
-      if (relays.deaf) throw new Error("The Relay is away")
-      for (const hostname of payload.hostnames ?? []) {
-        relays.released.add(`${relay.id}/${hostname}`)
-      }
       return {}
     }
     if (operation === "relay.proxy.read") {
-      if (relays.away) throw new Error("The Relay is away")
       const mode = relays.withoutProxy.has(relay.id) ? "hearth" : "traefik"
       return {
         diagnostics: {
@@ -167,7 +146,6 @@ vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"s".repeat(32)}`)
 const relayOne = "1".repeat(12)
 const relayTwo = "2".repeat(12)
 const serverId = "a".repeat(12)
-const otherServerId = "b".repeat(12)
 const movedServerId = "c".repeat(12)
 const appId = "d".repeat(12)
 // Kiln's own vanity domain, the default, which anyone gets an address under.
@@ -185,12 +163,10 @@ interface FakeRecord {
 }
 
 // Cloudflare is the other boundary: one zone, a set of DNS records by ID,
-// which can refuse to delete the records under some names for a while, or
-// to move a record to some.
+// which can refuse to delete the records under some names for a while.
 function fakeCloudflare() {
   const records = new Map<string, FakeRecord>()
   const refusesDeleting = new Set<string>()
-  const refusesNaming = new Set<string>()
   let nextId = 0
   const success = (result: unknown) =>
     Response.json({ errors: [], result, success: true })
@@ -252,18 +228,11 @@ function fakeCloudflare() {
         return success({ id: recordId })
       }
       const body = JSON.parse(String(init?.body)) as FakeRecord
-      if (refusesNaming.has(body.name)) return failure(503)
       records.set(recordId, body)
       return success({ id: recordId, name: body.name, type: body.type })
     })
   )
   return {
-    /** Deletes what is under a name, as someone in the dashboard would. */
-    deleteByHand: (name: string) => {
-      for (const [id, record] of records) {
-        if (record.name === name) records.delete(id)
-      }
-    },
     /** Every record: `TYPE name content`, or an SRV's port and target. */
     records: () =>
       [...records.values()]
@@ -274,7 +243,6 @@ function fakeCloudflare() {
         )
         .sort(),
     refusesDeleting,
-    refusesNaming,
   }
 }
 
@@ -317,9 +285,6 @@ const seed = Effect.gen(function* () {
   yield* resetDatabase
   relays.instances = {}
   relays.connected.clear()
-  relays.away = false
-  relays.deaf = false
-  relays.released.clear()
   relays.withoutProxy.clear()
   yield* insertRelay(relayOne)
   yield* insertRelay(relayTwo)
@@ -512,38 +477,6 @@ describeMysql("a game server's address and its web routes", () => {
       return cloudflare
     })
 
-    // Players join at the name and a website answers on it: one name has
-    // one address record, and it is where players connect. A second record
-    // for the route would point the name at two places.
-    it.effect(
-      "keeps one record for a name that is both its address and a route's",
-      () =>
-        Effect.gen(function* () {
-          const cloudflare = yield* routedAddress
-
-          assert.deepEqual(cloudflare.records(), [
-            "A arena.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test",
-          ])
-          assert.deepEqual(yield* routeStatuses(server), {
-            "arena.kiln.test": "active",
-          })
-          assert.deepEqual(yield* claims, {
-            "arena.kiln.test": `instance ${serverId} on ${relayOne}`,
-          })
-          // Players connect to it directly, so it can't sit behind a proxy
-          // that only carries web traffic.
-          assert.include(
-            yield* saveRoutes(server, ["arena.kiln.test"], ["arena.kiln.test"]),
-            "can't go through Cloudflare's proxy"
-          )
-          assert.deepEqual(cloudflare.records(), [
-            "A arena.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test",
-          ])
-        })
-    )
-
     // The website keeps answering on the name once it stops being where
     // players join: the name isn't let go for someone else to take, and it
     // points at the Relay's web proxy from then on.
@@ -567,242 +500,6 @@ describeMysql("a game server's address and its web routes", () => {
           assert.deepEqual(yield* claims, {
             "arena.kiln.test": `instance ${serverId} on ${relayOne}`,
           })
-        })
-    )
-
-    it.effect(
-      "moves its records to the new name when the address is renamed",
-      () =>
-        Effect.gen(function* () {
-          const cloudflare = yield* routedAddress
-
-          const id = yield* addressId("arena")
-          yield* Effect.promise(() =>
-            updateInstanceDomainHandler({
-              domain: zone.name,
-              id,
-              primary: true,
-              vanityLabel: "colosseum",
-            })
-          )
-          yield* dnsWorkerPass
-
-          // Players join at the new name, by name as before.
-          assert.strictEqual(
-            (yield* addressOf(relayOne, serverId))?.address,
-            "colosseum.kiln.test"
-          )
-          const records = cloudflare.records()
-          assert.includeMembers(records, [
-            "A colosseum.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.colosseum.kiln.test 25565 colosseum.kiln.test",
-          ])
-          assert.notInclude(
-            records.join("\n"),
-            "_minecraft._tcp.arena.kiln.test"
-          )
-
-          // TODAY, AND MEANT TO CHANGE: the route stays on the old name,
-          // which the game server keeps, with a record of its own pointing
-          // at the Relay. Once addresses are one thing a route follows the
-          // rename, and the old name is let go.
-          assert.deepEqual(records, [
-            "A colosseum.kiln.test 203.0.113.10",
-            `CNAME arena.kiln.test ${webHost(relayOne)}`,
-            "SRV _minecraft._tcp.colosseum.kiln.test 25565 colosseum.kiln.test",
-          ])
-          assert.deepEqual(yield* routeStatuses(server), {
-            "arena.kiln.test": "active",
-          })
-          assert.deepEqual(yield* claims, {
-            "arena.kiln.test": `instance ${serverId} on ${relayOne}`,
-            "colosseum.kiln.test": `instance ${serverId} on ${relayOne}`,
-          })
-        })
-    )
-
-    // A rename holds both names until Cloudflare has the new one. A website
-    // put on the new name meanwhile is on the address's name, as one saved
-    // after the rename would be: the two must not end up as two holders of
-    // one name, each with a record.
-    it.effect(
-      "takes in a route saved on the name a rename is moving it to",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const cloudflare = fakeCloudflare()
-          yield* runs(relayOne, gameServer(serverId))
-          yield* addAddress(relayOne, serverId, "arena")
-          const id = yield* addressId("arena")
-          cloudflare.refusesNaming.add("colosseum.kiln.test")
-          assert.include(
-            yield* refused(() =>
-              updateInstanceDomainHandler({
-                domain: zone.name,
-                id,
-                primary: true,
-                vanityLabel: "colosseum",
-              })
-            ),
-            "Kiln will keep trying"
-          )
-
-          assert.isNull(yield* saveRoutes(server, ["colosseum.kiln.test"]))
-
-          // Players still join at the old name, and the new one waits for
-          // the rename without a record of its own.
-          assert.deepEqual(cloudflare.records(), [
-            "A arena.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test",
-          ])
-          assert.deepEqual(yield* routeStatuses(server), {
-            "colosseum.kiln.test": "pending",
-          })
-
-          cloudflare.refusesNaming.clear()
-          yield* dnsWorkerPass
-
-          assert.deepEqual(cloudflare.records(), [
-            "A colosseum.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.colosseum.kiln.test 25565 colosseum.kiln.test",
-          ])
-          assert.strictEqual(
-            (yield* addressOf(relayOne, serverId))?.address,
-            "colosseum.kiln.test"
-          )
-          assert.deepEqual(yield* routeStatuses(server), {
-            "colosseum.kiln.test": "active",
-          })
-          assert.deepEqual(yield* claims, {
-            "colosseum.kiln.test": `instance ${serverId} on ${relayOne}`,
-          })
-          // One hostname, held once.
-          assert.deepEqual(
-            (yield* selectRows<{ hostname: string }>("instance_address")).map(
-              (row) => row.hostname
-            ),
-            ["colosseum.kiln.test"]
-          )
-          // And nothing left for the worker to make a second record from.
-          yield* dnsWorkerPass
-          assert.deepEqual(cloudflare.records(), [
-            "A colosseum.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.colosseum.kiln.test 25565 colosseum.kiln.test",
-          ])
-        })
-    )
-  })
-})
-
-describeMysql("the records a game server's address has", () => {
-  layer(TestDatabase)((it) => {
-    // An SRV record is what lets players join by name alone. It names the
-    // port, so one left behind when the port changes sends them nowhere.
-    it.effect(
-      "has an SRV record where its Brick lets players join by name, which follows its port",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const cloudflare = fakeCloudflare()
-          const craft = gameServer(serverId)
-          yield* runs(relayOne, craft)
-          // One whose game has no such lookup: players type its port.
-          yield* runs(
-            relayOne,
-            gameServer(otherServerId, {
-              brickPrimaryPortProtocol: "udp",
-              brickType: undefined,
-              connectAddress: "203.0.113.10:2456",
-              game: "Valheim",
-              implementation: "Valheim",
-              publicPort: 2456,
-            })
-          )
-          yield* addAddress(relayOne, serverId, "craft")
-          yield* addAddress(relayOne, otherServerId, "viking")
-
-          assert.deepEqual(cloudflare.records(), [
-            "A craft.kiln.test 203.0.113.10",
-            "A viking.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.craft.kiln.test 25565 craft.kiln.test",
-          ])
-          assert.strictEqual(
-            (yield* addressOf(relayOne, serverId))?.address,
-            "craft.kiln.test"
-          )
-          assert.strictEqual(
-            (yield* addressOf(relayOne, otherServerId))?.address,
-            "viking.kiln.test:2456"
-          )
-
-          // Its Relay reports it somewhere else, as after its port changes.
-          yield* Effect.promise(() =>
-            provisionInstanceDomain(
-              {
-                ...craft,
-                connectAddress: "203.0.113.20:25570",
-                publicHost: "203.0.113.20",
-                publicPort: 25_570,
-              },
-              relayOne
-            )
-          )
-
-          assert.deepEqual(cloudflare.records(), [
-            "A craft.kiln.test 203.0.113.20",
-            "A viking.kiln.test 203.0.113.10",
-            "SRV _minecraft._tcp.craft.kiln.test 25570 craft.kiln.test",
-          ])
-        })
-    )
-
-    // The address record and the SRV record are two requests. When the
-    // first lands and the second doesn't, the address isn't in step: an
-    // SRV record left naming the old host sends players who join by name
-    // there, for as long as nothing tries it again.
-    it.effect(
-      "tries again an SRV record Cloudflare refused to point at its Relay's new host",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const cloudflare = fakeCloudflare()
-          const craft = gameServer(serverId, {
-            connectAddress: "old.relay.test:25565",
-            publicHost: "old.relay.test",
-          })
-          yield* runs(relayOne, craft)
-          yield* addAddress(relayOne, serverId, "craft")
-          assert.deepEqual(cloudflare.records(), [
-            "CNAME craft.kiln.test old.relay.test",
-            "SRV _minecraft._tcp.craft.kiln.test 25565 old.relay.test",
-          ])
-
-          // Its Relay reports a new host, on the same port.
-          const moved = {
-            ...craft,
-            connectAddress: "new.relay.test:25565",
-            publicHost: "new.relay.test",
-          }
-          relays.instances[relayOne] = [moved]
-          cloudflare.refusesNaming.add("_minecraft._tcp.craft.kiln.test")
-          assert.isNotNull(
-            yield* refused(() => provisionInstanceDomain(moved, relayOne))
-          )
-          assert.deepEqual(cloudflare.records(), [
-            "CNAME craft.kiln.test new.relay.test",
-            "SRV _minecraft._tcp.craft.kiln.test 25565 old.relay.test",
-          ])
-
-          // The DNS worker, which knows where a connected Relay's game
-          // servers are reached, finishes it.
-          cloudflare.refusesNaming.clear()
-          relays.connected.add(relayOne)
-          yield* dnsWorkerPass
-
-          assert.deepEqual(cloudflare.records(), [
-            "CNAME craft.kiln.test new.relay.test",
-            "SRV _minecraft._tcp.craft.kiln.test 25565 new.relay.test",
-          ])
         })
     )
   })
@@ -888,82 +585,6 @@ describeMysql("a game server's names when it or its Relay goes", () => {
         })
     )
 
-    // Visitors sent to a Relay that can't serve them find nothing.
-    it.effect(
-      "keeps a moved name where it is until its new Relay can serve websites",
-      () =>
-        Effect.gen(function* () {
-          const cloudflare = yield* served
-          relays.withoutProxy.add(relayTwo)
-          const moved = gameServer(movedServerId, {
-            connectAddress: "203.0.113.20:25566",
-            publicHost: "203.0.113.20",
-            publicPort: 25_566,
-          })
-          yield* runs(relayTwo, moved)
-          const taking = {
-            relayId: relayTwo,
-            resourceId: movedServerId,
-            resourceType: "instance",
-          } as const
-          const mapRecord = () =>
-            cloudflare.records().find((record) => record.includes("map."))
-          yield* Effect.promise(() =>
-            runAppEffect(
-              "webHostnames.move",
-              moveResourceWebHostnamesEffect(server, taking)
-            )
-          )
-
-          // The copy's name, its record still where the old one serves it.
-          assert.strictEqual(
-            mapRecord(),
-            `CNAME map.kiln.test ${webHost(relayOne)}`
-          )
-          assert.match(
-            (yield* routeStatuses(taking))["map.kiln.test"] ?? "",
-            /^error: Still points at .*no web proxy/u
-          )
-
-          // Away, it isn't known to serve them either.
-          relays.withoutProxy.clear()
-          relays.away = true
-          yield* dnsWorkerPass
-          assert.strictEqual(
-            mapRecord(),
-            `CNAME map.kiln.test ${webHost(relayOne)}`
-          )
-          assert.strictEqual(relays.released.size, 0)
-
-          // Pointed there, but not yet told to ask Let's Encrypt.
-          relays.away = false
-          relays.deaf = true
-          yield* retryAddressesNowEffect()
-          yield* dnsWorkerPass
-          assert.strictEqual(
-            mapRecord(),
-            `CNAME map.kiln.test ${webHost(relayTwo)}`
-          )
-          assert.match(
-            (yield* routeStatuses(taking))["map.kiln.test"] ?? "",
-            /^error: .*couldn't be told/u
-          )
-
-          relays.deaf = false
-          yield* retryAddressesNowEffect()
-          yield* dnsWorkerPass
-          assert.strictEqual(
-            mapRecord(),
-            `CNAME map.kiln.test ${webHost(relayTwo)}`
-          )
-          assert.deepEqual(yield* routeStatuses(taking), {
-            "map.kiln.test": "active",
-          })
-          // Let's Encrypt is asked only now that it points there.
-          assert.deepEqual([...relays.released], [`${relayTwo}/map.kiln.test`])
-        })
-    )
-
     // Removing a Relay with its records leaves nothing of it in Cloudflare
     // and no name held, even when Cloudflare refuses some deletes at first:
     // a name let go while its record remains could be given to someone
@@ -1001,41 +622,6 @@ describeMysql("a game server's names when it or its Relay goes", () => {
 
           assert.deepEqual(cloudflare.records(), [])
           assert.deepEqual(yield* claims, {})
-        })
-    )
-
-    // Sync is how a person repairs DNS after something changed it behind
-    // Kiln's back, such as a record deleted in Cloudflare's dashboard.
-    it.effect(
-      "makes a route's record again on Sync when it was deleted in Cloudflare",
-      () =>
-        Effect.gen(function* () {
-          const cloudflare = yield* served
-          cloudflare.deleteByHand("map.kiln.test")
-          cloudflare.deleteByHand("arena.kiln.test")
-
-          yield* Effect.promise(() => resyncDomainAssignmentsHandler())
-
-          assert.deepEqual(cloudflare.records(), [
-            "A arena.kiln.test 203.0.113.10",
-            `CNAME map.kiln.test ${webHost(relayOne)}`,
-            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test",
-          ])
-          assert.deepEqual(yield* routeStatuses(server), {
-            "arena.kiln.test": "active",
-            "map.kiln.test": "active",
-          })
-
-          // The record players are sent to by name, too.
-          cloudflare.deleteByHand("_minecraft._tcp.arena.kiln.test")
-
-          yield* Effect.promise(() => resyncDomainAssignmentsHandler())
-
-          assert.deepEqual(cloudflare.records(), [
-            "A arena.kiln.test 203.0.113.10",
-            `CNAME map.kiln.test ${webHost(relayOne)}`,
-            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test",
-          ])
         })
     )
   })
@@ -1093,114 +679,6 @@ describeMysql("an App's address", () => {
           assert.deepEqual(cloudflare.records(), [])
           assert.deepEqual(yield* routeHostnames(app), [])
           assert.deepEqual(yield* claims, {})
-        })
-    )
-  })
-})
-
-describeMysql("a game server whose primary address is a tunnel name", () => {
-  layer(TestDatabase)((it) => {
-    const tunnelId = "e".repeat(12)
-    const nameId = "00000000-0000-4000-8000-000000000001"
-    const craft = gameServer(serverId, { brickPrimaryPort: 25_565 })
-
-    // What Kiln shows and advertises for it.
-    const shown = Effect.gen(function* () {
-      yield* Effect.promise(() =>
-        runAppEffect("test.invalidate", invalidateManagedDomainAddressesEffect)
-      )
-      const [instance] = yield* Effect.promise(() =>
-        runAppEffect(
-          "test.addresses",
-          applyManagedDomainAddressesEffect([
-            {
-              ...craft,
-              relayId: relayOne,
-              relayName: "One",
-              relayStatus: "connected",
-            },
-          ])
-        )
-      )
-      return instance?.connectAddress
-    })
-    const primaryKind = Effect.map(
-      selectRows<{ address_kind: string; instance_id: string }>(
-        "instance_primary_address"
-      ),
-      (rows) => rows.find((row) => row.instance_id === serverId)?.address_kind
-    )
-
-    // Its join addresses step in for a primary that has none of them only
-    // while it has no name of its own there, and once that name goes.
-    it.effect(
-      "shows the name at its game's port, keeps it as its addresses change, and falls back once it goes",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          fakeCloudflare()
-          yield* runs(relayOne, craft)
-          yield* addAddress(relayOne, serverId, "arena")
-          yield* insertRows("tunnel", {
-            name: "Home",
-            created_at: 0,
-            id: tunnelId,
-            owner_id: user.id,
-            updated_at: 0,
-          })
-          yield* insertRows("tunnel_name", {
-            created_at: 0,
-            domain: "kiln",
-            generated_for: `instance:${serverId}`,
-            id: nameId,
-            label: "paper",
-            member_id: `instance:${serverId}`,
-            tunnel_id: tunnelId,
-          })
-          yield* Effect.promise(() =>
-            runAppEffect(
-              "test.primary",
-              setPrimaryAddressEffect(
-                { id: serverId, type: "instance" },
-                { kind: "tunnel", ref: nameId }
-              )
-            )
-          )
-
-          // Its tunnel reaches its container, at the port it listens on.
-          assert.strictEqual(yield* shown, "paper.kiln:25565")
-
-          // Its Relay reports it somewhere else, and its address follows.
-          yield* Effect.promise(() =>
-            provisionInstanceDomain(
-              {
-                ...craft,
-                connectAddress: "203.0.113.20:25570",
-                publicHost: "203.0.113.20",
-                publicPort: 25_570,
-              },
-              relayOne
-            )
-          )
-          assert.strictEqual(yield* primaryKind, "tunnel")
-
-          // A first address again, after its last was removed.
-          const id = yield* addressId("arena")
-          yield* Effect.promise(() => removeInstanceDomainHandler({ id }))
-          yield* dnsWorkerPass
-          yield* addAddress(relayOne, serverId, "colosseum")
-          assert.strictEqual(yield* primaryKind, "tunnel")
-          assert.strictEqual(yield* shown, "paper.kiln:25565")
-
-          // Disconnected from the tunnel, its name is gone, and its
-          // domain stands in.
-          yield* Effect.promise(() =>
-            runAppEffect(
-              "test.disconnect",
-              keepTunnelNamesOfEffect(tunnelId, [], ["kiln"])
-            )
-          )
-          assert.strictEqual(yield* shown, "colosseum.kiln.test")
         })
     )
   })

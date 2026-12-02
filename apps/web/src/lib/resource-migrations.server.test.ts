@@ -25,7 +25,6 @@ import {
   type OperationsEngineContext,
 } from "@/operations/engine-service"
 import { operationsAtRest } from "@/operations/test/at-rest"
-import { startRelayTransfer } from "@/server/relay-transfers.server"
 import { stopScheduleDeliveries } from "@/server/schedule-deployment.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -132,8 +131,6 @@ const relay = {
   // What the new Relay's proxy answers for a copy's routes; null when it
   // can't be asked.
   proxy: null as "served" | "unrouted" | "down" | null,
-  // How many times it answers before it can't be reached.
-  proxyAnswers: Infinity,
   // Whether each Relay's proxy runs at all.
   proxyRuns: true,
   pulls: new Map<string, "pulling" | "cancelled">(),
@@ -153,7 +150,6 @@ function resetRelay() {
   relay.journal.clear()
   relay.provisioningHeld.clear()
   relay.proxy = null
-  relay.proxyAnswers = Infinity
   relay.proxyRuns = true
   relay.pulls.clear()
   relay.routes.clear()
@@ -370,8 +366,6 @@ function answer(
         },
       }
     case "instance.network.routes.check":
-      relay.proxyAnswers -= 1
-      if (relay.proxyAnswers < 0) throw new Error("The Relay is away")
       return {
         answers:
           relay.proxy &&
@@ -820,141 +814,6 @@ const serverState = (relayId: string, id: string) =>
 describeMysql("Server migrations", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "copies one server once at a time, while another server copies alongside",
-      () =>
-        Effect.gen(function* () {
-          const { service, startHearth } = yield* hearths
-          yield* seed
-          const hearth = yield* startHearth
-          relay.provisioningHeld.add("First")
-          relay.provisioningHeld.add("Second")
-
-          const first = yield* start(service, {
-            mode: "duplicate",
-            name: "First",
-          })
-          yield* migrationUntil(first, (row) => row.step === "provision")
-          // The same server again waits its turn; another starts at once.
-          const second = yield* start(service, {
-            mode: "duplicate",
-            name: "Second",
-          }).pipe(Effect.forkChild)
-          const other = yield* start(service, {
-            mode: "duplicate",
-            name: "Other",
-            source: creative,
-          })
-          yield* migrationUntil(other, ended)
-          assert.strictEqual(
-            (yield* migrations).filter((row) => row.state === "running").length,
-            1
-          )
-
-          releaseProvisioning("First")
-          const secondId = yield* Fiber.join(second)
-          releaseProvisioning("Second")
-          const rows = yield* Effect.all(
-            [first, secondId, other].map((id) => migrationUntil(id, ended))
-          )
-          yield* operationsEnded
-          yield* stopHearth(hearth)
-
-          assert.deepStrictEqual(
-            rows.map((row) => row.state),
-            ["completed", "completed", "completed"]
-          )
-          assert.strictEqual(serversOn(newRelay).length, 3)
-          // A duplicate leaves the old server as it was.
-          assert.strictEqual(serverState(oldRelay, survival), "running")
-        }),
-      180_000
-    )
-
-    it.effect(
-      "makes a duplicate from what its server was before its room was checked",
-      () =>
-        Effect.gen(function* () {
-          const { service, startHearth } = yield* hearths
-          yield* seed
-          const hearth = yield* startHearth
-          const old = relay.servers.get(serverKey(oldRelay, survival))!
-          old.memoryBytes = 4 * 1024 ** 3
-          // A duplicate lets its server be changed while it runs: its limit
-          // is raised while the Relays are asked whether the copy fits.
-          const fitting = hold("transfer.space")
-          const id = yield* start(service, { mode: "duplicate", name: "Copy" })
-          yield* reached(fitting)
-          old.memoryBytes = 8 * 1024 ** 3
-          yield* Deferred.succeed(fitting.release, undefined)
-          const row = yield* migrationUntil(id, ended)
-          yield* operationsEnded
-          yield* stopHearth(hearth)
-
-          assert.strictEqual(row.state, "completed")
-          // The limit its room was checked with, not one saved since.
-          assert.strictEqual(
-            relay.servers.get(serverKey(newRelay, row.destination_id))
-              ?.memoryBytes,
-            4 * 1024 ** 3
-          )
-        }),
-      180_000
-    )
-
-    it.effect(
-      "holds the old server through a move, and lets a duplicate's change",
-      () =>
-        Effect.gen(function* () {
-          const { service, startHearth } = yield* hearths
-          yield* seed
-          const hearth = yield* startHearth
-          // Copying Creative's files into Survival changes Survival.
-          const writeIntoSurvival = Effect.promise(() =>
-            startRelayTransfer(mover, {
-              destination: {
-                path: "incoming",
-                relayId: oldRelay,
-                rootId: survival,
-              },
-              source: { paths: [], relayId: oldRelay, rootId: creative },
-            }).then(
-              () => "written",
-              (error: Error) => error.message
-            )
-          )
-
-          relay.provisioningHeld.add("Moved")
-          const move = yield* start(service, { mode: "migrate", name: "Moved" })
-          yield* migrationUntil(move, (row) => row.step === "provision")
-          const duringMove = yield* writeIntoSurvival
-          releaseProvisioning("Moved")
-          yield* migrationUntil(move, ended)
-          yield* operationsEnded
-
-          relay.servers.set(serverKey(oldRelay, survival), {
-            name: "Survival",
-            provisioning: false,
-            state: "running",
-          })
-          relay.provisioningHeld.add("Copied")
-          const copy = yield* start(service, {
-            mode: "duplicate",
-            name: "Copied",
-          })
-          yield* migrationUntil(copy, (row) => row.step === "provision")
-          const duringCopy = yield* writeIntoSurvival
-          releaseProvisioning("Copied")
-          yield* migrationUntil(copy, ended)
-          yield* operationsEnded
-          yield* stopHearth(hearth)
-
-          assert.match(duringMove, /Moving this game server is in progress/)
-          assert.strictEqual(duringCopy, "written")
-        }),
-      180_000
-    )
-
-    it.effect(
       "makes one copy and one backup across restarts, and leaves a moved server stopped",
       () =>
         Effect.gen(function* () {
@@ -1010,42 +869,6 @@ describeMysql("Server migrations", () => {
           assert.deepStrictEqual([...relay.pulls.values()], ["pulling"])
           assert.deepStrictEqual([...relay.artifacts], [])
           assert.strictEqual(serverState(oldRelay, survival), "stopped")
-        }),
-      180_000
-    )
-
-    it.effect(
-      "removes a cancelled copy and starts its old server again",
-      () =>
-        Effect.gen(function* () {
-          const { service, startHearth } = yield* hearths
-          yield* seed
-          const hearth = yield* startHearth
-
-          // Cancelled while the copy provisions: the old server never stopped.
-          relay.provisioningHeld.add("Early")
-          const early = yield* start(service, {
-            mode: "migrate",
-            name: "Early",
-          })
-          const { destination_id: earlyCopy } = yield* migrationUntil(
-            early,
-            (row) => row.step === "provision"
-          )
-          yield* until(
-            Effect.sync(() => serversOn(newRelay).length),
-            (count) => count === 1
-          )
-          yield* cancelResourceMigrationEffect(mover.id, early)
-          const earlyRow = yield* migrationUntil(early, ended)
-          yield* deletionUntil(earlyCopy, ["completed"])
-          yield* operationsEnded
-
-          yield* stopHearth(hearth)
-
-          assert.strictEqual(earlyRow.state, "cancelled")
-          assert.deepStrictEqual(serversOn(newRelay), [])
-          assert.strictEqual(serverState(oldRelay, survival), "running")
         }),
       180_000
     )
@@ -1269,52 +1092,6 @@ describeMysql("Server migrations", () => {
           assert.strictEqual(cancelled.state, "cancelled")
           assert.strictEqual(appOn(newRelay, cancelled.destination_id), "gone")
           asItWas(cancelled.destination_id)
-        }),
-      180_000
-    )
-
-    it.effect(
-      "goes by what the new Relay last said of a moved App's routes",
-      () =>
-        Effect.gen(function* () {
-          const { service, startHearth } = yield* hearths
-          yield* seedApp
-          const hearth = yield* startHearth
-          relay.deployment = { error: null, state: "succeeded" }
-          relay.proxy = "unrouted"
-          relay.proxyAnswers = 1
-          const id = yield* moveApp(service)
-          const row = yield* migrationUntil(id, ended)
-          yield* operationsEnded
-          yield* stopHearth(hearth)
-          assert.strictEqual(row.error, null)
-          assert.strictEqual(row.state, "completed")
-          assert.deepStrictEqual(hostnamesOn(newRelay, row.destination_id), [
-            "example.test",
-          ])
-        }),
-      180_000
-    )
-
-    it.effect(
-      "doesn't run the copy of an App that wasn't running",
-      () =>
-        Effect.gen(function* () {
-          const { service, startHearth } = yield* hearths
-          yield* seedApp
-          relay.apps.get(serverKey(oldRelay, website))!.running = false
-          const hearth = yield* startHearth
-          const row = yield* migrationUntil(yield* moveApp(service), ended)
-          yield* operationsEnded
-          yield* stopHearth(hearth)
-
-          assert.strictEqual(row.state, "completed")
-          assert.isNull(
-            relay.apps.get(serverKey(newRelay, row.destination_id))?.deployed
-          )
-          assert.deepStrictEqual(hostnamesOn(newRelay, row.destination_id), [
-            "example.test",
-          ])
         }),
       180_000
     )

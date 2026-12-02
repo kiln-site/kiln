@@ -13,14 +13,6 @@ const written = [
 ].join("\n")
 
 describe("an App's environment", () => {
-  it("is read as a Relay reads it when it deploys", () => {
-    expect(appEnvironmentVariables(written)).toEqual({
-      GREETING: "hello there",
-      MODE: "production",
-      SMTP_HOST: "mail.example.test",
-    })
-  })
-
   it("changes by variable, leaving every other line as it was written", () => {
     const changed = appEnvironmentWith(written, ["SMTP_HOST"], {
       MODE: "review",

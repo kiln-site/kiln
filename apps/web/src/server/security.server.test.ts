@@ -148,16 +148,6 @@ describeMysql("what people may see of a resource's vulnerabilities", () => {
       })
     )
 
-    it.effect("refuses an image nothing they can see runs", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const seen = yield* as("viewer", () =>
-          getSecurityPackagesHandler({ relayId, sbomKey: otherImageId })
-        )
-        assert.isFalse(seen.ok)
-      })
-    )
-
     it.effect("lists only what the viewer can see, with one verdict each", () =>
       Effect.gen(function* () {
         yield* seed

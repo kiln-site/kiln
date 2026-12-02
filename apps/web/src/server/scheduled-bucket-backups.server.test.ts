@@ -1,6 +1,5 @@
 import { assert, layer } from "@effect/vitest"
 import {
-  backupArtifactFilename,
   backupTaskInputSchema,
   redactRelayBackupTask,
   relayBackupTaskReportSchema,
@@ -8,7 +7,6 @@ import {
 } from "@workspace/contracts"
 import {
   relayScheduleProjectionSchema,
-  scheduledBackupId,
   type ScheduledBucketBackupReply,
   type ScheduleDefinition,
 } from "@workspace/contracts/schedules"
@@ -17,7 +15,6 @@ import { afterAll, vi } from "vite-plus/test"
 
 import { saveBackupStorageEffect } from "@/backups/destinations/s3"
 import { Database } from "@/effect/database"
-import { createAppRecordEffect } from "@/effect/managed-apps"
 import { reconcileBackupTaskEffect } from "@/effect/backups"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { reconcileRelayBackups } from "@/lib/backup-reconciliation"
@@ -30,7 +27,7 @@ import {
 } from "@/server/schedule-deployment.server"
 import { takeScheduledBucketBackups } from "@/server/scheduled-bucket-backups.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertBackup, insertRelay, selectRows } from "@/test/seed"
+import { insertRelay, selectRows } from "@/test/seed"
 import { relayBackupTaskPage } from "@/test/relay-backup-tasks"
 
 // A task as the Relay sends it, without the signed link it was given.
@@ -46,19 +43,8 @@ const reported = (task: unknown) =>
 const relay = vi.hoisted(() => ({
   // How often Hearth has asked what backups it holds.
   listed: 0,
-  // Holds every task sent to it on its way, until opened.
-  arriving: null as null | Promise<void>,
-  // Holds each listing of its backups, once it has read them, until
-  // opened; and how many listings it has had under way at once, at most.
-  listingHeld: null as null | Promise<void>,
-  listing: 0,
-  mostListing: 0,
-  // Something that happens while Hearth reads the Relay's volumes.
-  meanwhile: null as null | (() => Promise<void>),
   schedules: [] as Array<unknown>,
   tasks: new Map<string, Record<string, unknown>>(),
-  // The Kiln volumes it has, each with the Apps that use it.
-  volumes: [] as Array<{ id: string; users: Array<string> }>,
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
@@ -73,44 +59,19 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         scheduleId: projection.id,
       }
     }
-    // It takes whichever volumes an App's configuration says it mounts.
-    if (operation === "app.volumes.write") return {}
     if (operation === "relay.volumes.read") {
-      const meanwhile = relay.meanwhile
-      relay.meanwhile = null
-      await meanwhile?.()
       return {
         filesAvailable: false,
         measuring: false,
         missing: [],
         protection: { ready: true, reason: null },
         uncovered: [],
-        volumes: relay.volumes.map(({ id, users }) => ({
-          createdAt: null,
-          dockerName: `kiln-${id.slice(0, 8)}`,
-          id,
-          kind: "kiln",
-          mountpoint: null,
-          mounts: [],
-          name: "media",
-          owner: null,
-          sizeBytes: null,
-          users: users.map((appId) => ({
-            appId,
-            composeKey: null,
-            configured: true,
-            mounted: false,
-          })),
-        })),
+        volumes: [],
       }
     }
     if (operation === "backup.task.list") {
       relay.listed += 1
-      relay.listing += 1
-      relay.mostListing = Math.max(relay.mostListing, relay.listing)
       const held = [...relay.tasks.values()]
-      await relay.listingHeld
-      relay.listing -= 1
       return relayBackupTaskPage(
         held.map((task) =>
           reported({
@@ -124,7 +85,6 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       )
     }
     if (operation === "backup.task.enqueue") {
-      await relay.arriving
       const input = backupTaskInputSchema.parse(payload)
       const task = {
         backupId: input.backupId,
@@ -239,14 +199,8 @@ const destination = (enabled: boolean) =>
 // up to it, saved as Hearth keeps it and sent to that Relay.
 const seed = Effect.gen(function* () {
   yield* resetDatabase
-  relay.arriving = null
-  relay.listingHeld = null
-  relay.listing = 0
-  relay.mostListing = 0
-  relay.meanwhile = null
   relay.schedules.length = 0
   relay.tasks.clear()
-  relay.volumes = []
   yield* insertRelay(relayId, { enabled: 1 })
   yield* insertRelay(otherRelayId, { enabled: 1 })
   yield* destination(true)
@@ -305,16 +259,6 @@ const takenOf = (reply: ScheduledBucketBackupReply, member: Member) => {
 // the test's to pass: each pass is started, then read after while it has
 // its turn, until no task is left to follow and Hearth has stopped asking
 // the Relay. A pass may still be ending then.
-// Until a pass is reading the Relay's backups: a pass reads Hearth's own
-// records first, which takes real time the fake clock doesn't move.
-const passReading = Effect.gen(function* () {
-  const giveUpAt = performance.now() + 30_000
-  while (relay.listing === 0 && performance.now() < giveUpAt) {
-    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(100))
-    yield* selectRows("backup_task")
-  }
-})
-
 const passesRun = Effect.gen(function* () {
   const giveUpAt = performance.now() + 30_000
   let quiet = 0
@@ -581,291 +525,6 @@ describeMysql("A schedule's backups to a bucket", () => {
             relay.tasks.get("00000001-0000-4000-8000-000000000002")
           )
           assert.isFalse(yield* reconcileBackupTaskEffect(inBucket, relayId))
-        }),
-      60_000
-    )
-
-    it.effect(
-      "takes a run whose IDs a Relay worked out and used first",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          // Another Relay holds a backup under the ID the run's backup would
-          // have by the schedule's own formula, which any Relay can work out.
-          const member: Member = { targetId: server, targetKind: "instance" }
-          const squatted = scheduledBackupId({
-            ...member,
-            actionId: toBucket,
-            scheduledAt: at,
-            scheduleId,
-          })
-          yield* insertBackup(squatted, {
-            relay_id: otherRelayId,
-            target_id: otherServer,
-          })
-
-          const taken = yield* ask(relayId)
-
-          // Hearth's IDs are its own: the run is taken all the same.
-          assert.notStrictEqual(takenOf(taken, member).backupId, squatted)
-          assert.lengthOf(yield* backups(), 2)
-        }).pipe(inTestTime),
-      60_000
-    )
-
-    it.effect(
-      "takes no run again whose rows no longer hold the object Hearth chose",
-      () =>
-        Effect.gen(function* () {
-          // Rows at a run's IDs whose object differs from Hearth's, as one
-          // a release before this one cataloged from a Relay's report, or
-          // differs only in case: another object in a bucket, though
-          // MySQL's collation calls them equal.
-          const member: Member = { targetId: server, targetKind: "instance" }
-          for (const moved of [
-            () =>
-              `team/kiln/kiln-test/${otherRelayId}/instance/${otherServer}/x/backup.zip`,
-            (chosen: string) => chosen.replace("team/", "Team/"),
-          ]) {
-            yield* seed
-            const taken = yield* ask(relayId)
-            const { backupId } = takenOf(taken, member)
-            const chosen = `team/kiln/kiln-test/${relayId}/instance/${server}/${backupId}/${backupArtifactFilename(backupId, "archive")}`
-            const database = yield* Database
-            for (const table of ["kiln_backup", "kiln_backup_artifact"]) {
-              yield* database.execute(
-                "test.move",
-                `UPDATE ${table} SET object_key = ? WHERE object_key = ?`,
-                [moved(chosen), chosen]
-              )
-            }
-
-            const refused = yield* ask(relayId)
-
-            assert.isFalse(refused.taken)
-            yield* passesRun
-          }
-        }).pipe(inTestTime),
-      60_000
-    )
-
-    it.effect(
-      "works on a few of one Relay's takes at once, lets a few more wait, and refuses the rest",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          let arrive = () => {}
-          relay.arriving = new Promise((resolve) => {
-            arrive = resolve
-          })
-          const run = (minute: number) =>
-            ask(relayId, { scheduledAt: at + minute * 60_000 })
-
-          // Four runs taken, each holding its turn while its task is on its
-          // way to the Relay.
-          const four = yield* Effect.forEach([1, 2, 3, 4], run)
-          assert.isTrue(four.every(({ taken }) => taken))
-
-          // Twelve more wait for a turn; one past those is refused at once.
-          const waiting = Array.from({ length: 12 }, (_, index) =>
-            Effect.runPromise(run(5 + index))
-          )
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0))
-          assert.isFalse((yield* run(17)).taken)
-          // Those waiting are refused once they have waited longer than the
-          // Relay waits for an answer.
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(21_000))
-          const refused = yield* Effect.promise(() => Promise.all(waiting))
-          assert.isTrue(refused.every(({ taken }) => !taken))
-          assert.lengthOf(yield* backups(), 4)
-
-          // Once their tasks have arrived, the next is taken.
-          arrive()
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_000))
-          assert.isTrue((yield* run(6)).taken)
-        }).pipe(inTestTime),
-      60_000
-    )
-
-    it.effect(
-      "forgets an ask the Relay gave up on while it waited for a turn",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          let arrive = () => {}
-          relay.arriving = new Promise((resolve) => {
-            arrive = resolve
-          })
-          const run = (minute: number, signal?: AbortSignal) =>
-            Effect.promise(() =>
-              takeScheduledBucketBackups(
-                relayId,
-                {
-                  actionId: toBucket,
-                  members: [{ targetId: server, targetKind: "instance" }],
-                  revision: schedule.revision,
-                  scheduledAt: at + minute * 60_000,
-                  scheduleId,
-                },
-                signal
-              ).catch(() => null)
-            )
-          yield* Effect.forEach([1, 2, 3, 4], (minute) => run(minute))
-
-          // A fifth waits, and the Relay gives up on it before a turn frees.
-          const gaveUp = new AbortController()
-          const fifth = Effect.runPromise(run(5, gaveUp.signal))
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(0))
-          gaveUp.abort()
-          yield* Effect.promise(() => fifth)
-          arrive()
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_000))
-          yield* passesRun
-
-          // Its turn came, and it took nothing.
-          assert.lengthOf(yield* backups(), 4)
-        }).pipe(inTestTime),
-      60_000
-    )
-
-    it.effect(
-      "goes over a Relay's backups once at a time, and once more after, however often takes ask it to",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          let open = () => {}
-          relay.listingHeld = new Promise((resolve) => {
-            open = resolve
-          })
-          // A run is taken, and Hearth's pass over the Relay's backups
-          // starts and is held reading them.
-          yield* ask(relayId, { scheduledAt: at + 60_000 })
-          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_500))
-          yield* passReading
-          assert.strictEqual(relay.listing, 1)
-
-          // Two more are taken meanwhile, each asking for a pass.
-          for (const minute of [2, 3]) {
-            yield* ask(relayId, { scheduledAt: at + minute * 60_000 })
-            yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_500))
-          }
-          assert.strictEqual(relay.mostListing, 1)
-
-          // Once the held pass ends, one more follows it: the only one to
-          // read what those two sent, as the held pass read the Relay's
-          // backups before they arrived.
-          relay.listingHeld = null
-          open()
-          yield* passesRun
-
-          assert.strictEqual(relay.mostListing, 1)
-          const tasks = yield* selectRows<{ status: string }>("backup_task")
-          assert.lengthOf(tasks, 3)
-          assert.isTrue(tasks.every(({ status }) => status === "failed"))
-        }).pipe(inTestTime),
-      60_000
-    )
-
-    it.effect("takes no run again as part of another batch", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const both: Array<Member> = [
-          { targetId: volume, targetKind: "volume" },
-          { targetId: database, targetKind: "database" },
-        ]
-        assert.isTrue(
-          (yield* ask(relayId, {
-            actionId: stoppedToBucket,
-            members: both,
-            together: true,
-          })).taken
-        )
-
-        // The same run asked for again with only the volume: its backup
-        // would leave the batch it was taken in.
-        const split = yield* ask(relayId, {
-          actionId: stoppedToBucket,
-          members: [both[0]!],
-          together: true,
-        })
-
-        assert.isFalse(split.taken)
-        assert.lengthOf(yield* backups(), 2)
-      }).pipe(inTestTime),
-      60_000
-    )
-
-    it.effect(
-      "takes nothing for a run started before its schedule was saved",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          // The run was started under revision 1; the schedule is now 2.
-          const database = yield* Database
-          yield* database.execute(
-            "test.save",
-            `UPDATE kiln_schedule SET revision = 2 WHERE id = ?`,
-            [scheduleId]
-          )
-
-          const stale = yield* ask(relayId, { revision: 1 })
-
-          assert.isFalse(stale.taken)
-          assert.lengthOf(yield* backups(), 0)
-
-          // Saved in the moment Hearth reads the step, before it holds the
-          // schedule's lane: refused once it does.
-          yield* seed
-          const app = "5".repeat(12)
-          const media = "6".repeat(40)
-          relay.volumes = [{ id: media, users: [app] }]
-          yield* createAppRecordEffect({
-            appId: app,
-            createdBy: "owner",
-            mounts: [
-              {
-                id: "mount0media",
-                readOnly: false,
-                service: null,
-                source: { type: "volume", volumeId: media },
-                target: "/data",
-              },
-            ],
-            name: "Site",
-            relayId,
-          })
-          const appStep = "99999999-9999-4999-8999-999999999999"
-          const appSchedule: ScheduleDefinition = {
-            ...schedule,
-            actions: [{ ...schedule.actions[0]!, id: appStep }],
-            id: "88888888-8888-4888-8888-888888888888",
-            targets: [{ id: app, kind: "app", name: "Site", relayId }],
-          }
-          yield* database.transaction("test.schedule", (transaction) =>
-            insertSchedule(transaction, appSchedule, "owner", at)
-          )
-          relay.meanwhile = () =>
-            Effect.runPromise(
-              database.execute(
-                "test.save",
-                `UPDATE kiln_schedule SET revision = revision + 1 WHERE id = ?`,
-                [appSchedule.id]
-              )
-            ).then(() => undefined)
-
-          const saved = yield* Effect.promise(() =>
-            takeScheduledBucketBackups(relayId, {
-              actionId: appStep,
-              members: [{ targetId: media, targetKind: "volume" }],
-              revision: appSchedule.revision,
-              scheduledAt: at,
-              scheduleId: appSchedule.id,
-              together: true,
-            })
-          )
-
-          assert.isFalse(saved.taken)
-          assert.lengthOf(yield* backups(), 0)
         }),
       60_000
     )

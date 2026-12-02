@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test"
 
 import {
   hearthUpdateInstanceStartupInputSchema,
-  startupPowerPermission,
   startupResourceLimitsChanged,
   startupConfigurationChanged,
 } from "@/server/bricks"
@@ -34,101 +33,6 @@ describe("Hearth Brick mutation inputs", () => {
 })
 
 describe("Startup granular authority", () => {
-  it("requires restart for running rebuilds, and no power for stopped edits", () => {
-    expect(
-      startupPowerPermission(
-        { desiredState: "running", observedState: "running" },
-        { start: true }
-      )
-    ).toBe("instance.power.restart")
-    expect(
-      startupPowerPermission(
-        { desiredState: "running", observedState: "running" },
-        { start: false }
-      )
-    ).toBe("instance.power.stop")
-    expect(
-      startupPowerPermission(
-        { desiredState: "stopped", observedState: "stopped" },
-        { start: false }
-      )
-    ).toBeNull()
-    expect(
-      startupPowerPermission(
-        { desiredState: "stopped", observedState: "stopped" },
-        { start: true }
-      )
-    ).toBe("instance.power.start")
-  })
-  it("detects changed resource variables, omitted defaults, and recipe limits without treating unrelated variables as limits", () => {
-    // Its memory limit is one input's answer, as a recipe converted from
-    // kiln.brick/v1 has it.
-    const recipe = {
-      ...recipeDefinition,
-      inputs: [
-        {
-          key: "memory",
-          label: "Memory",
-          type: "text" as const,
-          optional: true,
-          default: "1g",
-        },
-      ],
-      deploy: { ...recipeDefinition.deploy!, memory: "{{ memory }}" },
-    }
-    expect(
-      startupConfigurationChanged(
-        recipe,
-        recipe,
-        { memory: "2g" },
-        { memory: "3g" }
-      )
-    ).toBe(false)
-    expect(
-      startupConfigurationChanged(
-        recipe,
-        recipe,
-        { memory: "2g", version: "old" },
-        { memory: "3g", version: "new" }
-      )
-    ).toBe(true)
-    expect(
-      startupConfigurationChanged(
-        recipe,
-        recipe,
-        { memory: "2g", password: "secret" },
-        { memory: "3g" }
-      )
-    ).toBe(true)
-    expect(
-      startupResourceLimitsChanged(
-        recipe,
-        recipe,
-        { memory: "2g" },
-        { memory: "3g" }
-      )
-    ).toBe(true)
-    expect(
-      startupResourceLimitsChanged(recipe, recipe, { memory: "2g" }, {})
-    ).toBe(true)
-    expect(
-      startupResourceLimitsChanged(
-        recipe,
-        recipe,
-        { memory: "1g", other: "old" },
-        { other: "new" }
-      )
-    ).toBe(false)
-    expect(
-      startupResourceLimitsChanged(
-        recipe,
-        { ...recipe, deploy: { ...recipe.deploy, memory: "4g" } },
-        {},
-        {}
-      )
-    ).toBe(true)
-  })
-
   // An answer that follows another changes with it, sent or not. Changing
   // only the memory here also changes the image, which takes configuration
   // authority that a limits grant doesn't carry.

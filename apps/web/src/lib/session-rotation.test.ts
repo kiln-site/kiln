@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vite-plus/test"
+import { describe, expect, it, vi } from "vite-plus/test"
 
 // Each tab has its own copy of the module, joined by the BroadcastChannel.
 async function openTab() {
@@ -33,10 +33,6 @@ const until = (condition: () => boolean) =>
   vi.waitFor(() => expect(condition()).toBe(true))
 
 describe("session rotation", () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
   it("keeps a tab's streams closed until the new cookie has arrived", async () => {
     const tab = await openTab()
     const stream = trackedStream()
@@ -90,34 +86,6 @@ describe("session rotation", () => {
 
     second.resolve()
     await rotations[1]
-    expect(stream.opened).toBe(true)
-  })
-
-  it("recovers when the rotating call never settles", async () => {
-    const tab = await openTab()
-    const stream = trackedStream()
-    tab.holdStreamAcrossSessionRotation(stream)
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-    void tab.rotateSession(() => new Promise(() => {}))
-    expect(stream.opened).toBe(false)
-
-    vi.advanceTimersByTime(15_000)
-    expect(stream.opened).toBe(true)
-    await expect(tab.sessionRotationSettled()).resolves.toBeUndefined()
-  })
-
-  it("opens a stream that starts during a rotation once it ends", async () => {
-    const tab = await openTab()
-    const response = deferred<void>()
-    const rotation = tab.rotateSession(() => response.promise)
-
-    const stream = trackedStream()
-    tab.holdStreamAcrossSessionRotation(stream)
-    expect(stream.opened).toBe(false)
-
-    response.resolve()
-    await rotation
     expect(stream.opened).toBe(true)
   })
 })

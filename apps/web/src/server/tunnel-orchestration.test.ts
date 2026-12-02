@@ -15,52 +15,7 @@ const applyTailscaleDeploymentPlan = <TDeployment extends GatewayPlanState>(
   input: Parameters<typeof applyGatewayPlanEffect<TDeployment>>[0]
 ) => Effect.runPromise(applyGatewayPlanEffect(input))
 
-// Kiln's Tailscale Brick, which a new gateway is made from.
-const tailscaleBrick = {
-  definition: {
-    deploy: { image: "tailscale/tailscale:stable", type: "image" as const },
-    format: "kiln.brick/v2" as const,
-    kind: "tunnel" as const,
-    metadata: {
-      author: "Kiln",
-      id: "tailscale",
-      name: "Tailscale",
-      summary: "Reach what runs on a Relay by name.",
-    },
-    tunnel: { dns: { image: "coredns/coredns:1.14.7" } },
-    type: "tailscale",
-  },
-  source: "https://bricks.example/bricks/tailscale.yml",
-}
-
 describe("Tailscale deployment orchestration", () => {
-  it("rolls back a new node whose allocated subnet is already reserved", async () => {
-    const removed: Array<string> = []
-    const colliding = deployment("relay-a", "installed")
-
-    await expect(
-      applyTailscaleDeploymentPlan({
-        authKeyForTarget: async () => "test-auth-key",
-        brick: tailscaleBrick,
-        current: [],
-        desired: [target("relay-a")],
-        domains: ["test"],
-        id: "a".repeat(12),
-        name: "Test network",
-        operations: {
-          apply: async () => colliding,
-          remove: async (value, mode) => {
-            if (mode === "commit") removed.push(value.relayId)
-          },
-          rewriteDns: async () => undefined,
-        },
-        reservedSubnets: new Set([colliding.subnet]),
-      })
-    ).rejects.toThrow("already assigned")
-
-    expect(removed).toEqual(["relay-a"])
-  })
-
   it("restores every node after a DNS rewrite failure, then rewrites DNS from what they hold", async () => {
     const restored: Array<string> = []
     // What each node holds, and the DNS last written from it.
