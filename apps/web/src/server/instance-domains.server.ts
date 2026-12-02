@@ -1,0 +1,613 @@
+import {
+  APP_SERVICE,
+  instanceNouns,
+  primaryWebRoute,
+  scopeType,
+  type RelayInstanceWebRouteInput,
+  type ResourceKind,
+} from "@workspace/contracts"
+import { Effect } from "effect"
+
+import {
+  listInstanceGameAddressesEffect,
+  listResourceWebHostnamesEffect,
+  vanityLabelOf,
+  type Address,
+  type WebHostnameResource,
+} from "@/effect/addresses"
+import {
+  InvalidRequestError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
+import { canonicalHostname } from "@/effect/hostname-claims"
+import { loadAppConfigEffect } from "@/effect/managed-apps"
+import { promiseEffect } from "@/effect/promise"
+import type { AppServices } from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  runOperation,
+  type Asker,
+  type OperationCaller,
+} from "@/operations/operation"
+import {
+  addInstanceDomain,
+  joinVanityDomainsEffect,
+  removeInstanceDomain,
+  renameInstanceDomain,
+} from "@/server/addresses.server"
+import {
+  addDatabaseName,
+  databasePublicPortEffect,
+} from "@/server/database-public.server"
+import {
+  releaseHostname,
+  requireResourcePermission,
+} from "@/server/web-hostname-access.server"
+import {
+  addWebRoute,
+  findWebRoute,
+  getWebRoutesHandler,
+  removeWebRoute,
+  setPrimaryWebRoute,
+  type WebRouteAt,
+} from "@/server/web-routes.server"
+
+// An instance's domains, the same way for every kind that has them: one
+// verb each, which runs the operation its kind's Network page runs. A game
+// server has join addresses and web routes, an App web routes and its own
+// generated address, a database its public names. This sits over today's
+// operations, not a model of its own (docs/domains.md).
+
+/** One address of an instance, whatever kind it is. */
+export interface InstanceDomain {
+  readonly hostname: string
+  /**
+   * A game server's join address, a web route of a game server or an App,
+   * or a database's public name.
+   */
+  readonly use: "join" | "web" | "database"
+  /** Its instance's primary address (★); a database has none. */
+  readonly primary: boolean
+  /** How its DNS stands, where Hearth keeps that for it. */
+  readonly status: string | null
+  /** A web route's target port, or a database's public port. */
+  readonly port: number | null
+  /** The service an App's web route reaches. */
+  readonly service: string | null
+  /** The path a web route answers on; null for every path. */
+  readonly path: string | null
+  /** Why its DNS last failed, as its row on the Network page says. */
+  readonly error: string | null
+}
+
+/** An instance with domains: a game server, an App or a database. */
+export interface DomainTarget {
+  readonly id: string
+  readonly kind: ResourceKind
+  readonly relayId: string
+}
+
+/** What adding a domain asks; each kind takes what fits it. */
+export interface AddDomainInput {
+  /** Left out, one is generated, where its kind generates one. */
+  readonly hostname?: string | undefined
+  /** A web route's target port, or the port a database opens at. */
+  readonly port?: number | undefined
+  /** The service an App's web route reaches. */
+  readonly service?: string | undefined
+  /** The path a web route answers on. */
+  readonly path?: string | undefined
+  /** Makes it its instance's primary address. */
+  readonly primary?: boolean | undefined
+}
+
+type Caller = OperationCaller & { readonly user: AuthenticatedUser }
+
+type Verb<Input, A> = (
+  caller: Caller,
+  target: DomainTarget,
+  input: Input
+) => Effect.Effect<A, unknown, AppServices>
+
+/** One kind's domains: who has them answers each verb its own way. */
+interface DomainKind {
+  readonly list: (
+    asker: Asker,
+    target: DomainTarget
+  ) => Effect.Effect<ReadonlyArray<InstanceDomain>, unknown, AppServices>
+  readonly add: Verb<AddDomainInput, InstanceDomain>
+  readonly remove: Verb<WebRouteAt, void>
+  readonly primary: Verb<WebRouteAt, InstanceDomain>
+}
+
+const resourceOf = (target: DomainTarget): WebHostnameResource => ({
+  relayId: target.relayId,
+  resourceId: target.id,
+  resourceType: scopeType(target.kind),
+})
+
+const routesResource = (target: DomainTarget & { kind: "app" | "server" }) => ({
+  relayId: target.relayId,
+  resourceId: target.id,
+  resourceType: scopeType(target.kind),
+})
+
+const refused = (message: string) =>
+  Effect.fail(InvalidRequestError.make({ message }))
+
+const notFound = (hostname: string, target: DomainTarget) =>
+  Effect.fail(
+    ResourceNotFoundError.make({
+      message: `${hostname} isn't one of this ${instanceNouns[target.kind]}'s domains`,
+      resource: "domain",
+    })
+  )
+
+// How its name's DNS stands: a name under a domain managed elsewhere has no
+// record of Kiln's, as its row on the Network page says.
+const nameStatus = (row: Address) =>
+  row.connectionId === null && row.status !== "removing" ? "manual" : row.status
+
+const namesOf = (resource: WebHostnameResource) =>
+  listResourceWebHostnamesEffect(resource).pipe(
+    Effect.map((rows) => new Map(rows.map((row) => [row.hostname, row])))
+  )
+
+const joinDomain = (row: Address): InstanceDomain => ({
+  hostname: row.hostname,
+  use: "join",
+  primary: row.primary,
+  status: row.status,
+  port: null,
+  service: null,
+  path: null,
+  error: row.lastError,
+})
+
+const webDomain = (
+  route: {
+    hostname: string
+    path: string | null
+    service?: string | undefined
+    targetPort: number | null
+  },
+  names: ReadonlyMap<string, Address>,
+  primary: boolean
+): InstanceDomain => {
+  const row = names.get(route.hostname)
+  return {
+    hostname: route.hostname,
+    use: "web",
+    primary,
+    status: row ? nameStatus(row) : null,
+    port: route.targetPort,
+    service: route.service ?? null,
+    path: route.path,
+    error: row?.lastError ?? null,
+  }
+}
+
+// A name an App holds that nothing routes yet, as its own generated
+// address is until a route points it somewhere.
+const unroutedDomain = (row: Address): InstanceDomain => ({
+  hostname: row.hostname,
+  use: "web",
+  primary: false,
+  status: nameStatus(row),
+  port: null,
+  service: null,
+  path: null,
+  error: row.lastError,
+})
+
+// The App's web route that is its primary address now: the one chosen, or
+// the first that serves, unless a tunnel name is.
+const primaryRouteId = (state: {
+  primaryRouteId: string | null
+  primaryTunnelName: unknown
+  routes: ReadonlyArray<{ id: string; redirect: unknown }>
+}) =>
+  state.primaryTunnelName
+    ? null
+    : (primaryWebRoute(state.routes, state.primaryRouteId)?.id ?? null)
+
+// A web route as the Add Route dialog makes one, to a port.
+const webRoute = Effect.fnUntraced(function* (
+  target: DomainTarget & { kind: "app" | "server" },
+  input: AddDomainInput
+) {
+  if (input.hostname === undefined) {
+    return yield* refused("Name the domain a web route answers on")
+  }
+  if (input.port === undefined) {
+    return yield* refused("Give the port a web route serves")
+  }
+  if (target.kind === "server" && input.service !== undefined) {
+    return yield* refused("A game server's web route reaches no service")
+  }
+  const service =
+    target.kind === "server"
+      ? undefined
+      : (input.service ?? (yield* defaultService(target)))
+  return {
+    hostname: canonicalHostname(input.hostname),
+    httpsRedirect: true,
+    name: "",
+    path: input.path ?? null,
+    redirect: null,
+    stripPrefix: true,
+    targetPort: input.port,
+    www: "none",
+    ...(service === undefined ? {} : { service }),
+  } satisfies RelayInstanceWebRouteInput
+})
+
+// The service an App's route reaches when none is named: the one anything
+// but Compose runs. A Compose App's are its own to name.
+const defaultService = Effect.fnUntraced(function* (target: DomainTarget) {
+  const app = yield* loadAppConfigEffect(target.relayId, target.id)
+  if (!app) {
+    return yield* ResourceNotFoundError.make({
+      message: "App not found",
+      resource: "app",
+    })
+  }
+  return app.config.sourceType === "compose"
+    ? yield* refused(
+        "Name the service this domain reaches: a Compose App runs several"
+      )
+    : APP_SERVICE
+})
+
+// The route answering there, refused as `findWebRoute` refuses.
+const routeAt = <Route extends { hostname: string; path: string | null }>(
+  routes: ReadonlyArray<Route>,
+  at: WebRouteAt
+) =>
+  Effect.try({ try: () => findWebRoute(routes, at), catch: (cause) => cause })
+
+// Adds a web route to a game server or an App, answered with how it stands.
+const addRoute = Effect.fnUntraced(function* (
+  caller: Caller,
+  target: DomainTarget & { kind: "app" | "server" },
+  input: AddDomainInput
+) {
+  const route = yield* webRoute(target, input)
+  const resource = routesResource(target)
+  const added = yield* runOperation(addWebRoute, { ...resource, route }, caller)
+  const at = { hostname: route.hostname, path: route.path }
+  const state = input.primary
+    ? yield* runOperation(
+        setPrimaryWebRoute,
+        { appId: target.id, relayId: target.relayId, route: at },
+        caller
+      )
+    : added
+  const saved = yield* routeAt(state.routes, at)
+  return webDomain(
+    saved,
+    yield* namesOf(resource),
+    target.kind === "app" && saved.id === primaryRouteId(state)
+  )
+})
+
+const removeRoute = (
+  caller: Caller,
+  target: DomainTarget & { kind: "app" | "server" },
+  at: WebRouteAt
+) =>
+  runOperation(removeWebRoute, { ...routesResource(target), at }, caller).pipe(
+    Effect.asVoid
+  )
+
+// A game server's join address at a hostname: its row, if it has one.
+const joinAt = (target: DomainTarget, hostname: string) =>
+  listInstanceGameAddressesEffect(target.relayId, target.id).pipe(
+    Effect.map((rows) =>
+      rows.find((row) => row.hostname === canonicalHostname(hostname))
+    )
+  )
+
+// The vanity domain a join address goes under, and its label there: the
+// most specific of those the person may use, or the first when none is
+// named, as the Network page's dialog chooses.
+const joinName = Effect.fnUntraced(function* (
+  caller: Caller,
+  target: DomainTarget,
+  hostname: string | undefined
+) {
+  const domains = (yield* joinVanityDomainsEffect(
+    { instanceId: target.id, relayId: target.relayId },
+    caller.user
+  )).map(({ domain }) => domain)
+  if (domains.length === 0) {
+    return yield* StateConflictError.make({
+      message: "There's no domain to put a join address under",
+    })
+  }
+  if (hostname === undefined) {
+    return { domain: domains[0]!, vanityLabel: undefined }
+  }
+  const name = canonicalHostname(hostname)
+  const domain = domains
+    .filter((candidate) => name.endsWith(`.${candidate}`))
+    .sort((left, right) => right.length - left.length)[0]
+  if (!domain) {
+    return yield* refused(`A join address goes under ${domains.join(", ")}`)
+  }
+  const vanityLabel = name.slice(0, -(domain.length + 1))
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(vanityLabel)) {
+    return yield* refused(
+      "Use lowercase letters, numbers and single hyphens before the domain"
+    )
+  }
+  return { domain, vanityLabel }
+})
+
+const serverDomains: DomainKind = {
+  list: (asker, target) =>
+    Effect.gen(function* () {
+      const resource = resourceOf(target)
+      // Reading its routes checks the person may read its network first.
+      const state = yield* promiseEffect(() =>
+        getWebRoutesHandler(asker, resource)
+      )
+      const joins = yield* listInstanceGameAddressesEffect(
+        target.relayId,
+        target.id
+      )
+      const names = yield* namesOf(resource)
+      return [
+        ...joins.map(joinDomain),
+        ...state.routes.map((route) => webDomain(route, names, false)),
+      ]
+    }),
+  // With a port it's a web route; without, a join address to its game port.
+  add: (caller, target, input) =>
+    Effect.gen(function* () {
+      const kind = { ...target, kind: "server" as const }
+      if (input.port !== undefined) {
+        if (input.primary) {
+          return yield* refused(
+            "A game server's primary address is one of its join addresses"
+          )
+        }
+        return yield* addRoute(caller, kind, input)
+      }
+      if (input.service !== undefined || input.path !== undefined) {
+        return yield* refused(
+          "A join address goes straight to the game port; give a port for a web route"
+        )
+      }
+      const { domain, vanityLabel } = yield* joinName(
+        caller,
+        target,
+        input.hostname
+      )
+      const added = yield* runOperation(
+        addInstanceDomain,
+        {
+          domain,
+          instanceId: target.id,
+          primary: input.primary ?? false,
+          relayId: target.relayId,
+          ...(vanityLabel === undefined ? {} : { vanityLabel }),
+        },
+        caller
+      )
+      const hostname = `${added.vanityLabel}.${added.domain}`
+      const row = yield* joinAt(target, hostname)
+      return row
+        ? joinDomain(row)
+        : {
+            hostname,
+            use: "join" as const,
+            primary: input.primary ?? false,
+            status: added.status,
+            port: null,
+            service: null,
+            path: null,
+            error: added.lastError,
+          }
+    }),
+  // A join address by its hostname, else the web route there.
+  remove: (caller, target, at) =>
+    Effect.gen(function* () {
+      const join =
+        at.path === undefined ? yield* joinAt(target, at.hostname) : undefined
+      if (join) {
+        yield* runOperation(removeInstanceDomain, { id: join.id }, caller)
+        return
+      }
+      yield* removeRoute(caller, { ...target, kind: "server" }, at)
+    }),
+  // As its Network page's star does: its join address, renamed to itself.
+  primary: (caller, target, at) =>
+    Effect.gen(function* () {
+      const join =
+        at.path === undefined ? yield* joinAt(target, at.hostname) : undefined
+      if (!join?.vanityDomain) {
+        return yield* refused(
+          "A game server's primary address is one of its join addresses"
+        )
+      }
+      yield* runOperation(
+        renameInstanceDomain,
+        {
+          domain: join.vanityDomain,
+          id: join.id,
+          primary: true,
+          vanityLabel: vanityLabelOf(join.hostname, join.vanityDomain),
+        },
+        caller
+      )
+      const row = yield* joinAt(target, join.hostname)
+      return joinDomain(row ?? { ...join, primary: true })
+    }),
+}
+
+const appDomains: DomainKind = {
+  list: (asker, target) =>
+    Effect.gen(function* () {
+      const resource = resourceOf(target)
+      // Reading its routes checks the person may read the App first.
+      const state = yield* promiseEffect(() =>
+        getWebRoutesHandler(asker, resource)
+      )
+      const rows = yield* listResourceWebHostnamesEffect(resource)
+      const names = new Map(rows.map((row) => [row.hostname, row]))
+      const primary = primaryRouteId(state)
+      return [
+        ...state.routes.map((route) =>
+          webDomain(route, names, route.id === primary)
+        ),
+        ...rows
+          .filter((row) => row.generated && !row.routed)
+          .map(unroutedDomain),
+      ]
+    }),
+  add: (caller, target, input) =>
+    addRoute(caller, { ...target, kind: "app" }, input),
+  // Its own generated address that nothing routes goes with its record;
+  // anything else is the web route there.
+  remove: (caller, target, at) =>
+    Effect.gen(function* () {
+      const unrouted =
+        at.path === undefined
+          ? (yield* listResourceWebHostnamesEffect(resourceOf(target))).find(
+              (row) =>
+                row.generated &&
+                !row.routed &&
+                row.hostname === canonicalHostname(at.hostname)
+            )
+          : undefined
+      if (unrouted) {
+        yield* runOperation(releaseHostname, { id: unrouted.id }, caller)
+        return
+      }
+      yield* removeRoute(caller, { ...target, kind: "app" }, at)
+    }),
+  primary: (caller, target, at) =>
+    Effect.gen(function* () {
+      const state = yield* runOperation(
+        setPrimaryWebRoute,
+        { appId: target.id, relayId: target.relayId, route: at },
+        caller
+      )
+      return webDomain(
+        yield* routeAt(state.routes, at),
+        yield* namesOf(resourceOf(target)),
+        true
+      )
+    }),
+}
+
+const databaseDomains: DomainKind = {
+  list: (asker, target) =>
+    Effect.gen(function* () {
+      const resource = resourceOf(target)
+      yield* promiseEffect(() =>
+        requireResourcePermission(asker.person, resource, false)
+      )
+      const port = yield* databasePublicPortEffect(
+        { databaseId: target.id, relayId: target.relayId },
+        asker.subject
+      )
+      const rows = yield* listResourceWebHostnamesEffect(resource)
+      return rows.map((row): InstanceDomain => ({
+        hostname: row.hostname,
+        use: "database",
+        primary: false,
+        status: nameStatus(row),
+        port,
+        service: null,
+        path: null,
+        error: row.lastError,
+      }))
+    }),
+  // Its first opens it, at the port given; one left out is generated.
+  add: (caller, target, input) =>
+    Effect.gen(function* () {
+      if (input.primary) {
+        return yield* refused("A database has no primary address")
+      }
+      if (input.service !== undefined || input.path !== undefined) {
+        return yield* refused(
+          "A database's domain reaches its public port, with no service or path"
+        )
+      }
+      const added = yield* runOperation(
+        addDatabaseName,
+        {
+          databaseId: target.id,
+          relayId: target.relayId,
+          ...(input.hostname === undefined ? {} : { hostname: input.hostname }),
+          ...(input.port === undefined ? {} : { port: input.port }),
+        },
+        caller
+      )
+      const row = (yield* namesOf(resourceOf(target))).get(added.hostname)
+      return {
+        hostname: added.hostname,
+        use: "database" as const,
+        primary: false,
+        status: row ? nameStatus(row) : null,
+        port: added.port,
+        service: null,
+        path: null,
+        error: row?.lastError ?? null,
+      }
+    }),
+  // As deleting its row on the Domains table does; its last closes it.
+  remove: (caller, target, at) =>
+    Effect.gen(function* () {
+      const row = (yield* listResourceWebHostnamesEffect(
+        resourceOf(target)
+      )).find(
+        (name) =>
+          name.status !== "removing" &&
+          name.hostname === canonicalHostname(at.hostname)
+      )
+      if (!row) return yield* notFound(at.hostname, target)
+      yield* runOperation(releaseHostname, { id: row.id }, caller)
+    }),
+  primary: () => refused("A database has no primary address"),
+}
+
+const kinds: { readonly [Kind in ResourceKind]: DomainKind } = {
+  app: appDomains,
+  database: databaseDomains,
+  server: serverDomains,
+}
+
+/** An instance's domains, as far as the person may read its network. */
+export const instanceDomains = (asker: Asker, target: DomainTarget) =>
+  kinds[target.kind].list(asker, target)
+
+/**
+ * Gives an instance a domain: a game server a join address, or with a port
+ * a web route; an App a web route; a database a public name.
+ */
+export const addInstanceDomainFor = (
+  caller: Caller,
+  target: DomainTarget,
+  input: AddDomainInput
+) => kinds[target.kind].add(caller, target, input)
+
+/**
+ * Takes one of an instance's domains away, found by its hostname, and by
+ * its path where several web routes answer on it.
+ */
+export const removeInstanceDomainFor = (
+  caller: Caller,
+  target: DomainTarget,
+  at: WebRouteAt
+) => kinds[target.kind].remove(caller, target, at)
+
+/** Makes one of an instance's domains its primary address. */
+export const primaryInstanceDomainFor = (
+  caller: Caller,
+  target: DomainTarget,
+  at: WebRouteAt
+) => kinds[target.kind].primary(caller, target, at)

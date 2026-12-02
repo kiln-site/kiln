@@ -1,10 +1,7 @@
 import type { ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
-import {
-  DomainConfigurationError,
-  type HostnameInUseError,
-} from "@/effect/errors"
+import { StateConflictError, type HostnameInUseError } from "@/effect/errors"
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import { isPlatformAdmin, listUserGrants } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -72,7 +69,7 @@ export const explainHostnameInUseEffect = Effect.fnUntraced(function* (
   error: HostnameInUseError
 ) {
   const name = yield* holderNameEffect(user, error.holder)
-  return yield* DomainConfigurationError.make({
+  return yield* StateConflictError.make({
     message: name
       ? `${error.hostname} is already in use by ${name}`
       : error.message,

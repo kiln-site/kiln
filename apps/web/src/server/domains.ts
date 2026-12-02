@@ -5,6 +5,7 @@ import {
   instanceIdSchema,
   relayIdSchema,
   relayInstanceWebRouteIdSchema,
+  relaySubject,
   relayWebRouteInputsSchemaFor,
 } from "@workspace/contracts"
 import { z } from "zod"
@@ -404,9 +405,13 @@ export const removeInstanceDomain = createServerFn({ method: "POST" })
 /** An instance's web routes, and whether its Relay's proxy serves them. */
 export const getWebRoutes = createServerFn({ method: "GET" })
   .validator(resourceWebHostnamesInputSchema)
-  .handler(async ({ data }) =>
-    getWebRoutesHandler(await requireEligibleResourceUser(), data)
-  )
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    return getWebRoutesHandler(
+      { person: user, subject: relaySubject({ user }) },
+      data
+    )
+  })
 
 export const updateWebRoutes = createServerFn({ method: "POST" })
   .validator(saveWebRoutesInputSchema)
@@ -425,10 +430,12 @@ export const updatePrimaryWebRoute = createServerFn({ method: "POST" })
       routeId: relayInstanceWebRouteIdSchema,
     })
   )
-  .handler(async ({ data }) =>
-    runOperationPromise(setPrimaryWebRoute, data, {
-      user: await requireEligibleResourceUser(),
-    })
+  .handler(async ({ data: { routeId, ...app } }) =>
+    runOperationPromise(
+      setPrimaryWebRoute,
+      { ...app, route: { id: routeId } },
+      { user: await requireEligibleResourceUser() }
+    )
   )
 
 export const getResourceWebHostnames = createServerFn({ method: "GET" })

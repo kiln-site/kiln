@@ -1,0 +1,244 @@
+import { assert, layer } from "@effect/vitest"
+import { Effect } from "effect"
+import { afterAll, vi } from "vite-plus/test"
+
+import { addManualDomainEffect } from "@/effect/domains"
+import {
+  disposeAppRuntime,
+  runAppEffect,
+  type AppServices,
+} from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
+import { insertRelay, insertUser } from "@/test/seed"
+
+import {
+  addInstanceDomainFor,
+  instanceDomains,
+  removeInstanceDomainFor,
+} from "./instance-domains.server"
+
+// The Relay is the boundary: it keeps each instance's web routes and a
+// database's public names as it is sent them, and answers reads from what
+// it keeps, taking a moment over each, as a Relay does.
+const relay = vi.hoisted(() => ({
+  routes: new Map<string, Array<Record<string, unknown>>>(),
+  databasePublic: null as null | { hostnames: Array<string>; port: number },
+}))
+vi.mock("@/lib/relay-connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
+  relayRpc: async (
+    _relay: unknown,
+    operation: string,
+    payload: Record<string, unknown>
+  ) => {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const state = (routes: Array<Record<string, unknown>>) => ({
+      edgeConnected: true,
+      message: "Ready",
+      proxyConnected: true,
+      requiresRestart: false,
+      routes,
+      status: "ready",
+    })
+    switch (operation) {
+      case "instance.network.routes.read":
+        return state(relay.routes.get(String(payload.id)) ?? [])
+      case "instance.network.routes.write": {
+        const routes = (payload.routes as Array<Record<string, unknown>>).map(
+          (route, index) => ({
+            ...route,
+            id: route.id ?? `f${String(index).padStart(7, "0")}`,
+          })
+        )
+        relay.routes.set(String(payload.id), routes)
+        return state(routes)
+      }
+      case "database.list":
+        return [
+          {
+            database: {
+              public: relay.databasePublic && {
+                ...relay.databasePublic,
+                certificateExpiresAt: null,
+                error: null,
+                state: "open",
+              },
+            },
+          },
+        ]
+      case "database.public.write":
+        relay.databasePublic = payload.public as typeof relay.databasePublic
+        return { public: null }
+    }
+    throw new Error(`Relay is offline for ${operation}`)
+  },
+}))
+vi.mock("@/lib/realtime-source.server", () => ({
+  publishRealtimeChange: () => undefined,
+}))
+
+afterAll(() => disposeAppRuntime())
+
+const relayId = "1".repeat(12)
+const serverId = "a".repeat(12)
+const databaseId = "d".repeat(12)
+const admin: AuthenticatedUser = {
+  email: "admin@example.test",
+  emailVerified: true,
+  emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)).toISOString(),
+  id: "admin",
+  isDevelopmentBypass: false,
+  name: "admin",
+  role: "admin",
+  status: "enabled",
+  twoFactorEnabled: false,
+}
+const caller = { user: admin }
+const asker = { person: admin, subject: admin.id }
+const server = { id: serverId, kind: "server", relayId } as const
+const database = { id: databaseId, kind: "database", relayId } as const
+
+const route = (hostname: string, path: string | null, id: string) => ({
+  hostname,
+  httpsRedirect: true,
+  id,
+  name: "",
+  path,
+  redirect: null,
+  stripPrefix: true,
+  targetPort: 8080,
+  www: "none",
+})
+
+// Where each of the game server's routes answers, as its Relay keeps them.
+const routed = () =>
+  (relay.routes.get(serverId) ?? [])
+    .map((saved) => `${String(saved.hostname)}${String(saved.path ?? "")}`)
+    .sort()
+
+// Run on Hearth's runtime, as a server function or the CLI API runs them.
+const run = <A>(effect: Effect.Effect<A, unknown, AppServices>) =>
+  Effect.tryPromise({
+    try: () => runAppEffect("instanceDomains.test", effect),
+    catch: (cause) => cause as { _tag: string; message: string },
+  })
+
+const refusal = <A>(effect: Effect.Effect<A, unknown, AppServices>) =>
+  Effect.flip(run(effect)).pipe(
+    Effect.map((error) => `${error._tag}: ${error.message}`)
+  )
+
+describeMysql("one of an instance's domains, added or removed", () => {
+  layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps every web route but the one it changes, whoever saved them",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          // Saved by someone else, which this caller never read.
+          relay.routes.set(serverId, [
+            route("shop.example.test", null, "00000001"),
+            route("api.example.test", null, "00000002"),
+            route("api.example.test", "/v2", "00000003"),
+          ])
+
+          // Two at once each land, beside what was there.
+          yield* Effect.all(
+            ["blog.example.test", "docs.example.test"].map((hostname) =>
+              run(
+                addInstanceDomainFor(caller, server, { hostname, port: 8080 })
+              )
+            ),
+            { concurrency: "unbounded" }
+          )
+          assert.deepStrictEqual(routed(), [
+            "api.example.test",
+            "api.example.test/v2",
+            "blog.example.test",
+            "docs.example.test",
+            "shop.example.test",
+          ])
+
+          // A hostname several routes answer on needs its path, and
+          // nothing changes until it's given.
+          assert.strictEqual(
+            yield* refusal(
+              removeInstanceDomainFor(caller, server, {
+                hostname: "api.example.test",
+              })
+            ),
+            "InvalidRequestError: Several web routes answer on api.example.test. Name one by its path: /, /v2"
+          )
+          yield* run(
+            removeInstanceDomainFor(caller, server, {
+              hostname: "api.example.test",
+              path: "/v2",
+            })
+          )
+          assert.deepStrictEqual(routed(), [
+            "api.example.test",
+            "blog.example.test",
+            "docs.example.test",
+            "shop.example.test",
+          ])
+          // One it doesn't have removes nothing.
+          assert.match(
+            yield* refusal(
+              removeInstanceDomainFor(caller, server, {
+                hostname: "gone.example.test",
+              })
+            ),
+            /^ResourceNotFoundError/u
+          )
+          assert.lengthOf(routed(), 4)
+        })
+    )
+
+    it.effect("keeps a database's other names when it's given one", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertRelay(relayId)
+        yield* insertUser("admin", { role: "admin" })
+        yield* addManualDomainEffect("data.example", null)
+        relay.databasePublic = null
+
+        yield* run(
+          addInstanceDomainFor(caller, database, {
+            hostname: "orders.data.example",
+            port: 25_432,
+          })
+        )
+        // Another opens nothing new: it joins the first, at its port.
+        yield* run(
+          addInstanceDomainFor(caller, database, {
+            hostname: "reports.data.example",
+          })
+        )
+        assert.deepStrictEqual(relay.databasePublic, {
+          hostnames: ["orders.data.example", "reports.data.example"],
+          port: 25_432,
+        })
+        assert.deepStrictEqual(
+          (yield* run(instanceDomains(asker, database))).map(
+            ({ hostname, port }) => `${hostname}:${port}`
+          ),
+          ["orders.data.example:25432", "reports.data.example:25432"]
+        )
+
+        // Removing one leaves the other open.
+        yield* run(
+          removeInstanceDomainFor(caller, database, {
+            hostname: "orders.data.example",
+          })
+        )
+        assert.deepStrictEqual(relay.databasePublic, {
+          hostnames: ["reports.data.example"],
+          port: 25_432,
+        })
+      })
+    )
+  })
+})

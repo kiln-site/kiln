@@ -8,15 +8,19 @@ import {
   markAddressesRemovingEffect,
   type WebHostnameResource,
 } from "@/effect/addresses"
-import { DomainConfigurationError, HostnameInUseError } from "@/effect/errors"
+import {
+  HostnameInUseError,
+  InvalidRequestError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
 import { canonicalHostname } from "@/effect/hostname-claims"
 import { promiseEffect } from "@/effect/promise"
 import { dnsKey } from "@/lib/dns-operations"
 import { requireRelayPermission } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { exclusive, partKey, resourceKey, shared } from "@/operations/lanes"
-import { operation, signedIn } from "@/operations/operation"
+import { asking, operation, signedIn, type Asker } from "@/operations/operation"
 import {
   generateAppHostnameEffect,
   publishWebHostnameChange,
@@ -96,7 +100,7 @@ export const publishDatabasePublicChange = (scope: DatabasePublicScope) =>
 async function publicNow(
   relay: Awaited<ReturnType<typeof requiredRelay>>,
   databaseId: string,
-  userId: string
+  subject: string
 ): Promise<{ hostnames: ReadonlyArray<string>; port: number } | null> {
   const [item] = z
     .array(
@@ -115,18 +119,33 @@ async function publicNow(
         "database.list",
         { requests: [{ id: databaseId, view: "detail" }] },
         30_000,
-        userId
+        subject
       )
     )
-  if (!item?.database) throw new Error("Database not found")
+  if (!item?.database) {
+    throw ResourceNotFoundError.make({
+      message: "Database not found",
+      resource: "database",
+    })
+  }
   return item.database.public
 }
+
+/** The port a database's names are reached at, or null while it's closed. */
+export const databasePublicPortEffect = (
+  scope: DatabasePublicScope,
+  subject: string
+) =>
+  promiseEffect(async () => {
+    const relay = await requiredRelay(scope.relayId)
+    return (await publicNow(relay, scope.databaseId, subject))?.port ?? null
+  })
 
 // Tells its Relay its names and port, or that it's closed.
 const writePublic = (
   relay: Awaited<ReturnType<typeof requiredRelay>>,
   databaseId: string,
-  userId: string,
+  subject: string,
   value: { hostnames: Array<string>; port: number } | null
 ) =>
   promiseEffect(() =>
@@ -139,7 +158,7 @@ const writePublic = (
         public: value && { ...value, hostnames: [...value.hostnames].sort() },
       },
       30_000,
-      userId
+      subject
     )
   )
 
@@ -168,23 +187,24 @@ export interface DatabaseNamesChange {
  * closes it. Each new name is claimed as a web route's is, and refused the
  * same way; one it no longer lists is let go, its record deleted. Its Relay
  * gets them first, for their certificates. A change its Relay
- * refuses leaves it as it was. The caller holds `databasePublicLocks`.
+ * refuses leaves it as it was. Answers its names and the port they're
+ * reached at, null once it's closed. The caller holds `databasePublicLocks`.
  */
 export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
   function* (
     scope: DatabasePublicScope,
     change: DatabaseNamesChange,
-    person: AuthenticatedUser
+    { person, subject }: Asker
   ) {
     const resource = databaseResource(scope)
     const relay = yield* promiseEffect(() => requiredRelay(scope.relayId))
     const open = yield* promiseEffect(() =>
-      publicNow(relay, scope.databaseId, person.id)
+      publicNow(relay, scope.databaseId, subject)
     )
     const before = new Set(yield* namesOf(resource))
     const wanted = [...new Set(change.hostnames.map(canonicalHostname))]
     const write = (value: { hostnames: Array<string>; port: number } | null) =>
-      writePublic(relay, scope.databaseId, person.id, value)
+      writePublic(relay, scope.databaseId, subject, value)
     const save = <R>(
       hostnames: ReadonlyArray<string>,
       relayChange: Effect.Effect<unknown, unknown, R>
@@ -200,22 +220,24 @@ export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
         )
       )
 
+    let port: number | null = null
     if (wanted.length === 0 && !change.generate) {
       // Closed: its Relay removes its gate before its names go, so nothing
       // reaches it at a name another instance may take next.
       yield* save([], open ? write(null) : Effect.void)
     } else {
-      const port = change.port ?? open?.port
-      if (port === undefined) {
-        return yield* DomainConfigurationError.make({
+      const reachedAt = change.port ?? open?.port
+      if (reachedAt === undefined) {
+        return yield* InvalidRequestError.make({
           message: "Choose the port it's reached at",
         })
       }
+      port = reachedAt
       yield* Effect.gen(function* () {
         if (change.generate) {
           const generated = yield* generateAppHostnameEffect(resource)
           if (!generated) {
-            return yield* DomainConfigurationError.make({
+            return yield* StateConflictError.make({
               message:
                 "Kiln has no vanity domain to name it under. Add one on the Domains page, or enter a domain.",
             })
@@ -233,11 +255,11 @@ export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
             )
             const loose = wanted.find((hostname) => !held.has(hostname))
             if (loose) {
-              return yield* DomainConfigurationError.make({
+              return yield* InvalidRequestError.make({
                 message: `${loose} isn't under a domain on the Domains page. Connect its Cloudflare zone, or add it as managed elsewhere.`,
               })
             }
-            yield* write({ hostnames: wanted, port })
+            yield* write({ hostnames: wanted, port: reachedAt })
           })
         )
       }).pipe(
@@ -277,6 +299,7 @@ export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
       // Each name's row shows what failed; the DNS worker retries it.
       Effect.ignore
     )
+    return { hostnames: wanted, port }
   }
 )
 
@@ -291,13 +314,59 @@ export const saveDatabaseNames = operation<
   doing: "Changing this database's domains",
   authorize: authorizePublic,
   locks: ({ input }) => databasePublicLocks(input),
-  run: ({ context: person, input }) =>
-    saveDatabaseNamesEffect(input, input, person),
+  run: (args) =>
+    asking(args).pipe(
+      Effect.flatMap((asker) =>
+        saveDatabaseNamesEffect(args.input, args.input, asker)
+      )
+    ),
   audit: ({ input }) => ({
     id: input.databaseId,
     kind: "database",
     relayId: input.relayId,
   }),
   // A failed save can still have changed a name.
+  publish: ({ input }) => publishDatabasePublicChange(input),
+})
+
+/**
+ * Adds one name to a database's, or one generated when none is given. Its
+ * others are read once its lanes are held, so a change made meanwhile is
+ * kept, and saved as its Domains table saves them all. Its first opens it,
+ * at the port given.
+ */
+export const addDatabaseName = operation<
+  DatabasePublicScope & { hostname?: string; port?: number }
+>()({
+  name: "database.names.add",
+  doing: "Changing this database's domains",
+  authorize: authorizePublic,
+  locks: ({ input }) => databasePublicLocks(input),
+  run: (args) =>
+    Effect.gen(function* () {
+      const { hostname, port, ...scope } = args.input
+      const names = yield* namesOf(databaseResource(scope))
+      const saved = yield* saveDatabaseNamesEffect(
+        scope,
+        {
+          ...(hostname === undefined
+            ? { generate: true, hostnames: names }
+            : { hostnames: [...names, hostname] }),
+          ...(port === undefined ? {} : { port }),
+        },
+        yield* asking(args)
+      )
+      // The one it gave, generated or as it's kept.
+      const added =
+        hostname === undefined
+          ? saved.hostnames.find((name) => !names.includes(name))
+          : canonicalHostname(hostname)
+      return { hostname: added ?? "", port: saved.port }
+    }),
+  audit: ({ input }) => ({
+    id: input.databaseId,
+    kind: "database",
+    relayId: input.relayId,
+  }),
   publish: ({ input }) => publishDatabasePublicChange(input),
 })
