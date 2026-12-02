@@ -52,6 +52,7 @@ import { reserveServerInstanceIdEffect } from "@/lib/provisioning.server"
 import { dnsKey } from "@/lib/dns-operations"
 import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
 import {
+  asking,
   operation,
   runOperationPromise,
   signedIn,
@@ -228,13 +229,13 @@ const createInstance = operation<
 >()({
   name: "instance.create",
   doing: "Creating this game server",
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.tap((person) =>
+  authorize: (args) =>
+    asking(args).pipe(
+      Effect.tap(({ person }) =>
         promiseEffect(() =>
           requireRelayPermission({
             permission: "instance.create",
-            relayId: input.relayId,
+            relayId: args.input.relayId,
             user: person,
           })
         )
@@ -246,8 +247,8 @@ const createInstance = operation<
     ),
     shared(relayKey(input.relayId)),
   ],
-  run: ({ context: user, input }) =>
-    promiseEffect(() => createInstanceHandler(user, input)),
+  run: ({ context: { person, subject }, input }) =>
+    promiseEffect(() => createInstanceHandler(person, input, subject)),
   audit: ({ input }) => ({
     id: input.instanceId,
     kind: "instance",
@@ -275,7 +276,8 @@ async function createInstanceHandler(
   user: AuthenticatedUser,
   data: z.infer<typeof hearthCreateInstanceInputSchema> & {
     instanceId: string
-  }
+  },
+  subject: string
 ) {
   const relay = await requiredRelay(data.relayId)
   await requireRelayProvisionAccess(user, relay)
@@ -302,6 +304,7 @@ async function createInstanceHandler(
     ownerId: user.id,
     relay,
     requestedBy: user.id,
+    subject,
   })
 }
 
@@ -370,7 +373,8 @@ export const updateInstanceStartup = createServerFn({ method: "POST" })
 
 async function updateInstanceStartupHandler(
   user: AuthenticatedUser,
-  data: z.infer<typeof hearthUpdateInstanceStartupInputSchema>
+  data: z.infer<typeof hearthUpdateInstanceStartupInputSchema>,
+  subject: string
 ) {
   const relay = await requiredRelay(data.relayId)
   // Startup weighs read, configuration, limits, network, and power authority.
@@ -441,7 +445,7 @@ async function updateInstanceStartupHandler(
         ),
       },
       360_000,
-      user.id
+      subject
     )
   // A change of Brick is a deployment; other startup changes aren't.
   const instance = relayInstanceSchema.parse(

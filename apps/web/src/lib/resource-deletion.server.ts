@@ -53,7 +53,7 @@ import {
   startDurableOperation,
 } from "@/operations/durable"
 import { exclusive, resourceKey, type Initiator } from "@/operations/lanes"
-import { inLanes } from "@/operations/operation"
+import { inLanes, relaySubject } from "@/operations/operation"
 import { RelayCommandError, relayCommand } from "@/operations/relay-command"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { cleanUpDeletedResourceEffect } from "@/server/resource-deletion-cleanup"
@@ -500,6 +500,7 @@ const queueVolumeDeletion = (
     if (!deletion) return null
     const user = yield* currentActingUser(deletion.requestedBy, deletion.actor)
     const asked = yield* requestNamedVolumeDeletionRowEffect({
+      credentialId: deletion.requestedThrough,
       namedBy: deletion.id,
       relayId: input.relayId,
       user,
@@ -580,7 +581,7 @@ const reserveFinalBackup = (
     yield* promiseEffect(async () => {
       const relay = await activeRelay(input.relayId)
       const { dispatchBackupTask } = await import("@/lib/backup-reconciliation")
-      await dispatchBackupTask(relay, dispatch, deletion.requestedBy)
+      await dispatchBackupTask(relay, dispatch, askedAs(deletion))
     }).pipe(Effect.ignore)
     return dispatch.backupId
   })
@@ -770,7 +771,7 @@ const leftOnRelay = (input: DeletionInput) =>
 const cleanUp = (input: DeletionInput) =>
   Effect.gen(function* () {
     const deletion = yield* loadResourceDeletionEffect(input.deletionId)
-    const subject = deletion?.requestedBy ?? "system"
+    const subject = deletion ? askedAs(deletion) : "system"
     // Its backups, incremental snapshots and their repositories among them,
     // stay until they're deleted as backups are, and can be restored into
     // another resource meanwhile.
@@ -1060,6 +1061,8 @@ export const requestResourceDeletionEffect = Effect.fn(
   retryOf?: number
   storageId: string | null
   user: AuthenticatedUser
+  /** The CLI credential `user` asked through, if they did. */
+  credentialId?: string | null
   /** The volumes an App's deletion deletes after it. */
   volumeIds?: ReadonlyArray<string>
 }) {
@@ -1087,6 +1090,7 @@ export const requestResourceDeletionEffect = Effect.fn(
     ...(input.retryOf === undefined ? {} : { retryOf: input.retryOf }),
     storageId,
     user: input.user,
+    credentialId: input.credentialId ?? null,
     ...(input.volumeIds === undefined ? {} : { volumeIds: input.volumeIds }),
   })
   yield* deliverSchedules
@@ -1240,6 +1244,14 @@ function publishDeleted(input: DeletionInput): void {
             ["apps", "app-directory", "relay-volumes"]
           : ["relay-volumes"],
     type: "hearth.invalidate",
+  })
+}
+
+// How its Relay is told who asked for a deletion, however long after.
+function askedAs(deletion: ResourceDeletion): string {
+  return relaySubject({
+    credentialId: deletion.requestedThrough,
+    user: { id: deletion.requestedBy },
   })
 }
 

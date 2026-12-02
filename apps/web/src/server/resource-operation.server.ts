@@ -11,7 +11,7 @@ import {
   type LaneLock,
   type LockPolicy,
 } from "@/operations/lanes"
-import { operation, signedIn } from "@/operations/operation"
+import { asking, operation } from "@/operations/operation"
 
 /**
  * A change to one game server, database or App, as an operation, holding
@@ -30,19 +30,24 @@ export const resourceOperation = <
   readonly permission: (input: Input) => AccessPermission
   readonly lock: LockPolicy | ((input: Input) => LockPolicy)
   readonly alsoLocks?: (input: Input) => ReadonlyArray<LaneLock>
-  readonly run: (user: AuthenticatedUser, input: Input) => Promise<A>
+  /** The change, for the person who asked and as a Relay is told they did. */
+  readonly run: (
+    user: AuthenticatedUser,
+    input: Input,
+    subject: string
+  ) => Promise<A>
 }) =>
   operation<Input>()({
     name: definition.name,
     doing: definition.doing,
-    authorize: ({ input, user }) =>
-      signedIn(user).pipe(
-        Effect.tap((person) =>
+    authorize: (args) =>
+      asking(args).pipe(
+        Effect.tap(({ person }) =>
           promiseEffect(() =>
             requireRelayPermission({
-              [`${definition.kind}Id`]: definition.id(input),
-              permission: definition.permission(input),
-              relayId: input.relayId,
+              [`${definition.kind}Id`]: definition.id(args.input),
+              permission: definition.permission(args.input),
+              relayId: args.input.relayId,
               user: person,
             })
           )
@@ -57,8 +62,8 @@ export const resourceOperation = <
       ),
       ...(definition.alsoLocks?.(input) ?? []),
     ],
-    run: ({ context: user, input }) =>
-      promiseEffect(() => definition.run(user, input)),
+    run: ({ context: { person, subject }, input }) =>
+      promiseEffect(() => definition.run(person, input, subject)),
     audit: ({ input }) => ({
       id: definition.id(input),
       kind: definition.kind,

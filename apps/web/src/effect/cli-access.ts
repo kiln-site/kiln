@@ -23,6 +23,7 @@ import {
 } from "@/lib/authorization-revision"
 import { betterAuthSecrets, cliDefaultAccessDays } from "@/lib/environment"
 import type { PlatformRole } from "@/lib/permissions"
+import { relaySubject } from "@/operations/operation"
 
 const DEVICE_CODE_TTL_MS = 10 * 60_000
 const DEVICE_POLL_INTERVAL_SECONDS = 3
@@ -660,7 +661,7 @@ export function requireCliWrite(principal: CliPrincipal) {
 }
 
 export function cliRelaySubject(principal: CliPrincipal): string {
-  return `cli/${principal.credentialId}/${principal.user.id}`
+  return relaySubject(principal)
 }
 
 export function bearerToken(headers: Headers): string | null {

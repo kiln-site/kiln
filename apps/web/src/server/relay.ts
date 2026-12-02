@@ -122,6 +122,7 @@ import { dnsKey } from "@/lib/dns-operations"
 import { filePinsKey, fileRootKey } from "@/lib/file-lanes"
 import { exclusive, resourceKey, shared } from "@/operations/lanes"
 import {
+  asking,
   operation,
   runOperationPromise,
   signedIn,
@@ -584,11 +585,12 @@ export const removeInstanceDatabaseConnection = createServerFn({
   )
 
 async function removeInstanceDatabaseConnectionHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof removeDatabaseConnectionInputSchema>
+  _user: AuthenticatedUser,
+  data: z.infer<typeof removeDatabaseConnectionInputSchema>,
+  subject: string
 ) {
   const value = await relayInstanceRequest(
-    user,
+    subject,
     data.relayId,
     `/v1/instances/${encodeURIComponent(data.instanceId)}/database-connections`,
     {
@@ -647,11 +649,12 @@ export const updateInstancePorts = createServerFn({ method: "POST" })
   )
 
 async function updateInstancePortsHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof portsInputSchema>
+  _user: AuthenticatedUser,
+  data: z.infer<typeof portsInputSchema>,
+  subject: string
 ) {
   const value = await relayInstanceRequest(
-    user,
+    subject,
     data.relayId,
     `/v1/instances/${encodeURIComponent(data.instanceId)}/ports`,
     {
@@ -702,7 +705,8 @@ export const reserveInstancePort = createServerFn({ method: "POST" })
 
 async function reserveInstancePortHandler(
   user: AuthenticatedUser,
-  data: z.infer<typeof portLeaseInputSchema>
+  data: z.infer<typeof portLeaseInputSchema>,
+  subject: string
 ) {
   const relay = await instanceRelay(data.relayId)
   const response = await relayFetch(
@@ -722,7 +726,7 @@ async function reserveInstancePortHandler(
       method: "POST",
     },
     undefined,
-    user.id
+    subject
   )
   const value = await response.json()
   return relayInstancePortLeaseSchema.parse(value)
@@ -735,9 +739,9 @@ const releaseInstancePortLease = resourceOperation({
   lock: "shared",
   doing: "Changing this game server's ports",
   permission: () => "instance.network.write",
-  run: async (user, data) => {
+  run: async (_user, data, subject) => {
     await relayInstanceRequest(
-      user,
+      subject,
       data.relayId,
       `/v1/instances/${encodeURIComponent(data.instanceId)}/ports`,
       {
@@ -920,20 +924,25 @@ const fileOperation = <
   readonly name: string
   readonly doing: string
   readonly access: (input: Input) => FileRootAccess
-  readonly run: (user: AuthenticatedUser, input: Input) => Promise<A>
+  /** The change, for the person who asked and as a Relay is told they did. */
+  readonly run: (
+    user: AuthenticatedUser,
+    input: Input,
+    subject: string
+  ) => Promise<A>
 }) =>
   operation<Input>()({
     name: definition.name,
     doing: definition.doing,
-    authorize: ({ input, user }) =>
-      signedIn(user).pipe(
-        Effect.tap((person) =>
+    authorize: (args) =>
+      asking(args).pipe(
+        Effect.tap(({ person }) =>
           promiseEffect(() =>
             requireFileRootPermission(
               person,
-              input.relayId,
-              input.instanceId,
-              definition.access(input)
+              args.input.relayId,
+              args.input.instanceId,
+              definition.access(args.input)
             )
           )
         )
@@ -941,8 +950,8 @@ const fileOperation = <
     locks: ({ input }) => [
       shared(fileRootKey(input.relayId, input.instanceId)),
     ],
-    run: ({ context: user, input }) =>
-      promiseEffect(() => definition.run(user, input)),
+    run: ({ context: { person, subject }, input }) =>
+      promiseEffect(() => definition.run(person, input, subject)),
     audit: ({ input }) => {
       const appId = appIdFromFileRoot(input.instanceId)
       return isRelayFileRoot(input.instanceId)
@@ -967,8 +976,9 @@ export const saveRelayFile = createServerFn({ method: "POST" })
   )
 
 async function saveFileHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof saveFileInputSchema>
+  _user: AuthenticatedUser,
+  data: z.infer<typeof saveFileInputSchema>,
+  subject: string
 ) {
   const { instanceId, path, relayId, ...input } = data
   const relay = await instanceRelay(relayId)
@@ -977,7 +987,7 @@ async function saveFileHandler(
     `/v1/instances/${encodeURIComponent(instanceId)}/file?path=${encodeURIComponent(path)}`,
     { method: "PUT", body: JSON.stringify(input) },
     undefined,
-    user.id
+    subject
   )
   const file = relayFileContentSchema.parse(await response.json())
   await recordFileActivityBestEffort(
@@ -990,13 +1000,14 @@ async function saveFileHandler(
 }
 
 // A SQLite file in a file root: reads, and the writes `changeSqliteFile`
-// makes.
+// makes, asked as `writer`.
 async function relayDatabaseRequest(
   user: AuthenticatedUser,
   data: z.infer<typeof fileInputSchema>,
   request: DatabaseReadRequest | DatabaseWriteRequest,
-  write: boolean
+  writer: string | null
 ) {
+  const write = writer !== null
   const relay = await instanceRelay(data.relayId)
   await requireFileRootPermission(
     user,
@@ -1013,7 +1024,7 @@ async function relayDatabaseRequest(
     },
     // The Relay stops database work after 20s; leave room for its reply.
     25_000,
-    write ? user.id : undefined
+    writer ?? undefined
   )
   const result: unknown = await response.json()
   if (write) {
@@ -1035,7 +1046,7 @@ export const getRelayDatabaseOverview = createServerFn({ method: "GET" })
         await instanceSessionUser(),
         data,
         { action: "overview" },
-        false
+        null
       )
     )
   )
@@ -1048,7 +1059,7 @@ export const getRelayDatabaseRows = createServerFn({ method: "POST" })
         await instanceSessionUser(),
         data,
         data.request,
-        false
+        null
       )
     )
   )
@@ -1059,8 +1070,9 @@ const changeSqliteFile = fileOperation({
   access: () => "write",
   run: (
     user,
-    data: z.infer<typeof fileInputSchema> & { request: DatabaseWriteRequest }
-  ) => relayDatabaseRequest(user, data, data.request, true),
+    data: z.infer<typeof fileInputSchema> & { request: DatabaseWriteRequest },
+    subject
+  ) => relayDatabaseRequest(user, data, data.request, subject),
 })
 
 // A query that may write runs as a change; one that only reads doesn't.
@@ -1071,7 +1083,7 @@ export const runRelayDatabaseQuery = createServerFn({ method: "POST" })
     return databaseQueryResultSchema.parse(
       data.write
         ? await runOperationPromise(changeSqliteFile, data, { user })
-        : await relayDatabaseRequest(user, data, data.request, false)
+        : await relayDatabaseRequest(user, data, data.request, null)
     )
   })
 
@@ -1102,8 +1114,9 @@ export const mutateRelayFiles = createServerFn({ method: "POST" })
   )
 
 async function changeFilesHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof fileMutationInputSchema>
+  _user: AuthenticatedUser,
+  data: z.infer<typeof fileMutationInputSchema>,
+  subject: string
 ) {
   const relay = await instanceRelay(data.relayId)
   const input = relayFileMutationInputSchema.parse(data)
@@ -1115,7 +1128,7 @@ async function changeFilesHandler(
       body: JSON.stringify(input),
     },
     undefined,
-    user.id
+    subject
   )
   const result = relayFileMutationResultSchema.parse(await response.json())
   await runAppEffect(
@@ -1259,7 +1272,7 @@ const shareConsoleLog = operation<z.infer<typeof consoleShareInputSchema>>()({
   locks: ({ input }) => [
     shared(resourceKey("instance", input.relayId, input.instanceId)),
   ],
-  run: ({ context: { person, relay }, input }) =>
+  run: ({ context: { relay }, input, subject }) =>
     promiseEffect(async () => {
       const response = await relayFetch(
         relay,
@@ -1273,7 +1286,7 @@ const shareConsoleLog = operation<z.infer<typeof consoleShareInputSchema>>()({
           }),
         },
         60_000,
-        person.id
+        subject
       )
       return relayMclogsUploadResultSchema.parse(await response.json())
     }),
@@ -1601,16 +1614,16 @@ function instanceRelay(relayId: string) {
 }
 
 // A request to a game server's Relay for an operation that has checked the
-// person may make it.
+// person may make it, asked as `subject`.
 async function relayInstanceRequest(
-  user: AuthenticatedUser,
+  subject: string,
   relayId: string,
   path: string,
   init: RequestInit,
   timeoutMs?: number
 ): Promise<unknown> {
   const relay = await instanceRelay(relayId)
-  const response = await relayFetch(relay, path, init, timeoutMs, user.id)
+  const response = await relayFetch(relay, path, init, timeoutMs, subject)
   return response.json()
 }
 

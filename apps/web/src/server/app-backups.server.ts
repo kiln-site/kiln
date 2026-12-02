@@ -227,7 +227,8 @@ export async function listUnfinishedRestoresHandler(user: AuthenticatedUser) {
  */
 export async function resolveUnfinishedRestoreHandler(
   user: AuthenticatedUser,
-  data: { action: "abandon" | "finish"; relayId: string; taskId: string }
+  data: { action: "abandon" | "finish"; relayId: string; taskId: string },
+  subject: string
 ) {
   const relay = await activeRelay(data.relayId)
   const restore = (await unfinishedRestores(relay, user.id, true)).find(
@@ -242,10 +243,10 @@ export async function resolveUnfinishedRestoreHandler(
     "backup.restore.resolve",
     { action: data.action, taskId: data.taskId },
     30 * 60_000,
-    user.id
+    subject
   )
   await recoverPromise(
-    () => reconcileRelayBackups(relay, user.id),
+    () => reconcileRelayBackups(relay, subject),
     () => undefined
   )
   const backup = await runAppEffect(

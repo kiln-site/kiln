@@ -308,6 +308,12 @@ ended. Ended ones are kept for 30 days.
 4. Run Kiln's promise code from an operation through `promiseEffect`, so
    what it starts stays inside the operation. Pass it the person the
    operation runs for: it mustn't read the request's session itself.
+   Ask a Relay as the operation's `subject` (`asking` gives the person and
+   it), never as the person's ID: one run for a CLI credential names it
+   (`cli/<credential>/<user>`), and the Relay's audit and Hearth's record
+   the change as the CLI's. A durable operation keeps what it needs to ask
+   so again after a restart, as a deletion keeps the credential with who
+   asked.
 5. Every mutating server function runs an operation.
    `server/auth-coverage.test.ts` checks each `POST` server function reaches
    `runOperationPromise`, `startDurableOperation` or `queueDurableOperation`.

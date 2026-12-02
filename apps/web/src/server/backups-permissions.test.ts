@@ -205,7 +205,11 @@ describeMysql("backup authorization", () => {
         yield* grant(instanceId, ["backup.restore", "backup.create"])
 
         const result = yield* Effect.promise(() =>
-          restoreInstanceBackupHandler(user, { backupId, safetyBackup: true })
+          restoreInstanceBackupHandler(
+            user,
+            { backupId, safetyBackup: true },
+            user.id
+          )
         )
 
         const tasks = yield* selectRows<{
@@ -248,11 +252,15 @@ describeMysql("backup authorization", () => {
             instances: [{ ...instance, id: otherId }],
           })
           const restoreElsewhere = () =>
-            restoreInstanceBackupHandler(user, {
-              backupId,
-              safetyBackup: true,
-              targetId: otherId,
-            })
+            restoreInstanceBackupHandler(
+              user,
+              {
+                backupId,
+                safetyBackup: true,
+                targetId: otherId,
+              },
+              user.id
+            )
 
           // Restoring the backup isn't enough to copy its data elsewhere.
           yield* grant(instanceId, ["backup.restore"])
@@ -265,11 +273,15 @@ describeMysql("backup authorization", () => {
           yield* seed
           const second = yield* seedBackup
           const restoreSecond = () =>
-            restoreInstanceBackupHandler(user, {
-              backupId: second,
-              safetyBackup: true,
-              targetId: otherId,
-            })
+            restoreInstanceBackupHandler(
+              user,
+              {
+                backupId: second,
+                safetyBackup: true,
+                targetId: otherId,
+              },
+              user.id
+            )
           yield* grant(instanceId, ["backup.download"])
           yield* grant(otherId, ["backup.create"])
           assert.include(yield* rejection(restoreSecond), "permission")
@@ -280,11 +292,15 @@ describeMysql("backup authorization", () => {
           yield* grant(instanceId, ["backup.download"])
           yield* grant(otherId, ["backup.create", "backup.restore"])
           const result = yield* Effect.promise(() =>
-            restoreInstanceBackupHandler(user, {
-              backupId: third,
-              safetyBackup: true,
-              targetId: otherId,
-            })
+            restoreInstanceBackupHandler(
+              user,
+              {
+                backupId: third,
+                safetyBackup: true,
+                targetId: otherId,
+              },
+              user.id
+            )
           )
           const tasks = yield* selectRows<{
             id: string
@@ -329,12 +345,16 @@ describeMysql("backup authorization", () => {
             instances: [{ ...instance, id: otherId }],
           })
           const restore = () =>
-            restoreInstanceBackupHandler(user, {
-              backupId,
-              relayId: otherRelay,
-              safetyBackup: false,
-              targetId: otherId,
-            })
+            restoreInstanceBackupHandler(
+              user,
+              {
+                backupId,
+                relayId: otherRelay,
+                safetyBackup: false,
+                targetId: otherId,
+              },
+              user.id
+            )
 
           // The same server's ID on the backup's own Relay isn't that one.
           yield* grant(instanceId, ["backup.download"])

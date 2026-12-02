@@ -185,6 +185,7 @@ export const servers: MigratedKind = {
           ownerId: actor.id,
           relay: destination,
           requestedBy: actor.id,
+          subject: actor.id,
         })
       )
     })

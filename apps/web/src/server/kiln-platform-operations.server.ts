@@ -43,10 +43,10 @@ const writeKilnDatabase = operation<KilnDatabaseWrite>()({
   doing: "Changing Kiln's database",
   authorize: ({ user }) => platformAdministrator(user),
   locks: () => [shared(hearthKey)],
-  run: ({ context: user, input }) =>
+  run: ({ input, subject }) =>
     promiseEffect(() =>
       kilnDatabaseRequest(
-        user,
+        subject,
         input.relayId,
         "relay.platform.database.write",
         input.payload
@@ -74,7 +74,7 @@ export async function readKilnDatabase(
   const { requirePlatformAdministrator } =
     await import("@/server/platform-access.server")
   return kilnDatabaseRequest(
-    await requirePlatformAdministrator(),
+    (await requirePlatformAdministrator()).id,
     relayId,
     "relay.platform.database.read",
     payload
@@ -82,7 +82,7 @@ export async function readKilnDatabase(
 }
 
 async function kilnDatabaseRequest(
-  user: AuthenticatedUser,
+  subject: string | undefined,
   relayId: string,
   operation: "relay.platform.database.read" | "relay.platform.database.write",
   payload: { readonly readOnly?: boolean; readonly request: unknown }
@@ -103,7 +103,7 @@ async function kilnDatabaseRequest(
     },
     // The Relay stops database work after 25s; leave room for its reply.
     30_000,
-    user.id
+    subject
   )
 }
 
@@ -160,13 +160,13 @@ const kilnPlatformAction = operation<
   doing: "Restarting Kiln's services",
   authorize: ({ user }) => platformAdministrator(user),
   locks: () => [exclusive(hearthKey)],
-  run: ({ context: user, input: { relayId, ...action } }) =>
+  run: ({ input: { relayId, ...action }, subject }) =>
     promiseEffect(async () => {
       const [relay, { relayRpc }] = await Promise.all([
         platformRelay(relayId),
         import("@/lib/relay-connection"),
       ])
-      return relayRpc(relay, "relay.platform.action", action, 240_000, user.id)
+      return relayRpc(relay, "relay.platform.action", action, 240_000, subject)
     }),
   audit: ({ input }) => ({
     id: "platform",
@@ -189,7 +189,7 @@ const kilnRestore = operation<KilnRestore>()({
   doing: "Restoring Kiln",
   authorize: ({ user }) => platformAdministrator(user),
   locks: () => [exclusive(hearthKey)],
-  run: ({ context: user, input }) =>
+  run: ({ input, subject }) =>
     Effect.gen(function* () {
       const source: Extract<
         RelayPlatformActionInput,
@@ -208,7 +208,7 @@ const kilnRestore = operation<KilnRestore>()({
           "relay.platform.action",
           { action: "restore", source },
           240_000,
-          user.id
+          subject
         )
       })
     }),

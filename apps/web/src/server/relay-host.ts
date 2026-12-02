@@ -73,9 +73,9 @@ const mountHostFiles = operation<z.infer<typeof targetSchema>>()({
   locks: ({ input }) => [
     exclusive(partKey(relayKey(input.relayId), "host-files")),
   ],
-  run: ({ context: { relay, user } }) =>
+  run: ({ context: { relay }, subject }) =>
     promiseEffect(() =>
-      databaseRpc(relay, "relay.host.files.mount", {}, 60_000, user.id)
+      databaseRpc(relay, "relay.host.files.mount", {}, 60_000, subject)
     ).pipe(Effect.as({ started: true })),
   audit: ({ input }) => relayAudit(input.relayId),
 })
@@ -95,10 +95,10 @@ const restartRelayProcess = operation<z.infer<typeof targetSchema>>()({
   doing: "Restarting this Relay",
   authorize: ({ input, user }) => relayFor(user, input.relayId, "relay.update"),
   locks: ({ input }) => [relayProcess(input.relayId)],
-  run: ({ context: { relay, user } }) =>
+  run: ({ context: { relay }, subject }) =>
     promiseEffect(async () => {
       await requireRelayRestart(relay)
-      await databaseRpc(relay, "relay.restart", {}, 30_000, user.id)
+      await databaseRpc(relay, "relay.restart", {}, 30_000, subject)
       return { restarting: true }
     }),
   audit: ({ input }) => relayAudit(input.relayId),
@@ -127,10 +127,10 @@ const rebootRelayHost = operation<z.infer<typeof restartHostSchema>>()({
       )
     ),
   locks: ({ input }) => [relayProcess(input.relayId)],
-  run: ({ context: { relay, user } }) =>
+  run: ({ context: { relay }, subject }) =>
     promiseEffect(async () => {
       await requireRelayRestart(relay)
-      await databaseRpc(relay, "relay.host.restart", {}, 120_000, user.id)
+      await databaseRpc(relay, "relay.host.restart", {}, 120_000, subject)
       return { restarting: true }
     }),
   audit: ({ input }) => relayAudit(input.relayId),
@@ -168,14 +168,14 @@ const updateHostPackagesProcess = operation<z.infer<typeof targetSchema>>()({
   locks: ({ input }) => [
     exclusive(partKey(relayKey(input.relayId), "host-packages")),
   ],
-  run: ({ context: { relay, user } }) =>
+  run: ({ context: { relay }, subject }) =>
     promiseEffect(async () => {
       await databaseRpc(
         relay,
         "relay.host.packages.update",
         {},
         relayControlDeadlineMs("relay.host.packages.update"),
-        user.id
+        subject
       )
       return { updating: true }
     }),

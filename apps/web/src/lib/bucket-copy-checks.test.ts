@@ -981,7 +981,7 @@ describeMysql("Bucket copies Hearth looks for", () => {
 
           yield* whileWoken(
             Effect.promise(() =>
-              cancelBackupHandler(admin, { backupId }).then(
+              cancelBackupHandler(admin, { backupId }, admin.id).then(
                 () => undefined,
                 () => undefined
               )

@@ -728,7 +728,7 @@ const handOverUpdates = operation<{
     exclusive(partKey(relayKey(input.relay.id), "process")),
     ...(input.components.includes("hearth") ? [exclusive(hearthKey)] : []),
   ],
-  run: ({ context: user, input }) =>
+  run: ({ context: user, input, subject }) =>
     Effect.gen(function* () {
       // The Hearth that starts next shouldn't tell this admin about the
       // update they started.
@@ -753,7 +753,7 @@ const handOverUpdates = operation<{
           "relay.update.apply",
           input.request,
           15 * 60_000,
-          user.id
+          subject
         )
       }).pipe(
         Effect.flatMap((response) =>

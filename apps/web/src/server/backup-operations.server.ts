@@ -28,7 +28,12 @@ import {
   type LaneLock,
   type LockPolicy,
 } from "@/operations/lanes"
-import { operation, signedIn } from "@/operations/operation"
+import {
+  asking,
+  operation,
+  signedIn,
+  type OperationArgs,
+} from "@/operations/operation"
 import { resolveUnfinishedRestoreHandler } from "@/server/app-backups.server"
 import {
   createBackupRunHandler,
@@ -79,11 +84,11 @@ const destinations = (
   )
 
 const permitted = (
-  user: AuthenticatedUser | null,
+  args: Pick<OperationArgs<unknown>, "subject" | "user">,
   check: (person: AuthenticatedUser) => Promise<void>
 ) =>
-  signedIn(user).pipe(
-    Effect.tap((person) => promiseEffect(() => check(person)))
+  asking(args).pipe(
+    Effect.tap(({ person }) => promiseEffect(() => check(person)))
   )
 
 // Several things chosen together, each a backup of its own. Each is held
@@ -92,9 +97,9 @@ const permitted = (
 export const backUpTargets = operation<BackupRunInput>()({
   name: "backup.run.create",
   doing: "Backing up what was chosen",
-  authorize: ({ input, user }) =>
-    permitted(user, async (person) => {
-      for (const target of input.targets) {
+  authorize: (args) =>
+    permitted(args, async (person) => {
+      for (const target of args.input.targets) {
         await requireRunTargetPermission(person, target, "backup.create")
       }
     }),
@@ -108,8 +113,8 @@ export const backUpTargets = operation<BackupRunInput>()({
     ].map((key) => shared(key)),
     ...destinations(input.storageIds),
   ],
-  run: ({ context, input }) =>
-    promiseEffect(() => createBackupRunHandler(context, input)),
+  run: ({ context: { person, subject }, input }) =>
+    promiseEffect(() => createBackupRunHandler(person, input, subject)),
   // One target is what it backed up; of several, the first stands for them.
   audit: ({ input }) => {
     const [first] = input.targets
@@ -128,25 +133,27 @@ const restoreOperation = <A>(
   doing: string,
   handler: (
     user: AuthenticatedUser,
-    data: BackupRestoreInput
+    data: BackupRestoreInput,
+    subject: string
   ) => Promise<A>
 ) =>
   operation<BackupRestoreInput>()({
     name,
     doing,
-    authorize: ({ input, user }) =>
-      signedIn(user).pipe(
-        Effect.flatMap((person) =>
+    authorize: (args) =>
+      asking(args).pipe(
+        Effect.flatMap(({ person, subject }) =>
           Effect.gen(function* () {
+            const { input } = args
             const backup = yield* getBackupCatalogRecordEffect(input.backupId)
             // The run says why one that's gone can't be restored.
-            if (!backup) return { backup: null, user: person }
+            if (!backup) return { backup: null, subject, user: person }
             const destination = backupRestoreDestination(backup, input.targetId)
             const relayId = input.relayId ?? backup.relayId
             yield* promiseEffect(() =>
               requireRestoreAuthority(person, backup, destination, relayId)
             )
-            return { backup, destination, relayId, user: person }
+            return { backup, destination, relayId, subject, user: person }
           })
         )
       ),
@@ -155,7 +162,7 @@ const restoreOperation = <A>(
         ? restoreLocks(context.backup, context.destination, context.relayId)
         : [],
     run: ({ context, input }) =>
-      promiseEffect(() => handler(context.user, input)),
+      promiseEffect(() => handler(context.user, input, context.subject)),
     audit: ({ context }) =>
       context.backup
         ? {
@@ -193,10 +200,11 @@ export const resolveRestore = operation<{
   doing: "Finishing a restore",
   // The handler checks the person may restore what the Relay's journal
   // says the restore went into; it's held as the restore held it.
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.flatMap((person) =>
+  authorize: (args) =>
+    asking(args).pipe(
+      Effect.flatMap(({ person, subject }) =>
         Effect.gen(function* () {
+          const { input } = args
           const restore = yield* getRestoreForTaskEffect(input.taskId)
           // The run says why one it doesn't know can't be resolved.
           if (restore) {
@@ -209,7 +217,7 @@ export const resolveRestore = operation<{
               )
             )
           }
-          return { restore, user: person }
+          return { restore, subject, user: person }
         })
       )
     ),
@@ -218,7 +226,9 @@ export const resolveRestore = operation<{
       ? restoreLocks(restore.backup, restore.target, restore.backup.relayId)
       : [],
   run: ({ context, input }) =>
-    promiseEffect(() => resolveUnfinishedRestoreHandler(context.user, input)),
+    promiseEffect(() =>
+      resolveUnfinishedRestoreHandler(context.user, input, context.subject)
+    ),
   audit: ({ context: { restore }, input }) => ({
     id: restore?.target.id ?? input.taskId,
     kind: restore?.target.kind ?? "restore",
@@ -251,15 +261,20 @@ const backupOperation = <
   readonly denied: (input: Input) => string
   readonly lock: LockPolicy
   readonly alsoLocks?: (input: Input) => Array<LaneLock>
-  readonly handler: (user: AuthenticatedUser, input: Input) => Promise<A>
+  readonly handler: (
+    user: AuthenticatedUser,
+    input: Input,
+    subject: string
+  ) => Promise<A>
 }) =>
   operation<Input>()({
     name: definition.name,
     doing: definition.doing,
-    authorize: ({ input, user }) =>
-      signedIn(user).pipe(
-        Effect.flatMap((person) =>
+    authorize: (args) =>
+      asking(args).pipe(
+        Effect.flatMap(({ person, subject }) =>
           Effect.gen(function* () {
+            const { input } = args
             const backup = yield* getBackupCatalogRecordEffect(input.backupId)
             if (backup) {
               yield* promiseEffect(async () => {
@@ -278,7 +293,7 @@ const backupOperation = <
                 }
               })
             }
-            return { relayId: backup?.relayId ?? null, user: person }
+            return { relayId: backup?.relayId ?? null, subject, user: person }
           })
         )
       ),
@@ -287,7 +302,9 @@ const backupOperation = <
       ...(definition.alsoLocks?.(input) ?? []),
     ],
     run: ({ context, input }) =>
-      promiseEffect(() => definition.handler(context.user, input)),
+      promiseEffect(() =>
+        definition.handler(context.user, input, context.subject)
+      ),
     audit: ({ context, input }) => ({
       id: input.backupId,
       kind: "backup",
@@ -301,7 +318,8 @@ export const cancelBackup = backupOperation({
   lock: { part: "task" },
   action: () => "backup.create",
   denied: () => "You do not have permission to cancel this backup",
-  handler: (user, input: BackupIdInput) => cancelBackupHandler(user, input),
+  handler: (user, input: BackupIdInput, subject) =>
+    cancelBackupHandler(user, input, subject),
 })
 
 export const removeBackup = backupOperation({
@@ -342,8 +360,8 @@ export const downloadBackup = backupOperation({
   action: () => "backup.download",
   denied: () => "You do not have permission to download this backup",
   lock: "shared",
-  handler: (user, input: BackupDownloadInput) =>
-    getBackupDownloadUrlHandler(user, input),
+  handler: (user, input: BackupDownloadInput, subject) =>
+    getBackupDownloadUrlHandler(user, input, subject),
 })
 
 // What a target's backups keep and leave out, and where they go.
@@ -409,7 +427,8 @@ export const changeBackupExcludes = operation<BackupExcludesInput>()({
 export const syncBackups = operation<void>()({
   name: "backup.sync",
   doing: "Syncing backups",
-  authorize: ({ user }) => signedIn(user),
+  authorize: (args) => asking(args),
   locks: () => [],
-  run: ({ context: user }) => promiseEffect(() => syncBackupRunsHandler(user)),
+  run: ({ context: { person, subject } }) =>
+    promiseEffect(() => syncBackupRunsHandler(person, subject)),
 })

@@ -174,10 +174,14 @@ describeMysql("App and volume backup authorization", () => {
           relay.protectionReady = false
 
           const message = yield* rejection(() =>
-            restoreResourceBackupHandler(user, {
-              backupId,
-              safetyBackup: false,
-            })
+            restoreResourceBackupHandler(
+              user,
+              {
+                backupId,
+                safetyBackup: false,
+              },
+              user.id
+            )
           )
 
           assert.include(message, "doesn't know yet which Apps use this volume")
@@ -194,10 +198,14 @@ describeMysql("App and volume backup authorization", () => {
           const access = yield* grant(["backup.restore"])
 
           const message = yield* rejection(() =>
-            restoreResourceBackupHandler(user, {
-              backupId,
-              safetyBackup: false,
-            })
+            restoreResourceBackupHandler(
+              user,
+              {
+                backupId,
+                safetyBackup: false,
+              },
+              user.id
+            )
           )
           assert.include(message, "change each App's files")
           assert.deepStrictEqual(yield* restoreTasks, [])
@@ -205,10 +213,14 @@ describeMysql("App and volume backup authorization", () => {
           // With it, the restore is queued.
           yield* addPermission(access, "instance.files.write")
           yield* Effect.promise(() =>
-            restoreResourceBackupHandler(user, {
-              backupId,
-              safetyBackup: false,
-            })
+            restoreResourceBackupHandler(
+              user,
+              {
+                backupId,
+                safetyBackup: false,
+              },
+              user.id
+            )
           )
           assert.strictEqual((yield* restoreTasks).length, 1)
         })

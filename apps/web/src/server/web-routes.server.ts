@@ -133,8 +133,8 @@ export const saveWebRoutes = operation<SaveWebRoutesInput>()({
       )
     ),
   locks: ({ input }) => [exclusive(dnsKey(input))],
-  run: ({ context: user, input }) =>
-    promiseEffect(() => saveWebRoutesHandler(user, input)),
+  run: ({ context: user, input, subject }) =>
+    promiseEffect(() => saveWebRoutesHandler(user, input, subject)),
   audit: ({ input }) => ({
     id: input.resourceId,
     kind: input.resourceType,
@@ -144,7 +144,8 @@ export const saveWebRoutes = operation<SaveWebRoutesInput>()({
 
 async function saveWebRoutesHandler(
   user: AuthenticatedUser,
-  { byKilnFile, proxy: asks, routes: asked, ...resource }: SaveWebRoutesInput
+  { byKilnFile, proxy: asks, routes: asked, ...resource }: SaveWebRoutesInput,
+  subject: string | undefined
 ) {
   const relay = await activeRelay(resource.relayId)
   const proxy = [asks ?? []].flat()
@@ -177,7 +178,7 @@ async function saveWebRoutesHandler(
           "instance.network.routes.write",
           { ...relayInstance(resource), routes },
           240_000,
-          user.id
+          subject
         )
       ),
     proxy
@@ -325,8 +326,8 @@ export const serveNewApp = operation<ServeNewAppInput>()({
       )
     ),
   locks: ({ input }) => [exclusive(dnsKey(newApp(input)))],
-  run: ({ context: user, input }) =>
-    promiseEffect(() => serveNewAppHandler(user, input)),
+  run: ({ context: user, input, subject }) =>
+    promiseEffect(() => serveNewAppHandler(user, input, subject)),
   audit: ({ input }) => ({
     id: input.appId,
     kind: "app",
@@ -343,7 +344,8 @@ const newApp = (input: ServeNewAppInput) =>
 
 async function serveNewAppHandler(
   user: AuthenticatedUser,
-  input: ServeNewAppInput
+  input: ServeNewAppInput,
+  subject: string | undefined
 ) {
   const resource = newApp(input)
   const hostname = await runAppEffect(
@@ -352,22 +354,26 @@ async function serveNewAppHandler(
   )
   if (hostname === null) return null
   publishWebHostnameChange([resource.relayId])
-  await saveWebRoutesHandler(user, {
-    ...resource,
-    routes: [
-      {
-        hostname,
-        httpsRedirect: true,
-        name: "",
-        path: null,
-        redirect: null,
-        service: input.web.service ?? APP_SERVICE,
-        stripPrefix: true,
-        targetPort: input.web.port,
-        www: "none",
-      },
-    ],
-  })
+  await saveWebRoutesHandler(
+    user,
+    {
+      ...resource,
+      routes: [
+        {
+          hostname,
+          httpsRedirect: true,
+          name: "",
+          path: null,
+          redirect: null,
+          service: input.web.service ?? APP_SERVICE,
+          stripPrefix: true,
+          targetPort: input.web.port,
+          www: "none",
+        },
+      ],
+    },
+    subject
+  )
   return hostname
 }
 

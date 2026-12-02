@@ -174,7 +174,8 @@ const backUp = Effect.promise(() =>
         kind: "volume" as const,
         relayId,
       })),
-    }
+    },
+    "administrator"
   )
 )
 
@@ -260,11 +261,15 @@ describeMysql("App backups", () => {
           const access = yield* grant(["backup.read", "backup.restore"])
 
           const message = yield* rejection(() =>
-            resolveUnfinishedRestoreHandler(user, {
-              action: "finish",
-              relayId,
-              taskId,
-            })
+            resolveUnfinishedRestoreHandler(
+              user,
+              {
+                action: "finish",
+                relayId,
+                taskId,
+              },
+              user.id
+            )
           )
           assert.include(message, "change each App's files")
           assert.deepStrictEqual(relay.resolved, [])
@@ -279,11 +284,15 @@ describeMysql("App backups", () => {
             selection_key: "instance.files.write",
           })
           yield* Effect.promise(() =>
-            resolveUnfinishedRestoreHandler(user, {
-              action: "finish",
-              relayId,
-              taskId,
-            })
+            resolveUnfinishedRestoreHandler(
+              user,
+              {
+                action: "finish",
+                relayId,
+                taskId,
+              },
+              user.id
+            )
           )
           assert.deepStrictEqual(relay.resolved, [taskId])
         })

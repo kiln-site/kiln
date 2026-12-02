@@ -120,6 +120,7 @@ type Member = Pick<
 // as backing it up alone checks it.
 async function relayMembers(
   user: AuthenticatedUser,
+  subject: string,
   relay: PersistedRelay,
   targets: ReadonlyArray<BackupRunTarget>,
   data: BackupRunInput
@@ -134,7 +135,7 @@ async function relayMembers(
     data.mode ?? (data.storageIds.length > 1 ? "full" : "incremental")
   if (instances.length > 0) {
     const snapshot = relaySnapshotSchema.parse(
-      await relayRpc(relay, "relay.snapshot", {}, 15_000, user.id)
+      await relayRpc(relay, "relay.snapshot", {}, 15_000, subject)
     )
     const known = new Set(snapshot.instances.map((instance) => instance.id))
     for (const { id } of instances) {
@@ -183,7 +184,7 @@ async function relayMembers(
 
   if (volumes.length > 0 && data.consistency === "stopped") {
     // Every App that uses any of them stops, so each takes permission.
-    const listing = await readRelayVolumes(relay, user.id)
+    const listing = await readRelayVolumes(relay, subject)
     if (!listing.protection.ready) {
       throw new Error(
         `The Relay doesn't know yet which Apps use these volumes${listing.protection.reason ? `: ${listing.protection.reason}` : ""}`
@@ -233,7 +234,8 @@ async function relayMembers(
  */
 export async function createBackupRunHandler(
   user: AuthenticatedUser,
-  data: BackupRunInput
+  data: BackupRunInput,
+  subject: string
 ) {
   for (const target of data.targets) {
     await requireRunTargetPermission(user, target, "backup.create")
@@ -250,6 +252,7 @@ export async function createBackupRunHandler(
     members.push(
       ...(await relayMembers(
         user,
+        subject,
         await activeRelay(relayId),
         data.targets.filter((target) => target.relayId === relayId),
         data
@@ -286,7 +289,7 @@ export async function createBackupRunHandler(
   )
   const dispatched = await Promise.allSettled(
     reserved.map((input, index) =>
-      dispatchBackupTask(members[index]!.relay, input, user.id)
+      dispatchBackupTask(members[index]!.relay, input, subject)
     )
   )
   return {
