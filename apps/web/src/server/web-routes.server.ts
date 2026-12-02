@@ -1,7 +1,10 @@
 import {
   APP_SERVICE,
+  NO_ROUTE_PATH,
   relayInstanceWebRouteStateSchema,
+  relayWebRouteInputsSchemaFor,
   webRouteHostnames,
+  webRouteService,
   type AppBrickWeb,
   type RelayInstanceWebRouteInput,
 } from "@workspace/contracts"
@@ -15,19 +18,24 @@ import {
   loadPrimaryAddressEffect,
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
-import { DomainConfigurationError, KilnFileError } from "@/effect/errors"
+import {
+  InvalidRequestError,
+  KilnFileError,
+  ResourceNotFoundError,
+} from "@/effect/errors"
 import { loadAppKilnFileEffect } from "@/effect/managed-apps"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { dnsKey } from "@/lib/dns-operations"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayRpc } from "@/lib/relay-connection"
-import { activeRelay } from "@/lib/relay-registry"
+import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
 import { exclusive } from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
   signedIn,
+  type Asker,
   type PersonCaller,
 } from "@/operations/operation"
 import {
@@ -99,25 +107,99 @@ const relayInstance = (resource: WebHostnameResource) => ({
   kind: resource.resourceType,
 })
 
+// An instance's web routes as its Relay keeps them, asked as whoever asks.
+async function routesOn(
+  relay: PersistedRelay,
+  resource: WebHostnameResource,
+  subject: string | undefined
+) {
+  return relayInstanceWebRouteStateSchema.parse(
+    await relayRpc(
+      relay,
+      "instance.network.routes.read",
+      relayInstance(resource),
+      30_000,
+      subject
+    )
+  )
+}
+
 /** An instance's web routes, and whether its Relay's proxy serves them. */
 export async function getWebRoutesHandler(
-  user: AuthenticatedUser,
+  asker: Asker,
   resource: WebHostnameResource
 ) {
-  await requireResourcePermission(user, resource, false)
+  await requireResourcePermission(asker.person, resource, false)
   const relay = await activeRelay(resource.relayId)
   return withPrimaryRoute(
     resource,
-    relayInstanceWebRouteStateSchema.parse(
-      await relayRpc(
-        relay,
-        "instance.network.routes.read",
-        relayInstance(resource),
-        30_000,
-        user.id
-      )
-    )
+    await routesOn(relay, resource, asker.subject)
   )
+}
+
+/** Where a web route answers, which finds it among its instance's. */
+export interface WebRouteAt {
+  hostname: string
+  /**
+   * Its path, null for none. Left out, it names the hostname's only route,
+   * and is refused where several answer on it.
+   */
+  path?: string | null | undefined
+}
+
+/**
+ * The route answering at a hostname and path, named as its endpoint is
+ * (`webRouteEndpoints`): `/` is a path of its own, not the same as none.
+ * A hostname several answer on needs its path, so leaving it out never
+ * picks one of them.
+ */
+export function findWebRoute<
+  Route extends { hostname: string; path: string | null },
+>(routes: ReadonlyArray<Route>, at: WebRouteAt): Route {
+  const { hostname } = at
+  const there = routes.filter((route) => route.hostname === hostname)
+  if (at.path === undefined && there.length > 1) {
+    throw InvalidRequestError.make({
+      message: `Several web routes answer on ${hostname}. Name one by its path: ${there
+        .map((other) => other.path ?? NO_ROUTE_PATH)
+        .join(", ")}`,
+    })
+  }
+  const route =
+    at.path === undefined
+      ? there[0]
+      : there.find((other) => other.path === at.path)
+  if (route) return route
+  throw ResourceNotFoundError.make({
+    message: `No web route answers on ${hostname}${at.path ?? ""}`,
+    resource: "web route",
+  })
+}
+
+// Who may change an instance's web routes, what a change holds, and what
+// the audit records, for every way they're changed.
+const changingRoutes = {
+  doing: "Changing its web routes",
+  authorize: ({
+    input,
+    user,
+  }: {
+    input: WebHostnameResource
+    user: AuthenticatedUser | null
+  }) =>
+    signedIn(user).pipe(
+      Effect.tap((person) =>
+        promiseEffect(() => requireResourcePermission(person, input, true))
+      )
+    ),
+  locks: ({ input }: { input: WebHostnameResource }) => [
+    exclusive(dnsKey(input)),
+  ],
+  audit: ({ input }: { input: WebHostnameResource }) => ({
+    id: input.resourceId,
+    kind: input.resourceType,
+    relayId: input.relayId,
+  }),
 }
 
 /**
@@ -125,22 +207,109 @@ export async function getWebRoutesHandler(
  * claimed, saved on its Relay and given their records as one change.
  */
 export const saveWebRoutes = operation<SaveWebRoutesInput>()({
+  ...changingRoutes,
   name: "webRoutes.save",
-  doing: "Changing its web routes",
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.tap((person) =>
-        promiseEffect(() => requireResourcePermission(person, input, true))
-      )
-    ),
-  locks: ({ input }) => [exclusive(dnsKey(input))],
   run: ({ context: user, input, subject }) =>
     promiseEffect(() => saveWebRoutesHandler(user, input, subject)),
-  audit: ({ input }) => ({
-    id: input.resourceId,
-    kind: input.resourceType,
-    relayId: input.relayId,
-  }),
+})
+
+/** A game server's or an App's, whose web routes change one at a time. */
+type WebRoutesResource = WebHostnameResource & {
+  resourceType: "app" | "instance"
+}
+
+/**
+ * Its routes with one changed, as its kind saves them: each of an App's
+ * names the service it reaches, a game server's none. A list its kind
+ * can't take is refused, saying why.
+ */
+function changedRoutes(
+  resource: WebRoutesResource,
+  routes: ReadonlyArray<RelayInstanceWebRouteInput>
+) {
+  const parsed = relayWebRouteInputsSchemaFor(resource.resourceType).safeParse(
+    resource.resourceType === "app"
+      ? routes.map((route) => ({ ...route, service: webRouteService(route) }))
+      : routes.map(({ service: _service, ...route }) => route)
+  )
+  if (!parsed.success) {
+    throw InvalidRequestError.make({
+      message: parsed.error.issues[0]?.message ?? "That route can't be saved",
+    })
+  }
+  return parsed.data
+}
+
+/**
+ * Adds one web route to an instance's. Its others are read once its DNS is
+ * held, so a change made meanwhile is kept, and saved as the whole list is.
+ */
+export const addWebRoute = operation<
+  WebRoutesResource & {
+    /** Makes it its App's primary address, as its star does. */
+    primary?: boolean
+    route: RelayInstanceWebRouteInput
+  }
+>()({
+  ...changingRoutes,
+  name: "webRoutes.add",
+  run: ({ context: user, input: { primary, route, ...resource }, subject }) =>
+    promiseEffect(async () => {
+      const app = { appId: resource.resourceId, relayId: resource.relayId }
+      // Refused before it's saved: a route that can't be the primary asked
+      // for isn't added without it.
+      if (primary) {
+        if (resource.resourceType !== "app") {
+          throw InvalidRequestError.make({
+            message:
+              "A game server's primary address is one of its join addresses",
+          })
+        }
+        await runAppEffect(
+          "kilnFile.primary.held",
+          refusePrimaryHeldEffect(app)
+        )
+        refuseRedirectingPrimary(route)
+      }
+      const relay = await activeRelay(resource.relayId)
+      const { routes } = await routesOn(relay, resource, subject)
+      const state = await saveWebRoutesHandler(
+        user,
+        { ...resource, routes: changedRoutes(resource, [...routes, route]) },
+        subject
+      )
+      return primary
+        ? makePrimaryRoute(relay, app, findWebRoute(state.routes, route), state)
+        : state
+    }),
+})
+
+/**
+ * Removes the one web route answering where it's asked, read once its DNS
+ * is held, and saves the rest as the whole list is.
+ */
+export const removeWebRoute = operation<
+  WebRoutesResource & { at: WebRouteAt }
+>()({
+  ...changingRoutes,
+  name: "webRoutes.remove",
+  run: ({ context: user, input: { at, ...resource }, subject }) =>
+    promiseEffect(async () => {
+      const relay = await activeRelay(resource.relayId)
+      const { routes } = await routesOn(relay, resource, subject)
+      const gone = findWebRoute(routes, at)
+      return saveWebRoutesHandler(
+        user,
+        {
+          ...resource,
+          routes: changedRoutes(
+            resource,
+            routes.filter((route) => route.id !== gone.id)
+          ),
+        },
+        subject
+      )
+    }),
 })
 
 async function saveWebRoutesHandler(
@@ -204,7 +373,8 @@ export interface SetPrimaryWebRouteInput {
    */
   byKilnFile?: true
   relayId: string
-  routeId: string
+  /** The route, by its ID or where it answers, found among its current. */
+  route: { id: string } | WebRouteAt
 }
 
 /**
@@ -223,8 +393,8 @@ export const setPrimaryWebRoute = operation<SetPrimaryWebRouteInput>()({
       )
     ),
   locks: ({ input }) => [exclusive(dnsKey(appResource(input)))],
-  run: ({ context: user, input }) =>
-    promiseEffect(() => setPrimaryWebRouteHandler(user, input)),
+  run: ({ input, subject }) =>
+    promiseEffect(() => setPrimaryWebRouteHandler(input, subject)),
   audit: ({ input }) => ({
     id: input.appId,
     kind: "app",
@@ -240,46 +410,60 @@ const appResource = (input: { appId: string; relayId: string }) =>
   }) as const
 
 async function setPrimaryWebRouteHandler(
-  user: AuthenticatedUser,
-  input: SetPrimaryWebRouteInput
+  input: SetPrimaryWebRouteInput,
+  subject: string | undefined
 ) {
   const resource = appResource(input)
   if (!input.byKilnFile) {
     await runAppEffect("kilnFile.primary.held", refusePrimaryHeldEffect(input))
   }
   const relay = await activeRelay(resource.relayId)
-  const state = relayInstanceWebRouteStateSchema.parse(
-    await relayRpc(
-      relay,
-      "instance.network.routes.read",
-      relayInstance(resource),
-      30_000,
-      user.id
-    )
-  )
-  const route = state.routes.find((candidate) => candidate.id === input.routeId)
+  const state = await routesOn(relay, resource, subject)
+  const chosen = input.route
+  const route =
+    "id" in chosen
+      ? state.routes.find((candidate) => candidate.id === chosen.id)
+      : findWebRoute(state.routes, chosen)
   if (!route) {
-    throw new DomainConfigurationError({ message: "That route is gone" })
+    throw ResourceNotFoundError.make({
+      message: "That route is gone",
+      resource: "web route",
+    })
   }
+  return makePrimaryRoute(relay, input, route, state)
+}
+
+function refuseRedirectingPrimary(route: { redirect?: unknown }) {
   if (route.redirect) {
-    throw new DomainConfigurationError({
+    throw InvalidRequestError.make({
       message: "A route that redirects can't be the primary domain",
     })
   }
+}
+
+// Makes one of an App's routes, as its Relay has them, its primary
+// address, answered with its routes.
+async function makePrimaryRoute<State>(
+  relay: PersistedRelay,
+  app: { appId: string; relayId: string },
+  route: { id: string; redirect?: unknown },
+  state: State
+) {
+  refuseRedirectingPrimary(route)
   await runAppEffect(
     "primaryAddresses.set",
     setPrimaryAddressEffect(
-      { id: input.appId, type: "app" },
+      { id: app.appId, type: "app" },
       { kind: "route", ref: route.id }
     )
   )
   publishRealtimeChange({
     audience: { kind: "relays", relayIds: [relay.id] },
-    scope: { instanceId: input.appId, relayId: relay.id },
+    scope: { instanceId: app.appId, relayId: relay.id },
     topics: ["instance-web-routes"],
     type: "hearth.invalidate",
   })
-  return withPrimaryRoute(resource, state)
+  return withPrimaryRoute(appResource(app), state)
 }
 
 /**

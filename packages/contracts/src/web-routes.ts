@@ -16,6 +16,11 @@ interface WebRouteShape {
   readonly www?: WebRouteWww
 }
 
+// The path that names a web route with none, answering on its whole
+// hostname, where a route is asked for by its path. A path starts with `/`,
+// so this is never one.
+export const NO_ROUTE_PATH = "none"
+
 // A hostname's www counterpart: www.example.com for example.com, and
 // example.com for www.example.com. Null when dropping "www." would leave a
 // bare top-level domain.

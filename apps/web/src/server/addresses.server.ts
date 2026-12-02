@@ -91,6 +91,9 @@ import {
   DomainConfigurationError,
   ExternalServiceError,
   HostnameInUseError,
+  InvalidRequestError,
+  ResourceNotFoundError,
+  StateConflictError,
 } from "@/effect/errors"
 import {
   canonicalHostname,
@@ -199,7 +202,6 @@ export async function getInstanceDomainHandler(data: InstanceDomainInput) {
     relayId: data.relayId,
     user,
   })
-  const actor = domainActor(user)
   const [assignments, { choice, vanityDomains }] = await Promise.all([
     runAppEffect(
       "domains.assignments.instance",
@@ -209,30 +211,9 @@ export async function getInstanceDomainHandler(data: InstanceDomainInput) {
       "domains.instance.vanityDomains",
       Effect.gen(function* () {
         const ownerId = yield* loadResourceOwnerIdEffect(instanceOwner(data))
-        // Its owner's, the person's own, and Kiln's: the ones it may use.
-        const [owners, own] = yield* Effect.all(
-          [
-            listUsableVanityDomainsEffect(ownerId),
-            listUsableVanityDomainsEffect(actor.id),
-          ],
-          { concurrency: 2 }
-        )
-        const usable = new Map<string, { domain: string; platform: boolean }>()
-        for (const domain of [...owners, ...own]) {
-          if (domain.enabled && vanityDomainUsable(domain, ownerId, actor)) {
-            usable.set(domain.domain, {
-              domain: domain.domain,
-              platform: domain.ownerId === null,
-            })
-          }
-        }
         return {
           choice: yield* chooseVanityDomainEffect(ownerId),
-          vanityDomains: [...usable.values()].sort(
-            (left, right) =>
-              Number(left.platform) - Number(right.platform) ||
-              left.domain.localeCompare(right.domain)
-          ),
+          vanityDomains: yield* joinVanityDomainsEffect(data, user),
         }
       })
     ),
@@ -245,6 +226,42 @@ export async function getInstanceDomainHandler(data: InstanceDomainInput) {
     vanityDomains,
   }
 }
+
+/**
+ * The vanity domains a person may give a game server a join address under:
+ * its owner's, their own, and Kiln's, Kiln's last. The first is the one a
+ * name left out goes under.
+ */
+export const joinVanityDomainsEffect = Effect.fn(
+  "domains.instance.vanityDomains"
+)(function* (
+  scope: { instanceId: string; relayId: string },
+  user: AuthenticatedUser
+) {
+  const actor = domainActor(user)
+  const ownerId = yield* loadResourceOwnerIdEffect(instanceOwner(scope))
+  const [owners, own] = yield* Effect.all(
+    [
+      listUsableVanityDomainsEffect(ownerId),
+      listUsableVanityDomainsEffect(actor.id),
+    ],
+    { concurrency: 2 }
+  )
+  const usable = new Map<string, { domain: string; platform: boolean }>()
+  for (const domain of [...owners, ...own]) {
+    if (domain.enabled && vanityDomainUsable(domain, ownerId, actor)) {
+      usable.set(domain.domain, {
+        domain: domain.domain,
+        platform: domain.ownerId === null,
+      })
+    }
+  }
+  return [...usable.values()].sort(
+    (left, right) =>
+      Number(left.platform) - Number(right.platform) ||
+      left.domain.localeCompare(right.domain)
+  )
+})
 
 // Changing an instance's addresses holds its DNS, so two changes to them
 // never interleave, and deleting it turns them away.
@@ -333,7 +350,12 @@ export const renameInstanceDomain = operation<UpdateInstanceDomainInput>()({
   authorize: ({ input, user }) =>
     Effect.gen(function* () {
       const scope = yield* loadDomainScope(user, input.id)
-      if (!scope) return yield* Effect.fail(new Error("Domain not found"))
+      if (!scope) {
+        return yield* ResourceNotFoundError.make({
+          message: "Domain not found",
+          resource: "domain",
+        })
+      }
       const instance = yield* promiseEffect(() =>
         loadWritableInstanceFor(scope.person, scope.relayId, scope.instanceId)
       )
@@ -1323,9 +1345,9 @@ const createGameAddressEffect = Effect.fn("domains.instance.create")(function* (
 ) {
   const endpoint = endpointOf(instance)
   if (!endpoint) {
-    return yield* domainFailure(
-      "Update this Relay before assigning a vanity address"
-    )
+    return yield* StateConflictError.make({
+      message: "Update this Relay before assigning a vanity address",
+    })
   }
   const resource = instanceOwner({
     instanceId: instance.id,
@@ -1343,7 +1365,7 @@ const createGameAddressEffect = Effect.fn("domains.instance.create")(function* (
     input.vanityLabel !== undefined &&
     !vanityLabelAllowed(input.vanityLabel, chosenPatterns)
   ) {
-    return yield* DomainConfigurationError.make({
+    return yield* InvalidRequestError.make({
       message: `${input.vanityLabel}.${domain.domain} is reserved`,
     })
   }
@@ -1387,9 +1409,9 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
 ) {
   const endpoint = endpointOf(instance)
   if (!endpoint) {
-    return yield* domainFailure(
-      "Update this Relay before assigning a vanity address"
-    )
+    return yield* StateConflictError.make({
+      message: "Update this Relay before assigning a vanity address",
+    })
   }
   const resource = instanceOwner({
     instanceId: instance.id,
@@ -1397,17 +1419,33 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
   })
   const row = yield* loadAddressEffect(input.id)
   if (!row?.game || !sameOwner(row, resource)) {
-    return yield* domainFailure("Domain not found")
+    return yield* ResourceNotFoundError.make({
+      message: "Domain not found",
+      resource: "domain",
+    })
   }
   if (row.status === "removing") {
-    return yield* domainFailure("Finish deleting this domain before editing it")
+    return yield* StateConflictError.make({
+      message: "Finish deleting this domain before editing it",
+    })
   }
+  // What the change leaves out stays as the row has it now, or as the
+  // rename under way will leave it.
+  const named = row.next ?? row
+  const domainName = input.domain ?? named.vanityDomain
+  if (domainName === null) {
+    return yield* InvalidRequestError.make({
+      message: "Choose the domain this address goes under",
+    })
+  }
+  const vanityLabel =
+    input.vanityLabel ?? vanityLabelOf(named.hostname, named.vanityDomain)
   // Renaming within a disabled domain is fine; moving onto one isn't.
   const domain = yield* configuredDomainEffect(
-    input.domain,
-    input.domain === row.vanityDomain
+    domainName,
+    domainName === row.vanityDomain
   )
-  if (input.domain !== row.vanityDomain) {
+  if (domainName !== row.vanityDomain) {
     yield* requireUsableDomainEffect(resource, domain, actor)
   }
   const { apiToken, blacklistPatterns } =
@@ -1417,12 +1455,12 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
     apiToken,
     blacklistPatterns: ownsVanityDomain(domain, actor) ? [] : blacklistPatterns,
   }
-  if (!vanityLabelAllowed(input.vanityLabel, credential.blacklistPatterns)) {
-    return yield* DomainConfigurationError.make({
-      message: `${input.vanityLabel}.${domain.domain} is reserved`,
+  if (!vanityLabelAllowed(vanityLabel, credential.blacklistPatterns)) {
+    return yield* InvalidRequestError.make({
+      message: `${vanityLabel}.${domain.domain} is reserved`,
     })
   }
-  const hostname = `${input.vanityLabel}.${domain.domain}`.toLowerCase()
+  const hostname = `${vanityLabel}.${domain.domain}`.toLowerCase()
   const context = contextFor(resource, { endpoint })
   const update = Effect.gen(function* () {
     // A rename still under way finishes before another starts, so no name
@@ -1432,13 +1470,13 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
       yield* availableVanityLabelEffect(
         credential,
         domain,
-        [input.vanityLabel],
+        [vanityLabel],
         current
       )
       yield* beginInstanceDomainRenameEffect({
         domain: domain.domain,
         id: current.id,
-        vanityLabel: input.vanityLabel,
+        vanityLabel,
       })
     }
     return yield* reconciledEffect(row.id, context)
@@ -1538,7 +1576,7 @@ const availableVanityLabelEffect = Effect.fn("domains.instance.availableLabel")(
     if (candidates.length === 1 && chosen !== undefined) {
       const hostname = `${chosen}.${domain.domain}`
       if (!vanityLabelAllowed(chosen, credential.blacklistPatterns)) {
-        return yield* DomainConfigurationError.make({
+        return yield* InvalidRequestError.make({
           message: `${hostname} is reserved`,
         })
       }
@@ -1581,9 +1619,9 @@ const availableVanityLabelEffect = Effect.fn("domains.instance.availableLabel")(
       )
       if (available) return candidate
     }
-    return yield* domainFailure(
-      "Kiln could not find an available vanity address"
-    )
+    return yield* StateConflictError.make({
+      message: "Kiln could not find an available vanity address",
+    })
   }
 )
 
@@ -1597,11 +1635,15 @@ const configuredDomainEffect = Effect.fnUntraced(function* (
 ) {
   const domain = yield* loadManagedDomainEffect(name)
   if (!domain) {
-    return yield* domainFailure(`${name} is not a configured vanity domain`)
+    return yield* InvalidRequestError.make({
+      message: `${name} is not a configured vanity domain`,
+    })
   }
   return domain.enabled || existing
     ? domain
-    : yield* domainFailure(`${name} isn't taking new game server domains`)
+    : yield* InvalidRequestError.make({
+        message: `${name} isn't taking new game server domains`,
+      })
 })
 
 /** Refuses a vanity domain the instance's owner and the person can't use. */
@@ -1612,9 +1654,9 @@ const requireUsableDomainEffect = Effect.fnUntraced(function* (
 ) {
   const ownerId = yield* loadResourceOwnerIdEffect(resource)
   if (!vanityDomainUsable(domain, ownerId, actor)) {
-    return yield* domainFailure(
-      `${domain.domain} is not a configured vanity domain`
-    )
+    return yield* InvalidRequestError.make({
+      message: `${domain.domain} is not a configured vanity domain`,
+    })
   }
 })
 
@@ -1650,7 +1692,7 @@ const resolveHostnameZoneEffect = Effect.fn("addresses.resolve")(function* (
 ) {
   const tunnel = yield* tunnelDomainOverEffect(hostname)
   if (tunnel) {
-    return yield* DomainConfigurationError.make({
+    return yield* InvalidRequestError.make({
       message: `${hostname} is under .${tunnel}, a tunnel's domain, which answers for it on its tailnet`,
     })
   }
@@ -1660,7 +1702,7 @@ const resolveHostnameZoneEffect = Effect.fn("addresses.resolve")(function* (
     dot > 0 ? yield* loadManagedDomainEffect(hostname.slice(dot + 1)) : null
   if (vanity && vanityDomainUsable(vanity, ownerId, actor)) {
     if (!vanity.enabled) {
-      return yield* DomainConfigurationError.make({
+      return yield* InvalidRequestError.make({
         message: `${vanity.domain} isn't taking new addresses`,
       })
     }
@@ -1671,7 +1713,7 @@ const resolveHostnameZoneEffect = Effect.fn("addresses.resolve")(function* (
       !ownsVanityDomain(vanity, actor) &&
       !vanityLabelAllowed(label, blacklistPatterns)
     ) {
-      return yield* DomainConfigurationError.make({
+      return yield* InvalidRequestError.make({
         message: `${hostname} is reserved by the domain's owner`,
       })
     }
@@ -1822,14 +1864,14 @@ const claimHostnamesEffect = Effect.fn("addresses.claim")(function* (
       continue
     }
     if (!name.domain.enabled) {
-      return yield* DomainConfigurationError.make({
+      return yield* InvalidRequestError.make({
         message: `${name.domain.domain} isn't taking new addresses`,
       })
     }
     const { apiToken, blacklistPatterns } =
       yield* loadDomainConnectionCredentialEffect(name.domain.connectionId)
     if (!vanityLabelAllowed(name.label, blacklistPatterns)) {
-      return yield* DomainConfigurationError.make({
+      return yield* InvalidRequestError.make({
         message: `${hostname} is reserved`,
       })
     }
@@ -1947,7 +1989,7 @@ const refuseProxiedGameAddressEffect = Effect.fnUntraced(function* (
   )
   const hostname = proxy.hostnames.find((name) => names.has(name))
   if (hostname) {
-    return yield* DomainConfigurationError.make({
+    return yield* InvalidRequestError.make({
       message: `${hostname} is this game server's address, which players connect to directly, so it can't go through Cloudflare's proxy`,
     })
   }
@@ -2212,7 +2254,7 @@ export const generateAppHostnameEffect = Effect.fn("addresses.generate")(
       if (row) yield* reconcileAddressEffect(row, context)
       return hostname
     }
-    return yield* DomainConfigurationError.make({
+    return yield* StateConflictError.make({
       message: "Kiln could not find an available address",
     })
   },
@@ -2409,12 +2451,12 @@ export const releaseWebHostnameEffect = Effect.fn("addresses.release")(
         // A route's hostname follows its route; deleting it alone would let
         // another instance take a name the route still serves.
         if (!current.generated) {
-          return yield* DomainConfigurationError.make({
+          return yield* InvalidRequestError.make({
             message: `Remove the web route to delete ${current.hostname}`,
           })
         }
         if (current.routed) {
-          return yield* DomainConfigurationError.make({
+          return yield* StateConflictError.make({
             message: `A web route uses ${current.hostname}. Remove it from the routes first.`,
           })
         }
@@ -2758,7 +2800,12 @@ async function loadWritableInstanceFor(
     )
   )
   const instance = snapshot.instances.find((item) => item.id === instanceId)
-  if (!instance) throw new Error("Instance not found")
+  if (!instance) {
+    throw ResourceNotFoundError.make({
+      message: "Game server not found",
+      resource: "instance",
+    })
+  }
   return relayInstanceSchema.parse(instance)
 }
 

@@ -275,15 +275,10 @@ function ServerNetwork({
     select: selectJoinDomains,
   })
   const makeJoinPrimary = useMutation({
+    // Only the star: its name stays as it stands once the lane is held, so
+    // a page that hasn't seen a rename can't undo it.
     mutationFn: (domain: ManagedDomainOverview) =>
-      updateInstanceDomain({
-        data: {
-          domain: domain.domain,
-          id: domain.id,
-          primary: true,
-          vanityLabel: domain.vanityLabel,
-        },
-      }),
+      updateInstanceDomain({ data: { id: domain.id, primary: true } }),
     onError: (error) =>
       showToast({
         description: error.message,

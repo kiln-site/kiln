@@ -21,6 +21,7 @@ import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay } from "@/lib/relay-registry"
 import { exclusive, resourceKey, shared } from "@/operations/lanes"
 import {
+  asking,
   operation,
   runOperationPromise,
   signedIn,
@@ -191,7 +192,7 @@ export async function checkWebCertificateHandler(
 
 // Releasing a hostname changes its game server's or App's DNS, so it holds
 // that `#dns`; one already gone changes nothing.
-const releaseHostname = operation<ReleaseWebHostnameInput>()({
+export const releaseHostname = operation<ReleaseWebHostnameInput>()({
   name: "webHostname.release",
   doing: "Changing its DNS records",
   authorize: ({ input, user }) =>
@@ -218,7 +219,7 @@ const releaseHostname = operation<ReleaseWebHostnameInput>()({
             relayId: row.relayId,
           })
         : [exclusive(dnsKey(row))],
-  run: ({ context: row, user }) =>
+  run: ({ context: row, subject, user }) =>
     Effect.gen(function* () {
       if (!row) return
       if (row.resourceType === "database") {
@@ -229,7 +230,7 @@ const releaseHostname = operation<ReleaseWebHostnameInput>()({
         yield* saveDatabaseNamesEffect(
           scope,
           { hostnames: rest },
-          yield* signedIn(user)
+          yield* asking({ subject, user })
         )
         yield* publishDatabasePublicChange(scope)
         return

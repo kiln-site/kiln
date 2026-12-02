@@ -291,7 +291,7 @@ const makePrimary = Effect.fn("KilnFile.routes.primary")(function* (
         appId: app.id,
         byKilnFile: true,
         relayId: app.relayId,
-        routeId: chosen.id,
+        route: { id: chosen.id },
       },
       { ...caller, initiator: "system" }
     )

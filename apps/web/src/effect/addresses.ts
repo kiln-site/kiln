@@ -4,7 +4,11 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
 import { Database } from "@/effect/database"
-import { DomainConfigurationError } from "@/effect/errors"
+import {
+  DomainConfigurationError,
+  InvalidRequestError,
+  StateConflictError,
+} from "@/effect/errors"
 import {
   claimHostnamesEffect,
   moveHostnameClaimsEffect,
@@ -374,7 +378,7 @@ export const insertWebHostnameEffect = Effect.fn("addresses.insert")(function* (
         [input.connectionId ?? input.vanityDomain ?? ""]
       )
       if (holders.length === 0) {
-        return yield* DomainConfigurationError.make({
+        return yield* StateConflictError.make({
           message:
             input.connectionId === null
               ? `${input.vanityDomain} is no longer a domain in Kiln`
@@ -478,7 +482,7 @@ export const insertGameAddressEffect = Effect.fn("addresses.insertGame")(
           ]
         )
         if (result.affectedRows === 0) {
-          return yield* DomainConfigurationError.make({
+          return yield* InvalidRequestError.make({
             message: `${input.domain} isn't taking new game server domains`,
           })
         }
@@ -587,14 +591,14 @@ export const beginInstanceDomainRenameEffect = Effect.fn(
         [input.domain]
       )
       if (zones.length === 0) {
-        return yield* DomainConfigurationError.make({
+        return yield* InvalidRequestError.make({
           message: `${input.domain} is no longer a configured vanity domain`,
         })
       }
       const current = yield* lockAddressEffect(input.id)
       const hostname = `${input.vanityLabel}.${input.domain}`.toLowerCase()
       if (current.next && current.next.hostname !== hostname) {
-        return yield* DomainConfigurationError.make({
+        return yield* StateConflictError.make({
           message: `Finish renaming to ${current.next.hostname} first`,
         })
       }
