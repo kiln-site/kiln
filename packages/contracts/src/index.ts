@@ -1021,6 +1021,13 @@ export const githubRepositoryNameSchema = z
   .string()
   .regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u)
 
+export const githubBranchNameSchema = z
+  .string()
+  .trim()
+  .min(1, "Choose a branch")
+  .max(255)
+  .refine((branch) => !branch.includes(".."), "Invalid branch name")
+
 export const gitCommitShaSchema = z.string().regex(/^[a-f0-9]{40}$/u)
 
 // What a GitHub deployment builds: one commit of one repository, read with a

@@ -43,7 +43,6 @@ import {
 } from "@/components/brick-relay-field"
 import { BrickVariableField } from "@/components/brick-variable-fields"
 import { OfferedBrickBrowser } from "@/components/offered-brick-browser"
-import { recoverPromise } from "@/effect/promise"
 import {
   defaultBrickVariables,
   updateBrickVariable,
@@ -55,7 +54,6 @@ import {
   repositoryKilnFileQueryOptions,
 } from "@/lib/query-options"
 import { useIdempotencyKey } from "@/lib/use-idempotency-key"
-import { saveAppGitHubSource } from "@/server/app-deployments"
 import { createApp } from "@/server/apps"
 import { createInstanceGroup } from "@/server/instance-groups"
 import { createKilnFileApp } from "@/server/kiln-file"
@@ -145,26 +143,22 @@ export const AddAppPane = React.memo(function AddAppPane({
       const input = {
         ...values,
         database: appDatabaseInput(database, values.name),
+        // A source it can't save is set on its page; the App is made.
+        ...(repository && {
+          source: {
+            autoDeploy: repository.autoDeploy,
+            branch: repository.branch,
+            connectionId: repository.connectionId,
+            kind: "repository" as const,
+            path: repository.path.trim(),
+            repository: repository.repository,
+          },
+        }),
       }
       const created = await createApp({
         data: { ...input, idempotencyKey: idempotencyKeyFor(input) },
       })
-      if (!repository) return { created, routeError: null, sourceError: null }
-      // The App exists by now; a source it can't save is set on its page.
-      const sourceError = await recoverPromise(
-        () =>
-          saveAppGitHubSource({
-            data: {
-              ...repository,
-              appId: created.id,
-              deploy: true,
-              path: repository.path.trim(),
-              relayId: values.relayId,
-            },
-          }).then(() => null),
-        (cause) => (cause instanceof Error ? cause.message : String(cause))
-      )
-      return { created, routeError: null, sourceError }
+      return { created, routeError: null, sourceError: created.sourceError }
     },
     onSuccess: async ({ created, routeError, sourceError }) => {
       if (sourceError) {

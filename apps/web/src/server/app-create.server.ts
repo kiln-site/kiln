@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 
 import {
+  appConfigSchema,
   appEnvironmentWith,
   relayAppSchema,
   relaySubject,
@@ -19,7 +20,7 @@ import {
   type AppBrickRecord,
   type AppKilnFile,
 } from "@/effect/managed-apps"
-import { StateConflictError } from "@/effect/errors"
+import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
@@ -44,7 +45,7 @@ import {
   runOperationPromise,
   type PersonCaller,
 } from "@/operations/operation"
-import { publishAppChange } from "@/server/app-access"
+import { changeAppConfig, publishAppChange } from "@/server/app-access"
 import {
   brickVolumeLocks,
   brickVolumeMounts,
@@ -80,9 +81,37 @@ export interface CreateAppInput {
   idempotencyKey: string
   name: string
   relayId: string
+  /**
+   * Where the file a Brick builds is (`deploy.path`, no `content`): a
+   * repository it deploys from, or the file itself. Left out, it is
+   * written on the App's page.
+   */
+  source?: CreateAppSource
   /** Its Brick's answers. */
   variables?: Record<string, BrickVariableValue>
 }
+
+export type CreateAppSource =
+  | {
+      kind: "repository"
+      repository: string
+      /** The person's one usable GitHub connection when left out. */
+      connectionId?: string
+      /** The repository's default branch when left out. */
+      branch?: string
+      /** Where its Brick says the file is when left out. */
+      path?: string
+      /** Deploys every push to its branch unless false. */
+      autoDeploy?: boolean
+    }
+  | { kind: "file"; content: string }
+
+// A source once the connection a repository is read through is settled.
+type SettledSource =
+  | Exclude<CreateAppSource, { kind: "repository" }>
+  | (Extract<CreateAppSource, { kind: "repository" }> & {
+      connectionId: string
+    })
 
 interface CreateAppIds {
   /** The App's and a new database's, settled as it's asked for. */
@@ -202,35 +231,106 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
 })
 
 /**
- * Creates an App for whoever asked, from a page or the CLI, and, when its
- * Brick gave it something to run, asks for its first deployment once its
- * Relay has made it. That is a deploy of its own, which whoever created it
- * may not be allowed: the App exists either way, and says why it wasn't
- * deployed.
+ * Creates an App for whoever asked, from a page or the CLI, gives it the
+ * source asked for, and, once it has something to run, asks for its first
+ * deployment once its Relay has made it. Its source and its deployment are
+ * changes of their own, which whoever created it may not be allowed: the
+ * App exists either way, and says why it has neither (`sourceFailure`,
+ * `deployFailure`).
  */
 export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
-  const { deployable, web, ...created } = await runOperationPromise(
+  // Settled before anything is made: one that can't be leaves no App.
+  const source: SettledSource | undefined =
+    data.source?.kind === "repository"
+      ? {
+          ...data.source,
+          connectionId:
+            data.source.connectionId ??
+            (await import("@/server/github-sync.server").then(
+              ({ onlyUsableConnection }) => onlyUsableConnection(caller.user)
+            )),
+        }
+      : data.source
+  const { builds, deployable, web, ...created } = await runOperationPromise(
     createAppOperation,
-    await withNewAppIds(data, caller.user),
+    await withNewAppIds({ ...data, source }, caller.user),
     caller
   )
   await addressNewApp(caller, { ...created, web })
-  if (!deployable) return { ...created, deployError: null }
-  const deployError = await recoverPromise(
-    () =>
-      runOperationPromise(
-        askAppDeploy,
-        {
-          appId: created.id,
-          awaitProvisioning: true,
-          relayId: created.relayId,
-          trigger: "manual",
-        },
-        caller
-      ).then(() => null),
-    (cause) => (cause instanceof Error ? cause.message : String(cause))
+  const sourceFailure =
+    source && builds
+      ? await failureOf(() => giveSource(caller, created, builds, source))
+      : null
+  // A repository's first deployment is asked for as its source is saved.
+  const deploys =
+    deployable || (source?.kind === "file" && sourceFailure === null)
+  const deployFailure = deploys
+    ? await failureOf(() =>
+        runOperationPromise(
+          askAppDeploy,
+          {
+            appId: created.id,
+            awaitProvisioning: true,
+            relayId: created.relayId,
+            trigger: "manual",
+          },
+          caller
+        )
+      )
+    : null
+  return { ...created, deployFailure, sourceFailure }
+}
+
+/** What a page shows of a failure: its message. */
+export const failureMessage = (failure: unknown): string | null =>
+  failure === null
+    ? null
+    : failure instanceof Error
+      ? failure.message
+      : String(failure)
+
+const failureOf = (run: () => Promise<unknown>) =>
+  recoverPromise(
+    () => run().then(() => null),
+    (cause) => cause
   )
-  return { ...created, deployError }
+
+// The file a new App builds, saved as choosing it on the App's page saves
+// it: a repository, its first deployment asked for as it is; or the file
+// itself, as its editor writes one.
+async function giveSource(
+  caller: PersonCaller,
+  app: { id: string; relayId: string },
+  builds: { path: string; type: "compose" | "dockerfile" },
+  source: SettledSource
+) {
+  if (source.kind === "file") {
+    return runOperationPromise(
+      changeAppConfig,
+      {
+        appId: app.id,
+        config: { [builds.type]: source.content },
+        relayId: app.relayId,
+      },
+      caller
+    )
+  }
+  const { saveGitHubSource } = await import("@/server/app-deployments.server")
+  return runOperationPromise(
+    saveGitHubSource,
+    {
+      appId: app.id,
+      autoDeploy: source.autoDeploy ?? true,
+      branch: source.branch,
+      build: builds.type,
+      connectionId: source.connectionId,
+      deploy: true,
+      path: source.path ?? builds.path,
+      relayId: app.relayId,
+      repository: source.repository,
+    },
+    caller
+  )
 }
 
 async function createAppHandler(
@@ -247,6 +347,26 @@ async function createAppHandler(
     data.variables ?? {},
     user
   )
+  // A Brick that builds a file from a source, which an image's doesn't, nor
+  // one that carries its own.
+  const builds =
+    deploys.type === "image" || deploys.content !== undefined
+      ? null
+      : { path: deploys.path, type: deploys.type }
+  if (data.source && !builds) {
+    throw new InvalidRequestError({
+      message: "This Brick builds no file, so it takes no source",
+    })
+  }
+  if (
+    data.source?.kind === "file" &&
+    builds &&
+    !appConfigSchema.shape[builds.type].safeParse(data.source.content).success
+  ) {
+    throw new InvalidRequestError({
+      message: `This ${builds.type === "compose" ? "Compose file" : "Dockerfile"} is longer than an App's can be`,
+    })
+  }
   // A Brick that publishes ports on the Relay, or carries the file its
   // App runs, takes what doing either in an App's settings does: a
   // Compose file can bind the node's own files, and creating an App alone
@@ -312,9 +432,10 @@ async function createAppHandler(
     volumes: data.volumes,
   })
   return {
+    builds,
     // An image, or a file its Brick carries, is all it needs to deploy; a
     // file's source is still to come.
-    deployable: deploys.type === "image" || deploys.content !== undefined,
+    deployable: builds === null,
     id: made.id,
     relayId: relay.id,
     /** Where its Brick says its website answers. */

@@ -1,5 +1,9 @@
 import { createServerFn } from "@tanstack/react-start"
-import { instanceIdSchema, relayIdSchema } from "@workspace/contracts"
+import {
+  githubBranchNameSchema,
+  instanceIdSchema,
+  relayIdSchema,
+} from "@workspace/contracts"
 import { z } from "zod"
 
 import { runOperationPromise } from "@/operations/operation"
@@ -30,13 +34,6 @@ const repositorySchema = z
     /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u,
     "Choose a repository"
   )
-const branchSchema = z
-  .string()
-  .trim()
-  .min(1, "Choose a branch")
-  .max(255)
-  .refine((branch) => !branch.includes(".."), "Invalid branch name")
-
 /** A folder path without slashes at either end; "" is the root. */
 const folderSchema = z
   .string()
@@ -73,11 +70,13 @@ const repositoriesInputSchema = z.object({ connectionId: connectionIdSchema })
 const branchesInputSchema = repositoriesInputSchema.extend({
   repository: repositorySchema,
 })
-const foldersInputSchema = branchesInputSchema.extend({ branch: branchSchema })
+const foldersInputSchema = branchesInputSchema.extend({
+  branch: githubBranchNameSchema,
+})
 
 const saveSyncInputSchema = z.object({
   autoSync: z.boolean(),
-  branch: branchSchema,
+  branch: githubBranchNameSchema,
   connectionId: connectionIdSchema,
   /** Omitted to create a sync. */
   id: syncIdSchema.optional(),

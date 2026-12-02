@@ -3,6 +3,7 @@ import {
   appGitHubBuildSchema,
   appIdSchema,
   appRepositoryPathSchema,
+  githubBranchNameSchema,
   githubRepositoryNameSchema,
   instanceIdSchema,
   relayIdSchema,
@@ -43,13 +44,6 @@ const cancelDeployInputSchema = appInputSchema.extend({
   operationId: z.uuid(),
 })
 
-const branchSchema = z
-  .string()
-  .trim()
-  .min(1, "Choose a branch")
-  .max(255)
-  .refine((branch) => !branch.includes(".."), "Invalid branch name")
-
 const deploymentsInputSchema = z.strictObject({
   // One app, one Relay's apps, or every app the person can read.
   appId: appIdSchema.optional(),
@@ -75,7 +69,7 @@ const allDeploymentsInputSchema = z.strictObject({
 
 const saveSourceInputSchema = appInputSchema.extend({
   autoDeploy: z.boolean(),
-  branch: branchSchema,
+  branch: githubBranchNameSchema,
   build: appGitHubBuildSchema,
   connectionId: z.uuid(),
   /** Deploys the branch's head once saved. */
