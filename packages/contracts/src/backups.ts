@@ -50,7 +50,7 @@ export const resticSnapshotIdSchema = z.string().regex(/^[a-f0-9]{8,64}$/u)
 
 export const backupRepositoryPasswordSchema = z.string().min(1).max(1_024)
 
-export const backupFilenameSchema = z
+const backupFilenameSchema = z
   .string()
   .min(1)
   .max(255)
@@ -73,7 +73,7 @@ export const backupTargetKindSchema = z.enum([
 
 // `tar_archive` is a volume as Docker reads it, gzipped,
 // with each file's owner, mode, and extended attributes, and its symlinks.
-export const backupArtifactKindSchema = z.enum([
+const backupArtifactKindSchema = z.enum([
   "archive",
   "database_dump",
   "platform_bundle",
@@ -106,7 +106,7 @@ export const backupReasonSchema = z.enum([
   "scheduled",
 ])
 
-export const backupStatusSchema = z.enum([
+const backupStatusSchema = z.enum([
   "queued",
   "running",
   "available",
@@ -123,7 +123,7 @@ export const backupTaskKindSchema = z.enum([
   "prune",
 ])
 
-export const backupTaskStatusSchema = z.enum([
+const backupTaskStatusSchema = z.enum([
   "queued",
   "running",
   "succeeded",

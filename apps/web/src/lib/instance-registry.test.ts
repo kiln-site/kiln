@@ -6,7 +6,6 @@ import * as TestClock from "effect/testing/TestClock"
 import { InstanceDirectory } from "@/effect/instance-ids"
 import {
   registerPreparedInstanceEffect,
-  recordCreatedInstanceEffect,
   reservePreparedInstanceEffect,
   syncInstanceRegistryEffect,
   updateInstanceDirectoryEffect,
@@ -128,19 +127,23 @@ describeMysql("instance registry", () => {
         Effect.gen(function* () {
           yield* resetDatabase
           yield* insertRelay("relay-race", { created_by: "relay-owner" })
-          const created = server({ id: "cli-server", name: "From the CLI" })
+          const created = server({ id: "new-server", name: "Creative" })
           // A snapshot read after the create lands first: the Relay's owner
           // holds it until Hearth records who made it.
           yield* syncInstanceRegistryEffect("relay-race", [created])
           assert.strictEqual(
-            (yield* instances)["cli-server"]?.ownerId,
+            (yield* instances)["new-server"]?.ownerId,
             "relay-owner"
           )
 
-          yield* recordCreatedInstanceEffect("relay-race", created, "user-one")
+          yield* registerPreparedInstanceEffect(
+            "relay-race",
+            created,
+            "user-one"
+          )
 
           assert.strictEqual(
-            (yield* instances)["cli-server"]?.ownerId,
+            (yield* instances)["new-server"]?.ownerId,
             "user-one"
           )
           // The stand-in's sessions on it end: their Relay hears of it.
@@ -153,7 +156,7 @@ describeMysql("instance registry", () => {
               subject_id,
               scope_id,
             ]),
-            [["relay-owner", "cli-server"]]
+            [["relay-owner", "new-server"]]
           )
         })
     )
@@ -164,18 +167,26 @@ describeMysql("instance registry", () => {
         Effect.gen(function* () {
           yield* resetDatabase
           yield* insertRelay("relay-race", { created_by: "relay-owner" })
-          const created = server({ id: "cli-server", name: "From the CLI" })
+          const created = server({ id: "new-server", name: "Creative" })
           yield* syncInstanceRegistryEffect("relay-race", [created])
           const sql = yield* SqlClient.SqlClient
           // As a transfer writes it.
-          yield* sql`UPDATE ${sql(databaseTableName("instance"))} SET owner_id = 'recipient', owner_provisional = 0 WHERE instance_id = 'cli-server'`
+          yield* sql`UPDATE ${sql(databaseTableName("instance"))} SET owner_id = 'recipient', owner_provisional = 0 WHERE instance_id = 'new-server'`
 
-          yield* recordCreatedInstanceEffect("relay-race", created, "user-one")
-          // A retried record changes nothing either.
-          yield* recordCreatedInstanceEffect("relay-race", created, "user-one")
+          yield* registerPreparedInstanceEffect(
+            "relay-race",
+            created,
+            "user-one"
+          )
+          // A retried registration changes nothing either.
+          yield* registerPreparedInstanceEffect(
+            "relay-race",
+            created,
+            "user-one"
+          )
 
           assert.strictEqual(
-            (yield* instances)["cli-server"]?.ownerId,
+            (yield* instances)["new-server"]?.ownerId,
             "recipient"
           )
         })

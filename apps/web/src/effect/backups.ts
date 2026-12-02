@@ -878,25 +878,6 @@ export const reserveDatabaseBackupEffect = Effect.fn("backups.reserveDatabase")(
     })
 )
 
-export const reservePlatformBackupEffect = Effect.fn("backups.reservePlatform")(
-  (input: {
-    backupId: string
-    createdBy: string
-    name: string
-    relayId: string
-    requestedMaxBytes: number | null
-    storageIds: ReadonlyArray<string | null>
-    targetId: string
-    taskId: string
-  }) =>
-    reserveBackupCreateEffect({
-      ...input,
-      artifactKind: "platform_bundle",
-      exclude: [],
-      targetKind: "platform",
-    })
-)
-
 /**
  * Reserves a full backup of a volume, archived through Docker on its Relay,
  * live or with what uses it stopped.
@@ -2040,49 +2021,6 @@ const backupTargetSortSql = `(CASE backup.target_kind
   WHEN 'database' THEN COALESCE(managed_database.name, '')
   ELSE ''
 END)`
-
-export const listBackupCatalogEffect = Effect.fn("backups.list")(function* () {
-  const database = yield* Database
-  const rows = yield* database.queryRows<BackupRow>(
-    "backup_catalog_list",
-    `SELECT ${backupCatalogColumns}
-       FROM ${databaseTable("backup")} backup
-       ${latestBackupTaskJoin}
-      WHERE backup.status <> 'deleted'
-      ORDER BY backup.created_at DESC, backup.id DESC`
-  )
-  const artifactRows = yield* database.queryRows<BackupCatalogArtifactRow>(
-    "backup_artifact_catalog_list",
-    `SELECT artifact.id, artifact.backup_id, artifact.storage_id,
-            artifact.status, artifact.filename, artifact.object_key,
-            artifact.bytes, artifact.checksum_sha256, artifact.error,
-            artifact.error_code, ${checkingSql("artifact")}
-       FROM ${databaseTable("backup_artifact")} artifact
-       JOIN ${databaseTable("backup")} backup ON backup.id = artifact.backup_id
-      WHERE backup.status <> 'deleted' AND artifact.status <> 'deleted'
-      ORDER BY artifact.created_at ASC, artifact.id ASC`
-  )
-  const artifactsByBackup = new Map<string, Array<BackupArtifactRecord>>()
-  for (const artifact of artifactRows) {
-    const records = artifactsByBackup.get(artifact.backup_id) ?? []
-    records.push({
-      bytes: nullableDatabaseNumber(artifact.bytes, "backup artifact bytes"),
-      checking: Boolean(Number(artifact.checking)),
-      checksumSha256: artifact.checksum_sha256,
-      error: artifact.error,
-      errorCode: artifact.error_code ?? null,
-      filename: artifact.filename,
-      id: artifact.id,
-      objectKey: artifact.object_key,
-      status: artifact.status,
-      storageId: artifact.storage_id,
-    })
-    artifactsByBackup.set(artifact.backup_id, records)
-  }
-  return rows.map((row) =>
-    backupCatalogRecordFromRow(row, artifactsByBackup.get(row.id) ?? [])
-  ) satisfies Array<BackupCatalogRecord>
-})
 
 function backupCatalogRecordFromRow(
   row: BackupRow,
