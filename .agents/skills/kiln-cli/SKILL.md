@@ -655,6 +655,9 @@ Interpret the result narrowly:
   the CLI runs elsewhere and the handshake times out, publish the port on a
   reachable host address; do not describe the loopback binding as universally
   unavailable or as proof of a firewall problem.
+- A transfer whose remote file, or the folder an upload goes in, isn't there
+  fails with `not_found`; retrying won't help. `sftp_failed` is retryable only
+  when the connection was lost or not made in time.
 - If list and read work but upload and download fail, focus on the SFTP
   bootstrap response, Relay SFTP reachability, authentication, or host-key
   verification. General file reads do not use the same transfer path.

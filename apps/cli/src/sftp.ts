@@ -3,12 +3,14 @@ import { basename, posix } from "node:path"
 
 import type { CliSftp } from "@workspace/contracts"
 import { Effect, Predicate } from "effect"
-import { Client } from "ssh2"
+import { Client, utils } from "ssh2"
 import type { SFTPWrapper } from "ssh2"
 
 import type { KilnSession } from "./config.js"
 import { saveDownload, writeChunk } from "./downloads.js"
 import { commandError } from "./errors.js"
+
+const { STATUS_CODE } = utils.sftp
 
 /**
  * Downloads a file, saved as every download is (`saveDownload`): whole, or
@@ -265,44 +267,70 @@ function expectedHostHash(connection: typeof CliSftp.Type): string {
 }
 
 function sftpError(operation: string, cause: unknown) {
-  const detail = sftpReason(cause)
+  const { code, detail, retryable } = sftpReason(cause)
   return commandError({
     cause,
-    code: "sftp_failed",
+    code,
     message: `SFTP ${operation} failed.`,
-    retryable: true,
+    retryable,
     ...(detail ? { detail } : {}),
   })
 }
 
 // Why SFTP failed, in the CLI's words: the SSH client's and the server's
-// own messages can name hosts and paths, and are never shown.
-function sftpReason(cause: unknown): string | null {
-  if (!Predicate.isObject(cause)) return null
+// own messages can name hosts and paths, and are never shown. Retrying can
+// help only when the connection was lost, or never made in time; a missing
+// path or a refusal stays what it is.
+function sftpReason(cause: unknown): {
+  code: string
+  detail: string | null
+  retryable: boolean
+} {
+  const failed = (detail: string | null, retryable: boolean) => ({
+    code: "sftp_failed",
+    detail,
+    retryable,
+  })
+  if (!Predicate.isObject(cause)) return failed(null, true)
   if ("level" in cause) {
     switch (cause.level) {
       case "client-authentication":
-        return "The SFTP server refused the credential; sign in again with `kiln login`."
+        return failed(
+          "The SFTP server refused the credential; sign in again with `kiln login`.",
+          false
+        )
       case "client-timeout":
-        return "The SFTP server didn't answer in time."
+        return failed("The SFTP server didn't answer in time.", true)
       case "client-dns":
       case "client-socket":
-        return "The SFTP server couldn't be reached."
+        return failed("The SFTP server couldn't be reached.", true)
       case "handshake":
       case "protocol":
-        return "The SFTP connection couldn't be set up securely, as when the server's host key isn't the one Hearth gave."
+        return failed(
+          "The SFTP connection couldn't be set up securely, as when the server's host key isn't the one Hearth gave.",
+          false
+        )
     }
   }
   // An SFTP status, as the server answered a request.
-  if ("code" in cause) {
+  if ("code" in cause && typeof cause.code === "number") {
     switch (cause.code) {
-      case 2:
-        return "Nothing is at that path on the server."
-      case 3:
-        return "The server refused access to that path."
-      case 4:
-        return "The server couldn't do it."
+      case STATUS_CODE.NO_SUCH_FILE:
+        return {
+          code: "not_found",
+          detail: "Nothing is at that path on the server.",
+          retryable: false,
+        }
+      case STATUS_CODE.PERMISSION_DENIED:
+        return failed("The server refused access to that path.", false)
+      case STATUS_CODE.NO_CONNECTION:
+      case STATUS_CODE.CONNECTION_LOST:
+        return failed("The SFTP connection was lost.", true)
+      default:
+        return failed("The server couldn't do it.", false)
     }
   }
-  return null
+  // Whatever else ends a transfer, as when the connection closes with
+  // requests unanswered.
+  return failed(null, true)
 }
