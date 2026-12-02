@@ -6,6 +6,7 @@ import {
   type DatabaseEngine,
 } from "@workspace/contracts"
 
+import { InvalidRequestError } from "@/effect/errors"
 import { defaultBrickCatalog } from "@/server/brick-catalogs.server"
 
 // The Bricks a database is created from: the database Bricks of Kiln's own
@@ -33,7 +34,9 @@ export async function requiredDatabaseBrick(
     (candidate) => candidate.source === source
   )
   if (!brick) {
-    throw new Error("This isn't one of Kiln's database Bricks")
+    throw new InvalidRequestError({
+      message: "This isn't one of Kiln's database Bricks",
+    })
   }
   const { iconSvg: _iconSvg, source: _source, ...definition } = brick
   return { definition, engine: databaseEngineSchema.parse(brick.type) }

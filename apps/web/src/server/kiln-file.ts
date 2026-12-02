@@ -55,7 +55,7 @@ export const createKilnFileApp = createServerFn({ method: "POST" })
     const user = await requireEligibleResourceUser()
     const { createAppFromKilnFile } =
       await import("@/server/kiln-file-install.server")
-    return createAppFromKilnFile(user, data)
+    return createAppFromKilnFile({ user }, data)
   })
 
 /** Has an App that deploys from a repository follow the Kiln file there. */

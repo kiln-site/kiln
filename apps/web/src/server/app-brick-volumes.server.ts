@@ -6,7 +6,6 @@ import {
   type AppMount,
 } from "@workspace/contracts"
 
-import type { AuthenticatedUser } from "@/lib/auth-session"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { exclusive, resourceKey } from "@/operations/lanes"
@@ -74,7 +73,8 @@ export const brickVolumeMounts = (
  * Relay's volumes: the same install tried again uses it.
  */
 export async function makeBrickVolumes(
-  user: AuthenticatedUser,
+  /** How the Relay is told who asked (`relaySubject`). */
+  subject: string,
   relay: PersistedRelay,
   volumes: ReadonlyArray<Pick<BrickVolume, "id" | "name">>
 ): Promise<void> {
@@ -86,7 +86,7 @@ export async function makeBrickVolumes(
         "relay.volumes.create",
         { id, name },
         30_000,
-        user.id
+        subject
       )
     )
   }

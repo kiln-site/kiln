@@ -39,8 +39,7 @@ import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { connectDatabase } from "@/server/database-connections.server"
 import { saveDatabaseNames } from "@/server/database-public.server"
-import { createDatabase } from "@/server/database-create.server"
-import { reserveInstanceId } from "@/lib/instance-ids.server"
+import { createDatabaseFor } from "@/server/database-create.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
   authorizedDatabase,
@@ -190,14 +189,9 @@ export const getDatabaseBricks = createServerFn({ method: "GET" }).handler(
 
 export const createManagedDatabase = createServerFn({ method: "POST" })
   .validator(createDatabaseInputSchema)
-  .handler(async ({ data: { idempotencyKey, ...data } }) => {
-    const user = await requireEligibleResourceUser()
-    const id = await reserveInstanceId(
-      "database",
-      `database.create:${user.id}:${idempotencyKey}`
-    )
-    return runOperationPromise(createDatabase, { ...data, id }, { user })
-  })
+  .handler(async ({ data }) =>
+    createDatabaseFor({ user: await requireEligibleResourceUser() }, data)
+  )
 
 // Reads the credentials it rotates once admitted, so a rotation never
 // starts from one another just replaced. It holds the database's

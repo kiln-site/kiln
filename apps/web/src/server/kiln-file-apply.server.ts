@@ -66,7 +66,7 @@ const applyKilnFile = resourceOperation({
   ],
   doing: "Applying its Kiln file",
   permission: () => "app.manage",
-  run: async (user, input) => {
+  run: async (user, input, subject) => {
     const { app, relay } = await authorizedAppFor(user, input, "app.manage")
     const follows = app.kilnFile
     if (!follows)
@@ -131,7 +131,9 @@ const applyKilnFile = resourceOperation({
     // won't make, as one being deleted just then, is said by the file.
     await runAppEffect(
       "kilnFile.volumes.make",
-      promiseEffect(() => makeBrickVolumes(user, relay, planned.volumes)).pipe(
+      promiseEffect(() =>
+        makeBrickVolumes(subject, relay, planned.volumes)
+      ).pipe(
         Effect.mapError(
           (cause) =>
             new KilnFileError({
@@ -147,7 +149,7 @@ const applyKilnFile = resourceOperation({
     const routed = await runAppEffect(
       "kilnFile.routes.save",
       saveKilnRoutesEffect(
-        user,
+        { user },
         { id: app.appId, relayId: relay.id },
         { follows: true, routes: input.file.routes }
       )

@@ -678,7 +678,7 @@ describeMysql("web route hostnames", () => {
               runAppEffect(
                 "kilnFile.routes.save",
                 saveKilnRoutesEffect(
-                  user,
+                  { user },
                   { id: appId, relayId },
                   {
                     routes: domains.map((hostname) => ({

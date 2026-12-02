@@ -39,6 +39,7 @@ import {
   type GitHubSyncRun,
 } from "@/effect/github-sync"
 import { countAppGitHubSourcesEffect } from "@/effect/app-deployments"
+import { ResourceNotFoundError, StateConflictError } from "@/effect/errors"
 import {
   deleteSourceTrustedAccountEffect,
   insertSourceTrustedAccountEffect,
@@ -900,7 +901,10 @@ async function usableConnection(user: AuthenticatedUser, id: string) {
     loadGitHubConnectionCredentialEffect({ id })
   )
   if (connection.ownerUserId !== user.id && !isPlatformAdmin(user)) {
-    throw new Error("GitHub connection not found")
+    throw new ResourceNotFoundError({
+      message: "GitHub connection not found",
+      resource: "github-connection",
+    })
   }
   return connection
 }
@@ -912,10 +916,14 @@ export async function connectionToken(
 ) {
   const connection = await usableConnection(user, connectionId)
   if (!connection.installation) {
-    throw new Error("Install the GitHub App on an account first")
+    throw new StateConflictError({
+      message: "Install the GitHub App on an account first",
+    })
   }
   if (connection.installation.suspended) {
-    throw new Error("The GitHub App is suspended on this account")
+    throw new StateConflictError({
+      message: "The GitHub App is suspended on this account",
+    })
   }
   return runAppEffect(
     "github.app.installationToken",

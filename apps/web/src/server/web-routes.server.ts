@@ -28,6 +28,7 @@ import {
   operation,
   runOperationPromise,
   signedIn,
+  type PersonCaller,
 } from "@/operations/operation"
 import {
   requireResourcePermission,
@@ -383,11 +384,11 @@ async function serveNewAppHandler(
  * route it doesn't have.
  */
 export async function serveNewAppBestEffort(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   input: ServeNewAppInput
 ): Promise<void> {
   await recoverPromise(
-    () => runOperationPromise(serveNewApp, input, { user }),
+    () => runOperationPromise(serveNewApp, input, caller),
     (cause) =>
       console.warn(
         `[Kiln Domains] App ${input.appId} was created, but its address could not be routed to its website:`,

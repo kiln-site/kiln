@@ -44,7 +44,7 @@ const createInstanceGroupInputSchema = z.strictObject({
 export const createInstanceGroup = createServerFn({ method: "POST" })
   .validator(createInstanceGroupInputSchema)
   .handler(async ({ data }) =>
-    createInstanceGroupFor(await requireEligibleResourceUser(), data)
+    createInstanceGroupFor({ user: await requireEligibleResourceUser() }, data)
   )
 
 // The group an instance is in, with the members this person may see.

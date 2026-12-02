@@ -14,6 +14,7 @@ import {
   type BrickVariableValue,
 } from "@workspace/contracts"
 
+import { InvalidRequestError } from "@/effect/errors"
 import type { AppBrickRecord } from "@/effect/managed-apps"
 
 import { hasPlatformPermission } from "@/lib/access-control"
@@ -43,7 +44,11 @@ async function requiredAppBrick(
   const found = (await installableBricks(user)).find(
     ({ brick }) => brick.source === source && appBrickProblem(brick) === null
   )
-  if (!found) throw new Error("This isn't an App Brick in your catalogs")
+  if (!found) {
+    throw new InvalidRequestError({
+      message: "This isn't an App Brick in your catalogs",
+    })
+  }
   return found
 }
 
@@ -108,7 +113,9 @@ export async function installedAppBrick(
   const { iconSvg: _iconSvg, source: _source, ...recipe } = brick
   const answered = brickInstallAnswers(recipe, answers, makeBrickSecret)
   const installed = appBrickDeploy(recipe, answered)
-  if ("problem" in installed) throw new Error(installed.problem)
+  if ("problem" in installed) {
+    throw new InvalidRequestError({ message: installed.problem })
+  }
   return {
     deploys: installed.deploy,
     // By its ID in Kiln's own catalog: another catalog's Brick by that ID

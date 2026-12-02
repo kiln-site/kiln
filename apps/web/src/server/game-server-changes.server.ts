@@ -50,7 +50,7 @@ import {
   operation,
   runOperationPromise,
   signedIn,
-  type OperationCaller,
+  type PersonCaller,
 } from "@/operations/operation"
 import {
   brickLibraryKey,
@@ -117,7 +117,7 @@ const createInstance = operation<
  * same request sent again creates no second server.
  */
 export async function createGameServerFor(
-  caller: OperationCaller & { readonly user: AuthenticatedUser },
+  caller: PersonCaller,
   data: z.infer<typeof hearthCreateInstanceInputSchema>
 ) {
   const scope = `${caller.user.id}:${data.idempotencyKey}`
