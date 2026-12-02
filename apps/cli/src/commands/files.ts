@@ -6,7 +6,7 @@ import { Argument, Command } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { forceFlag, refuseToReplace } from "../downloads.js"
-import { usageError } from "../errors.js"
+import { commandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
 import { answer, formatBytes, line, tableOr } from "../output.js"
 import {
