@@ -59,7 +59,6 @@ import {
   changeInstanceStartup,
   createGameServerFor,
   saveCustom,
-  visibleGameServerBrickSource,
 } from "@/server/game-server-changes.server"
 import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
@@ -67,6 +66,7 @@ import {
   readConsoleHistory,
   readSftpConnection,
 } from "@/server/game-server-reads.server"
+import { installableBrickSource } from "@/server/installable-bricks.server"
 import {
   locateReadableInstance,
   readInstanceInfo,
@@ -426,7 +426,7 @@ const brickSource = (relayId: string, reference: string) =>
   Effect.gen(function* () {
     const user = yield* person
     const visible = yield* promiseEffect(() =>
-      visibleGameServerBrickSource(user, reference)
+      installableBrickSource(user, "server", reference)
     )
     if (visible) return visible
     if (!reference.startsWith("https://")) {

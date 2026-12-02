@@ -275,8 +275,7 @@ export async function getGitHubSyncRunsHandler(): Promise<
 }
 
 /** The sources the viewer can see and use, for Infrastructure → Sources. */
-export async function getGitHubSourcesHandler() {
-  const user = await requireEligibleResourceUser()
+export async function getGitHubSourcesHandler(user: AuthenticatedUser) {
   const [connections, syncs, deployments] = await Promise.all([
     runAppEffect("github.connections.load", loadGitHubConnectionsEffect()),
     runAppEffect("github.syncs.load", loadGitHubSyncsEffect()),
@@ -638,10 +637,10 @@ function trustedAccountsLane(connectionId: string) {
   return exclusive(partKey(githubConnectionKey(connectionId), "trusted"))
 }
 
-export async function listGitHubRepositoriesHandler(data: {
-  connectionId: string
-}) {
-  const user = await requireEligibleResourceUser()
+export async function listGitHubRepositoriesHandler(
+  user: AuthenticatedUser,
+  data: { connectionId: string }
+) {
   const token = await connectionToken(user, data.connectionId)
   const repositories = await runAppEffect(
     "github.repositories.list",

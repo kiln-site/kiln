@@ -56,6 +56,7 @@ import {
   brickLibraryKey,
   visibleBrickCatalogs,
 } from "@/server/brick-catalogs.server"
+import { namedBrick } from "@/server/visible-bricks.server"
 import {
   brickRecipeDefinition,
   isBrickSourceChange,
@@ -424,17 +425,22 @@ async function visibleRecipeDefinition(
   user: AuthenticatedUser,
   source: string
 ) {
-  const brick = (await visibleGameServerBricks(user)).find(
-    (candidate) => candidate.source === source
+  const brick = namedBrick(
+    await visibleGameServerBricks(user),
+    source,
+    (it) => it
   )
   if (!brick) return null
   return brickRecipeDefinition(brick)
 }
 
-// The game servers' Bricks a person may run: their catalogs', and their own
-// custom ones where they may use those. Another kind's Brick isn't one a
-// game server runs.
-async function visibleGameServerBricks(user: AuthenticatedUser) {
+/**
+ * The game servers' Bricks a person may run: their catalogs', and their
+ * own custom ones where they may use those, each catalog's copy its own,
+ * since a Relay reads each. Another kind's Brick isn't one a game server
+ * runs.
+ */
+export async function visibleGameServerBricks(user: AuthenticatedUser) {
   const canUseCustomBricks = hasPlatformPermission(
     user,
     "platform.bricks.add-custom"
@@ -449,28 +455,4 @@ async function visibleGameServerBricks(user: AuthenticatedUser) {
     ...catalogs.flatMap((catalog) => catalog.bricks),
     ...customBricks,
   ].filter((brick) => brick.kind === "game-server")
-}
-
-/**
- * The source of a game server's Brick a person may run, named by its
- * source or by its ID in their catalogs; null when none of theirs is.
- */
-export async function visibleGameServerBrickSource(
-  user: AuthenticatedUser,
-  reference: string
-): Promise<string | null> {
-  const bricks = await visibleGameServerBricks(user)
-  const bySource = bricks.find((brick) => brick.source === reference)
-  if (bySource) return bySource.source
-  const sources = new Set(
-    bricks
-      .filter((brick) => brick.metadata.id === reference)
-      .map((brick) => brick.source)
-  )
-  if (sources.size > 1) {
-    throw new InvalidRequestError({
-      message: `More than one of your catalogs has a Brick ${reference}; name it by its URL`,
-    })
-  }
-  return [...sources][0] ?? null
 }

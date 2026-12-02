@@ -6,6 +6,7 @@ import {
 
 import { listBrickCatalogsEffect } from "@/effect/brick-catalogs"
 import { listCustomBricksEffect } from "@/effect/custom-bricks"
+import { InvalidRequestError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { hasPlatformPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -111,4 +112,30 @@ export async function installableBricks(
       .filter((brick) => !sources.has(brick.source))
       .map((brick) => ({ brick, own: false })),
   ]
+}
+
+/**
+ * The Brick a reference names among the ones a kind is created from: by
+ * its source, or else by its ID, which must then be one source's. Each
+ * kind keeps its own candidates; every kind names one this way. Null when
+ * none is named.
+ */
+export function namedBrick<Candidate>(
+  candidates: ReadonlyArray<Candidate>,
+  reference: string,
+  brickOf: (candidate: Candidate) => Brick
+): Candidate | null {
+  const bySource = candidates.find(
+    (candidate) => brickOf(candidate).source === reference
+  )
+  if (bySource) return bySource
+  const byId = candidates.filter(
+    (candidate) => brickOf(candidate).metadata.id === reference
+  )
+  if (new Set(byId.map((candidate) => brickOf(candidate).source)).size > 1) {
+    throw new InvalidRequestError({
+      message: `More than one of your catalogs has a Brick ${reference}; name it by its URL`,
+    })
+  }
+  return byId[0] ?? null
 }

@@ -41,7 +41,7 @@ import {
 } from "@/server/managed-database-access"
 
 export interface CreateDatabaseInput {
-  /** The Brick it runs, by its source in a catalog the person sees. */
+  /** The Brick it runs, of Kiln's own catalog, by its source or its ID. */
   brick: string
   /** Generated when left out. Ignored by an engine with no named databases. */
   databaseName?: string
@@ -130,7 +130,7 @@ export async function createDatabaseHandler(
   const subject = relaySubject(caller)
   const relay = await requiredRelay(data.relayId)
   // Its engine is its Brick's type.
-  const { definition, engine } = await requiredDatabaseBrick(data.brick)
+  const { definition, engine, source } = await requiredDatabaseBrick(data.brick)
   // A database listens on its Brick's first port.
   const internalPort = definition.deploy?.ports?.[0]?.port
   if (typeof internalPort !== "number") {
@@ -175,7 +175,7 @@ export async function createDatabaseHandler(
     "managedDatabases.record.create",
     createManagedDatabaseRecordEffect({
       brickId: definition.metadata.id,
-      brickSource: data.brick,
+      brickSource: source,
       createdBy: caller.user.id,
       databaseId: id,
       databaseName,
@@ -198,7 +198,7 @@ export async function createDatabaseHandler(
           idempotencyKey: randomUUID(),
           name: data.name,
           password,
-          recipe: data.brick,
+          recipe: source,
           recipeDefinition: definition,
           username,
           variables: data.variables ?? {},

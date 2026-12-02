@@ -23,6 +23,7 @@ import { hydrateBrickIcon } from "@/lib/brick-catalog-source.server"
 import {
   customBricksOf,
   installableBricks,
+  namedBrick,
   visibleBricks,
   type VisibleBrick,
 } from "@/server/visible-bricks.server"
@@ -36,13 +37,24 @@ import {
 /** A secret Kiln makes for a Brick that asks for one, as a Relay does. */
 export const makeBrickSecret = () => randomBytes(24).toString("base64url")
 
-// The App Brick at a source, of those this person may install from.
+/** The App Bricks this person may install an App from. */
+export async function installableAppBricks(
+  user: AuthenticatedUser
+): Promise<Array<VisibleBrick>> {
+  return (await installableBricks(user)).filter(
+    ({ brick }) => appBrickProblem(brick) === null
+  )
+}
+
+// The App Brick a reference names, of those this person may install from.
 async function requiredAppBrick(
-  source: string,
+  reference: string,
   user: AuthenticatedUser
 ): Promise<VisibleBrick> {
-  const found = (await installableBricks(user)).find(
-    ({ brick }) => brick.source === source && appBrickProblem(brick) === null
+  const found = namedBrick(
+    await installableAppBricks(user),
+    reference,
+    ({ brick }) => brick
   )
   if (!found) {
     throw new InvalidRequestError({
@@ -84,14 +96,14 @@ export async function offeredAppBricks(user: AuthenticatedUser) {
 }
 
 /**
- * The folders the App Brick at a source keeps, which no answer changes: an
- * install makes a volume for each, settled before it runs.
+ * The folders the App Brick a reference names keeps, which no answer
+ * changes: an install makes a volume for each, settled before it runs.
  */
 export async function appBrickFolders(
-  source: string,
+  reference: string,
   user: AuthenticatedUser
 ): Promise<ReadonlyArray<string>> {
-  return appBrickVolumes((await requiredAppBrick(source, user)).brick)
+  return appBrickVolumes((await requiredAppBrick(reference, user)).brick)
 }
 
 /** What an App keeps of the ports its Brick published, when it has any. */
@@ -101,16 +113,17 @@ export function publishedBy(ports: AppBrickDeploy["ports"]) {
 }
 
 /**
- * What the App Brick at a source deploys with these answers, and what an
- * App made from it keeps of it: nothing for one of Kiln's generic Bricks.
+ * What the App Brick a reference names deploys with these answers, and
+ * what an App made from it keeps of it: nothing for one of Kiln's generic
+ * Bricks.
  */
 export async function installedAppBrick(
-  source: string,
+  reference: string,
   answers: Readonly<Record<string, BrickVariableValue>>,
   user: AuthenticatedUser
 ): Promise<{ deploys: AppBrickDeploy; follows: AppBrickRecord | undefined }> {
-  const { brick, own } = await requiredAppBrick(source, user)
-  const { iconSvg: _iconSvg, source: _source, ...recipe } = brick
+  const { brick, own } = await requiredAppBrick(reference, user)
+  const { iconSvg: _iconSvg, source, ...recipe } = brick
   const answered = brickInstallAnswers(recipe, answers, makeBrickSecret)
   const installed = appBrickDeploy(recipe, answered)
   if ("problem" in installed) {
