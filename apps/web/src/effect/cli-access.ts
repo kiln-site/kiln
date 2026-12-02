@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import {
   cliAccessTokenPrefix,
   couldBeCliAccessToken,
+  relaySubject,
   type CliAccessDuration,
   type CliAccessMode,
   type CliDeviceCodeResponse,
@@ -23,7 +24,6 @@ import {
 } from "@/lib/authorization-revision"
 import { betterAuthSecrets, cliDefaultAccessDays } from "@/lib/environment"
 import type { PlatformRole } from "@/lib/permissions"
-import { relaySubject } from "@/operations/operation"
 
 const DEVICE_CODE_TTL_MS = 10 * 60_000
 const DEVICE_POLL_INTERVAL_SECONDS = 3

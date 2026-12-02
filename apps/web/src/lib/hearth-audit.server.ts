@@ -6,6 +6,7 @@ import { Clock, Effect, Predicate } from "effect"
 import {
   appIdFromFileRoot,
   isRelayFileRoot,
+  parseCliRelaySubject,
   relayOperationRetentionMs,
 } from "@workspace/contracts"
 import type {
@@ -61,9 +62,9 @@ export interface AuditEvent {
  */
 export function auditActorForSubject(subject: string | undefined): AuditActor {
   if (!subject) return { credentialId: null, kind: "system", userId: null }
-  const cli = /^cli\/([^/]+)\/(.+)$/u.exec(subject)
+  const cli = parseCliRelaySubject(subject)
   return cli
-    ? { credentialId: cli[1]!, kind: "cli", userId: cli[2]! }
+    ? { credentialId: cli.credentialId, kind: "cli", userId: cli.userId }
     : { credentialId: null, kind: "user", userId: subject }
 }
 

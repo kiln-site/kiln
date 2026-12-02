@@ -11,6 +11,7 @@ import {
   type LaneLock,
   type LaneTicket,
 } from "@workspace/operations"
+import { relaySubject } from "@workspace/contracts"
 import { Cause, Clock, Duration, Effect, Exit, Metric, Schema } from "effect"
 
 import { Database } from "@/effect/database"
@@ -185,20 +186,6 @@ export const asking = (
   args.user && args.subject
     ? Effect.succeed({ person: args.user, subject: args.subject })
     : Effect.die(new Error("This needs a signed-in person"))
-
-/**
- * How a Relay is told who asked, for its audit and Hearth's: the person, or
- * for the CLI the credential they asked through as well, which both record
- * as the CLI's (`cli/<credential>/<user>`, read by `auditActorForSubject`).
- */
-export function relaySubject(caller: {
-  readonly user: { readonly id: string }
-  readonly credentialId?: string | null | undefined
-}): string {
-  return caller.credentialId
-    ? `cli/${caller.credentialId}/${caller.user.id}`
-    : caller.user.id
-}
 
 /** The audit's actor for a caller. */
 export function actorOf(caller: OperationCaller): AuditActor {

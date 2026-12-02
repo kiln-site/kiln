@@ -5,6 +5,7 @@ import {
   instanceNouns,
   relayControlDeadlineMs,
   relaySnapshotSchema,
+  relaySubject,
   relayVolumesSchema,
 } from "@workspace/contracts"
 import { Cause, Duration, Effect, Schema } from "effect"
@@ -53,7 +54,7 @@ import {
   startDurableOperation,
 } from "@/operations/durable"
 import { exclusive, resourceKey, type Initiator } from "@/operations/lanes"
-import { inLanes, relaySubject } from "@/operations/operation"
+import { inLanes } from "@/operations/operation"
 import { RelayCommandError, relayCommand } from "@/operations/relay-command"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { cleanUpDeletedResourceEffect } from "@/server/resource-deletion-cleanup"

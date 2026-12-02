@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
-import { relayInstanceSchema, relaySnapshotSchema } from "@workspace/contracts"
+import {
+  parseCliRelaySubject,
+  relayInstanceSchema,
+  relaySnapshotSchema,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { auditActorForSubject } from "@/lib/hearth-audit.server"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperationPromise } from "@/operations/operation"
 import { backUpTargets } from "@/server/backup-operations.server"
@@ -327,13 +332,20 @@ describeMysql("Backup runs", () => {
               )
             )
 
+          const credentialId = randomUUID()
           yield* backUp(null)
-          yield* backUp("cli-credential")
+          yield* backUp(credentialId)
 
-          assert.deepStrictEqual(relay.subjects, [
-            user.id,
-            `cli/cli-credential/${user.id}`,
+          // Read as Hearth's audit and the Relay's do: the person, then the
+          // CLI acting for them.
+          assert.deepStrictEqual(relay.subjects.map(auditActorForSubject), [
+            { credentialId: null, kind: "user", userId: user.id },
+            { credentialId, kind: "cli", userId: user.id },
           ])
+          assert.deepStrictEqual(
+            relay.subjects.map((subject) => parseCliRelaySubject(subject)),
+            [null, { credentialId, userId: user.id }]
+          )
         })
     )
 

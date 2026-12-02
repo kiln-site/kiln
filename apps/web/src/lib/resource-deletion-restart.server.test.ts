@@ -1,4 +1,5 @@
 import { assert, layer } from "@effect/vitest"
+import { parseCliRelaySubject } from "@workspace/contracts"
 import { Effect, Exit, Layer, Ref, Scope } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
@@ -6,6 +7,7 @@ import { afterAll, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { auditActorForSubject } from "@/lib/hearth-audit.server"
 import { OperationsEngine } from "@/operations/engine"
 import {
   OperationsEngineService,
@@ -131,6 +133,9 @@ const seedSchedule = Effect.gen(function* () {
   })
 })
 
+// A CLI credential's ID, as Hearth issues them.
+const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
+
 describeMysql("A deletion across a Hearth restart", () => {
   layer(TestDatabase)((it) => {
     // Asked for through the CLI, the deletion tells its Relay so for as
@@ -146,7 +151,7 @@ describeMysql("A deletion across a Hearth restart", () => {
 
           const first = yield* startHearth
           yield* requestResourceDeletionEffect({
-            credentialId: "cli-credential",
+            credentialId: cliCredential,
             finalBackup: true,
             kind: "instance",
             relayId,
@@ -164,7 +169,17 @@ describeMysql("A deletion across a Hearth restart", () => {
           yield* stopHearth(second)
 
           assert.strictEqual(done?.status, "completed")
-          const cli = "cli/cli-credential/owner"
+          const cli = `cli/${cliCredential}/owner`
+          // Both Hearth's audit and the Relay's read it as the CLI's.
+          assert.deepStrictEqual(auditActorForSubject(cli), {
+            credentialId: cliCredential,
+            kind: "cli",
+            userId: "owner",
+          })
+          assert.deepStrictEqual(parseCliRelaySubject(cli), {
+            credentialId: cliCredential,
+            userId: "owner",
+          })
           const askedAs = (from: number, operation: string) =>
             relay.subjects
               .slice(from)
@@ -185,7 +200,7 @@ describeMysql("A deletion across a Hearth restart", () => {
           // MariaDB hands JSON back as text.
           const actor =
             typeof row?.actor === "string" ? JSON.parse(row.actor) : row?.actor
-          assert.include(actor, { credentialId: "cli-credential" })
+          assert.include(actor, { credentialId: cliCredential })
         }).pipe(TestClock.withLive),
       120_000
     )

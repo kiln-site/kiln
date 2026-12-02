@@ -1,0 +1,26 @@
+// How Hearth tells a Relay who asked for a change, for both their audits: a
+// person by their user ID, or a CLI credential acting for one as
+// `cli/<credential>/<user>`. Hearth builds it and both sides read it here,
+// so what one writes the other always classifies the same way.
+
+const cliSubjectPattern = /^cli\/([0-9a-f-]{36})\/([0-9A-Za-z_-]{1,64})$/u
+
+/** The subject for a person, or for a CLI credential acting for them. */
+export function relaySubject(caller: {
+  readonly user: { readonly id: string }
+  readonly credentialId?: string | null | undefined
+}): string {
+  return caller.credentialId
+    ? `cli/${caller.credentialId}/${caller.user.id}`
+    : caller.user.id
+}
+
+/** The credential and user a CLI's subject names; null for anything else. */
+export function parseCliRelaySubject(
+  subject: string
+): { readonly credentialId: string; readonly userId: string } | null {
+  const match = cliSubjectPattern.exec(subject)
+  return match?.[1] && match[2]
+    ? { credentialId: match[1], userId: match[2] }
+    : null
+}

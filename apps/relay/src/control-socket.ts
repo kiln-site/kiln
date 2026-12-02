@@ -34,6 +34,7 @@ import {
   isAuditedRelayControlOperation,
   relayControlOperationChanges,
   relayControlOperationRefusedWhilePaused,
+  parseCliRelaySubject,
   type HostedScopeType,
 } from "@workspace/contracts"
 import type {
@@ -1436,7 +1437,7 @@ function auditDetailsForRequest(
     details.permission = permission
   }
   if (request.subject) {
-    const cliSubject = parseCliSubject(request.subject)
+    const cliSubject = parseCliRelaySubject(request.subject)
     details.subject = cliSubject?.userId ?? request.subject
     if (cliSubject) {
       details.source = "cli"
@@ -1510,15 +1511,6 @@ function auditDetailsForRequest(
     }
   }
   return details
-}
-
-function parseCliSubject(
-  subject: string
-): { credentialId: string; userId: string } | null {
-  const match = /^cli\/([0-9a-f-]{36})\/([0-9A-Za-z_-]{1,64})$/u.exec(subject)
-  return match?.[1] && match[2]
-    ? { credentialId: match[1], userId: match[2] }
-    : null
 }
 
 function closeClientSockets(
