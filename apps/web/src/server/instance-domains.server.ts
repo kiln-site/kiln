@@ -525,6 +525,13 @@ const appDomains: DomainKind = {
     }),
 }
 
+// A database's name is no web route: asked with a path or a service, the
+// request means something else, and is refused rather than read as the
+// name alone, whose last would close it.
+const noRoute = refused(
+  "A database's domain reaches its public port, with no service or path"
+)
+
 const databaseDomains: DomainKind = {
   list: (asker, target) =>
     Effect.gen(function* () {
@@ -555,9 +562,7 @@ const databaseDomains: DomainKind = {
         return yield* refused("A database has no primary address")
       }
       if (input.service !== undefined || input.path !== undefined) {
-        return yield* refused(
-          "A database's domain reaches its public port, with no service or path"
-        )
+        return yield* noRoute
       }
       const added = yield* runOperation(
         addDatabaseName,
@@ -584,6 +589,7 @@ const databaseDomains: DomainKind = {
   // As deleting its row on the Domains table does; its last closes it.
   remove: (caller, target, at) =>
     Effect.gen(function* () {
+      if (at.path !== undefined) return yield* noRoute
       const row = (yield* listResourceWebHostnamesEffect(
         resourceOf(target)
       )).find(
