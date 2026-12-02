@@ -56,10 +56,13 @@ export function CredentialsDialog({
   open,
   onOpenChange,
 }: {
+  // What its Relay holds of it, where the page knows: the list doesn't, and
+  // Hearth refuses a backup of nothing there with why.
   database: Pick<
     ManagedDatabase,
     "id" | "name" | "relayId" | "permissions" | "engine" | "databaseName"
-  >
+  > &
+    Partial<Pick<ManagedDatabase, "inventoryStatus" | "provisioning">>
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
@@ -312,10 +315,13 @@ export function ImportDatabaseDialog({
   open,
   onOpenChange,
 }: {
+  // What its Relay holds of it, where the page knows: the list doesn't, and
+  // Hearth refuses a backup of nothing there with why.
   database: Pick<
     ManagedDatabase,
     "id" | "name" | "relayId" | "permissions" | "engine" | "databaseName"
-  >
+  > &
+    Partial<Pick<ManagedDatabase, "inventoryStatus" | "provisioning">>
   // A file already chosen, such as one dropped on the Info page.
   initialFile?: File | null
   open: boolean
@@ -453,10 +459,13 @@ export function WipeDatabaseDialog({
   database,
   onOpenChange,
 }: {
+  // What its Relay holds of it, where the page knows: the list doesn't, and
+  // Hearth refuses a backup of nothing there with why.
   database: Pick<
     ManagedDatabase,
     "id" | "name" | "relayId" | "permissions" | "engine" | "databaseName"
-  >
+  > &
+    Partial<Pick<ManagedDatabase, "inventoryStatus" | "provisioning">>
   onOpenChange: (open: boolean) => void
 }) {
   const queryClient = useQueryClient()
@@ -541,10 +550,13 @@ export function DeleteDatabaseDialog({
   onDeleted,
   onOpenChange,
 }: {
+  // What its Relay holds of it, where the page knows: the list doesn't, and
+  // Hearth refuses a backup of nothing there with why.
   database: Pick<
     ManagedDatabase,
     "id" | "name" | "relayId" | "permissions" | "engine" | "databaseName"
-  >
+  > &
+    Partial<Pick<ManagedDatabase, "inventoryStatus" | "provisioning">>
   open: boolean
   // Runs before the database lists refresh, so a page showing the database
   // can leave first.
@@ -553,7 +565,16 @@ export function DeleteDatabaseDialog({
 }) {
   const queryClient = useQueryClient()
   const confirmation = useDeleteConfirmation(database.name)
-  const supportsBackup = databaseEngineSupportsLogicalBackups(database.engine)
+  // A final backup is offered only of data a dump can reach, as Hearth
+  // refuses one asked of anything else.
+  const backupUnavailable = !databaseEngineSupportsLogicalBackups(
+    database.engine
+  )
+    ? "This database engine does not support logical backups."
+    : database.inventoryStatus === "missing" || database.provisioning
+      ? "Its Relay holds no data of this database to back up."
+      : null
+  const supportsBackup = backupUnavailable === null
   const [createBackup, setCreateBackup] = React.useState(supportsBackup)
   const [backupDestination, setBackupDestination] = React.useState("local")
   const remove = useMutation({
@@ -614,7 +635,7 @@ export function DeleteDatabaseDialog({
             label="Back up database before deleting"
             open={open}
             pending={remove.isPending}
-            unavailable="This database engine does not support logical backups."
+            unavailable={backupUnavailable ?? undefined}
             onCreateBackupChange={setCreateBackup}
             onDestinationChange={setBackupDestination}
           />

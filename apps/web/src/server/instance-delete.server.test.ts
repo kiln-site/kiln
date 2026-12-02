@@ -361,23 +361,34 @@ describeMysql("Deleting an instance", () => {
       60_000
     )
 
-    // A database is backed up first only when that's asked, its Relay runs
-    // it, and a dump can reach its data; only then does it take backing up.
+    // A database is backed up first when that's asked, which takes backing
+    // it up and data a dump can reach. One asked of a database with none is
+    // refused, recording nothing, rather than skipped.
     it.effect(
-      "backs a database up first only when it can, taking backing up only then",
+      "backs a database up first when asked, and refuses a backup it can't take",
       () =>
         Effect.gen(function* () {
           // An engine whose data no dump reaches.
           yield* seed("redis")
           relay.databases.add(databaseId)
-          yield* remove("database", { createBackup: true })
+          assert.strictEqual(
+            yield* refusal(remove("database", { createBackup: true })),
+            "InvalidRequestError"
+          )
+          assert.lengthOf(yield* deletions, 0)
+          yield* remove("database", { createBackup: false })
           const redis = yield* until(databaseId, ["completed", "failed"])
           assert.strictEqual(redis?.status, "completed")
 
           // One its Relay lists nothing of, as after a delete that stopped
           // partway.
           yield* seed()
-          yield* remove("database", { createBackup: true })
+          assert.strictEqual(
+            yield* refusal(remove("database", { createBackup: true })),
+            "InvalidRequestError"
+          )
+          assert.lengthOf(yield* deletions, 0)
+          yield* remove("database", { createBackup: false })
           const missing = yield* until(databaseId, ["completed", "failed"])
           assert.strictEqual(missing?.status, "completed")
           assert.lengthOf(yield* selectRows("backup"), 0)

@@ -210,7 +210,13 @@ export const databaseEngineSchema = z.enum([
 
 export const databaseIdSchema = instanceIdSchema
 
-export const relayDatabaseNameSchema = z.string().trim().min(1).max(120)
+/** The longest name a database or an App may have. */
+export const MAXIMUM_RESOURCE_NAME_LENGTH = 120
+export const relayDatabaseNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAXIMUM_RESOURCE_NAME_LENGTH)
 
 // What joins a database's network, by its kind's code name: a game server,
 // an App (every service of it), or another database.

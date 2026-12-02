@@ -581,9 +581,15 @@ describeMysql("what every instance can be asked to do", () => {
           )
           assert.deepStrictEqual(whole, {
             kind: "tunnel",
+            name: "Home",
             outcomes: [
-              { error: null, gatewayId, relayId },
-              { error: null, gatewayId: otherGatewayId, relayId: otherRelayId },
+              { error: null, failure: null, gatewayId, relayId },
+              {
+                error: null,
+                failure: null,
+                gatewayId: otherGatewayId,
+                relayId: otherRelayId,
+              },
             ],
           })
 
@@ -595,7 +601,8 @@ describeMysql("what every instance can be asked to do", () => {
           )
           assert.deepStrictEqual(part, {
             kind: "tunnel",
-            outcomes: [{ error: null, gatewayId, relayId }],
+            name: "Home",
+            outcomes: [{ error: null, failure: null, gatewayId, relayId }],
           })
           assert.strictEqual(
             (yield* Effect.promise(() => stop(gatewayId, "relay-operator")))

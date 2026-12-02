@@ -115,11 +115,13 @@ export type DeleteVerb<Kind extends InstanceLocation["kind"]> = (
 
 /**
  * Limits as the instance's kind takes them, which its verb reads
- * (`asked`): all of a game server's, the ones of a database's that
- * change, or each of an App's services'.
+ * (`asked`): a patch of a game server's or a database's, where one left out
+ * stays as it is; every one of an App's services' (`serviceLimits`), or a
+ * patch of one of them (`service`, `limits`).
  */
 export interface LimitsInput {
   readonly limits?: unknown
+  readonly service?: unknown
   readonly serviceLimits?: unknown
 }
 

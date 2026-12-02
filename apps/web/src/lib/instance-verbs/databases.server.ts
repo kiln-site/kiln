@@ -1,4 +1,5 @@
 import {
+  MAXIMUM_RESOURCE_NAME_LENGTH,
   databaseEngineSupportsLogicalBackups,
   instanceNouns,
   instancePowerPermission,
@@ -9,7 +10,7 @@ import {
 import { Effect } from "effect"
 import { z } from "zod"
 
-import { ResourceNotFoundError } from "@/effect/errors"
+import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 import {
   listManagedDatabaseRecordsEffect,
   renameManagedDatabaseRecordEffect,
@@ -133,7 +134,7 @@ export const databases = {
       const { name } = yield* asked(
         nameSchema,
         input,
-        "A database's name can't be that"
+        `A database's name is 1 to ${MAXIMUM_RESOURCE_NAME_LENGTH} characters`
       )
       const relay = yield* relayOf(target)
       yield* renameManagedDatabaseRecordEffect(relay.id, target.id, name)
@@ -142,10 +143,11 @@ export const databases = {
     }),
   }),
 
-  // Backed up first, when that's asked, only if it holds data a dump can
-  // reach: not one that never finished provisioning, nor one its Relay
-  // lists nothing of, as when an earlier delete stopped partway, whose
-  // leftover data volume the Relay keeps.
+  // Backed up first when that's asked, which takes data a dump can reach:
+  // not one that never finished provisioning, nor one its Relay lists
+  // nothing of, as when an earlier delete stopped partway, whose leftover
+  // data volume the Relay keeps. A backup asked of one that has none is
+  // refused, rather than the deletion going on without it.
   delete: Effect.fnUntraced(function* (asker, target, input) {
     yield* withoutVolumes(input, instanceNouns.database)
     const relay = yield* relayOf(target)
@@ -167,26 +169,36 @@ export const databases = {
         resource: "database",
       })
     }
+    // Asked whether a backup is wanted or not, so a Relay that is away
+    // refuses the deletion now rather than leave it to run on reconnect.
+    const present = yield* onRelay(relay, target.id, asker.subject)
+    if (input.createBackup) {
+      const nothing = !databaseEngineSupportsLogicalBackups(database.engine)
+        ? `A ${database.engine} database has no dump to back up`
+        : present === "missing"
+          ? "Its Relay has nothing of this database left to back up"
+          : present === "provisioning"
+            ? "This database hasn't finished being set up, so it has nothing to back up"
+            : null
+      if (nothing) {
+        return yield* new InvalidRequestError({
+          message: `${nothing}. Delete it without a final backup.`,
+        })
+      }
+    }
     yield* requireDeleteConfirmationEffect({
       confirmation: input.confirmation,
       name: database.name,
       password: input.password,
       user: asker.person,
     })
-    // Asked whether a backup is wanted or not, so a Relay that is away
-    // refuses the deletion now rather than leave it to run on reconnect.
-    const present = yield* onRelay(relay, target.id, asker.subject)
-    const finalBackup =
-      input.createBackup &&
-      present === "running" &&
-      databaseEngineSupportsLogicalBackups(database.engine)
-    if (finalBackup) {
+    if (input.createBackup) {
       yield* requireRelayPermissionEffect({
         ...scope,
         permission: "backup.create",
       })
     }
-    return { finalBackup, storageId: input.storageId }
+    return { finalBackup: input.createBackup, storageId: input.storageId }
   }),
 } satisfies InstanceVerbs<"database">
 

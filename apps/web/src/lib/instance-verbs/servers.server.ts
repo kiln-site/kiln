@@ -1,9 +1,12 @@
 import {
+  MAXIMUM_INSTANCE_NAME_LENGTH,
   instanceNouns,
   instancePowerPermission,
   projectRelayInstanceOverview,
   relayInstanceNameSchema,
   relayInstanceSchema,
+  resolveResourceLimits,
+  resourceLimitsInputSchema,
   resourceLimitsSchema,
   type RelayInstance,
 } from "@workspace/contracts"
@@ -26,6 +29,7 @@ import {
 } from "@/lib/scope-authorization.server"
 import { exclusive } from "@/operations/lanes"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
+import { requiredRelayInstance } from "@/server/bricks.server"
 import { redeployServer } from "@/server/instance-deploy.server"
 
 import {
@@ -62,7 +66,7 @@ const answered = (relay: PersistedRelay, instance: RelayInstance) => ({
   server: { ...projectRelayInstanceOverview(instance), relayId: relay.id },
 })
 
-const limitsSchema = z.object({ limits: resourceLimitsSchema })
+const limitsSchema = z.object({ limits: resourceLimitsInputSchema })
 const nameSchema = z.object({ name: relayInstanceNameSchema })
 
 export const servers = {
@@ -124,17 +128,28 @@ export const servers = {
   }),
 
   // Saved at once; the game server takes them the next time it restarts.
+  // What's asked is a patch: a limit left out keeps what its Relay has saved
+  // now, read under the lane every change of its limits holds, so changes
+  // to different limits never undo each other. A page sends them all.
   limits: resourceVerb({
     doing: "Changing this game server's limits",
     permission: () => "instance.limits.write",
     lock: { part: "config" },
     run: Effect.fnUntraced(function* (asker, target, input) {
-      const { limits } = yield* asked(
+      const { limits: patch } = yield* asked(
         limitsSchema,
         input,
-        "A game server takes all of its limits at once"
+        "A game server's limits are its memory, CPU and disk"
       )
       const relay = yield* relayOf(target)
+      const current = yield* promiseEffect(() =>
+        requiredRelayInstance(relay, target.id)
+      )
+      const limits = yield* asked(
+        resourceLimitsSchema,
+        resolveResourceLimits(current.pendingLimits ?? current.limits, patch),
+        "A game server's limits can't be that"
+      )
       const instance = yield* askRelay(
         relay,
         "instance.limits.write",
@@ -156,7 +171,7 @@ export const servers = {
       const { name } = yield* asked(
         nameSchema,
         input,
-        "A game server's name can't be that"
+        `A game server's name is 1 to ${MAXIMUM_INSTANCE_NAME_LENGTH} characters`
       )
       const relay = yield* relayOf(target)
       const instance = yield* askRelay(
