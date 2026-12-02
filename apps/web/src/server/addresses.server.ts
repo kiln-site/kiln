@@ -1429,12 +1429,23 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
       message: "Finish deleting this domain before editing it",
     })
   }
+  // What the change leaves out stays as the row has it now, or as the
+  // rename under way will leave it.
+  const named = row.next ?? row
+  const domainName = input.domain ?? named.vanityDomain
+  if (domainName === null) {
+    return yield* InvalidRequestError.make({
+      message: "Choose the domain this address goes under",
+    })
+  }
+  const vanityLabel =
+    input.vanityLabel ?? vanityLabelOf(named.hostname, named.vanityDomain)
   // Renaming within a disabled domain is fine; moving onto one isn't.
   const domain = yield* configuredDomainEffect(
-    input.domain,
-    input.domain === row.vanityDomain
+    domainName,
+    domainName === row.vanityDomain
   )
-  if (input.domain !== row.vanityDomain) {
+  if (domainName !== row.vanityDomain) {
     yield* requireUsableDomainEffect(resource, domain, actor)
   }
   const { apiToken, blacklistPatterns } =
@@ -1444,12 +1455,12 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
     apiToken,
     blacklistPatterns: ownsVanityDomain(domain, actor) ? [] : blacklistPatterns,
   }
-  if (!vanityLabelAllowed(input.vanityLabel, credential.blacklistPatterns)) {
+  if (!vanityLabelAllowed(vanityLabel, credential.blacklistPatterns)) {
     return yield* InvalidRequestError.make({
-      message: `${input.vanityLabel}.${domain.domain} is reserved`,
+      message: `${vanityLabel}.${domain.domain} is reserved`,
     })
   }
-  const hostname = `${input.vanityLabel}.${domain.domain}`.toLowerCase()
+  const hostname = `${vanityLabel}.${domain.domain}`.toLowerCase()
   const context = contextFor(resource, { endpoint })
   const update = Effect.gen(function* () {
     // A rename still under way finishes before another starts, so no name
@@ -1459,13 +1470,13 @@ const updateGameAddressEffect = Effect.fn("domains.instance.update")(function* (
       yield* availableVanityLabelEffect(
         credential,
         domain,
-        [input.vanityLabel],
+        [vanityLabel],
         current
       )
       yield* beginInstanceDomainRenameEffect({
         domain: domain.domain,
         id: current.id,
-        vanityLabel: input.vanityLabel,
+        vanityLabel,
       })
     }
     return yield* reconciledEffect(row.id, context)

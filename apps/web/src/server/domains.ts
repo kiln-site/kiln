@@ -90,11 +90,13 @@ const createInstanceDomainInputSchema = instanceDomainInputSchema.extend({
   vanityLabel: vanityLabelSchema.optional(),
 })
 
+// A change names only what changes: a name or a domain left out keeps the
+// address's own, as it stands once its game server's DNS is held.
 const updateInstanceDomainInputSchema = z.object({
-  domain: domainNameSchema,
+  domain: domainNameSchema.optional(),
   id: domainIdSchema,
   primary: z.boolean(),
-  vanityLabel: vanityLabelSchema,
+  vanityLabel: vanityLabelSchema.optional(),
 })
 
 const removeInstanceDomainInputSchema = z.object({ id: domainIdSchema })

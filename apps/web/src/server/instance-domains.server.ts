@@ -11,7 +11,6 @@ import { Effect } from "effect"
 import {
   listInstanceGameAddressesEffect,
   listResourceWebHostnamesEffect,
-  vanityLabelOf,
   type Address,
   type WebHostnameResource,
 } from "@/effect/addresses"
@@ -422,27 +421,27 @@ const serverDomains: DomainKind = {
       }
       yield* removeRoute(caller, { ...target, kind: "server" }, at)
     }),
-  // As its Network page's star does: its join address, renamed to itself.
+  // As its Network page's star does, naming only the star: the address
+  // keeps its name as it stands once the lane is held.
   primary: (caller, target, at) =>
     Effect.gen(function* () {
       const join =
         at.path === undefined ? yield* joinAt(target, at.hostname) : undefined
-      if (!join?.vanityDomain) {
+      if (!join) {
         return yield* refused(
           "A game server's primary address is one of its join addresses"
         )
       }
       yield* runOperation(
         renameInstanceDomain,
-        {
-          domain: join.vanityDomain,
-          id: join.id,
-          primary: true,
-          vanityLabel: vanityLabelOf(join.hostname, join.vanityDomain),
-        },
+        { id: join.id, primary: true },
         caller
       )
-      const row = yield* joinAt(target, join.hostname)
+      const rows = yield* listInstanceGameAddressesEffect(
+        target.relayId,
+        target.id
+      )
+      const row = rows.find((candidate) => candidate.id === join.id)
       return joinDomain(row ?? { ...join, primary: true })
     }),
 }
