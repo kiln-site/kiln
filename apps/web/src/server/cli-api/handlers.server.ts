@@ -3,6 +3,7 @@ import {
   CliInvalid,
   CliNotFound,
   appFileRootId,
+  relaySubject,
   databaseFileRootId,
   instanceNouns,
   type CliLogEvent,
@@ -32,7 +33,7 @@ import {
   readRelayFile,
   readRelayOverviews,
 } from "@/server/relay-snapshots.server"
-import { relaySubject, type Asker } from "@/operations/operation"
+import type { Asker } from "@/operations/operation"
 
 import { refusals } from "./errors.server"
 import { cliPrincipal } from "./middleware.server"
@@ -210,11 +211,18 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
     .handle("history", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
+        if (!consoleResource(target)) {
+          return yield* lacks(
+            target,
+            (noun) => `A ${noun} has no log of its own; follow a gateway's`
+          )
+        }
+        // Only a game server's Relay keeps a console history to read.
         if (target.kind !== "server") {
           return yield* lacks(
             target,
             (noun) =>
-              `A ${noun} keeps no console history; follow its log instead`
+              `A ${noun}'s log has no history to read; follow it instead (--follow)`
           )
         }
         const history = yield* readConsoleHistory(
@@ -238,20 +246,28 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
             (noun) => `A ${noun} has no log of its own; follow a gateway's`
           )
         }
+        const relayId = target.relayId
         const principal = yield* cliPrincipal
-        const lifecycle = new AbortController()
-        const iterator = openHearthRelayConsoleStream({
-          credentialId: principal.credentialId,
-          relayId: target.relayId,
-          resource,
-          signal: lifecycle.signal,
-          user: principal.user,
-        })
+        // The subscription belongs to the request: its scope closes it
+        // however the request ends, the CLI hanging up included, whether
+        // or not the answer was ever read.
+        const iterator = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const lifecycle = new AbortController()
+            const events = openHearthRelayConsoleStream({
+              credentialId: principal.credentialId,
+              relayId,
+              resource,
+              signal: lifecycle.signal,
+              user: principal.user,
+            })
+            return { events, lifecycle }
+          }),
+          ({ lifecycle }) => Effect.sync(() => lifecycle.abort())
+        ).pipe(Effect.map(({ events }) => events))
         // Its first event comes once the Relay has let the caller in, so a
         // refusal is answered as one rather than ending the stream.
-        const first = yield* promiseEffect(() => iterator.next()).pipe(
-          Effect.onError(() => Effect.sync(() => lifecycle.abort()))
-        )
+        const first = yield* promiseEffect(() => iterator.next())
         const rest: AsyncIterable<RelayConsoleStreamEvent> = {
           [Symbol.asyncIterator]: () => iterator,
         }
@@ -261,8 +277,7 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
           Stream.filter(
             (event): event is RelayLogEvent => event.type !== "ready"
           ),
-          Stream.map(logEvent),
-          Stream.ensuring(Effect.sync(() => lifecycle.abort()))
+          Stream.map(logEvent)
         )
       }).pipe(refusals)
     )

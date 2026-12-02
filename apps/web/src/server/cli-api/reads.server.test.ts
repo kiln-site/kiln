@@ -6,15 +6,18 @@ import {
   relayInstanceSchema,
   relayManagedDatabaseSchema,
   relaySnapshotSchema,
+  tunnelSchema,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
 import { createAppRecordEffect } from "@/effect/managed-apps"
+import { RelayUnavailableError } from "@/effect/errors"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AccessPermission } from "@/lib/permissions"
+import { handleCliApiRequest } from "@/server/cli-api/serve.server"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -34,6 +37,9 @@ const otherRelayId = "2".repeat(12)
 const serverId = "a".repeat(12)
 const appId = "c".repeat(12)
 const databaseId = "d".repeat(12)
+const tunnelId = "7".repeat(12)
+const gatewayId = "8".repeat(12)
+const otherGatewayId = "9".repeat(12)
 
 // What no answer may carry: a game server's startup answers, its Brick's
 // credentials, container IDs, host paths and a database's password.
@@ -150,6 +156,60 @@ vi.mock("@/lib/realtime-source.server", () => ({
   publishRealtimeChange: () => undefined,
 }))
 
+// A tunnel's gateway as its Relay lists it, where it is still a tunnel.
+const gateway = (id: string) =>
+  tunnelSchema.parse({
+    bindings: [],
+    brick: {
+      id: "tailscale",
+      images: {
+        dns: "coredns/coredns:1.14.7",
+        tailscale: "tailscale/tailscale:stable",
+      },
+      revision: 1,
+      source: null,
+    },
+    components: { coreDnsRunning: true, tailscaleRunning: true },
+    domains: ["kiln"],
+    hostname: "home",
+    id,
+    name: "Home",
+    observedState: "running",
+    status: {
+      connected: true,
+      ipv4Address: null,
+      ipv6Address: null,
+      message: null,
+    },
+    subnet: "10.165.55.0/24",
+    tailnetId: tunnelId,
+  })
+
+// A Relay's console as the proxy to it streams one: let in, one line, then
+// nothing until it is closed. Each subscription's signal says whether it
+// was closed.
+const consoles = vi.hoisted(() => ({ opened: [] as Array<AbortSignal> }))
+vi.mock("@/server/relay-console-proxy", () => ({
+  openHearthRelayConsoleStream: (input: { signal: AbortSignal }) => {
+    consoles.opened.push(input.signal)
+    return (async function* () {
+      yield { type: "ready", instanceId: "a".repeat(12), lifecycle: [] }
+      yield {
+        type: "line",
+        line: {
+          id: "line-1",
+          level: "info",
+          text: "Done (3.2s)!",
+          timestamp: "2026-01-01T00:00:00.000Z",
+        },
+      }
+      await new Promise((resolve) =>
+        input.signal.addEventListener("abort", resolve, { once: true })
+      )
+    })()
+  },
+}))
+
 const fileOperations = () =>
   relay.rpc.mock.calls.filter(([, operation]) =>
     String(operation).startsWith("instance.files")
@@ -181,10 +241,43 @@ const grant = (
     )
   })
 
+// The gateways each Relay lists, once a test adds a tunnel.
+const listedGateways: Record<string, ReadonlyArray<string>> = {}
+
+// What the Relay answers for these paths: refusals it words for whoever
+// asked, and a failure of its own whose text names its paths.
+const fileRefusals: Record<string, RelayUnavailableError> = {
+  "missing.txt": RelayUnavailableError.make({
+    code: "not_found",
+    message: "Nothing is at this path",
+    requestId: "relay-request-1",
+    retryable: false,
+  }),
+  "level.dat": RelayUnavailableError.make({
+    code: "invalid_input",
+    message: "The edited SNBT could not be encoded",
+    requestId: "relay-request-2",
+    retryable: false,
+  }),
+  "broken.txt": RelayUnavailableError.make({
+    code: "operation_failed",
+    message: "EIO: i/o error, open '/srv/kiln/instances/aaaa/broken.txt'",
+    requestId: "relay-request-3",
+    retryable: false,
+  }),
+  "busy.txt": RelayUnavailableError.make({
+    code: "too_many_requests",
+    message: "Too many requests are in flight",
+    requestId: "relay-request-4",
+    retryable: true,
+  }),
+}
+
 const verified = { emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)) }
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  for (const id of Object.keys(listedGateways)) delete listedGateways[id]
   yield* insertRelay(relayId, { enabled: 1, name: "Relay" })
   yield* insertRelay(otherRelayId, { enabled: 1, name: "Other" })
   const directory = yield* InstanceDirectory
@@ -221,24 +314,55 @@ const seed = Effect.gen(function* () {
     username: "site",
   })
   yield* insertUser("admin", { ...verified, role: "admin" })
-  for (const id of ["outsider", "server-reader", "backup-reader"]) {
+  for (const id of [
+    "outsider",
+    "server-reader",
+    "backup-reader",
+    "tunnel-owner",
+    "relay-reader",
+  ]) {
     yield* insertUser(id, verified)
   }
   yield* grant("server-reader", { id: serverId, type: "instance" }, [
     "instance.read",
   ])
   const tokens: Record<string, string> = {}
-  for (const id of ["admin", "outsider", "server-reader", "backup-reader"]) {
+  for (const id of [
+    "admin",
+    "outsider",
+    "server-reader",
+    "backup-reader",
+    "tunnel-owner",
+    "relay-reader",
+  ]) {
     tokens[id] = (yield* insertCliCredential(id, { mode: "read_only" })).token
   }
   relay.rpc.mockImplementation(
     async (
-      _relay,
+      _relay: { id: string },
       operation: string,
-      payload: { requests?: Array<{ id: string; view: string }> }
+      payload: {
+        path?: string
+        requests?: Array<{ id: string; view: string }>
+      }
     ) => {
       if (operation === "relay.snapshot") return snapshot
-      if (operation === "tunnel.list") return []
+      if (operation === "tunnel.list") {
+        return (listedGateways[_relay.id] ?? []).map(gateway)
+      }
+      if (operation === "instance.console.history") {
+        // A Relay reads at least 100 lines, whatever it's asked.
+        return {
+          instanceId: serverId,
+          lines: Array.from({ length: 100 }, (_, index) => ({
+            id: `line-${index}`,
+            level: "info",
+            text: `line ${index}`,
+            timestamp: null,
+          })),
+          truncated: false,
+        }
+      }
       if (operation === "app.list" || operation === "database.list") {
         return (payload.requests ?? []).map(({ id, view }) => ({
           id,
@@ -248,6 +372,8 @@ const seed = Effect.gen(function* () {
         }))
       }
       if (operation === "instance.files.read") {
+        const refusal = fileRefusals[payload.path ?? ""]
+        if (refusal) throw refusal
         return {
           content: "motd=Survival",
           decodedSize: 13,
@@ -427,6 +553,240 @@ describeMysql("what the CLI API lets a caller read", () => {
         })
         assert.strictEqual(hidden.status, 404)
       })
+    )
+
+    // One place decides who sees a tunnel and its gateways, as the Tunnels
+    // page does: its owner whatever their Relays, someone else through a
+    // grant on a gateway's Relay, that gateway alone. Every endpoint answers
+    // one they may not see just as one that doesn't exist.
+    it.effect("shows a tunnel and its gateways as the Tunnels page does", () =>
+      Effect.gen(function* () {
+        const tokens = yield* seed
+        const directory = yield* InstanceDirectory
+        yield* directory.claim("tunnel", tunnelId)
+        yield* insertRows("tunnel", {
+          created_at: 1,
+          id: tunnelId,
+          name: "Home",
+          owner_id: "tunnel-owner",
+          updated_at: 1,
+        })
+        for (const [id, on] of [
+          [gatewayId, relayId],
+          [otherGatewayId, otherRelayId],
+        ] as const) {
+          listedGateways[on] = [id]
+          yield* directory.claim("gateway", id, on)
+          yield* insertRows("tunnel_gateway", {
+            cleanup_next_attempt_at: 1,
+            id,
+            observed_at: 1,
+            owner_id: "tunnel-owner",
+            relay_id: on,
+            state: "{}",
+            tunnel_id: tunnelId,
+            updated_at: 1,
+          })
+        }
+        // Everything on the other Relay, nothing on the tunnel's first.
+        yield* grant(
+          "relay-reader",
+          { id: otherRelayId, type: "relay" },
+          ["instance.read"],
+          otherRelayId
+        )
+        const listed = (token: string) =>
+          askCliApi("/instances?kind=tunnel", { token }).pipe(
+            Effect.map(({ body }) =>
+              (
+                (body?.instances ?? []) as Array<{
+                  gateways: Array<{ id: string }>
+                  id: string
+                }>
+              ).map(({ gateways, id }) => [
+                id,
+                gateways.map((listed) => listed.id).sort(),
+              ])
+            )
+          )
+        const unknown = (path: string) =>
+          askCliApi(path.replace(/[0-9a-f]{12}/u, "e".repeat(12)), {
+            token: tokens.outsider,
+          })
+        const hidden = (path: string, token: string) =>
+          Effect.gen(function* () {
+            const answer = yield* askCliApi(path, { token })
+            const missing = yield* unknown(path)
+            assert.strictEqual(answer.status, 404, path)
+            assert.deepStrictEqual(
+              { ...answer.body, requestId: null },
+              { ...missing.body, requestId: null },
+              path
+            )
+          })
+
+        // Its owner sees it whole, with no grant on either Relay.
+        assert.deepStrictEqual(yield* listed(tokens["tunnel-owner"]), [
+          [tunnelId, [gatewayId, otherGatewayId]],
+        ])
+        for (const id of [tunnelId, gatewayId, otherGatewayId]) {
+          const shown = yield* askCliApi(`/instances/${id}`, {
+            token: tokens["tunnel-owner"],
+          })
+          assert.strictEqual(shown.status, 200, shown.text)
+        }
+        // A grant on one gateway's Relay shows that gateway alone.
+        assert.deepStrictEqual(yield* listed(tokens["relay-reader"]), [
+          [tunnelId, [otherGatewayId]],
+        ])
+        for (const id of [tunnelId, otherGatewayId]) {
+          const shown = yield* askCliApi(`/instances/${id}`, {
+            token: tokens["relay-reader"],
+          })
+          assert.strictEqual(shown.status, 200, shown.text)
+        }
+        yield* hidden(`/instances/${gatewayId}`, tokens["relay-reader"])
+        yield* hidden(`/instances/${gatewayId}/logs`, tokens["relay-reader"])
+        // Someone with neither sees none of it, on any endpoint.
+        assert.deepStrictEqual(yield* listed(tokens.outsider), [])
+        for (const id of [tunnelId, gatewayId, otherGatewayId]) {
+          yield* hidden(`/instances/${id}`, tokens.outsider)
+          yield* hidden(`/instances/${id}/logs`, tokens.outsider)
+          yield* hidden(`/instances/${id}/files`, tokens.outsider)
+        }
+        // Whoever sees it is told what it lacks.
+        const lacks = yield* askCliApi(`/instances/${tunnelId}/logs`, {
+          token: tokens["tunnel-owner"],
+        })
+        assert.strictEqual(lacks.status, 400)
+        assert.strictEqual(lacks.body?._tag, "CliInvalid")
+      })
+    )
+
+    // A Relay's words reach the CLI only for the refusals it words for
+    // whoever asked, typed by what they are; its own failure is the Relay's,
+    // without its text, findable by the Relay's request ID.
+    it.effect(
+      "passes on a Relay's refusals, and none of its failures' text",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const read = (path: string) =>
+            askCliApi(`/instances/${serverId}/files/content?path=${path}`, {
+              token: tokens.admin,
+            })
+
+          const missing = yield* read("missing.txt")
+          assert.strictEqual(missing.status, 404)
+          assert.include(missing.body, {
+            _tag: "CliNotFound",
+            message: "Nothing is at this path",
+            retryable: false,
+          })
+          const invalid = yield* read("level.dat")
+          assert.strictEqual(invalid.status, 400)
+          assert.include(invalid.body, {
+            _tag: "CliInvalid",
+            message: "The edited SNBT could not be encoded",
+          })
+          const busy = yield* read("busy.txt")
+          assert.strictEqual(busy.status, 409)
+          assert.include(busy.body, { _tag: "CliConflict", retryable: true })
+
+          const broken = yield* read("broken.txt")
+          assert.strictEqual(broken.status, 502)
+          assert.include(broken.body, {
+            _tag: "CliRelayUnavailable",
+            detail: "Relay request relay-request-3",
+            message: "The Relay could not complete the request.",
+          })
+          assert.notInclude(broken.text, "/srv/kiln")
+          assert.notInclude(broken.text, "EIO")
+        })
+    )
+
+    it.effect("gives every request its own ID", () =>
+      Effect.gen(function* () {
+        const tokens = yield* seed
+        const unknown = `/instances/${"e".repeat(12)}`
+
+        const answers = [
+          yield* askCliApi(unknown, { token: tokens.outsider }),
+          yield* askCliApi(unknown, { token: tokens.outsider }),
+          yield* askCliApi(`${unknown}/logs`, { token: tokens.outsider }),
+        ]
+
+        const requestIds = answers.map(({ body }) => body?.requestId)
+        for (const id of requestIds) assert.isString(id)
+        assert.strictEqual(new Set(requestIds).size, answers.length)
+      })
+    )
+
+    it.effect("answers as many of a game server's log lines as asked", () =>
+      Effect.gen(function* () {
+        const tokens = yield* seed
+
+        const answer = yield* askCliApi(`/instances/${serverId}/logs?limit=5`, {
+          token: tokens.admin,
+        })
+
+        assert.strictEqual(answer.status, 200, answer.text)
+        assert.deepStrictEqual(
+          (answer.body?.lines as Array<{ text: string }>).map(
+            ({ text }) => text
+          ),
+          ["line 95", "line 96", "line 97", "line 98", "line 99"]
+        )
+        assert.strictEqual(answer.body?.truncated, true)
+      })
+    )
+
+    // However a request to follow a log ends, its subscription to the
+    // Relay's console is closed: hung up on before it is let in, before its
+    // answer is read, or while it waits for the next line.
+    it.effect(
+      "closes a followed log's subscription however the request ends",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          consoles.opened.length = 0
+          const follow = (signal: AbortSignal) =>
+            handleCliApiRequest(
+              new Request(
+                `https://hearth.test/api/cli/v2/instances/${serverId}/logs/stream`,
+                { headers: { authorization: `Bearer ${tokens.admin}` }, signal }
+              )
+            )
+          const allClosed = Effect.promise(() =>
+            vi.waitFor(() => {
+              assert.isTrue(consoles.opened.every((signal) => signal.aborted))
+            })
+          )
+
+          // Hung up while it is still being authenticated.
+          const early = new AbortController()
+          void follow(early.signal)
+          early.abort()
+          yield* allClosed
+
+          // Answered, and hung up on before a byte of it is read.
+          const unread = new AbortController()
+          const answered = yield* Effect.promise(() => follow(unread.signal))
+          assert.strictEqual(answered.status, 200)
+          assert.lengthOf(consoles.opened, 1)
+          unread.abort()
+          yield* allClosed
+
+          // Hung up on while waiting for the line after its first.
+          const reading = new AbortController()
+          const streamed = yield* Effect.promise(() => follow(reading.signal))
+          const reader = streamed.body!.getReader()
+          const first = yield* Effect.promise(() => reader.read())
+          assert.include(new TextDecoder().decode(first.value), "Done (3.2s)!")
+          assert.lengthOf(consoles.opened, 2)
+          reading.abort()
+          yield* allClosed
+        })
     )
   })
 })

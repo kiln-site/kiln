@@ -31,7 +31,7 @@ export const readConsoleHistory = Effect.fn("Servers.console.history")(
       permission: "instance.console.read",
       instanceId: server.id,
     })
-    return yield* promiseEffect(async () =>
+    const history = yield* promiseEffect(async () =>
       relayConsoleSchema.parse(
         await relayRpc(
           await activeRelay(server.relayId),
@@ -42,6 +42,11 @@ export const readConsoleHistory = Effect.fn("Servers.console.history")(
         )
       )
     )
+    // The Relay reads at least its own minimum; whoever asked for fewer
+    // gets the latest of them.
+    return history.lines.length > limit
+      ? { ...history, lines: history.lines.slice(-limit), truncated: true }
+      : history
   }
 )
 

@@ -78,7 +78,8 @@ export class CliServersApi extends HttpApiGroup.make("servers").add(
 export class CliLogsApi extends HttpApiGroup.make("logs").add(
   HttpApiEndpoint.get("history", "/instances/:id/logs", {
     params: instance,
-    query: { limit: limit(2_000, 10_000) },
+    // The latest lines; a Relay keeps at most 5,000 of a console.
+    query: { limit: limit(2_000, 5_000) },
     success: CliLogs,
   }),
   HttpApiEndpoint.get("stream", "/instances/:id/logs/stream", {
@@ -105,6 +106,7 @@ export class CliFilesApi extends HttpApiGroup.make("files").add(
 
 export class CliBackupsApi extends HttpApiGroup.make("backups").add(
   HttpApiEndpoint.get("list", "/backups", {
+    // Newest first; Hearth reads them 50 to a page, one page after another.
     query: { limit: limit(50, 1_000) },
     success: CliBackups,
   }),
@@ -115,7 +117,8 @@ export class CliBackupsApi extends HttpApiGroup.make("backups").add(
 
 export class CliActivityApi extends HttpApiGroup.make("activity").add(
   HttpApiEndpoint.get("list", "/activity", {
-    query: { limit: limit(100, 1_000) },
+    // Newest first; Hearth reads at most 2,000 from each Relay.
+    query: { limit: limit(100, 2_000) },
     success: CliActivity,
   })
 ) {}
