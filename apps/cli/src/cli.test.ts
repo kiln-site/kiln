@@ -677,6 +677,58 @@ describe("kiln's secrets", () => {
         assert.notInclude(result.stderr, MARKER)
       }).pipe(Effect.scoped)
   )
+
+  // Signing out must never hand the next command, and its credential's
+  // requests, to another Hearth: a profile that happens to be named
+  // `default` is not a fallback.
+  it.effect(
+    "uses no other profile, not even one named default, after signing out",
+    () =>
+      Effect.gen(function* () {
+        const saved = (url: string) => ({
+          credential: { kind: "file", token: TOKEN },
+          url,
+        })
+        yield* Effect.promise(() =>
+          writeFile(
+            process.env.KILN_CONFIG!,
+            JSON.stringify({
+              activeProfile: "work",
+              profiles: {
+                default: saved("https://other.example.test"),
+                work: saved(HEARTH),
+              },
+              version: 2,
+            }),
+            { mode: 0o600 }
+          )
+        )
+        const loggedOut = yield* kiln(["logout", "--json"], {
+          unreachable: true,
+        })
+        assert.strictEqual(loggedOut.exitCode, 0)
+
+        const result = yield* kiln(["whoami", "--json"], {
+          status: 200,
+          body: whoami,
+        })
+        assert.strictEqual(result.exitCode, 3)
+        assert.strictEqual(result.requests.length, 0)
+      })
+  )
+
+  // A token pasted where a profile's name goes stays out of the terminal.
+  it.effect("doesn't say back what was typed where a profile's name goes", () =>
+    Effect.gen(function* () {
+      const result = yield* kiln(["whoami", "--profile", TOKEN], {
+        status: 200,
+        body: whoami,
+      })
+      assert.strictEqual(result.exitCode, 3)
+      assert.strictEqual(result.requests.length, 0)
+      assert.notInclude(result.stdout + result.stderr, TOKEN)
+    })
+  )
 })
 
 describe("kiln downloads", () => {
