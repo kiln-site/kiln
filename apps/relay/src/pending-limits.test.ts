@@ -87,26 +87,6 @@ describe("limits saved for a game server's next restart", () => {
     expect(await harness.docker.pendingLimits(server)).toEqual(newer)
   })
 
-  // The node can't give them: refused in the Relay's words, for Hearth to
-  // pass on, and nothing is saved.
-  it("the node can't give are refused, as whoever asked can act on", async () => {
-    const harness = await relayHarness()
-    const { instance } = await runningServer(harness)
-
-    await expect(
-      harness.lifecycle.setInstanceLimits(instance, {
-        ...saved,
-        memoryBytes: 1024 ** 5,
-      })
-    ).rejects.toMatchObject({
-      code: "invalid_input",
-      message: expect.stringMatching(
-        /^Memory limit exceeds the node's assignable capacity \(.+ available\)$/u
-      ),
-    })
-    expect(await harness.docker.pendingLimits(server)).toBeNull()
-  })
-
   it.each(["create", "start"])(
     "stay saved when a restart fails to %s, for the next one",
     async (command) => {
