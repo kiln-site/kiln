@@ -653,6 +653,27 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
+    // A link to a Brick can carry a token of its own: one Kiln refuses
+    // isn't said back.
+    it.effect("doesn't say back the address of a Brick it refuses", () =>
+      Effect.gen(function* () {
+        const { tokens } = yield* seed
+        const refused = yield* askCliApi("/databases", {
+          body: {
+            relayId,
+            brick: "https://bricks.example/private.yml?token=kiln-marker-7f3a",
+            name: "Data",
+            idempotencyKey: randomUUID(),
+          },
+          method: "POST",
+          token: tokens.admin,
+        })
+
+        assert.strictEqual(refused.status, 404, refused.text)
+        assert.notInclude(refused.text, "kiln-marker-7f3a")
+      })
+    )
+
     it.effect(
       "merges the startup variables a request gives into the server's, however many ask at once",
       () =>

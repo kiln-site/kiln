@@ -443,12 +443,16 @@ const brickSource = (kind: ResourceKind, reference: string, relayId: string) =>
       installableBrickSource(user, kind, reference)
     )
     if (visible) return visible
-    if (kind === "database" || !reference.startsWith("https://")) {
+    const address = reference.startsWith("https://")
+    if (kind === "database" || !address) {
+      // An ID is said back; an address isn't, since a link can carry a
+      // token of its own.
+      const named = address ? "at that address" : reference
       return yield* new CliNotFound({
         message:
           kind === "database"
-            ? `Kiln has no database Brick ${reference}`
-            : `None of your catalogs has a Brick ${reference}`,
+            ? `Kiln has no database Brick ${named}`
+            : `None of your catalogs has a Brick ${named}`,
         retryable: false,
       })
     }
