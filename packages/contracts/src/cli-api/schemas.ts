@@ -874,7 +874,8 @@ export const CliDomainHostname = Schema.String.check(
 
 /**
  * The path a web route answers on, where several share its hostname,
- * checked by Hearth as a route's path is saved.
+ * checked by Hearth as a route's path is saved. Naming one to remove or
+ * star, `none` (`NO_ROUTE_PATH`) is the route with no path.
  */
 export const CliDomainPath = Schema.String.check(
   Schema.isMinLength(1),

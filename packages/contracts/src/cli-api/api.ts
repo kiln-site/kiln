@@ -279,7 +279,8 @@ export class CliActivityApi extends HttpApiGroup.make("activity").add(
 /**
  * An instance's domains, by its ID: a game server's, an App's or a
  * database's. One to remove or star is named by its hostname, and by its
- * path where several web routes answer on it.
+ * path, or `none` for the one with no path, where several web routes
+ * answer on it.
  */
 export class CliDomainsApi extends HttpApiGroup.make("domains").add(
   HttpApiEndpoint.get("list", "/instances/:id/domains", {

@@ -127,12 +127,21 @@ runs the operation that kind's Network page runs:
   and its last removed closes it. A database has no primary address.
 
 A hostname and a path, in a request to add one or naming one to remove or
-star, are taken as a web route's are saved: trimmed, lowercased, and
-refused as invalid when they aren't a hostname or a URL path. One to remove
-or star is named by its hostname, and by its path where several web routes
-answer on it. A path names its route exactly, `/` included; left out, it
-names the hostname's only route, or else its route with no path, and
-several with paths of their own are refused, naming them. A tunnel and
+star, are taken as a web route's are saved: both trimmed, the hostname
+lowercased while a path keeps its case, and refused as invalid when they
+aren't a hostname or a URL path. One to remove or star is named by its
+hostname, and by its `path` query where several web routes answer on it:
+
+- A path names the route at that exact endpoint, `/` included, which isn't
+  the same as none.
+- `none` names the route with no path, answering on the whole hostname. A
+  path starts with `/`, so it can't be one. A database's name has no path,
+  and is refused with one, `none` included.
+- Left out, it names the hostname's only route. Where several answer, it's
+  refused as invalid, naming each the way it's typed: "Several web routes
+  answer on example.com. Name one by its path: none, /api".
+
+A path to add is a real path or left out, never `none`. A tunnel and
 its gateways have no domains of their own, and are refused saying so; a
 Relay's ID is not found, as on every instance endpoint.
 Renaming an address, taking over an existing record, Cloudflare's proxy
