@@ -62,7 +62,12 @@ import { listAppRecordsEffect, type AppRecord } from "@/effect/managed-apps"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
 import { setPrimaryAddressEffect } from "@/effect/primary-addresses"
 import { runAppEffect } from "@/effect/runtime"
-import { isPlatformAdmin, requireRelayPermission } from "@/lib/access-control"
+import {
+  isPlatformAdmin,
+  listUserGrants,
+  requireRelayPermission,
+} from "@/lib/access-control"
+import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import { accessPermissions, type AccessPermission } from "@/lib/permissions"
 import { requireTunnelManager } from "@/server/tunnel-access.server"
 import {
@@ -1346,6 +1351,71 @@ export async function loadTunnels(): Promise<TunnelsResult> {
       await runAppEffect("tunnelDns.pending", pendingGatewayDnsEffect())
     ),
     unavailableRelays: result.unavailableRelays,
+  }
+}
+
+/**
+ * The tunnels the viewer sees, and what they may do with each. A platform
+ * administrator sees and changes them all, and the owner of one sees and
+ * changes it. Anyone else sees a tunnel through a grant reaching a Relay one
+ * of its gateways is on, with that gateway and what it connects there, as
+ * `requireGatewayPermission` allows.
+ */
+export async function readTunnels(
+  user: AuthenticatedUser
+): Promise<TunnelsResult> {
+  const result = await loadTunnels()
+  if (isPlatformAdmin(user)) return result
+  const grants = await listUserGrants(user.id)
+  const relayPermissions = (relayId: string) => {
+    const held = effectiveScopePermissions(grants, {
+      relayId,
+      resourceId: relayId,
+      resourceType: "relay",
+    })
+    return held.has("instance.read")
+      ? gatewayPermissions.filter((permission) => held.has(permission))
+      : null
+  }
+  const tunnels = result.tunnels.flatMap((tunnel): Array<TunnelOverview> => {
+    if (tunnel.ownerId === user.id) {
+      return [{ ...tunnel, access: { ...tunnel.access, manage: true } }]
+    }
+    const permissions: Record<string, ReadonlyArray<AccessPermission>> = {}
+    for (const gateway of tunnel.gateways) {
+      const held = relayPermissions(gateway.relayId)
+      if (held) permissions[gateway.id] = held
+    }
+    const gateways = tunnel.gateways.filter(
+      ({ id }) => permissions[id] !== undefined
+    )
+    if (gateways.length === 0) return []
+    const relays = new Set(gateways.map(({ relayId }) => relayId))
+    const bindings = tunnel.bindings.filter(({ relayId }) =>
+      relays.has(relayId)
+    )
+    const members = new Set(bindings.map(({ memberId }) => memberId))
+    return [
+      {
+        ...tunnel,
+        access: { gateways: permissions, manage: false },
+        bindings,
+        gateways,
+        // Its Tailscale login is for those who change the tunnel.
+        integration: null,
+        names: tunnel.names.filter(({ memberId }) => members.has(memberId)),
+      },
+    ]
+  })
+  // Only the Relays of the tunnels the viewer sees.
+  const relays = new Set(
+    tunnels.flatMap(({ gateways }) => gateways.map(({ relayId }) => relayId))
+  )
+  return {
+    tunnels,
+    unavailableRelays: result.unavailableRelays.filter(({ id }) =>
+      relays.has(id)
+    ),
   }
 }
 

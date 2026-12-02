@@ -16,7 +16,6 @@ import {
   databaseRowsSchema,
   databaseIdSchema,
   newDatabaseNamesShape,
-  permissionRelayReach,
   relayDatabaseNameSchema,
   relayIdSchema,
   relayDatabaseContainerSchema,
@@ -28,22 +27,13 @@ import { Effect, Result } from "effect"
 import { z } from "zod"
 
 import {
-  listManagedDatabaseDirectoryEffect,
   loadManagedDatabaseCredentialEffect,
   rotateManagedDatabaseCredentialEffect,
 } from "@/effect/managed-databases"
 import { runAppEffect } from "@/effect/runtime"
-import {
-  isPlatformAdmin,
-  listUserGrants,
-  requireRelayPermission,
-} from "@/lib/access-control"
-import type { AccessGrant } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
-import { accessPermissions, grantHasPermission } from "@/lib/permissions"
+import { requireRelayPermission } from "@/lib/access-control"
 import type { AccessPermission } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { listPersistedRelays } from "@/lib/relay-registry"
 import { partKey, resourceKey, shared } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -55,6 +45,7 @@ import { resourceOperation } from "@/server/resource-operation.server"
 import {
   authorizedDatabase,
   databaseForViewer,
+  readManagedDatabaseDirectory,
   databaseRpc,
   publishDatabaseChange,
   requiredCredential,
@@ -94,14 +85,6 @@ const databaseMutateRequestSchema = databaseInputSchema.extend({
   request: databaseMutateInputSchema,
 })
 
-// What a database's pages check: what databases alone have, and what every
-// instance has that reaches a database.
-const databasePermissions = accessPermissions.filter(
-  (permission) =>
-    permission.startsWith("database.") ||
-    permissionRelayReach(permission).includes("database")
-)
-
 type DatabaseInventoryStatus = "available" | "missing" | "unavailable"
 export type ManagedDatabaseListItem = RelayManagedDatabase & {
   hasCredentials: boolean
@@ -113,60 +96,9 @@ export type ManagedDatabaseListItem = RelayManagedDatabase & {
 
 export const getManagedDatabaseDirectory = createServerFn({
   method: "GET",
-}).handler(async () => {
-  const user = await requireEligibleResourceUser()
-  const [persistedRelays, grants, records] = await Promise.all([
-    listPersistedRelays(),
-    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
-    runAppEffect(
-      "managedDatabases.directory",
-      listManagedDatabaseDirectoryEffect()
-    ),
-  ])
-  const relays = persistedRelays.filter((relay) => relay.enabled)
-  const relayNames = new Map(relays.map((relay) => [relay.id, relay.name]))
-  return records.flatMap((record) => {
-    const relayName = relayNames.get(record.relayId)
-    if (
-      !relayName ||
-      !hasDatabasePermission(
-        user,
-        grants,
-        record.relayId,
-        record.databaseId,
-        "database.read"
-      )
-    ) {
-      return []
-    }
-    return [
-      {
-        createdAt: record.createdAt,
-        engine: record.engine,
-        databaseName: record.databaseName,
-        hostname: `database-${record.databaseId}`,
-        brickId: record.brickId,
-        image: record.image,
-        internalPort: record.internalPort,
-        hasCredentials: true,
-        permissions: databasePermissions.filter((permission) =>
-          hasDatabasePermission(
-            user,
-            grants,
-            record.relayId,
-            record.databaseId,
-            permission
-          )
-        ),
-        id: record.databaseId,
-        name: record.name,
-        relayId: record.relayId,
-        relayName,
-        supportsImportExport: record.supportsImportExport,
-      },
-    ]
-  })
-})
+}).handler(async () =>
+  readManagedDatabaseDirectory(await requireEligibleResourceUser())
+)
 
 export const getManagedDatabaseCredential = createServerFn({ method: "GET" })
   .validator(databaseInputSchema)
@@ -565,25 +497,6 @@ function publishDatabaseCredentialChange(
     topics: ["database-credentials"],
     type: "hearth.invalidate",
   })
-}
-
-function hasDatabasePermission(
-  user: AuthenticatedUser,
-  grants: ReadonlyArray<AccessGrant>,
-  relayId: string,
-  databaseId: string | undefined,
-  permission: AccessPermission
-): boolean {
-  if (isPlatformAdmin(user)) return true
-  return grants.some(
-    (grant) =>
-      grant.relayId === relayId &&
-      grantHasPermission(grant, permission) &&
-      (grant.resourceType === "relay" ||
-        (grant.resourceType === "database" &&
-          databaseId !== undefined &&
-          grant.resourceId === databaseId))
-  )
 }
 
 function promiseResult<TResult>(run: () => Promise<TResult>) {
