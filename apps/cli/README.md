@@ -257,7 +257,8 @@ minimum. An App's are one service's, named with `--service` when it has
 several. `--limit` takes logs 1–5000, activity 1–2000, backups 1–1000. Server backups default to incremental restic snapshots and go to
 the Relay or one S3-compatible destination. `files write` writes a text
 file of at most 2 MiB, creating it in a folder that exists; larger files go
-through `files upload`.
+through `files upload`. `files read` prints a file of at most 2 MiB; a game
+server's larger file comes with `files download`.
 
 Local uploads and downloads use the Relay SFTP endpoint, which serves game
 servers' files, and verify its advertised SSH host-key fingerprint. HTTPS

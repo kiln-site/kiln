@@ -260,6 +260,12 @@ const fileRefusals: Record<string, RelayUnavailableError> = {
     requestId: "relay-request-2",
     retryable: false,
   }),
+  "big.bin": RelayUnavailableError.make({
+    code: "file_too_large",
+    message: "Files larger than 2097152 bytes cannot be edited",
+    requestId: "relay-request-9",
+    retryable: false,
+  }),
   "broken.txt": RelayUnavailableError.make({
     code: "operation_failed",
     message: "EIO: i/o error, open '/srv/kiln/instances/aaaa/broken.txt'",
@@ -698,6 +704,9 @@ describeMysql("what the CLI API lets a caller read", () => {
             _tag: "CliInvalid",
             message: "This file is binary and cannot be previewed as text",
           })
+          const big = yield* read("big.bin")
+          assert.strictEqual(big.status, 400)
+          assert.include(big.body, { _tag: "CliInvalid", reason: "too_large" })
           const busy = yield* read("busy.txt")
           assert.strictEqual(busy.status, 409)
           assert.include(busy.body, { _tag: "CliConflict", retryable: true })

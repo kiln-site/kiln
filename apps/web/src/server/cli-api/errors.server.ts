@@ -189,7 +189,11 @@ function fromRelay(cause: RelayUnavailableError): CliError | null {
     case "forbidden":
       return new CliForbidden(refusal)
     case "invalid":
-      return new CliInvalid(refusal)
+      return new CliInvalid(
+        cause.code === "file_too_large"
+          ? { ...refusal, reason: "too_large" }
+          : refusal
+      )
     case "not_found":
       return new CliNotFound(refusal)
     case "conflict":

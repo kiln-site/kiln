@@ -36,7 +36,10 @@ CLI is shown to what its caller may see, and each does only its part:
   refusals with the words it wrote for people, typed by their code
   (`relayRefusals` in `@workspace/contracts`: `not_found` is
   `CliNotFound`, `invalid_input` is `CliInvalid`, `operation_refused`,
-  `state_conflict` and a busy Relay are `CliConflict`). The Relay gives a
+  `state_conflict` and a busy Relay are `CliConflict`). A file too large
+  to read whole (`file_too_large`) is `CliInvalid` with `reason:
+  "too_large"`, so the CLI can offer another way to fetch it without
+  reading the words. The Relay gives a
   refusal's code only to words its own code wrote for whoever asked, marked
   where they are written (`refusal` on its Brick and file errors), and
   names a Brick in them by its ID, never by a path on its disk; a parser's

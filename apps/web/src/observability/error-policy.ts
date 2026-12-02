@@ -36,6 +36,7 @@ export function isExpectedAppError(value: unknown): boolean {
     (value.code === "operation_refused" ||
       // A request it can't do as asked, or about something it hasn't.
       value.code === "invalid_input" ||
+      value.code === "file_too_large" ||
       value.code === "not_found" ||
       value.code === "state_conflict" ||
       // A browser asked of a Relay that is away, as while it restarts.

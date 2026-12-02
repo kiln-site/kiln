@@ -691,7 +691,11 @@ kiln files read <id> bukkit.yml
 ```
 
 Use `files read` for text inspection. Use `files download` for binary files or
-when preserving exact bytes matters.
+when preserving exact bytes matters. `files read` prints a file of at most
+2 MiB; a larger one is refused (`invalid_request`), and for a game server
+the error names the `files download` command to fetch it with. An App's
+files aren't served over SFTP, so its larger files can't be fetched by the
+CLI.
 
 Write a text file from a local file, or from standard input when the
 source is `-` or left out:
