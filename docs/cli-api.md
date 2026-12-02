@@ -132,8 +132,9 @@ refused as invalid when they aren't a hostname or a URL path. One to remove
 or star is named by its hostname, and by its path where several web routes
 answer on it. A path names its route exactly, `/` included; left out, it
 names the hostname's only route, or else its route with no path, and
-several with paths of their own are refused, naming them. A tunnel, its
-gateways and a Relay have no domains of their own.
+several with paths of their own are refused, naming them. A tunnel and
+its gateways have no domains of their own, and are refused saying so; a
+Relay's ID is not found, as on every instance endpoint.
 Renaming an address, taking over an existing record, Cloudflare's proxy
 switch, a route's redirect and other options, and platform-wide domain
 settings (connections, domains managed elsewhere) are the pages' alone.
