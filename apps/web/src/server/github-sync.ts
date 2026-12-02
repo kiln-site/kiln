@@ -134,8 +134,8 @@ export const getGitHubSyncRuns = createServerFn({ method: "GET" }).handler(() =>
   getGitHubSyncRunsHandler()
 )
 
-export const getGitHubSources = createServerFn({ method: "GET" }).handler(() =>
-  getGitHubSourcesHandler()
+export const getGitHubSources = createServerFn({ method: "GET" }).handler(
+  async () => getGitHubSourcesHandler(await requireEligibleResourceUser())
 )
 
 export const getGitHubSourceRepositoryCount = createServerFn({ method: "GET" })
@@ -185,7 +185,9 @@ export const setGitHubSourceTrustMaintainers = createServerFn({
 
 export const listGitHubRepositories = createServerFn({ method: "GET" })
   .validator(repositoriesInputSchema)
-  .handler(({ data }) => listGitHubRepositoriesHandler(data))
+  .handler(async ({ data }) =>
+    listGitHubRepositoriesHandler(await requireEligibleResourceUser(), data)
+  )
 
 export const listGitHubBranches = createServerFn({ method: "GET" })
   .validator(branchesInputSchema)

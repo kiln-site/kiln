@@ -67,7 +67,7 @@ import {
 } from "@/server/managed-database-access"
 
 export interface CreateAppInput {
-  /** The App Brick it is installed from, by its source. */
+  /** The App Brick it is installed from, by its source or its ID. */
   brick: string
   // A database to connect it to from the start, a new one or one on its
   // Relay, whose credentials go in its environment.

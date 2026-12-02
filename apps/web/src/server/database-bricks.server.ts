@@ -8,6 +8,7 @@ import {
 
 import { InvalidRequestError } from "@/effect/errors"
 import { defaultBrickCatalog } from "@/server/brick-catalogs.server"
+import { namedBrick } from "@/server/visible-bricks.server"
 
 // The Bricks a database is created from: the database Bricks of Kiln's own
 // catalog, each of a type Kiln has the login, dumps and viewer for, run the
@@ -24,20 +25,20 @@ export async function databaseBricks(): Promise<Array<Brick>> {
 }
 
 /**
- * The database Brick at a source, as its Relay takes it, and the engine it
- * runs, which is its type.
+ * The database Brick a reference names, as its Relay takes it, its source,
+ * and the engine it runs, which is its type.
  */
-export async function requiredDatabaseBrick(
+export async function requiredDatabaseBrick(reference: string): Promise<{
+  definition: BrickRecipe
+  engine: DatabaseEngine
   source: string
-): Promise<{ definition: BrickRecipe; engine: DatabaseEngine }> {
-  const brick = (await databaseBricks()).find(
-    (candidate) => candidate.source === source
-  )
+}> {
+  const brick = namedBrick(await databaseBricks(), reference, (it) => it)
   if (!brick) {
     throw new InvalidRequestError({
       message: "This isn't one of Kiln's database Bricks",
     })
   }
-  const { iconSvg: _iconSvg, source: _source, ...definition } = brick
-  return { definition, engine: databaseEngineSchema.parse(brick.type) }
+  const { iconSvg: _iconSvg, source, ...definition } = brick
+  return { definition, engine: databaseEngineSchema.parse(brick.type), source }
 }
