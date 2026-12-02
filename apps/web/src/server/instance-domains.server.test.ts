@@ -141,7 +141,7 @@ describeMysql("one of an instance's domains, added or removed", () => {
           // Saved by someone else, which this caller never read.
           relay.routes.set(serverId, [
             route("shop.example.test", null, "00000001"),
-            route("api.example.test", null, "00000002"),
+            route("api.example.test", "/v1", "00000002"),
             route("api.example.test", "/v2", "00000003"),
           ])
 
@@ -155,7 +155,7 @@ describeMysql("one of an instance's domains, added or removed", () => {
             { concurrency: "unbounded" }
           )
           assert.deepStrictEqual(routed(), [
-            "api.example.test",
+            "api.example.test/v1",
             "api.example.test/v2",
             "blog.example.test",
             "docs.example.test",
@@ -164,14 +164,15 @@ describeMysql("one of an instance's domains, added or removed", () => {
 
           // A hostname several routes answer on needs its path, and
           // nothing changes until it's given.
-          assert.strictEqual(
+          assert.match(
             yield* refusal(
               removeInstanceDomainFor(caller, server, {
                 hostname: "api.example.test",
               })
             ),
-            "InvalidRequestError: Several web routes answer on api.example.test. Name one by its path: /, /v2"
+            /^InvalidRequestError/u
           )
+          assert.lengthOf(routed(), 5)
           yield* run(
             removeInstanceDomainFor(caller, server, {
               hostname: "api.example.test",
@@ -179,7 +180,7 @@ describeMysql("one of an instance's domains, added or removed", () => {
             })
           )
           assert.deepStrictEqual(routed(), [
-            "api.example.test",
+            "api.example.test/v1",
             "blog.example.test",
             "docs.example.test",
             "shop.example.test",

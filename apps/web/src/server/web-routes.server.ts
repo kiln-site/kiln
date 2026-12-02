@@ -140,36 +140,40 @@ export async function getWebRoutesHandler(
 /** Where a web route answers, which finds it among its instance's. */
 export interface WebRouteAt {
   hostname: string
-  /** Needed only when several of its routes answer on the hostname. */
+  /**
+   * Its path, null for none. Left out, it names the hostname alone: its
+   * only route, or else the one with no path, whose endpoint that is.
+   */
   path?: string | null | undefined
 }
 
 /**
- * The route answering at a hostname, and at a path when several do; the
- * root and no path are the same place.
+ * The route answering at a hostname and path, named as its endpoint is
+ * (`webRouteEndpoints`): `/` is a path of its own, not the same as none.
  */
 export function findWebRoute<
   Route extends { hostname: string; path: string | null },
 >(routes: ReadonlyArray<Route>, at: WebRouteAt): Route {
   const hostname = canonicalHostname(at.hostname)
-  const path = at.path === undefined ? undefined : (at.path ?? "/")
-  const there = routes.filter(
-    (route) =>
-      route.hostname === hostname &&
-      (path === undefined || (route.path ?? "/") === path)
-  )
-  const [only, ...others] = there
-  if (only && others.length === 0) return only
-  if (!only) {
-    throw ResourceNotFoundError.make({
-      message: `No web route answers on ${hostname}${path === undefined || path === "/" ? "" : path}`,
-      resource: "web route",
+  const there = routes.filter((route) => route.hostname === hostname)
+  const named =
+    at.path !== undefined
+      ? there.filter((route) => route.path === at.path)
+      : there.length === 1
+        ? there
+        : there.filter((route) => route.path === null)
+  const [route] = named
+  if (route) return route
+  if (at.path === undefined && there.length > 1) {
+    throw InvalidRequestError.make({
+      message: `Several web routes answer on ${hostname}. Name one by its path: ${there
+        .map((other) => other.path)
+        .join(", ")}`,
     })
   }
-  throw InvalidRequestError.make({
-    message: `Several web routes answer on ${hostname}. Name one by its path: ${there
-      .map((route) => route.path ?? "/")
-      .join(", ")}`,
+  throw ResourceNotFoundError.make({
+    message: `No web route answers on ${hostname}${at.path ?? ""}`,
+    resource: "web route",
   })
 }
 
