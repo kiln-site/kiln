@@ -32,8 +32,10 @@ export class InstanceIdTakenError extends Schema.TaggedError<InstanceIdTakenErro
 }
 
 /**
- * No instance was ever made under this ID. One deleted since is still
- * found, and is its own kind's to report gone.
+ * The directory places no instance under this ID: it is unknown, a group's
+ * or a destination's, or reserved for a create that hasn't said where it
+ * is. One deleted since is still found, and is its own kind's to report
+ * gone.
  */
 export class InstanceNotFoundError extends Schema.TaggedError<InstanceNotFoundError>()(
   "InstanceNotFoundError",
@@ -265,8 +267,10 @@ export class InstanceDirectory extends Context.Service<
           `SELECT kind, relay_id FROM ${table} WHERE id = ?`,
           [id]
         )
-        // A group, a destination, or one reserved that nothing was made
-        // under is no instance to find.
+        // A group, a destination, or one reserved that no Relay has been
+        // named for yet is no instance to find. A tunnel is on no Relay,
+        // and a gateway's Relay is known from its reservation, so each is
+        // found as soon as its ID is reserved.
         return Option.fromNullishOr(rows[0]).pipe(
           Option.flatMap((row) =>
             decodeLocation({ id, kind: row.kind, relayId: row.relay_id })

@@ -14,6 +14,13 @@ import { databaseTableName } from "@/lib/database-config"
 // Relay yet, and only where one Relay has it, so nothing it already says
 // changes. One whose record is gone stays unbound: it is no longer anywhere.
 // Safe to run again.
+//
+// One kind of ID is first put right. A gateway's ID was reserved as a
+// `tunnel` before a tunnel was one instance, and migration 0084 made a
+// gateway of each that Hearth had a record of then. One whose Relay made
+// it but which Hearth only recorded later, as after a connect that failed
+// halfway, was left a `tunnel`, and nothing would find it as a gateway. It
+// is one now. A tunnel's own ID stays a tunnel's.
 export const instanceLocations: Migration = {
   id: 106,
   name: "instance_locations",
@@ -27,6 +34,12 @@ export const instanceLocations: Migration = {
       { column: "id", kind: "gateway", table: "tunnel_gateway" },
       { column: "instance_id", kind: "server", table: "instance" },
     ] as const
+    yield* sql.unsafe(
+      `UPDATE \`${directory}\` SET kind = 'gateway'
+        WHERE kind = 'tunnel' AND relay_id IS NULL
+          AND id IN (SELECT id FROM \`${databaseTableName("tunnel_gateway")}\`)
+          AND id NOT IN (SELECT id FROM \`${databaseTableName("tunnel")}\`)`
+    )
     const batch = 500
     for (const { column, kind, table } of records) {
       const placed = yield* sql.unsafe<{ id: string; relay_id: string }>(

@@ -198,6 +198,7 @@ describeMysql("The instance directory", () => {
           const contested = "c".repeat(12)
           const twice = "7".repeat(12)
           const unrecorded = "6".repeat(12)
+          const earlier = "4".repeat(12)
           // An App and a database as they were kept before the directory
           // said where anything but a game server is.
           yield* createApp(here)
@@ -221,6 +222,10 @@ describeMysql("The instance directory", () => {
             reserved(contested, "database"),
             // Deleted since: nothing records where it was.
             reserved(unrecorded, "app"),
+            reserved(tunnel, "tunnel"),
+            // A gateway's ID from when one was reserved as a tunnel, which
+            // Hearth recorded only after those were made gateways.
+            reserved(earlier, "tunnel"),
           ])
           yield* insertRows("tunnel", {
             created_at: 1,
@@ -228,15 +233,19 @@ describeMysql("The instance directory", () => {
             name: "Home",
             updated_at: 1,
           })
-          yield* insertRows("tunnel_gateway", {
+          const recorded = (id: string, relayId: string) => ({
             cleanup_next_attempt_at: 0,
-            id: gateway,
+            id,
             observed_at: 0,
-            relay_id: there,
+            relay_id: relayId,
             state: "{}",
             tunnel_id: tunnel,
             updated_at: 0,
           })
+          yield* insertRows("tunnel_gateway", [
+            recorded(gateway, there),
+            recorded(earlier, here),
+          ])
           yield* insertInstance(there, server)
           yield* insertInstance(here, contested)
           // Two Relays each record a game server by an ID no one claimed.
@@ -262,6 +271,14 @@ describeMysql("The instance directory", () => {
           assert.deepStrictEqual(yield* stored(gateway), {
             kind: "gateway",
             relay_id: there,
+          })
+          assert.deepStrictEqual(yield* stored(earlier), {
+            kind: "gateway",
+            relay_id: here,
+          })
+          assert.deepStrictEqual(yield* stored(tunnel), {
+            kind: "tunnel",
+            relay_id: null,
           })
           // What the directory already said stays, whatever a record says.
           assert.deepStrictEqual(yield* stored(server), {
