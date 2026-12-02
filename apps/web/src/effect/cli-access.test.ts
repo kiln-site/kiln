@@ -2,14 +2,13 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
-import { describe, expect, it, vi } from "vite-plus/test"
+import { vi } from "vite-plus/test"
 
 import {
   approveCliAuthorizationEffect,
   authenticateCliTokenEffect,
   issueCliDeviceCodeEffect,
   pollCliDeviceTokenEffect,
-  requireCliWrite,
   type CliPrincipal,
 } from "@/effect/cli-access"
 import { CliAccessError } from "@/effect/errors"
@@ -32,20 +31,6 @@ const principal: CliPrincipal = {
     twoFactorEnabled: false,
   },
 }
-
-describe("CLI access enforcement", () => {
-  it("blocks mutations for read-only credentials with a typed error", async () => {
-    const error = await Effect.runPromise(
-      requireCliWrite({ ...principal, mode: "read_only" }).pipe(Effect.flip)
-    )
-
-    expect(error).toMatchObject({
-      _tag: "CliAccessError",
-      code: "forbidden",
-      retryable: false,
-    })
-  })
-})
 
 const now = Date.UTC(2026, 8, 9)
 const manuallyVerifiedAt = new Date("2026-09-08T00:00:00Z")

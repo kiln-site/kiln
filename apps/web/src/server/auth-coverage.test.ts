@@ -41,12 +41,6 @@ const publicServerFunctions: Record<string, string> = {
     "Authorized by the unguessable share link",
 }
 
-// Mutating CLI API calls that read-only CLI links may still make.
-const readOnlyCliCalls: Record<string, string> = {
-  getCliBackupDownloadEffect: "Prepares a download link; reads only",
-  revokeCliCredentialEffect: "Signs this CLI out",
-}
-
 // CLI API endpoints (`group.endpoint`) that change something yet stay open
 // to read-only credentials.
 const readOnlyCliEndpoints: Record<string, string> = {
@@ -73,7 +67,8 @@ const confirmedDeletions = [
   // A move that deletes the old server it leaves.
   "resource-migrations.ts:startResourceMigration",
 ]
-const confirmedCliDeletions = ["deleteCliServerEffect"]
+// The same, as CLI API endpoints (`group.endpoint`).
+const confirmedCliDeletions = ["instances.delete"]
 
 // Reads that stay POST, for an input too large or too secret for a URL,
 // where it would land in proxy logs and request-line limits.
@@ -141,10 +136,8 @@ const sessionChecks = new Set([
 
 const webRoot = resolve(import.meta.dirname, "../..")
 const authFile = resolve(webRoot, "src/server/auth.ts")
-const cliAccessFile = resolve(webRoot, "src/effect/cli-access.ts")
 const operationFile = resolve(webRoot, "src/operations/operation.ts")
 const durableOperationFile = resolve(webRoot, "src/operations/durable.ts")
-const cliRouteFile = resolve(webRoot, "src/routes/api.cli.v1.$.ts")
 const cliApiHandlersFile = resolve(
   webRoot,
   "src/server/cli-api/handlers.server.ts"
@@ -199,22 +192,6 @@ describe("API authentication", () => {
         (id) => runs.has(id) || !handlers.some((handler) => handler.id === id)
       )
     ).toEqual([])
-  })
-
-  // Read-only CLI links must not change anything, so every Effect the CLI
-  // API runs for POST, PUT, PATCH, or DELETE must reach `requireCliWrite`.
-  it("refuses read-only CLI links on mutating endpoints", () => {
-    const reaches = reachabilityChecker(checker, isCliWriteCheck)
-    const calls = mutatingCliCalls(program, checker)
-    expect(calls.length).toBeGreaterThan(5)
-
-    const unchecked = calls
-      .filter(
-        ({ name, declaration }) =>
-          !(name in readOnlyCliCalls) && !reaches(declaration)
-      )
-      .map(({ name }) => name)
-    expect(unchecked).toEqual([])
   })
 
   // The CLI API is defined once (docs/cli-api.md), so what each endpoint
@@ -296,10 +273,10 @@ describe("API authentication", () => {
       })
       expect(unconfirmed).toEqual([])
 
-      const cliCalls = mutatingCliCalls(program, checker)
-      const unconfirmedCli = confirmedCliDeletions.filter((name) => {
-        const call = cliCalls.find((candidate) => candidate.name === name)
-        return !call || !reaches(call.declaration)
+      const cliHandlers = cliApiHandlers(program)
+      const unconfirmedCli = confirmedCliDeletions.filter((id) => {
+        const handler = cliHandlers.get(id)
+        return !handler || !reaches(handler)
       })
       expect(unconfirmedCli).toEqual([])
     }
@@ -416,44 +393,6 @@ function handlerArgument(node: ts.Expression): ts.Node | undefined {
   return ts.isPropertyAccessExpression(callee)
     ? handlerArgument(callee.expression)
     : undefined
-}
-
-// Effects from other modules called by the CLI route's mutating handlers.
-function mutatingCliCalls(program: ts.Program, checker: ts.TypeChecker) {
-  const route = program.getSourceFile(cliRouteFile)
-  if (!route) throw new Error("Missing the CLI API route")
-  const calls = new Map<string, ts.Node>()
-  const visitHandler = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-      let symbol = checker.getSymbolAtLocation(node.expression)
-      if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-        symbol = checker.getAliasedSymbol(symbol)
-      }
-      const declaration = symbol?.declarations?.[0]
-      if (
-        declaration &&
-        node.expression.text.endsWith("Effect") &&
-        declaration.getSourceFile() !== route &&
-        isSourceDeclaration(declaration)
-      ) {
-        calls.set(node.expression.text, declaration)
-      }
-    }
-    ts.forEachChild(node, visitHandler)
-  }
-  const visit = (node: ts.Node) => {
-    if (
-      ts.isPropertyAssignment(node) &&
-      ts.isIdentifier(node.name) &&
-      ["POST", "PUT", "PATCH", "DELETE"].includes(node.name.text)
-    ) {
-      visitHandler(node.initializer)
-      return
-    }
-    ts.forEachChild(node, visit)
-  }
-  visit(route)
-  return [...calls].map(([name, declaration]) => ({ name, declaration }))
 }
 
 // Every endpoint of the CLI API, and whether its method changes something.
@@ -671,14 +610,6 @@ function isCliOperationRun(declaration: ts.Node) {
       ts.isVariableDeclaration(declaration) &&
       ts.isIdentifier(declaration.name) &&
       declaration.name.text === "runOperation")
-  )
-}
-
-function isCliWriteCheck(declaration: ts.Node) {
-  return (
-    declaration.getSourceFile().fileName === cliAccessFile &&
-    ts.isFunctionDeclaration(declaration) &&
-    declaration.name?.text === "requireCliWrite"
   )
 }
 

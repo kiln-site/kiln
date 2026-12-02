@@ -94,16 +94,11 @@ export class CliAccessError extends Schema.TaggedError<CliAccessError>()(
       "invalid_request",
       "not_found",
       "rate_limited",
-      "relay_operation_failed",
-      "relay_unavailable",
-      "sftp_unavailable",
       "slow_down",
       "unexpected_error",
     ]),
     message: Schema.String,
     retryable: Schema.Boolean,
-    detail: Schema.optional(Schema.String),
-    requestId: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {}

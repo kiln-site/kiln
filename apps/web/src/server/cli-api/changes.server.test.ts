@@ -385,7 +385,7 @@ describeMysql("what the CLI API lets a caller change", () => {
           assert.deepStrictEqual(changes(), [])
           assert.lengthOf(yield* selectRows("backup_task"), 0)
 
-          // Downloading reads a backup it may read, as v1 let it.
+          // Downloading reaches only a backup reading it would.
           const download = yield* askCliApi(`/backups/${backupId}/download`, {
             body: {},
             method: "POST",
@@ -522,6 +522,29 @@ describeMysql("what the CLI API lets a caller change", () => {
             [{ actor_credential_id: credentialId, actor_kind: "cli" }]
           )
         })
+    )
+
+    // A paused Relay is none anyone may ask, and pausing isn't something
+    // trying again outlasts.
+    it.effect("asks no paused Relay, and says it isn't one to retry", () =>
+      Effect.gen(function* () {
+        const { tokens } = yield* seed
+        const pausedRelayId = "3".repeat(12)
+        const pausedServerId = "b".repeat(12)
+        yield* insertRelay(pausedRelayId, { enabled: 0 })
+        const directory = yield* InstanceDirectory
+        yield* directory.claim("server", pausedServerId, pausedRelayId)
+
+        const refused = yield* askCliApi(`/instances/${pausedServerId}/power`, {
+          body: { action: "stop" },
+          method: "POST",
+          token: tokens.admin,
+        })
+        assert.strictEqual(refused.status, 502, refused.text)
+        assert.strictEqual(refused.body?._tag, "CliRelayUnavailable")
+        assert.strictEqual(refused.body?.retryable, false)
+        assert.deepStrictEqual(changes(), [])
+      })
     )
 
     // A patch is merged in the operation, against what the Relay has saved,
@@ -1022,7 +1045,7 @@ describeMysql("what the CLI API lets a caller change", () => {
     )
 
     it.effect(
-      "refuses a file from anywhere but a plain HTTPS address, or outside the instance",
+      "refuses a file or a Brick from anywhere but a plain HTTPS address, or a file outside the instance",
       () =>
         Effect.gen(function* () {
           const { tokens } = yield* seed
@@ -1042,7 +1065,36 @@ describeMysql("what the CLI API lets a caller change", () => {
             assert.strictEqual(refused.status, 400, JSON.stringify(body))
             assert.strictEqual(refused.body?._tag, "CliInvalid")
           }
+          // A Brick's address is saved as the caller's custom Brick, so one
+          // carrying credentials never reaches it.
+          for (const brick of [
+            "http://bricks.example.test/paper.yml",
+            "https://user:secret@bricks.example.test/paper.yml",
+          ]) {
+            for (const [path, body] of [
+              [
+                "/servers",
+                {
+                  brick,
+                  idempotencyKey: randomUUID(),
+                  name: "Creative",
+                  relayId,
+                  start: false,
+                },
+              ],
+              [`/instances/${serverId}/startup`, { brick }],
+            ] as const) {
+              const refused = yield* askCliApi(path, {
+                body,
+                method: path === "/servers" ? "POST" : "PATCH",
+                token: tokens.admin,
+              })
+              assert.strictEqual(refused.status, 400, `${path}: ${brick}`)
+              assert.strictEqual(refused.body?._tag, "CliInvalid")
+            }
+          }
           assert.deepStrictEqual(changes(), [])
+          assert.lengthOf(yield* selectRows("custom_brick"), 1)
         })
     )
   })

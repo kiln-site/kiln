@@ -135,7 +135,7 @@ export class Hearth extends Context.Service<
 
 /**
  * One of Hearth's endpoints outside the CLI API, such as signing in, which
- * answer a refusal in v1's error shape.
+ * answer a refusal as `cliErrorResponseSchema` describes.
  */
 export const requestOutsideApi = Effect.fn("Hearth.requestOutsideApi")(
   function* <A>(
@@ -189,8 +189,6 @@ function refusal(
     exitCode,
     message: error.message,
     retryable: error.retryable,
-    ...(error.requestId ? { requestId: error.requestId } : {}),
-    ...(error.cause ? { detail: error.cause } : {}),
   })
 }
 
