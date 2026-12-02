@@ -226,7 +226,7 @@ const wipeDatabase = resourceOperation({
   lock: "whole",
   doing: "Wiping this database",
   permission: () => "database.delete",
-  run: async (user, data) => {
+  run: async (user, data, subject) => {
     const relay = await requiredRelay(data.relayId)
     const credential = await requiredCredential(data.relayId, data.databaseId)
     const database = relayManagedDatabaseSchema.parse(
@@ -239,7 +239,7 @@ const wipeDatabase = resourceOperation({
           username: credential.username,
         },
         120_000,
-        user.id
+        subject
       )
     )
     publishDatabaseChange(relay.id, false)
@@ -286,7 +286,7 @@ const rotateDatabasePassword = resourceOperation({
   lock: { part: "credentials" },
   doing: "Changing this database's password",
   permission: () => "database.credentials.rotate",
-  run: async (user, data) => {
+  run: async (_user, data, subject) => {
     const relay = await requiredRelay(data.relayId)
     const credential = await requiredCredential(data.relayId, data.databaseId)
     const nextPassword = randomBytes(36).toString("base64url")
@@ -300,7 +300,7 @@ const rotateDatabasePassword = resourceOperation({
         username: credential.username,
       },
       180_000,
-      user.id
+      subject
     )
     const persisted = await promiseResult(() =>
       runAppEffect(
@@ -324,7 +324,7 @@ const rotateDatabasePassword = resourceOperation({
             username: credential.username,
           },
           180_000,
-          user.id
+          subject
         )
       )
       throw persisted.failure
@@ -383,7 +383,7 @@ const exportDatabase = resourceOperation({
   alsoLocks: sendsCredentials,
   doing: "Exporting this database",
   permission: () => "database.dump.export",
-  run: async (user, data) => {
+  run: async (_user, data, subject) => {
     const relay = await requiredRelay(data.relayId)
     const credential = await dumpCredential(data)
     return z
@@ -402,7 +402,7 @@ const exportDatabase = resourceOperation({
             username: credential.username,
           },
           DUMP_TIMEOUT_MS,
-          user.id
+          subject
         )
       )
   },
@@ -429,7 +429,7 @@ const importDatabase = resourceOperation({
   lock: "whole",
   doing: "Importing into this database",
   permission: () => "database.dump.import",
-  run: async (user, data) => {
+  run: async (_user, data, subject) => {
     const relay = await requiredRelay(data.relayId)
     const credential = await dumpCredential(data)
     await databaseRpc(
@@ -442,7 +442,7 @@ const importDatabase = resourceOperation({
         username: credential.username,
       },
       DUMP_TIMEOUT_MS,
-      user.id
+      subject
     )
     return { imported: true }
   },
@@ -495,8 +495,8 @@ const changeDatabaseData = resourceOperation({
   alsoLocks: sendsCredentials,
   doing: "Changing this database's data",
   permission: () => "database.data.write",
-  run: (user, data) =>
-    managedDatabaseDataRequest(user, data, "database.data.write", {
+  run: (_user, data, subject) =>
+    managedDatabaseDataRequest(subject, data, "database.data.write", {
       ...(data.readOnly !== undefined && { readOnly: data.readOnly }),
       request: data.request,
     }),
@@ -529,11 +529,16 @@ async function readDatabaseData(
   payload: { request: unknown }
 ): Promise<unknown> {
   const { user } = await authorizedDatabase(data, "database.data.read")
-  return managedDatabaseDataRequest(user, data, "database.data.read", payload)
+  return managedDatabaseDataRequest(
+    user.id,
+    data,
+    "database.data.read",
+    payload
+  )
 }
 
 async function managedDatabaseDataRequest(
-  user: AuthenticatedUser,
+  subject: string,
   data: { databaseId: string; relayId: string },
   permission: "database.data.read" | "database.data.write",
   payload: { readOnly?: boolean; request: unknown }
@@ -554,7 +559,7 @@ async function managedDatabaseDataRequest(
     },
     // The Relay stops database work after 25s; leave room for its reply.
     30_000,
-    user.id
+    subject
   )
 }
 

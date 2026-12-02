@@ -5,6 +5,7 @@ import { afterAll, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
 import {
+  loadResourceDeletionEffect,
   requestNamedVolumeDeletionRowEffect,
   requestResourceDeletionRowEffect,
 } from "@/effect/resource-deletions"
@@ -14,7 +15,7 @@ import { inLanes } from "@/operations/operation"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { stopScheduleDeliveries } from "@/server/schedule-deployment.server"
 import { TestDatabase, describeMysql } from "@/test/database"
-import { insertRelay, selectRows } from "@/test/seed"
+import { insertRelay, insertRows, selectRows } from "@/test/seed"
 import {
   appId,
   appRecords,
@@ -279,6 +280,7 @@ describeMysql("Deleting a game server or database", () => {
             volumeIds: [volumeId, other],
           })
           const ask = requestNamedVolumeDeletionRowEffect({
+            credentialId: null,
             namedBy: parent.id,
             relayId,
             user: owner,
@@ -433,6 +435,60 @@ describeMysql("Deleting a game server or database", () => {
           assert.deepStrictEqual(yield* appRecords, [appId])
         }).pipe(TestClock.withLive),
       60_000
+    )
+
+    // Who asked is kept on the deletion for as long as it runs, to ask its
+    // Relay as them. A row saved before it kept the CLI they asked through
+    // names none, and reads as asked for by its person.
+    it.effect(
+      "reads who asked for a deletion from rows saved before and after it kept their CLI",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const at = 1_767_225_600_000
+          yield* insertRows("resource_deletion", {
+            actor: JSON.stringify(owner),
+            attempt: 1,
+            created_at: at,
+            final_backup: false,
+            id: "00000000-0000-4000-8000-000000000001",
+            relay_id: relayId,
+            requested_by: owner.id,
+            resource_id: "b".repeat(12),
+            resource_kind: "instance",
+            status: "failed",
+            updated_at: at,
+          })
+          const saved = yield* requestResourceDeletionRowEffect({
+            credentialId: "cli-credential",
+            finalBackup: false,
+            kind: "instance",
+            relayId,
+            resourceId: serverId,
+            storageId: null,
+            user: owner,
+          })
+
+          const before = yield* loadResourceDeletionEffect(
+            "00000000-0000-4000-8000-000000000001"
+          )
+          const after = yield* loadResourceDeletionEffect(saved.id)
+          assert.deepStrictEqual(
+            [before, after].map((deletion) => ({
+              actor: deletion?.actor,
+              requestedBy: deletion?.requestedBy,
+              requestedThrough: deletion?.requestedThrough,
+            })),
+            [
+              { actor: owner, requestedBy: owner.id, requestedThrough: null },
+              {
+                actor: owner,
+                requestedBy: owner.id,
+                requestedThrough: "cli-credential",
+              },
+            ]
+          )
+        })
     )
   })
 })

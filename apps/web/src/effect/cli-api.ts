@@ -1018,6 +1018,7 @@ export const deleteCliServerEffect = Effect.fn("cli.api.servers.delete")(
             resourceId: input.instanceId,
             storageId: input.storageId,
             user: principal.user,
+            credentialId: principal.credentialId,
           })
         ),
       catch: (cause) => cause,

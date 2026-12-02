@@ -186,7 +186,10 @@ export async function getBackupRunForQueryHandler(
   return item ? publicBackupRun(item) : null
 }
 
-export async function syncBackupRunsHandler(user: AuthenticatedUser) {
+export async function syncBackupRunsHandler(
+  user: AuthenticatedUser,
+  subject: string
+) {
   scheduleBackupCopyProcessing()
   const persistedRelays = await listPersistedRelays()
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
@@ -200,7 +203,7 @@ export async function syncBackupRunsHandler(user: AuthenticatedUser) {
       relay.enabled && (isPlatformAdmin(user) || readableRelayIds.has(relay.id))
   )
   await Promise.allSettled(
-    relays.map((relay) => reconcileRelayBackups(relay, user.id))
+    relays.map((relay) => reconcileRelayBackups(relay, subject))
   )
   return { synced: true as const }
 }
@@ -255,7 +258,8 @@ export async function getBackupUsageHandler(
 
 export async function cancelBackupHandler(
   user: AuthenticatedUser,
-  data: BackupIdInput
+  data: BackupIdInput,
+  subject: string
 ) {
   const backup = await runAppEffect(
     "backups.getForCancel",
@@ -279,7 +283,7 @@ export async function cancelBackupHandler(
     "backup.task.cancel",
     { backupId: backup.id, target, taskId: backup.taskId },
     15_000,
-    user.id
+    subject
   )
   const task = await runAppEffect(
     "backups.cancelReply",
@@ -326,7 +330,8 @@ export async function cancelBackupHandler(
 
 export async function deleteBackupHandler(
   user: AuthenticatedUser,
-  data: BackupRemovalInput
+  data: BackupRemovalInput,
+  subject: string
 ) {
   const backup = await runAppEffect(
     "backups.getForDelete",
@@ -384,8 +389,8 @@ export async function deleteBackupHandler(
   }
   const dispatched = await Promise.allSettled([
     reservation.kind === "waiting"
-      ? cancelCreateForDelete(relay, reservation.createTaskId, user.id)
-      : dispatchBackupTask(relay, reservation.dispatch, user.id),
+      ? cancelCreateForDelete(relay, reservation.createTaskId, subject)
+      : dispatchBackupTask(relay, reservation.dispatch, subject),
   ])
   return {
     forgotten: false as const,
@@ -466,7 +471,8 @@ export async function copyBackupToDestinationHandler(
 
 export async function getBackupDownloadUrlHandler(
   user: AuthenticatedUser,
-  data: BackupDownloadInput
+  data: BackupDownloadInput,
+  subject: string
 ) {
   const backup = await runAppEffect(
     "backups.getForDownload",
@@ -486,6 +492,7 @@ export async function getBackupDownloadUrlHandler(
       expiresInSeconds: data.expiresInSeconds,
       format: data.format,
       preview: data.preview,
+      subject,
       user,
     })
   }
@@ -516,7 +523,7 @@ export async function getBackupDownloadUrlHandler(
       objectKey: artifact.objectKey,
       relay,
       storageId: artifact.storageId,
-      subject: user.id,
+      subject,
     })
   )
   if (!data.preview) return download
@@ -647,7 +654,8 @@ export function restorableArtifact(
 
 export async function restoreInstanceBackupHandler(
   user: AuthenticatedUser,
-  data: BackupRestoreInput
+  data: BackupRestoreInput,
+  subject: string
 ) {
   const backup = await runAppEffect(
     "backups.getForRestore",
@@ -673,7 +681,7 @@ export async function restoreInstanceBackupHandler(
     })
   }
   const snapshot = relaySnapshotSchema.parse(
-    await relayRpc(relay, "relay.snapshot", {}, 15_000, user.id)
+    await relayRpc(relay, "relay.snapshot", {}, 15_000, subject)
   )
   const instance = snapshot.instances.find(
     (candidate) => candidate.id === destination.id
@@ -703,12 +711,13 @@ export async function restoreInstanceBackupHandler(
         })
       )
     : null
-  return queueRestore(relay, user, restorable, destination, safety)
+  return queueRestore(relay, user, subject, restorable, destination, safety)
 }
 
 export async function restoreDatabaseBackupHandler(
   user: AuthenticatedUser,
-  data: BackupRestoreInput
+  data: BackupRestoreInput,
+  subject: string
 ) {
   const backup = await runAppEffect(
     "backups.getForDatabaseRestore",
@@ -762,7 +771,7 @@ export async function restoreDatabaseBackupHandler(
         })
       )
     : null
-  return queueRestore(relay, user, restorable, destination, safety)
+  return queueRestore(relay, user, subject, restorable, destination, safety)
 }
 
 /**
@@ -772,7 +781,8 @@ export async function restoreDatabaseBackupHandler(
  */
 export async function restoreResourceBackupHandler(
   user: AuthenticatedUser,
-  data: BackupRestoreInput
+  data: BackupRestoreInput,
+  subject: string
 ) {
   const backup = await runAppEffect(
     "backups.getForResourceRestore",
@@ -821,7 +831,7 @@ export async function restoreResourceBackupHandler(
         })
       )
     : null
-  return queueRestore(relay, user, restorable, destination, safety)
+  return queueRestore(relay, user, subject, restorable, destination, safety)
 }
 
 // Reserves the restore behind its safety backup, if any, and sends whichever
@@ -829,6 +839,7 @@ export async function restoreResourceBackupHandler(
 async function queueRestore(
   relay: PersistedRelay,
   user: AuthenticatedUser,
+  subject: string,
   backup: BackupCatalogRecord,
   destination: BackupTarget,
   safety: BackupDispatch | null
@@ -846,7 +857,7 @@ async function queueRestore(
   publishBackupChange(relay.id, backup.id)
   if (safety) publishBackupChange(relay.id, safety.backupId)
   const dispatched = await Promise.allSettled([
-    dispatchBackupTask(relay, safety ?? restore, user.id),
+    dispatchBackupTask(relay, safety ?? restore, subject),
   ])
   return {
     relayAccepted: dispatched[0]?.status === "fulfilled",
@@ -940,6 +951,7 @@ async function resticBackupDownload(input: {
   expiresInSeconds: number
   format: BackupDownloadFormat | undefined
   preview: boolean
+  subject: string
   user: AuthenticatedUser
 }): Promise<
   { preparing: true; taskId: string } | { expiresAt: string; url: string }
@@ -959,7 +971,7 @@ async function resticBackupDownload(input: {
   if (reserved.kind === "dispatch") {
     publishBackupChange(input.backup.relayId, input.backup.id)
     const relay = await requireBackupRelay(input.backup.relayId)
-    await dispatchBackupTask(relay, reserved.dispatch, input.user.id)
+    await dispatchBackupTask(relay, reserved.dispatch, input.subject)
     return { preparing: true, taskId: reserved.dispatch.taskId }
   }
   const remainingSeconds = Math.max(
@@ -974,7 +986,7 @@ async function resticBackupDownload(input: {
     relay,
     input.backup,
     reserved.filename,
-    input.user.id,
+    input.subject,
     remainingSeconds
   )
   if (!input.preview) return download

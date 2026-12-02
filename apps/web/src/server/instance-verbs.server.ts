@@ -11,8 +11,6 @@ import {
   type InstanceLocation,
 } from "@/effect/instance-ids"
 import type { AppServices } from "@/effect/runtime"
-import type { AuthenticatedUser } from "@/lib/auth-session"
-import type { AuditActor } from "@/lib/hearth-audit.server"
 import type {
   InstanceVerbs,
   LimitsInput,
@@ -26,7 +24,7 @@ import {
   type InstancePowerAnswer,
   type InstanceRenameAnswer,
 } from "@/lib/instance-verbs/registry.server"
-import { operation, signedIn } from "@/operations/operation"
+import { asking, operation } from "@/operations/operation"
 
 // What every instance can be asked to do, each one operation for every
 // kind (docs/instances.md). Whoever asks names the instance by its ID
@@ -47,13 +45,6 @@ export interface InstanceTarget {
   readonly kind?: AnyKind | undefined
   readonly relayId?: string | null | undefined
 }
-
-// How a Relay is told who asked: the person, or for the CLI the link the
-// person asked through as well, as its own requests name it.
-const relaySubject = (actor: AuditActor, person: AuthenticatedUser) =>
-  actor.kind === "cli" && actor.credentialId
-    ? `cli/${actor.credentialId}/${person.id}`
-    : person.id
 
 const nounOf = (kind: AnyKind) =>
   kind === "gateway" ? "gateway" : instanceNouns[kind]
@@ -79,9 +70,10 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
   >({
     name: verb.name,
     doing: (_input, { prepared }) => prepared.doing,
-    authorize: ({ actor, input, user }) =>
+    authorize: (args) =>
       Effect.gen(function* () {
-        const person = yield* signedIn(user)
+        const { input } = args
+        const asker = yield* asking(args)
         const target = yield* locateInstanceEffect(input.id)
         if (
           (input.kind !== undefined && input.kind !== target.kind) ||
@@ -99,11 +91,7 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
         if (!ask) {
           return yield* Effect.fail(new Error(verb.lacks(nounOf(target.kind))))
         }
-        const prepared = yield* ask(
-          { person, subject: relaySubject(actor, person) },
-          target,
-          input
-        )
+        const prepared = yield* ask(asker, target, input)
         return { prepared: prepared as Prepared<Answer>, target }
       }),
     locks: ({ context }) => context.prepared.locks,

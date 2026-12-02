@@ -227,6 +227,8 @@ export const deletionRelay = {
   // last wrote to each network's DNS.
   stacks: new Map<string, Array<string>>(),
   stackDns: new Map<string, Array<string>>(),
+  // Who each request said asked, by its operation.
+  subjects: [] as Array<[string, string | undefined]>,
   volumes: [] as Array<FakeVolume>,
 }
 
@@ -277,6 +279,7 @@ function resetDeletionRelay(servers: ReadonlyArray<string>): void {
   deletionRelay.servers.clear()
   deletionRelay.stacks.clear()
   deletionRelay.stackDns.clear()
+  deletionRelay.subjects.length = 0
   deletionRelay.volumes.length = 0
   for (const id of servers) deletionRelay.servers.add(id)
 }
@@ -292,11 +295,12 @@ export const deletionRelayConnection = {
     operation: string,
     payload: Record<string, unknown>,
     _timeout?: number,
-    _subject?: string,
+    subject?: string,
     _signal?: AbortSignal,
     frame: { operationId?: string } = {}
   ): Promise<unknown> => {
     const state = deletionRelay
+    state.subjects.push([operation, subject])
     if (operation === "operation.get") {
       return (
         state.journal.get(String(payload.operationId)) ?? { status: "unknown" }
@@ -326,6 +330,9 @@ export const deletionRelayConnection = {
     if (operation === "backup.task.list") return relayBackupTaskPage([])
     if (operation === "backup.task.enqueue") {
       throw new Error("The Relay's backup queue is busy")
+    }
+    if (operation === "schedule.remove") {
+      return { removed: true, revision: payload.revision }
     }
     state.changes.push(operation)
     const id = String(

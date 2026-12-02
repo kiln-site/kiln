@@ -732,7 +732,7 @@ const saveRelayProxy = operation<z.infer<typeof relayProxyInputSchema>>()({
   doing: "Changing this Relay's proxy",
   authorize: ({ input, user }) => relayAdministration(user, input.relayId),
   locks: ({ input }) => [exclusive(relayPart(input.relayId, "proxy"))],
-  run: ({ context: { user }, input }) =>
+  run: ({ input, subject }) =>
     promiseEffect(async () => {
       const [relay, { relayRpc }] = await Promise.all([
         enabledRelay(input.relayId),
@@ -744,7 +744,7 @@ const saveRelayProxy = operation<z.infer<typeof relayProxyInputSchema>>()({
         traefikImage: input.traefikImage,
       })
       return relayProxyResponseSchema.parse(
-        await relayRpc(relay, "relay.proxy.write", settings, 240_000, user.id)
+        await relayRpc(relay, "relay.proxy.write", settings, 240_000, subject)
       )
     }),
   audit: ({ input }) => relayAudit(input.relayId),

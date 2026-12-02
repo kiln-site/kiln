@@ -212,7 +212,11 @@ describeMysql("A Relay's answer about a backup task", () => {
           }
 
           const outcome = yield* Effect.promise(() =>
-            cancelBackupHandler(admin, { backupId: first.backupId }).then(
+            cancelBackupHandler(
+              admin,
+              { backupId: first.backupId },
+              admin.id
+            ).then(
               () => "cancelled",
               () => "refused"
             )

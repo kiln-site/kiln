@@ -377,10 +377,10 @@ const createNewSchedule = operation<ScheduleWrite & { readonly id: string }>()({
       )
     ),
   locks: ({ input }) => [exclusive(scheduleKey(input.id))],
-  run: ({ context: { definition, person } }) =>
+  run: ({ context: { definition, person }, subject }) =>
     promiseEffect(async () => {
       await saveNewSchedule(definition, person.id)
-      await deploySchedule(definition, person.id)
+      await deploySchedule(definition, subject)
       const created = (await loadSchedules()).find(
         (schedule) => schedule.id === definition.id
       )
@@ -463,13 +463,13 @@ const saveSchedule = operation<ScheduleUpdate>()({
       )
     ),
   locks: ({ input }) => [exclusive(scheduleSettingsKey(input.id))],
-  run: ({ context: { definition, existing, person }, input }) =>
+  run: ({ context: { definition, existing }, input, subject }) =>
     promiseEffect(async () => {
       const previousRelayIds = new Set(
         existing.targets.map((target) => target.relayId)
       )
       await replaceSchedule(definition, input.revision)
-      await deploySchedule(definition, person.id)
+      await deploySchedule(definition, subject)
       const nextRelayIds = new Set(
         definition.targets.map((target) => target.relayId)
       )
@@ -477,7 +477,7 @@ const saveSchedule = operation<ScheduleUpdate>()({
         definition.id,
         definition.revision,
         [...previousRelayIds].filter((relayId) => !nextRelayIds.has(relayId)),
-        person.id
+        subject
       )
       const updated = (await loadSchedules()).find(
         (schedule) => schedule.id === definition.id
@@ -514,7 +514,7 @@ const removeSchedule = operation<ScheduleId>()({
       )
     ),
   locks: ({ input }) => [exclusive(scheduleKey(input.id))],
-  run: ({ context: { person, schedule } }) =>
+  run: ({ context: { schedule }, subject }) =>
     promiseEffect(async () => {
       const deleted = await markScheduleDeleted(schedule.id)
       // Deleting a resource deleted the schedule it was all that was left of.
@@ -524,7 +524,7 @@ const removeSchedule = operation<ScheduleId>()({
         schedule.id,
         deleted.revision,
         deleted.relayIds,
-        person.id
+        subject
       )
       return { deleted: true, id: schedule.id }
     }),
@@ -811,7 +811,7 @@ const runSchedule = operation<ScheduleId>()({
       )
     ),
   locks: ({ input }) => [shared(scheduleSettingsKey(input.id))],
-  run: ({ context: { person: user, schedule } }) =>
+  run: ({ context: { schedule }, subject }) =>
     promiseEffect(async () => {
       const relays = new Map(
         (await listPersistedRelays()).map((relay) => [relay.id, relay])
@@ -834,7 +834,7 @@ const runSchedule = operation<ScheduleId>()({
                     "schedule.run",
                     { revision: schedule.revision, scheduleId: schedule.id },
                     15_000,
-                    user.id
+                    subject
                   )
                 ).then((value) => scheduleRunSchema.parse(value))
               )

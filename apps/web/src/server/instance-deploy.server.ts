@@ -59,7 +59,15 @@ export async function instanceReplaced(
 export async function redeployServer(
   relay: PersistedRelay,
   instanceId: string,
-  by: { trigger: "reinstall" | "update"; userId: string | null }
+  /**
+   * Whose deployment it is, and how the Relay is told who asked
+   * (`relaySubject`); neither for Kiln's own.
+   */
+  by: {
+    trigger: "reinstall" | "update"
+    userId: string | null
+    subject: string | null
+  }
 ): Promise<RelayInstance> {
   const existing = await requiredRelayInstance(relay, instanceId)
   return instanceReplaced(
@@ -79,7 +87,7 @@ export async function redeployServer(
             `/v1/instances/${encodeURIComponent(instanceId)}/deployments`,
             { method: "POST", body: JSON.stringify({ deploymentId }) },
             360_000,
-            by.userId ?? undefined
+            by.subject ?? undefined
           )
       )
     )
@@ -149,20 +157,28 @@ export async function installServerBrickRevision(
 export async function redeployDatabase(
   relay: PersistedRelay,
   databaseId: string,
-  by: { trigger: "redeploy" | "update"; userId: string | null },
+  /**
+   * Whose deployment it is, and how the Relay is told who asked
+   * (`relaySubject`); neither for Kiln's own.
+   */
+  by: {
+    trigger: "redeploy" | "update"
+    userId: string | null
+    subject: string | null
+  },
   /** A newer revision of its Brick to install with the deploy. */
   brick?: { recipe: string; recipeDefinition: BrickRecipe }
 ) {
   const database = relayManagedDatabaseSchema.parse(
     await asDatabaseDeployment(
-      { databaseId, relayId: relay.id, ...by },
+      { databaseId, relayId: relay.id, trigger: by.trigger, userId: by.userId },
       (deploymentId) =>
         databaseRpc(
           relay,
           "instance.deploy",
           { deploymentId, id: databaseId, kind: "database", ...brick },
           relayControlDeadlineMs("instance.deploy"),
-          by.userId ?? undefined
+          by.subject ?? undefined
         )
     )
   )
@@ -194,7 +210,8 @@ export async function installDatabaseBrickRevision(
   return redeployDatabase(
     relay,
     databaseId,
-    { trigger: "update", userId: by.userId },
+    // Only the pages install one, where a person's ID is their subject.
+    { subject: by.userId, trigger: "update", userId: by.userId },
     // Where the catalog reads it from now, which may be another commit.
     { recipe: newest.source, recipeDefinition: newest.definition }
   )

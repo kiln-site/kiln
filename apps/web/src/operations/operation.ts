@@ -11,6 +11,7 @@ import {
   type LaneLock,
   type LaneTicket,
 } from "@workspace/operations"
+import { relaySubject } from "@workspace/contracts"
 import { Cause, Clock, Duration, Effect, Exit, Metric, Schema } from "effect"
 
 import { Database } from "@/effect/database"
@@ -62,6 +63,17 @@ export interface OperationArgs<Input> {
   readonly input: Input
   readonly user: AuthenticatedUser | null
   readonly actor: AuditActor
+  /**
+   * How a Relay is told who asked (`relaySubject`); none for Hearth's own
+   * work.
+   */
+  readonly subject: string | undefined
+}
+
+/** The person an operation runs for, and how a Relay is told they asked. */
+export interface Asker {
+  readonly person: AuthenticatedUser
+  readonly subject: string
 }
 
 export interface Operation<Input, Context, A, E, R> {
@@ -164,6 +176,17 @@ export const platformAdministrator = (
     )
   )
 
+/**
+ * The person an operation runs for, and how a Relay is told they asked; it
+ * needs one.
+ */
+export const asking = (
+  args: Pick<OperationArgs<unknown>, "subject" | "user">
+): Effect.Effect<Asker> =>
+  args.user && args.subject
+    ? Effect.succeed({ person: args.user, subject: args.subject })
+    : Effect.die(new Error("This needs a signed-in person"))
+
 /** The audit's actor for a caller. */
 export function actorOf(caller: OperationCaller): AuditActor {
   if (!caller.user) return { credentialId: null, kind: "system", userId: null }
@@ -235,6 +258,9 @@ const attempt = <Input, Context, A, E, R>(
     const args: OperationArgs<Input> = {
       actor: actorOf(caller),
       input,
+      subject: caller.user
+        ? relaySubject({ credentialId: caller.credentialId, user: caller.user })
+        : undefined,
       user: caller.user,
     }
     const authorize = (definition.authorize?.(args) ??

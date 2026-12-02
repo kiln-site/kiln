@@ -1,7 +1,7 @@
 import type { ResourceType } from "@workspace/contracts"
 import { randomUUID } from "node:crypto"
 
-import { Clock, Data, Effect } from "effect"
+import { Clock, Data, Effect, Predicate } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
 import { isDeadlock } from "./database-deadlocks"
@@ -38,6 +38,7 @@ export const unfinishedDeletionStatuses = [
 ] as const satisfies ReadonlyArray<ResourceDeletionStatus>
 
 export interface ResourceDeletion {
+  /** The person who asked, as saved when they did. */
   actor: unknown
   attempt: number
   backupId: string | null
@@ -56,6 +57,8 @@ export interface ResourceDeletion {
   volumeIds: ReadonlyArray<string> | null
   relayId: string
   requestedBy: string
+  /** The CLI credential they asked through, if they did. */
+  requestedThrough: string | null
   resourceId: string
   status: ResourceDeletionStatus
   storageId: string | null
@@ -232,6 +235,8 @@ export const requestNamedVolumeDeletionRowEffect = Effect.fn(
   namedBy: string
   relayId: string
   user: AuthenticatedUser
+  /** The CLI credential `user` asked through, if they did. */
+  credentialId: string | null
   volumeId: string
 }) {
   const database = yield* Database
@@ -265,6 +270,7 @@ export const requestNamedVolumeDeletionRowEffect = Effect.fn(
             resourceId: input.volumeId,
             storageId: null,
             user: input.user,
+            credentialId: input.credentialId,
           },
           now
         )
@@ -281,6 +287,8 @@ interface DeletionRequest {
   retryOf?: number
   storageId: string | null
   user: AuthenticatedUser
+  /** The CLI credential `user` asked through, if they did. */
+  credentialId?: string | null
   /**
    * The volumes an App's deletion deletes after it, as whoever asked chose.
    * Kept as first asked: a retry deletes the same.
@@ -295,7 +303,7 @@ const requestRowIn = (
 ) =>
   Effect.gen(function* () {
     const id = randomUUID()
-    const actor = JSON.stringify(input.user)
+    const actor = savedActor(input.user, input.credentialId ?? null)
     // On the resource's existing row, a no-op that locks it.
     yield* transaction.execute(
       `INSERT INTO ${databaseTable("resource_deletion")}
@@ -655,9 +663,32 @@ export const finalBackupStateEffect = Effect.fn(
   return { error: row.task_error, state: "failed" as const }
 })
 
+// Who asked, as `actor` keeps them: the person as they were, and the CLI
+// credential they asked through, or null from a page. A row saved before
+// it kept the credential names none, and was asked for from a page or as
+// its person by the CLI.
+function savedActor(user: AuthenticatedUser, credentialId: string | null) {
+  return JSON.stringify({ ...user, credentialId })
+}
+
+function readActor(saved: unknown): {
+  actor: unknown
+  requestedThrough: string | null
+} {
+  const value = typeof saved === "string" ? JSON.parse(saved) : saved
+  if (!Predicate.isObject(value)) {
+    return { actor: value, requestedThrough: null }
+  }
+  const { credentialId, ...actor } = value as Record<string, unknown>
+  return {
+    actor,
+    requestedThrough: Predicate.isString(credentialId) ? credentialId : null,
+  }
+}
+
 function toResourceDeletion(row: ResourceDeletionRow): ResourceDeletion {
   return {
-    actor: row.actor,
+    ...readActor(row.actor),
     attempt: Number(row.attempt),
     backupId: row.backup_id,
     createdAt: Number(row.created_at),

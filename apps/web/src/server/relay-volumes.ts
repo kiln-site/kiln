@@ -136,16 +136,13 @@ const createVolume = operation<z.infer<typeof createVolumeSchema>>()({
   doing: "Creating this volume",
   authorize: ({ input, user }) =>
     relayConfigurator(user, input.relayId).pipe(
-      Effect.map((person) => ({
-        id: randomBytes(20).toString("hex"),
-        user: person,
-      }))
+      Effect.map(() => ({ id: randomBytes(20).toString("hex") }))
     ),
   locks: ({ context, input }) => [
     exclusive(resourceKey("volume", input.relayId, context.id)),
     shared(relayKey(input.relayId)),
   ],
-  run: ({ context: { id, user }, input: data }) =>
+  run: ({ context: { id }, input: data, subject }) =>
     promiseEffect(async () => {
       const relay = await requiredRelay(data.relayId)
       const volume = relayVolumeSchema.parse(
@@ -154,7 +151,7 @@ const createVolume = operation<z.infer<typeof createVolumeSchema>>()({
           "relay.volumes.create",
           { id, name: data.name },
           30_000,
-          user.id
+          subject
         )
       )
       publishRelayVolumesChange(relay.id)
@@ -189,8 +186,8 @@ const renameVolume = operation<z.infer<typeof renameVolumeSchema>>()({
       backupTargetKey(input.relayId, { id: input.volumeId, kind: "volume" })
     ),
   ],
-  run: ({ context: user, input: data }) =>
-    promiseEffect(() => renameVolumeHandler(user, data)),
+  run: ({ input: data, subject }) =>
+    promiseEffect(() => renameVolumeHandler(data, subject)),
   audit: ({ input }) => ({
     id: input.volumeId,
     kind: "volume",
@@ -207,8 +204,8 @@ export const renameRelayVolume = createServerFn({ method: "POST" })
   )
 
 async function renameVolumeHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof renameVolumeSchema>
+  data: z.infer<typeof renameVolumeSchema>,
+  subject: string | undefined
 ) {
   const relay = await requiredRelay(data.relayId)
   await databaseRpc(
@@ -216,7 +213,7 @@ async function renameVolumeHandler(
     "relay.volumes.rename",
     { id: data.volumeId, name: data.name },
     30_000,
-    user.id
+    subject
   )
   publishRelayVolumesChange(relay.id)
   return { renamed: true }

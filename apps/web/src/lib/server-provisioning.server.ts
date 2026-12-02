@@ -45,17 +45,20 @@ export async function provisionServer(input: {
   readonly instanceId: string
   /** Who owns the new server. */
   readonly ownerId: string
-  /** On whose behalf the Relay is asked, for its audit. */
+  /** Who asked for it, whose install it is. */
   readonly requestedBy: string
+  /** How the Relay is told who asked (`relaySubject`), for its audit. */
+  readonly subject: string
 }): Promise<z.output<typeof relayInstanceSchema>> {
-  const { idempotencyKey, instanceId, ownerId, relay, requestedBy } = input
+  const { idempotencyKey, instanceId, ownerId, relay, requestedBy, subject } =
+    input
   const cancelProvisioning = () =>
     requestRelay(
       relay,
       `/v1/instances/${encodeURIComponent(instanceId)}/provision`,
       { method: "DELETE" },
       30_000,
-      requestedBy
+      subject
     ).then((result) => cancelProvisioningResultSchema.parse(result).cancelled)
   const unregister = () => unregisterInstance(relay.id, instanceId)
   await reservePreparedInstance(relay.id, { id: instanceId }, ownerId)
@@ -69,7 +72,7 @@ export async function provisionServer(input: {
           body: JSON.stringify({ ...input.create, idempotencyKey, instanceId }),
         },
         30_000,
-        requestedBy
+        subject
       )
     ).pipe(
       Effect.map(relayInstanceSchema.parse),
@@ -106,7 +109,7 @@ export async function provisionServer(input: {
         `/v1/instances/${encodeURIComponent(instance.id)}/provision`,
         { method: "POST", body: JSON.stringify({ deploymentId }) },
         30_000,
-        requestedBy
+        subject
       ),
     // A server that never was has no deployments.
     unregister: async () => {

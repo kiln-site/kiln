@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import {
   cliAccessTokenPrefix,
   couldBeCliAccessToken,
+  relaySubject,
   type CliAccessDuration,
   type CliAccessMode,
   type CliDeviceCodeResponse,
@@ -660,7 +661,7 @@ export function requireCliWrite(principal: CliPrincipal) {
 }
 
 export function cliRelaySubject(principal: CliPrincipal): string {
-  return `cli/${principal.credentialId}/${principal.user.id}`
+  return relaySubject(principal)
 }
 
 export function bearerToken(headers: Headers): string | null {

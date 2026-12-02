@@ -22,11 +22,11 @@ import {
   requireTunnelGateways,
   type GatewayRecord,
 } from "@/server/tunnel-access.server"
+import type { Asker } from "@/operations/operation"
 
 import {
   askRelay,
   relayOf,
-  type Asker,
   type InstanceVerbs,
   type Located,
   type Prepared,

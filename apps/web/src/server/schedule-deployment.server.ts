@@ -307,7 +307,7 @@ export function jsonValue(value: unknown): unknown {
 
 export async function deploySchedule(
   schedule: ScheduleDefinition,
-  subject: string
+  subject?: string
 ) {
   const relays = new Map(
     (await listPersistedRelays()).map((relay) => [relay.id, relay])

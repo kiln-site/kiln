@@ -13,7 +13,6 @@ import type { InstanceLocation } from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
-import type { AuthenticatedUser } from "@/lib/auth-session"
 import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
 import {
@@ -22,6 +21,7 @@ import {
   type LaneLock,
   type LockPolicy,
 } from "@/operations/lanes"
+import type { Asker } from "@/operations/operation"
 
 // What every instance can be asked to do (docs/instances.md): power, deploy
 // again, change its limits, rename. Each is one operation for every kind
@@ -38,15 +38,6 @@ export interface Located<Kind extends InstanceLocation["kind"]> {
   readonly id: string
   readonly kind: Kind
   readonly relayId: Kind extends "tunnel" ? null : string
-}
-
-/**
- * Whoever asked: the person, and how a Relay is told who that was, which
- * for the CLI also names the link it came through.
- */
-export interface Asker {
-  readonly person: AuthenticatedUser
-  readonly subject: string
 }
 
 /** What a verb does for someone who may: what it holds, and the change. */

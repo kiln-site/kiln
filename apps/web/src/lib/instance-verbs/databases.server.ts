@@ -70,6 +70,7 @@ export const databases = {
       const relay = yield* relayOf(target)
       const database = yield* promiseEffect(() =>
         redeployDatabase(relay, target.id, {
+          subject: asker.subject,
           trigger: "redeploy",
           userId: asker.person.id,
         })

@@ -57,7 +57,7 @@ const cleanUpRelayDockerOperation = operation<z.infer<typeof cleanupSchema>>()({
   locks: ({ input }) => [
     exclusive(partKey(relayKey(input.relayId), "docker-cleanup")),
   ],
-  run: ({ context: { relay, user }, input }) =>
+  run: ({ context: { relay }, input, subject }) =>
     promiseEffect(async () =>
       relayDockerCleanupStartSchema.parse(
         await databaseRpc(
@@ -68,7 +68,7 @@ const cleanUpRelayDockerOperation = operation<z.infer<typeof cleanupSchema>>()({
             unknownImages: input.unknownImages,
           },
           30_000,
-          user.id
+          subject
         )
       )
     ),

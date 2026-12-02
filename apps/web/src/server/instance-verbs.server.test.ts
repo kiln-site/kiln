@@ -19,6 +19,7 @@ import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTableName } from "@/lib/database-config"
+import { auditActorForSubject } from "@/lib/hearth-audit.server"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -241,6 +242,9 @@ describeMysql("what every instance can be asked to do", () => {
       yield* grant("deployer", { id: serverId, type: "instance" }, [
         "instance.deploy",
       ])
+      yield* grant("deployer", { id: databaseId, type: "database" }, [
+        "instance.deploy",
+      ])
       yield* grant("configurer", { id: serverId, type: "instance" }, [
         "instance.configuration.write",
       ])
@@ -311,6 +315,33 @@ describeMysql("what every instance can be asked to do", () => {
 
         assert.strictEqual(refused, "PermissionDeniedError")
         assert.strictEqual(asked("instance.deploy").length, 0)
+      })
+    )
+
+    // A deployment is recorded as the person's, and the Relay is told the
+    // CLI asked, as for any other change.
+    it.effect("deploys again for a CLI credential as the CLI", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const credentialId = randomUUID()
+
+        for (const id of [serverId, databaseId]) {
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              instanceDeploy,
+              { id },
+              { credentialId, user: sessionUser("deployer") }
+            )
+          )
+        }
+
+        const subjects = relay.rpc.mock.calls
+          .filter(([, operation]) => operation === "instance.deploy")
+          .map(([, , , , subject]) => auditActorForSubject(subject))
+        assert.deepStrictEqual(subjects, [
+          { credentialId, kind: "cli", userId: "deployer" },
+          { credentialId, kind: "cli", userId: "deployer" },
+        ])
       })
     )
 

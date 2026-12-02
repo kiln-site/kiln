@@ -1,13 +1,20 @@
 import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
-import { relayInstanceSchema, relaySnapshotSchema } from "@workspace/contracts"
+import {
+  parseCliRelaySubject,
+  relayInstanceSchema,
+  relaySnapshotSchema,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { auditActorForSubject } from "@/lib/hearth-audit.server"
 import type { AccessPermission } from "@/lib/permissions"
+import { runOperationPromise } from "@/operations/operation"
+import { backUpTargets } from "@/server/backup-operations.server"
 import {
   createBackupRunHandler,
   type BackupRunInput,
@@ -39,6 +46,8 @@ const relay = vi.hoisted(() => ({
   }>,
   // The game servers it has.
   snapshot: null as unknown,
+  // Who it was told asked for each backup it was sent.
+  subjects: [] as Array<string>,
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
@@ -85,9 +94,11 @@ vi.mock("@/lib/relay-registry", async (importOriginal) => ({
 vi.mock("@/lib/backup-reconciliation", () => ({
   dispatchBackupTask: async (
     _relay: unknown,
-    input: (typeof relay.dispatched)[number]
+    input: (typeof relay.dispatched)[number],
+    subject: string
   ) => {
     relay.dispatched.push(input)
+    relay.subjects.push(subject)
   },
 }))
 
@@ -183,6 +194,7 @@ const seed = Effect.gen(function* () {
     username: "site",
   })
   relay.dispatched = []
+  relay.subjects = []
 })
 
 // Two volumes and a database, chosen together.
@@ -199,7 +211,7 @@ const chosen = (consistency: "live" | "stopped"): BackupRunInput => ({
 
 const run = (input: BackupRunInput) =>
   Effect.tryPromise({
-    try: () => createBackupRunHandler(user, input),
+    try: () => createBackupRunHandler(user, input, user.id),
     catch: (error) => error as Error,
   })
 const backups = selectRows<{
@@ -296,6 +308,43 @@ describeMysql("Backup runs", () => {
               ["instance", "full", "archive"],
               ["volume", "full", "tar_archive"],
             ]
+          )
+        })
+    )
+
+    // The Relay's audit, and Hearth's record of the change, say who asked:
+    // the person, or the CLI they asked through.
+    it.effect(
+      "tells the Relay who asked for a backup, and through which CLI",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* grant(["backup.create"])
+          const backUp = (credentialId: string | null) =>
+            Effect.promise(() =>
+              runOperationPromise(
+                backUpTargets,
+                {
+                  ...chosen("live"),
+                  targets: [{ id: databaseId, kind: "database", relayId }],
+                },
+                { credentialId, user }
+              )
+            )
+
+          const credentialId = randomUUID()
+          yield* backUp(null)
+          yield* backUp(credentialId)
+
+          // Read as Hearth's audit and the Relay's do: the person, then the
+          // CLI acting for them.
+          assert.deepStrictEqual(relay.subjects.map(auditActorForSubject), [
+            { credentialId: null, kind: "user", userId: user.id },
+            { credentialId, kind: "cli", userId: user.id },
+          ])
+          assert.deepStrictEqual(
+            relay.subjects.map((subject) => parseCliRelaySubject(subject)),
+            [null, { credentialId, userId: user.id }]
           )
         })
     )
