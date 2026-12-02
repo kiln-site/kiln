@@ -2,8 +2,14 @@
 
 The CLI talks to Hearth over `/api/cli/v2`, and to nothing else but the
 device sign-in (`/api/cli/auth/device`, `/api/cli/auth/token`), a backup's
-signed download link and a game server's SFTP. Version 1 (`/api/cli/v1`) still answers until it is removed;
-no CLI calls it, and nothing bridges the two.
+signed download link and a game server's SFTP.
+
+`/api/cli/v1` is gone. For any method and path under it Hearth answers 410
+with one error, in the shape a CLI that old prints, telling it to run
+`kiln update`; it reads no credential and nothing else. It is the one thing
+Hearth keeps for an older CLI, for the reason it keeps an outdated Relay
+able to connect: a client too old to know better must still learn it has
+to update.
 
 ## Defined once
 
@@ -165,4 +171,6 @@ would.
    fails unless every endpoint is authenticated, every one that changes
    something refuses read-only credentials, and every such handler runs an
    operation. An exception goes in `readOnlyCliEndpoints` or
-   `cliEndpointsNotOperations` with its reason.
+   `cliEndpointsNotOperations` with its reason. An endpoint that deletes
+   an instance goes in `confirmedCliDeletions`, and must reach the same
+   name-and-password check the pages' deletions do.
