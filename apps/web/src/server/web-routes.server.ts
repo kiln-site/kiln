@@ -242,19 +242,42 @@ function changedRoutes(
  * held, so a change made meanwhile is kept, and saved as the whole list is.
  */
 export const addWebRoute = operation<
-  WebRoutesResource & { route: RelayInstanceWebRouteInput }
+  WebRoutesResource & {
+    /** Makes it its App's primary address, as its star does. */
+    primary?: boolean
+    route: RelayInstanceWebRouteInput
+  }
 >()({
   ...changingRoutes,
   name: "webRoutes.add",
-  run: ({ context: user, input: { route, ...resource }, subject }) =>
+  run: ({ context: user, input: { primary, route, ...resource }, subject }) =>
     promiseEffect(async () => {
+      const app = { appId: resource.resourceId, relayId: resource.relayId }
+      // Refused before it's saved: a route that can't be the primary asked
+      // for isn't added without it.
+      if (primary) {
+        if (resource.resourceType !== "app") {
+          throw InvalidRequestError.make({
+            message:
+              "A game server's primary address is one of its join addresses",
+          })
+        }
+        await runAppEffect(
+          "kilnFile.primary.held",
+          refusePrimaryHeldEffect(app)
+        )
+        refuseRedirectingPrimary(route)
+      }
       const relay = await activeRelay(resource.relayId)
       const { routes } = await routesOn(relay, resource, subject)
-      return saveWebRoutesHandler(
+      const state = await saveWebRoutesHandler(
         user,
         { ...resource, routes: changedRoutes(resource, [...routes, route]) },
         subject
       )
+      return primary
+        ? makePrimaryRoute(relay, app, findWebRoute(state.routes, route), state)
+        : state
     }),
 })
 
@@ -404,25 +427,40 @@ async function setPrimaryWebRouteHandler(
       resource: "web route",
     })
   }
+  return makePrimaryRoute(relay, input, route, state)
+}
+
+function refuseRedirectingPrimary(route: { redirect?: unknown }) {
   if (route.redirect) {
     throw InvalidRequestError.make({
       message: "A route that redirects can't be the primary domain",
     })
   }
+}
+
+// Makes one of an App's routes, as its Relay has them, its primary
+// address, answered with its routes.
+async function makePrimaryRoute<State>(
+  relay: PersistedRelay,
+  app: { appId: string; relayId: string },
+  route: { id: string; redirect?: unknown },
+  state: State
+) {
+  refuseRedirectingPrimary(route)
   await runAppEffect(
     "primaryAddresses.set",
     setPrimaryAddressEffect(
-      { id: input.appId, type: "app" },
+      { id: app.appId, type: "app" },
       { kind: "route", ref: route.id }
     )
   )
   publishRealtimeChange({
     audience: { kind: "relays", relayIds: [relay.id] },
-    scope: { instanceId: input.appId, relayId: relay.id },
+    scope: { instanceId: app.appId, relayId: relay.id },
     topics: ["instance-web-routes"],
     type: "hearth.invalidate",
   })
-  return withPrimaryRoute(resource, state)
+  return withPrimaryRoute(appResource(app), state)
 }
 
 /**

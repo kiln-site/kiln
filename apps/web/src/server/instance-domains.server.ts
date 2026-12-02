@@ -274,16 +274,12 @@ const addRoute = Effect.fnUntraced(function* (
 ) {
   const route = yield* webRoute(target, input)
   const resource = routesResource(target)
-  const added = yield* runOperation(addWebRoute, { ...resource, route }, caller)
-  const at = { hostname: route.hostname, path: route.path }
-  const state = input.primary
-    ? yield* runOperation(
-        setPrimaryWebRoute,
-        { appId: target.id, relayId: target.relayId, route: at },
-        caller
-      )
-    : added
-  const saved = yield* routeAt(state.routes, at)
+  const state = yield* runOperation(
+    addWebRoute,
+    { ...resource, route, ...(input.primary ? { primary: true } : {}) },
+    caller
+  )
+  const saved = yield* routeAt(state.routes, route)
   return webDomain(
     saved,
     yield* namesOf(resource),
@@ -367,11 +363,6 @@ const serverDomains: DomainKind = {
     Effect.gen(function* () {
       const kind = { ...target, kind: "server" as const }
       if (input.port !== undefined) {
-        if (input.primary) {
-          return yield* refused(
-            "A game server's primary address is one of its join addresses"
-          )
-        }
         return yield* addRoute(caller, kind, input)
       }
       if (input.service !== undefined || input.path !== undefined) {
