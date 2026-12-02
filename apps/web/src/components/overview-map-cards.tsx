@@ -1,3 +1,4 @@
+import type { ResourceKind } from "@workspace/contracts"
 import * as React from "react"
 import { ArrowLeft, Globe2, ShieldCheck, Triangle, Users } from "lucide-react"
 
@@ -29,7 +30,7 @@ import {
 // and flags arrive as props. Hearth feeds them live (overview-map-live.tsx);
 // the marketing site's demo feeds them a made-up fleet.
 
-export type OverviewKind = "server" | "app" | "database"
+export type OverviewKind = ResourceKind
 
 export interface OverviewRelay {
   id: string

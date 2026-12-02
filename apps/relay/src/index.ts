@@ -146,6 +146,7 @@ import {
   type RelayPlatformActionInput,
   RelayTunnelOpenSchema,
   webRouteService,
+  type ResourceType,
 } from "@workspace/contracts"
 import { relayScheduleProjectionSchema } from "@workspace/contracts/schedules"
 import type {
@@ -5053,10 +5054,7 @@ async function restoreFrozenResource(
 
 // An instance being deleted takes no terminal input: its shell could change
 // a database after its final dump, or anything after its last backup.
-function refuseIfFrozen(
-  kind: "app" | "database" | "instance",
-  id: string
-): void {
+function refuseIfFrozen(kind: ResourceType, id: string): void {
   if (!resourceFreezes.has(kind, id)) return
   throw new LaneRejectedError({
     message: `This ${kind === "instance" ? "server" : kind === "app" ? "App" : "database"} is being deleted`,

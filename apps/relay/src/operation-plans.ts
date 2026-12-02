@@ -14,6 +14,8 @@ import {
   volumeIdFromTransferRoot,
   type BackupTaskInput,
   type RelayControlOperation,
+  type HostedScopeType,
+  type ResourceType,
 } from "@workspace/contracts"
 import { Predicate } from "effect"
 
@@ -142,7 +144,7 @@ export function databaseReadLocks(databaseId: string): Array<LaneLock> {
 }
 
 /** The kinds of resource whose power the Relay changes. */
-export type PowerResourceKind = "app" | "database" | "instance" | "tunnel"
+export type PowerResourceKind = HostedScopeType
 
 /**
  * A power action on any kind: the resource shared and its lifecycle
@@ -348,10 +350,7 @@ export type TunnelReader = (
 >
 
 /** Whether a resource is frozen for its deletion. */
-export type FrozenResourceCheck = (
-  kind: "app" | "database" | "instance",
-  id: string
-) => boolean
+export type FrozenResourceCheck = (kind: ResourceType, id: string) => boolean
 
 /**
  * The locks of a stack's members, from those saved and, for an apply, those

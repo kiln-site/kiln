@@ -1,6 +1,7 @@
 import type {
   DatabaseConnectionMemberKind,
   RelayManagedDatabase,
+  ResourceType,
 } from "@workspace/contracts"
 
 import type { AccessGrant } from "@/lib/access-control"
@@ -16,7 +17,7 @@ const memberRead = {
   DatabaseConnectionMemberKind,
   {
     permission: AccessPermission
-    resourceType: "app" | "database" | "instance"
+    resourceType: ResourceType
   }
 >
 
@@ -38,7 +39,7 @@ export function withVisibleDatabaseMembers<
   if (viewer.admin) return database
   const may = (
     permission: AccessPermission,
-    resourceType: "app" | "database" | "instance",
+    resourceType: ResourceType,
     resourceId: string
   ) =>
     effectiveScopePermissions(viewer.grants, {

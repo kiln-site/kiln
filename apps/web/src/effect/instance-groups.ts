@@ -1,7 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
-import { brickInputValuesSchema } from "@workspace/contracts"
+import { brickInputValuesSchema, type ResourceKind } from "@workspace/contracts"
 import { z } from "zod"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
@@ -16,7 +16,7 @@ import { betterAuthSecrets } from "@/lib/environment"
 // gone.
 
 /** The kinds of instance a group keeps, as the rest of Hearth names them. */
-export type InstanceGroupMemberKind = "app" | "database" | "server"
+export type InstanceGroupMemberKind = ResourceKind
 
 export interface InstanceGroupMember {
   instanceId: string

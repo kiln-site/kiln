@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
@@ -13,7 +14,7 @@ import { databaseTable } from "@/lib/database-config"
 // instance's first address that serves stands in until another is chosen.
 export const primaryAddressTable = databaseTable("instance_primary_address")
 
-export type PrimaryAddressInstanceType = "app" | "database" | "instance"
+export type PrimaryAddressInstanceType = ResourceType
 
 /** Which of an instance's addresses is its primary. */
 export interface PrimaryAddress {

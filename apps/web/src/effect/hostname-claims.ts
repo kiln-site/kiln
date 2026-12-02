@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
@@ -9,7 +10,7 @@ import { databaseTable } from "@/lib/database-config"
 export interface HostnameOwner {
   readonly relayId: string
   readonly resourceId: string
-  readonly resourceType: "app" | "database" | "instance"
+  readonly resourceType: ResourceType
 }
 
 interface ClaimRow extends RowDataPacket {

@@ -1,3 +1,4 @@
+import { instanceKind, type ResourceType } from "@workspace/contracts"
 import * as React from "react"
 import { ChevronsUpDown } from "lucide-react"
 
@@ -24,7 +25,7 @@ export interface PickerTarget {
   id: string
   key: string
   /** `platform` is Kiln itself, kept on the Relay `relayId`. */
-  kind: "app" | "database" | "instance" | "platform" | "volume"
+  kind: ResourceType | "platform" | "volume"
   name: string
   relayId: string
   relayName: string
@@ -243,7 +244,7 @@ export function targetPickerItem(target: PickerTarget): AnyInstancePickerItem {
     ...row,
     identity: {
       id: target.id,
-      kind: target.kind === "instance" ? "server" : target.kind,
+      kind: instanceKind(target.kind),
       relayId: target.relayId,
     },
     meta: unavailable

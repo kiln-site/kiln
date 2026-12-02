@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
@@ -40,7 +41,7 @@ const access = {
   InstanceGroupMember["kind"],
   {
     delete: AccessPermission
-    deletes: "app" | "database" | "instance"
+    deletes: ResourceType
     read: AccessPermission
   }
 >

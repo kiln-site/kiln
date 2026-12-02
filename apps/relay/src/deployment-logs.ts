@@ -18,6 +18,7 @@ import {
   type ProvisioningWorkPhase,
   type RelayConsoleLine,
   type RelayDeploymentLog,
+  type HostedScopeType,
 } from "@workspace/contracts"
 
 import { forkPromise, promiseEffect, recoverPromise } from "./effect/promise.js"
@@ -38,7 +39,7 @@ import { provisioningStatus } from "./provisioning.js"
 // is named by the Relay, which follows its output live in memory (see
 // `apps.ts`) and saves it here once it ends.
 
-export type DeploymentLogKind = "app" | "database" | "instance" | "tunnel"
+export type DeploymentLogKind = HostedScopeType
 
 /** The instance whose deployments a log is one of. */
 export interface DeploymentLogTarget {

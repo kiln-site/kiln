@@ -1,5 +1,5 @@
 import { Predicate } from "effect"
-import { INSTANCE_ID_SOURCE } from "@workspace/contracts"
+import { INSTANCE_ID_SOURCE, scopeTypeSchema } from "@workspace/contracts"
 import { z } from "zod"
 
 import {
@@ -234,7 +234,7 @@ const scopeSchema = z.enum(notificationScopes)
 const resourcePreferenceSchema = z.object({
   kinds: z.record(z.string(), z.literal(false)),
   name: z.string().min(1).max(191),
-  type: z.enum(["app", "database", "instance", "relay"]),
+  type: scopeTypeSchema.exclude(["tunnel"]),
 })
 
 // `<type>:<relayId>:<id>`, as `notificationResourceKey` makes it.

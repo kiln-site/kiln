@@ -1,7 +1,11 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
-import type { AppGitHubBuild, AppSourceType } from "@workspace/contracts"
+import type {
+  AppGitHubBuild,
+  AppSourceType,
+  ResourceKind,
+} from "@workspace/contracts"
 
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import { Database } from "@/effect/database"
@@ -35,7 +39,7 @@ export type ServerDeploymentTrigger =
 export type DatabaseDeploymentTrigger = "redeploy" | "update"
 /** A gateway deployed again as it is. */
 export type GatewayDeploymentTrigger = "redeploy"
-export type DeploymentKind = "app" | "database" | "server" | "gateway"
+export type DeploymentKind = ResourceKind | "gateway"
 /** The kinds a deployment is one request to the Relay for. */
 export type RequestDeploymentKind = Exclude<DeploymentKind, "app">
 

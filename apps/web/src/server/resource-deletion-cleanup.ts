@@ -1,3 +1,4 @@
+import { instanceKind, type ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { deleteInstanceDeploymentsEffect } from "@/effect/app-deployments"
@@ -22,7 +23,7 @@ import { invalidateRelayCache, relayCachePolicy } from "@/lib/relay-client"
 /** A game server, App, or database the Relay no longer has. */
 export interface DeletedResource {
   id: string
-  kind: "app" | "database" | "instance"
+  kind: ResourceType
   relayId: string
 }
 
@@ -80,14 +81,11 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
   }
   yield* removeResourceFavoritesEffect({
     id,
-    kind: kind === "instance" ? "server" : kind,
+    kind: instanceKind(kind),
     relayId,
   })
-  yield* removeIconsEffect({ kind: kind === "instance" ? "server" : kind, relayId, id })
-  yield* deleteInstanceDeploymentsEffect(
-    kind === "instance" ? "server" : kind,
-    id
-  )
+  yield* removeIconsEffect({ kind: instanceKind(kind), relayId, id })
+  yield* deleteInstanceDeploymentsEffect(instanceKind(kind), id)
   // What it decided about its updates, and what Kiln found.
   yield* deleteInstanceUpdatesEffect(id)
   // Its place in a group, and the group when it was the last in it.

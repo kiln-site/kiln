@@ -34,6 +34,7 @@ import {
   isAuditedRelayControlOperation,
   relayControlOperationChanges,
   relayControlOperationRefusedWhilePaused,
+  type HostedScopeType,
 } from "@workspace/contracts"
 import type {
   RelayAuthChallenge,
@@ -1611,9 +1612,7 @@ function routeKind(kind: string | null): kind is "app" | "instance" {
 }
 
 // The kinds of instance a request that names its kind can be for.
-function isInstanceKind(
-  kind: string | null
-): kind is "app" | "database" | "instance" | "tunnel" {
+function isInstanceKind(kind: string | null): kind is HostedScopeType {
   return (
     kind === "instance" ||
     kind === "database" ||

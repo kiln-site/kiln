@@ -1,5 +1,8 @@
 import type { RowDataPacket } from "mysql2/promise"
-import type { RelayInstanceImageCheckResult } from "@workspace/contracts"
+import type {
+  RelayInstanceImageCheckResult,
+  ResourceKind,
+} from "@workspace/contracts"
 import { Clock, Effect } from "effect"
 
 import { Database } from "@/effect/database"
@@ -12,7 +15,7 @@ import { databaseTable } from "@/lib/database-config"
 // been out, since registries don't say when a tag moved.
 
 /** The kinds that take updates, as a deployment names its kind. */
-export type InstanceUpdateKind = "app" | "database" | "server"
+export type InstanceUpdateKind = ResourceKind
 
 /** Off, tell who can deploy it, or deploy it once it's waited. */
 export type InstanceUpdateMode = "auto" | "notify" | "off"

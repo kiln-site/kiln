@@ -3,6 +3,10 @@ import {
   imageDigestSchema,
   instanceIdSchema,
   relayIdSchema,
+  instanceNouns,
+  resourceKindSchema,
+  resourceKinds,
+  scopeType,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -26,7 +30,7 @@ import { resourceOperation } from "@/server/resource-operation.server"
 
 const instanceInputSchema = z.strictObject({
   instanceId: instanceIdSchema,
-  kind: z.enum(["app", "database", "server"]),
+  kind: resourceKindSchema,
   relayId: relayIdSchema,
 })
 
@@ -44,16 +48,6 @@ const skipBrickInputSchema = instanceInputSchema.extend({
   revision: z.number().int().min(1),
 })
 
-// Each kind as lanes and access name it, and as copy does.
-const kinds = {
-  app: { noun: "App", resource: "app" },
-  database: { noun: "database", resource: "database" },
-  server: { noun: "game server", resource: "instance" },
-} as const satisfies Record<
-  InstanceUpdateKind,
-  { noun: string; resource: "app" | "database" | "instance" }
->
-
 // Whoever may deploy an instance decides when it deploys, so every one of
 // these takes that one permission, for every kind. Its settings, and what
 // a check found, hold the instance shared. Taking an update holds it as its
@@ -68,15 +62,17 @@ const updateOperation = <Input extends UpdatedInstanceInput, A>(
   holds: "settings" | "update" = "settings"
 ) => {
   const operations = Object.fromEntries(
-    Object.entries(kinds).map(([kind, { noun, resource }]) => {
-      const adapter = updatedKind(kind as InstanceUpdateKind)
+    resourceKinds.map((kind) => {
+      const adapter = updatedKind(kind)
+      // Lanes, access and each operation's name spell the kind as a scope.
+      const resource = scopeType(kind)
       return [
         kind,
         resourceOperation({
           kind: resource,
           id: (input: Input) => input.instanceId,
           name: `${resource}.updates.${name}`,
-          doing: doing(noun),
+          doing: doing(instanceNouns[kind]),
           permission: () => "instance.deploy",
           lock: holds === "update" ? adapter.updateLock : "shared",
           ...(holds === "update" &&

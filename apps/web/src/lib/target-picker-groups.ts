@@ -1,4 +1,13 @@
-import { appBackupVolumes, type RelayVolumes } from "@workspace/contracts"
+import {
+  appBackupVolumes,
+  type RelayVolumes,
+  type ResourceKind,
+  type ResourceType,
+  scopeType,
+  instanceKind,
+  instanceNouns,
+  resourceTypes,
+} from "@workspace/contracts"
 
 import type { PickerGroup } from "@/components/target-picker"
 
@@ -10,7 +19,7 @@ export type BackupVolumeListing = Pick<
 
 interface GroupMember {
   instanceId: string
-  kind: "app" | "database" | "server"
+  kind: ResourceKind
   /** Null for a game server, whose name its Relay keeps. */
   name: string | null
   relayId: string
@@ -47,11 +56,7 @@ export function targetPickerGroups({
     name: string
   }>
   /** A target's key in `targets`, by its kind, Relay and ID. */
-  keyOf: (
-    kind: "app" | "database" | "instance" | "volume",
-    relayId: string,
-    id: string
-  ) => string
+  keyOf: (kind: ResourceType | "volume", relayId: string, id: string) => string
   /** What can be chosen, each a target of its own. */
   targets: ReadonlyArray<{ key: string; kind: string; name: string }>
   /** Each Relay's volumes, where they could be listed. */
@@ -60,16 +65,15 @@ export function targetPickerGroups({
   const offered = new Map(targets.map((target) => [target.key, target]))
   // What a row chooses, by name; what isn't a volume says what it is, since
   // a database is often called what its App is.
-  const kinds: Record<string, string> = {
-    app: "App",
-    database: "database",
-    instance: "game server",
-  }
+  const nouns: Readonly<Record<string, string | undefined>> =
+    Object.fromEntries(
+      resourceTypes.map((type) => [type, instanceNouns[instanceKind(type)]])
+    )
   const named = (keys: ReadonlyArray<string>) =>
     keys
       .map((key) => {
         const target = offered.get(key)
-        const kind = target ? kinds[target.kind] : undefined
+        const kind = target ? nouns[target.kind] : undefined
         return target ? `${target.name}${kind ? ` (${kind})` : ""}` : key
       })
       .join(", ")
@@ -112,7 +116,7 @@ export function targetPickerGroups({
         continue
       }
       const key = keyOf(
-        member.kind === "server" ? "instance" : member.kind,
+        scopeType(member.kind),
         member.relayId,
         member.instanceId
       )

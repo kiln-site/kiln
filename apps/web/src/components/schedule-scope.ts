@@ -1,8 +1,9 @@
+import type { InstanceKind } from "@workspace/contracts"
 import * as React from "react"
 
 import type { ServerPickerOption } from "@/components/server-scope-picker"
 
-export type ScheduleScopeKind = "app" | "database" | "relay" | "server"
+export type ScheduleScopeKind = Exclude<InstanceKind, "tunnel">
 
 /** One schedule target, or every target of a kind, including future ones. */
 export type ScheduleScope =

@@ -1,3 +1,4 @@
+import { scopeTypeSchema } from "@workspace/contracts"
 import { z } from "zod"
 
 const releaseUrlSchema = z.url({ protocol: /^https$/ })
@@ -6,7 +7,7 @@ const notificationResourceSchema = z.object({
   id: z.string(),
   name: z.string(),
   relayId: z.string(),
-  type: z.enum(["relay", "instance", "database", "app"]),
+  type: scopeTypeSchema.exclude(["tunnel"]),
 })
 
 // What was moved or duplicated: an instance, or a volume, which has no page

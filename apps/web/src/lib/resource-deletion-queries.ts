@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import { queryOptions } from "@tanstack/react-query"
 
 import {
@@ -6,7 +7,7 @@ import {
 } from "@/server/resource-deletions"
 
 export interface ResourceDeletionTarget {
-  kind: "app" | "database" | "instance" | "volume"
+  kind: ResourceType | "volume"
   relayId: string
   resourceId: string
 }

@@ -5,6 +5,7 @@ import {
   isLegacyResourceId,
   type InstanceIdKind,
   type LegacyInstanceReference,
+  type ResourceKind,
 } from "@workspace/contracts"
 
 import { RelayStateError } from "./errors.js"
@@ -126,10 +127,7 @@ export function makeRelayInstanceIdState(sql: SqlClient): RelayInstanceIdState {
         "legacy_references",
         Effect.gen(function* () {
           const references: Array<LegacyInstanceReference> = []
-          const add = (
-            kind: "app" | "database" | "server",
-            values: ReadonlyArray<string>
-          ) => {
+          const add = (kind: ResourceKind, values: ReadonlyArray<string>) => {
             for (const id of values) {
               if (!isLegacyResourceId(id)) continue
               references.push(

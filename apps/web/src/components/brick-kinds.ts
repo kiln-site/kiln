@@ -1,4 +1,9 @@
-import { brickGame, type Brick, type BrickKind } from "@workspace/contracts"
+import {
+  brickGame,
+  type Brick,
+  type BrickKind,
+  type HostedKind,
+} from "@workspace/contracts"
 
 // What the Brick browser shows differently for each kind of instance: the
 // categories its Bricks sort into, and what a row says its Brick is.
@@ -14,7 +19,7 @@ export interface BrickKindPresentation {
   /** What the kind is called where someone chooses between kinds. */
   name: string
   /** The kind as the rest of Hearth knows it, for its icon and colour. */
-  instanceKind: "app" | "database" | "server" | "tunnel"
+  instanceKind: HostedKind
   /** Offered after "All", in this order. */
   categories: ReadonlyArray<{ id: string; label: string }>
   /** Which of them a Brick is in. */
@@ -52,7 +57,7 @@ export type AddableKind = PickableBrickKind
 /** What each kind is called where someone chooses between kinds. */
 export const addableKindNames: Record<
   AddableKind,
-  { instanceKind: "app" | "database" | "server" | "tunnel"; name: string }
+  { instanceKind: HostedKind; name: string }
 > = {
   app: { instanceKind: "app", name: "App" },
   database: { instanceKind: "database", name: "Database" },

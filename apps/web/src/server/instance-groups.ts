@@ -5,6 +5,7 @@ import {
   brickVariableValuesSchema,
   instanceIdSchema,
   relayIdSchema,
+  resourceKindSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -20,7 +21,7 @@ import { createInstanceGroupFor } from "@/server/instance-group-create.server"
 
 const memberInputSchema = z.strictObject({
   instanceId: instanceIdSchema,
-  kind: z.enum(["app", "database", "server"]),
+  kind: resourceKindSchema,
   relayId: relayIdSchema,
 })
 const deleteInstanceGroupInputSchema = z.strictObject({

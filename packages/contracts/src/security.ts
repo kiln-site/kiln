@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import { scopeTypeSchema } from "./instance-kind.js"
+
 // What a Relay tells Hearth about the software on its host, so Hearth can
 // check it for known vulnerabilities. The Relay inventories its host and each
 // image once, with Syft; Hearth keeps the inventories and checks them again
@@ -9,12 +11,7 @@ import { z } from "zod"
 /** A local image's content-addressed ID, which changes with what it holds. */
 export const securityImageIdSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/u)
 
-export const securityResourceTypeSchema = z.enum([
-  "relay",
-  "instance",
-  "database",
-  "app",
-])
+export const securityResourceTypeSchema = scopeTypeSchema.exclude(["tunnel"])
 export type SecurityResourceType = z.infer<typeof securityResourceTypeSchema>
 
 /**

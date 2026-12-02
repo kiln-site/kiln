@@ -13,6 +13,7 @@
  * workers. See docs/relay-operations.md for the keys each operation takes.
  * The lane rules themselves are shared with Hearth's (`@workspace/operations`).
  */
+import type { ResourceType } from "@workspace/contracts"
 import {
   OperationLanes as Lanes,
   type LaneLock,
@@ -89,7 +90,7 @@ export type LaneRefusal = (
 
 /** What the lanes know of resources frozen for their deletion. */
 export interface FrozenResources {
-  has(kind: "app" | "database" | "instance", id: string): boolean
+  has(kind: ResourceType, id: string): boolean
   refusal(label: string, locks: ReadonlyArray<LaneLock>): string | null
 }
 
@@ -138,7 +139,7 @@ export class OperationLanes extends Lanes {
    * Whether a resource is frozen for its deletion, for work that touches it
    * from inside another operation, such as connecting an App to a database.
    */
-  isFrozen(kind: "app" | "database" | "instance", id: string): boolean {
+  isFrozen(kind: ResourceType, id: string): boolean {
     return this.#frozen?.has(kind, id) ?? false
   }
 }

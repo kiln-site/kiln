@@ -2,6 +2,7 @@
  * Hearth's operation lanes (docs/hearth-operations.md): the same in-memory
  * kernel each Relay runs, one per process, since Hearth runs as one.
  */
+import type { PermissionScopeType, ResourceType } from "@workspace/contracts"
 import { createHash } from "node:crypto"
 
 import {
@@ -96,7 +97,7 @@ export const lanesOpen = Effect.suspend(() => Deferred.await(state.ready))
  * whole resource, such as deleting it, takes it exclusively.
  */
 export const resourceKey = (
-  kind: "app" | "database" | "instance" | "volume",
+  kind: ResourceType | "volume",
   relayId: string,
   id: string
 ) => `${kind}:${relayId}/${id}`
@@ -121,7 +122,7 @@ export const hearthKey = "hearth"
  * invitations and owner.
  */
 export const accessKey = (
-  kind: "app" | "database" | "instance" | "relay",
+  kind: PermissionScopeType,
   relayId: string,
   id: string
 ) =>

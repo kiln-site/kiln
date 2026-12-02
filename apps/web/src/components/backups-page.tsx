@@ -31,6 +31,7 @@ import {
   backupDownloadFormats,
   backupStorageProviderName,
   type BackupTargetKind,
+  type InstanceKind,
 } from "@workspace/contracts"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -71,7 +72,7 @@ import { ServerScopePicker } from "@/components/server-scope-picker"
 import type { ServerPickerOption } from "@/components/server-scope-picker"
 
 // The runs page also scopes to an App: what it owns or uses.
-type BackupScopeKind = "app" | "database" | "relay" | "server"
+type BackupScopeKind = Exclude<InstanceKind, "tunnel">
 type BackupScopeOption = ServerPickerOption<BackupScopeKind>
 import { backupHasReportedDeleteArtifactProgress } from "@/lib/backup-progress-presentation"
 import {

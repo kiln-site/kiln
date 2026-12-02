@@ -1,3 +1,4 @@
+import { instanceKind, scopeType } from "@workspace/contracts"
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
 import { isIP } from "node:net"
 
@@ -783,7 +784,7 @@ async function saveGitHubSyncHandler(
       id,
       relayId: target.relayId,
       resourceId: target.id,
-      resourceKind: target.kind === "server" ? "instance" : target.kind,
+      resourceKind: scopeType(target.kind),
     })
   )
   await enqueueGitHubSync(id, "created")
@@ -967,7 +968,7 @@ function targetAllows(
 }
 
 function targetKind(kind: GitHubSyncResourceKind): GitHubTargetKind {
-  return kind === "instance" ? "server" : kind
+  return instanceKind(kind)
 }
 
 function targetKey(target: { id: string; kind: string; relayId: string }) {

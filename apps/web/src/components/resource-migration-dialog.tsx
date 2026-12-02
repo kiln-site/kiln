@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
   MINIMUM_MEMORY_LIMIT_BYTES,
+  instanceKind,
   resourceLimitsEqual,
   type ResourceLimits,
 } from "@workspace/contracts"
@@ -1006,7 +1007,7 @@ function ResourceCard({
         brickSource: resource.brickSource,
         id: resource.id,
         implementation: resource.implementation,
-        kind: instanceKinds[resource.kind],
+        kind: instanceKind(resource.kind),
         relayId: resource.relayId,
       }}
       meta={meta}
@@ -1040,13 +1041,6 @@ function ResourceIcon({ resource }: { resource: MigratedResource }) {
       return <VolumeKindIcon className="size-4" />
   }
 }
-
-// What each kind is called where instances are drawn.
-const instanceKinds = {
-  app: "app",
-  database: "database",
-  instance: "server",
-} as const
 
 const unlimited: ResourceLimits = {
   cpuMillis: null,

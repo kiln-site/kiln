@@ -1,3 +1,4 @@
+import { ResourceType } from "@workspace/contracts"
 import { Schema } from "effect"
 
 export class DatabaseError extends Schema.TaggedError<DatabaseError>()(
@@ -197,7 +198,7 @@ export class HostnameInUseError extends Schema.TaggedError<HostnameInUseError>()
       Schema.Struct({
         relayId: Schema.String,
         resourceId: Schema.String,
-        resourceType: Schema.Literals(["app", "database", "instance"]),
+        resourceType: ResourceType,
       })
     ),
     hostname: Schema.String,

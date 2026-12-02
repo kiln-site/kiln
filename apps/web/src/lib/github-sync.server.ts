@@ -1,6 +1,6 @@
 import { posix } from "node:path"
 
-import { relayFilePutResultSchema } from "@workspace/contracts"
+import { relayFilePutResultSchema, instanceKind } from "@workspace/contracts"
 import { logException } from "@workspace/telemetry"
 import {
   Cause,
@@ -184,7 +184,7 @@ const runGitHubSyncEffect = Effect.fn("github.sync.run")(function* (
 
   const access = githubSyncTargetAccess({
     id: sync.resourceId,
-    kind: sync.resourceKind === "instance" ? "server" : sync.resourceKind,
+    kind: instanceKind(sync.resourceKind),
     relayId: sync.relayId,
   })
   if (!access) return yield* fail("This sync's instance doesn't exist")

@@ -1,4 +1,8 @@
-import type { RelayPendingCertificate } from "@workspace/contracts"
+import {
+  instanceKind,
+  type RelayPendingCertificate,
+  type ResourceType,
+} from "@workspace/contracts"
 
 import { relayConnectionSnapshot } from "@/lib/relay-connection"
 import type { WebHostnameCertificate } from "@/server/domains"
@@ -6,15 +10,14 @@ import type { WebHostnameCertificate } from "@/server/domains"
 interface CertificateOwner {
   readonly relayId: string
   readonly resourceId: string
-  readonly resourceType: "app" | "database" | "instance"
+  readonly resourceType: ResourceType
 }
 
 /** A resource's hostnames still waiting on a certificate, from its Relay's snapshot. */
 export function pendingWebCertificates(
   owner: CertificateOwner
 ): Array<WebHostnameCertificate & { hostname: string }> {
-  const kind =
-    owner.resourceType === "instance" ? "server" : owner.resourceType
+  const kind = instanceKind(owner.resourceType)
   return (
     relayConnectionSnapshot(owner.relayId)?.relay?.certificates ?? []
   ).flatMap((pending) =>

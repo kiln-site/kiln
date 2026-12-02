@@ -28,6 +28,7 @@ import type {
   RelayInstanceWebRoute,
   RelayBrowserAuthorizationRevision,
   RelayDatabasePublic,
+  ResourceType,
 } from "@workspace/contracts"
 import {
   BACKUP_EXPORT_TTL_MIN_MS,
@@ -52,6 +53,7 @@ import {
   relayInstanceSchema,
   relayManagedDatabaseSchema,
   resticSnapshotIdSchema,
+  ResourceKind,
   type ResourceLimits,
 } from "@workspace/contracts"
 
@@ -174,7 +176,7 @@ export const DATABASE_CONNECTION_RECOVERY_KEY = "database_connections_recovered"
 export interface RelayResourceFreezeRecord {
   readonly deletionId: string
   readonly id: string
-  readonly kind: "app" | "database" | "instance" | "volume"
+  readonly kind: ResourceType | "volume"
 }
 
 /**
@@ -193,7 +195,7 @@ export interface RelayResourceFreezeUndo {
 /** The resource a leftover container belonged to. */
 export interface RelayDockerCleanupOwner {
   readonly id: string
-  readonly kind: "app" | "database" | "instance"
+  readonly kind: ResourceType
 }
 
 /** A container Docker wouldn't remove when Relay was done with it. */
@@ -543,7 +545,7 @@ const RelayProvisioningJobRowSchema = Schema.Struct({
   idempotencyKey: Schema.String,
   inputJson: Schema.String,
   instanceId: Schema.String,
-  kind: Schema.Literals(["server", "database", "app"]),
+  kind: ResourceKind,
   placeholderJson: Schema.String,
   status: RelayProvisioningJobStatusSchema,
   updatedAt: Schema.Number,

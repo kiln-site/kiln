@@ -1,3 +1,4 @@
+import type { ResourceType } from "@workspace/contracts"
 import {
   scheduleActionAppliesToTarget,
   scheduleDefinitionSchema,
@@ -40,7 +41,7 @@ import {
 // sends its commands and where it backs up to another Relay, so it takes
 // what saving that edit by hand does.
 
-type MovedKind = "app" | "database" | "instance"
+type MovedKind = ResourceType
 type MovedSide = Omit<ScheduleTarget, "kind"> & { readonly kind: MovedKind }
 type LoadedSchedule = Awaited<ReturnType<typeof loadSchedules>>[number]
 
