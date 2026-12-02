@@ -250,6 +250,10 @@ export const deletionRelay = {
   // Who each request said asked, by its operation.
   subjects: [] as Array<[string, string | undefined]>,
   volumes: [] as Array<FakeVolume>,
+  // Whether it can say yet which Apps use its volumes.
+  volumesReady: true,
+  // Whether Hearth can reach it at all.
+  reachable: true,
 }
 
 /** A volume as the Relay lists it, with only what deletion reads. */
@@ -302,6 +306,8 @@ function resetDeletionRelay(servers: ReadonlyArray<string>): void {
   deletionRelay.stackDns.clear()
   deletionRelay.subjects.length = 0
   deletionRelay.volumes.length = 0
+  deletionRelay.volumesReady = true
+  deletionRelay.reachable = true
   for (const id of servers) deletionRelay.servers.add(id)
 }
 
@@ -321,6 +327,7 @@ export const deletionRelayConnection = {
     frame: { operationId?: string } = {}
   ): Promise<unknown> => {
     const state = deletionRelay
+    if (!state.reachable) throw new Error("The Relay is not connected")
     state.subjects.push([operation, subject])
     if (operation === "operation.get") {
       return (
@@ -437,7 +444,9 @@ function listedVolumes() {
   return {
     filesAvailable: false,
     measuring: false,
-    protection: { ready: true, reason: null },
+    protection: deletionRelay.volumesReady
+      ? { ready: true, reason: null }
+      : { ready: false, reason: "Still reading its containers" },
     missing: [],
     uncovered: [],
     volumes: deletionRelay.volumes.map((volume) => ({
@@ -458,6 +467,7 @@ function listedVolumes() {
       sizeBytes: null,
       users: (volume.users ?? []).map((user) => ({
         ...user,
+        composeKey: null,
         mounted: !user.configured,
       })),
     })),

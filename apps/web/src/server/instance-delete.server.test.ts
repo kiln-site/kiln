@@ -158,15 +158,15 @@ const grant = (
     )
   })
 
-// One more permission on the owner's grant on the database.
-const alsoOnDatabase = (permission: string) =>
+// One more permission on the owner's grant on the database, or the Relay.
+const alsoOn = (resourceId: string, permission: string) =>
   Effect.gen(function* () {
     const grants = yield* selectRows<{ id: string; resource_id: string }>(
       "access_grant"
     )
-    const onDatabase = grants.find((row) => row.resource_id === databaseId)
+    const onResource = grants.find((row) => row.resource_id === resourceId)
     yield* insertRows("access_selection", {
-      access_id: onDatabase?.id ?? "",
+      access_id: onResource?.id ?? "",
       selection_key: permission,
       selection_kind: "permission",
     })
@@ -224,6 +224,22 @@ const refusal = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
 
 const deletions = selectRows<{ resource_id: string }>("resource_deletion")
 
+// The owner's wrong passwords, as the attempt limit counts them.
+const failedPasswords = selectRows<{ event: string; user_id: string }>(
+  "auth_audit"
+).pipe(
+  Effect.map(
+    (rows) =>
+      rows.filter(
+        (row) =>
+          row.user_id === owner.id && row.event === "account.password.failed"
+      ).length
+  )
+)
+
+// A CLI credential's ID, as Hearth issues them.
+const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
+
 describeMysql("Deleting an instance", () => {
   layer(Lanes)((it) => {
     it.effect(
@@ -244,7 +260,7 @@ describeMysql("Deleting an instance", () => {
           // records as who asked.
           for (const kind of ["server", "app", "database"] as const) {
             yield* remove(kind, {
-              ...(kind === "server" && { credentialId: "cli-credential" }),
+              ...(kind === "server" && { credentialId: cliCredential }),
             })
             const done = yield* until(shown[kind].id, ["completed", "failed"])
             assert.strictEqual(done?.status, "completed", kind)
@@ -262,15 +278,15 @@ describeMysql("Deleting an instance", () => {
             [
               [appId, null],
               [databaseId, null],
-              [serverId, "cli-credential"],
+              [serverId, cliCredential],
             ]
           )
+          // Each is gone from its Relay and from Hearth.
           assert.deepStrictEqual(yield* serverRecords, [])
           assert.deepStrictEqual(yield* appRecords, [])
-          assert.deepStrictEqual(
-            relay.changes.filter((change) => change.endsWith(".delete")),
-            ["instance.delete", "app.delete", "database.delete"]
-          )
+          assert.isFalse(relay.servers.has(serverId))
+          assert.isFalse(relay.apps.has(appId))
+          assert.isFalse(relay.databases.has(databaseId))
         }).pipe(TestClock.withLive),
       90_000
     )
@@ -281,14 +297,23 @@ describeMysql("Deleting an instance", () => {
         Effect.gen(function* () {
           yield* seed()
 
-          for (const kind of ["server", "app", "database"] as const) {
+          // Each kind checks both: a name that isn't the instance's costs
+          // no password attempt, and a wrong password costs exactly one.
+          for (const [index, kind] of (
+            ["server", "app", "database"] as const
+          ).entries()) {
             assert.strictEqual(
               yield* refusal(remove(kind, { confirmation: "something else" })),
-              "AuthenticationError"
+              "AuthenticationError",
+              kind
             )
-            assert.isNotNull(
-              yield* refusal(remove(kind, { password: "wrong" }))
+            assert.strictEqual(yield* failedPasswords, index, kind)
+            assert.strictEqual(
+              yield* refusal(remove(kind, { password: "wrong" })),
+              "AuthenticationError",
+              kind
             )
+            assert.strictEqual(yield* failedPasswords, index + 1, kind)
           }
 
           assert.lengthOf(yield* deletions, 0)
@@ -355,7 +380,7 @@ describeMysql("Deleting an instance", () => {
             yield* refusal(remove("database", { createBackup: true }))
           )
           assert.lengthOf(yield* deletions, 0)
-          yield* alsoOnDatabase("backup.create")
+          yield* alsoOn(databaseId, "backup.create")
           yield* remove("database", { createBackup: true })
           yield* failBackup(yield* nextBackup(databaseId, null))
           const failed = yield* until(databaseId, ["completed", "failed"])
@@ -364,6 +389,93 @@ describeMysql("Deleting an instance", () => {
           assert.isTrue(relay.databases.has(databaseId))
         }).pipe(TestClock.withLive),
       120_000
+    )
+
+    // A database's Relay is asked about it whether or not a backup is
+    // wanted, so one that is away refuses the deletion at once rather than
+    // leave it to run once the Relay is back.
+    it.effect(
+      "deletes no database, and records nothing, while its Relay is away",
+      () =>
+        Effect.gen(function* () {
+          yield* seed()
+          relay.databases.add(databaseId)
+          relay.reachable = false
+
+          assert.strictEqual(
+            yield* refusal(remove("database")),
+            "The Relay is not connected"
+          )
+
+          relay.reachable = true
+          assert.lengthOf(yield* deletions, 0)
+          assert.isTrue(relay.databases.has(databaseId))
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    // Volumes go with an App only as deleting each from Volumes would: by
+    // someone who may configure the Relay, only those no other App uses,
+    // and only once the Relay knows which Apps use them.
+    it.effect(
+      "deletes no App, and records nothing, with volumes it can't delete with it",
+      () =>
+        Effect.gen(function* () {
+          const own = "1".repeat(40)
+          const shared = "2".repeat(40)
+          const volumes = [
+            { id: own, users: [{ appId, configured: true }] },
+            {
+              id: shared,
+              users: [
+                { appId, configured: true },
+                { appId: "9".repeat(12), configured: true },
+              ],
+            },
+          ]
+          const withVolumes = (volumeIds: ReadonlyArray<string>) =>
+            runOperation(
+              instanceDelete,
+              {
+                confirmation: shown.app.name,
+                createBackup: false,
+                id: appId,
+                kind: "app",
+                password,
+                relayId,
+                storageId: null,
+                volumeIds: [...volumeIds],
+              },
+              { user: owner }
+            )
+
+          // Without configuring the Relay.
+          yield* seed()
+          relay.volumes.push(...volumes)
+          assert.strictEqual(
+            yield* refusal(withVolumes([own])),
+            "PermissionDeniedError"
+          )
+
+          // With it: a volume another App uses, then one the Relay can't
+          // yet say who uses.
+          yield* alsoOn(relayId, "relay.configure")
+          assert.include(
+            yield* refusal(withVolumes([own, shared])),
+            "isn't this App's alone"
+          )
+          relay.volumesReady = false
+          assert.include(
+            yield* refusal(withVolumes([own])),
+            "doesn't know yet which Apps use these volumes"
+          )
+
+          assert.lengthOf(yield* deletions, 0)
+          assert.deepStrictEqual(relay.changes, [])
+          assert.deepStrictEqual(yield* appRecords, [appId])
+          assert.lengthOf(relay.volumes, 2)
+        }).pipe(TestClock.withLive),
+      60_000
     )
 
     it.effect("refuses a tunnel by name", () =>
