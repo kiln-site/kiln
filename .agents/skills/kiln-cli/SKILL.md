@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers and change their Bricks and startup settings, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, remove or star an instance's domains, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -12,8 +12,9 @@ available; do not stop at providing command examples.
 ## Safety and credentials
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
-  startup changes, power actions, console commands, file writes, uploads,
-  and backup restores or deletions as remote mutations. Verify an ambiguous
+  startup changes, adding, removing or starring domains, power actions,
+  console commands, file writes, uploads, and backup restores or deletions
+  as remote mutations. Verify an ambiguous
   target or destination before running them. An explicit user request
   naming the instance, action, and path is sufficient authorization.
   Deleting an instance additionally requires its exact name through
@@ -116,8 +117,10 @@ print text. Prefer `--json` when a script or agent reads the output.
 
 The exit code says how a command ended: 0 ok, 1 failed (Hearth refused, as
 `not_found` or `conflict`), 2 a usage error (refused before any request, such
-as a malformed ID or path), 3 not authenticated, 4 forbidden, 5 Hearth
-unreachable or not answering in time, 130 interrupted. A request that timed
+as a malformed ID or path, or a value the CLI API's request doesn't take,
+which the message names by its field: `source.branch` for `--branch`), 3
+not authenticated, 4 forbidden, 5 Hearth unreachable or not answering in
+time, 130 interrupted. A request that timed
 out may still be taking effect: read the instance before retrying a change.
 An answer that isn't Hearth's, such as a proxy's error page, is
 `http_<status>`, retryable for 502, 503 and 504.
@@ -192,9 +195,11 @@ Generic verbs take any instance's ID: `kiln info`, `power`, `deploy`,
 `rename`, `limits`, `delete`, `logs`, `console` and `files`. The kind nouns
 are the same verbs with the kind checked: `kiln server info <id>`,
 `kiln app deploy <id>`, `kiln database limits <id> ...`. An ID of another
-kind is refused (`not_found`), saying what it is. A game server has commands
-no other kind has: `kiln servers create`, `kiln server brick`,
-`kiln server startup` and `kiln server console`.
+kind is refused (`not_found`), saying what it is. `kiln servers create`,
+`kiln apps create` and `kiln databases create` make one of each kind. A
+game server has commands no other kind has: `kiln server brick`,
+`kiln server startup` and `kiln server console`. `kiln domains` takes any
+instance's ID that has domains: a game server's, an App's or a database's.
 
 ## Relays and activity
 
@@ -343,6 +348,104 @@ at most 32 characters. `--no-start` leaves the new server stopped.
 `--variable`, `--game-version` and `--java-version` work as in
 `server startup` below. Each command sends Hearth one key for the server it
 creates, so a request that is retried can't create two.
+
+## Find a Brick
+
+Every game server, App and database is made from a Brick. List the ones the
+account can create from, with the variables each takes:
+
+```sh
+kiln bricks list
+kiln bricks list --kind app
+kiln bricks list --kind database --json
+```
+
+Each Brick shows its ID (what a create command takes), its name and kind,
+and a row per input: its key (what `--variable` names), label, type,
+whether it is required, a select's options, and its default. Inputs Hearth
+generates, such as passwords, aren't listed, and a sensitive default is
+hidden. Where several catalogs give one ID, its source is shown too. `--json` prints Hearth's answer as it is.
+
+An App whose Brick builds a file can deploy it from a GitHub repository,
+read through one of the account's GitHub sources:
+
+```sh
+kiln sources list
+kiln sources repos <source-id>
+```
+
+`sources list` shows each source's account, whether it can read
+repositories now, and its ID; `sources repos` lists what one can read, with
+each repository's default branch. GitHub is connected in Hearth, not from
+the CLI.
+
+## Create an App
+
+Create an App on a Relay from an App Brick. The Brick decides what it runs;
+`--variable` sets its inputs, named as `kiln bricks list --kind app` shows
+them:
+
+```sh
+kiln apps create <relay-id> docker-image --name web \
+  --variable image=nginx:alpine --variable port=json:80
+kiln apps create <relay-id> compose --name stack --file ./compose.yml
+kiln apps create <relay-id> dockerfile --name api --file - < Dockerfile
+kiln apps create <relay-id> dockerfile --name api --repo owner/api
+kiln apps create <relay-id> compose --name stack --repo owner/stack \
+  --branch main --path deploy/compose.yml --no-auto-deploy
+kiln apps create <relay-id> docker-image --name app \
+  --variable image=ghcr.io/owner/app --new-database postgres
+kiln apps create <relay-id> docker-image --name app \
+  --variable image=ghcr.io/owner/app --database <database-id>
+```
+
+`--variable` works as on game servers (below): a number input such as
+`port` takes `json:80`, and a Brick refuses a variable it doesn't declare or
+a required one left out. A Brick that builds a file (`dockerfile`,
+`compose`) takes where the file is:
+
+- `--repo owner/name` deploys it from a GitHub repository. `--source`
+  names the source to read it through (the account's one usable source
+  when left out; with none, or several, Hearth refuses and makes
+  nothing), `--branch` the branch (its default branch), `--path` where the
+  file is in it (where the Brick says), and `--no-auto-deploy` stops each
+  push to the branch deploying it.
+- `--file <path>` sends a local Compose file or Dockerfile, at most 400,000
+  characters, or standard input with `-`, saved as the App's own.
+
+`--repo` and `--file` exclude each other, as `--database` and
+`--new-database` do, and `--source`, `--branch`, `--path` and
+`--no-auto-deploy` need `--repo`; each is refused (exit 2) before anything
+is read or sent. `--new-database <brick>` makes a database for it, named
+after it, from one of Kiln's database Bricks; `--database` connects it to
+one on its Relay. The App's first deployment is asked for once it's made;
+`kiln info <id>` follows how it went.
+
+The App is made even when what comes after fails: when its repository
+can't be saved as its source or its first deployment can't be asked for,
+the command still exits 0 and prints the created line, with each problem
+as a `Warning:` line on stderr. With `--json` the answer carries them as
+`sourceError` and `deployError` (null when fine) and stderr stays empty.
+Read them, then fix the App from its page in Hearth: its source and
+settings aren't changed from the CLI. Each command sends Hearth one key, so
+a request sent again is refused because the name is taken, never made
+twice. Creating an App needs a full-access credential and `app.create`.
+
+## Create a database
+
+```sh
+kiln databases create <relay-id> postgres --name app-db
+kiln databases create <relay-id> postgres --name app-db \
+  --variable version=16 --database-name appdata --username app
+kiln databases create <relay-id> redis --name cache
+```
+
+A database is made from one of Kiln's database Bricks (`postgres`,
+`mysql`, `mariadb`, `redis`, `valkey`; `kiln bricks list --kind database`
+shows their versions). `--database-name` and `--username` name the
+database and user made in it, each generated when left out. It is closed
+to the internet until it has a public name (see Domains). Creating one
+needs a full-access credential and `database.create`.
 
 ## Bricks and startup settings
 
@@ -626,6 +729,62 @@ kiln server console <id> "say deploy complete"
 
 If the command argument is omitted, the CLI reads it from standard input. It
 is one line of at most 512 characters.
+
+## Domains
+
+`kiln domains` works on a game server's, an App's or a database's
+domains, by the instance's ID; a tunnel, a gateway or a Relay has none of
+its own.
+
+```sh
+kiln domains list <id>
+kiln domains add <server-id>
+kiln domains add <server-id> play.example.com
+kiln domains add <server-id> map.example.com --port 8100
+kiln domains add <app-id> shop.example.com --port 3000
+kiln domains add <app-id> shop.example.com --port 8080 --service api --path /api
+kiln domains add <app-id> shop.example.com --port 3000 --primary
+kiln domains add <database-id> --port 5432
+kiln domains add <database-id> db.example.com
+kiln domains remove <id> <hostname>
+kiln domains remove <app-id> shop.example.com --path /api
+kiln domains primary <id> <hostname>
+```
+
+`list` shows each domain's hostname, its use (`join`, `web` or
+`database`), a `*` on the primary address, its port, an App route's service
+and a web route's path, its DNS status, and its last error.
+
+What `add` makes depends on the kind:
+
+- A game server: without `--port`, a join address under a vanity domain the
+  account may use, generated when the hostname is left out; `--primary`
+  makes it the server's primary address, the one players connect with.
+  With `--port`, a web route to that port of the server instead, which is
+  never its primary address.
+- An App: a web route; the hostname and `--port` are required. It reaches
+  the App's one service, and a Compose App's must name one with
+  `--service`. `--path` makes it answer on one path only; `--primary` makes
+  it the App's primary address.
+- A database: a public name, generated when the hostname is left out. Its
+  first opens the database to the internet, at the `--port` it needs.
+
+A join address goes under a vanity domain, and a database's name under a
+domain on Hearth's Domains page; Hearth refuses one that isn't, or says
+when there's no vanity domain to generate one under. A web route's hostname
+under none of them is saved, and pointing its DNS at the Relay is left to
+whoever owns it (Hearth's Domains page lists it as Manual DNS).
+
+`remove` asks nothing and has no confirmation: the domain is gone at once.
+A join address stops working immediately, and removing a database's last
+public name closes it to the internet. `primary` stars a game server's join
+address or an App's web route; a database has no primary address. Where
+several web routes answer on one hostname, name the one to remove or star
+with `--path`: its path, or `none` for the route with no path. Without
+`--path` Hearth refuses and lists them. Renaming an address,
+taking over an existing DNS record, a route's redirect and proxy options,
+and DNS connections are Hearth's pages' alone. Changing domains needs a
+full-access credential and the network permission that kind's page needs.
 
 ## Diagnose failures
 

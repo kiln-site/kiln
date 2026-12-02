@@ -216,7 +216,22 @@ describe("kiln", () => {
     )
   }
 
-  for (const args of [["info", "../a7c39f204bd1"]]) {
+  for (const args of [
+    ["info", "../a7c39f204bd1"],
+    // Two files for the Brick to run: neither is read, nothing is made.
+    [
+      "apps",
+      "create",
+      ID,
+      "compose",
+      "--name",
+      "web",
+      "--repo",
+      "o/n",
+      "--file",
+      "-",
+    ],
+  ]) {
     it.effect(`refuses \`${args.join(" ")}\` as usage, asking nothing`, () =>
       Effect.gen(function* () {
         const result = yield* kiln(
@@ -536,6 +551,41 @@ describe("kiln's secrets", () => {
         }
       }
     })
+  )
+
+  it.effect(
+    "refuses a value the CLI API's request refuses as usage, sending nothing and not saying it back",
+    () =>
+      Effect.gen(function* () {
+        // Longer than a Brick's variable may be: no flag checks it, only
+        // the request's schema does.
+        const args = [
+          "databases",
+          "create",
+          ID,
+          "postgres",
+          "--name",
+          "db",
+          "--variable",
+          `note=${MARKER.repeat(400)}`,
+        ]
+        for (const json of [[], ["--json"]]) {
+          const result = yield* kiln([...args, ...json, ...auth], {
+            status: 200,
+            body: {},
+          })
+          assert.strictEqual(result.exitCode, 2)
+          assert.strictEqual(result.requests.length, 0)
+          assert.notInclude(result.stdout, MARKER)
+          assert.notInclude(result.stderr, MARKER)
+          if (json.length > 0) {
+            assert.strictEqual(
+              JSON.parse(result.stderr).error.code,
+              "invalid_arguments"
+            )
+          }
+        }
+      })
   )
 
   it.effect("says what is wrong with a config without showing it", () =>

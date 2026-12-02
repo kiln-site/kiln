@@ -1,3 +1,5 @@
+import { createReadStream } from "node:fs"
+import { stat } from "node:fs/promises"
 import { basename } from "node:path"
 
 import {
@@ -9,10 +11,16 @@ import {
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
   MINIMUM_MEMORY_LIMIT_BYTES,
 } from "@workspace/contracts"
+import * as NodeStream from "@effect/platform-node/NodeStream"
 import { Effect, Option, Result, Schema, Stdio, Stream } from "effect"
 import { Flag } from "effect/cli"
 
-import { commandError, exitCodes, usageError } from "./errors.js"
+import {
+  type CliCommandError,
+  commandError,
+  exitCodes,
+  usageError,
+} from "./errors.js"
 
 // What the changing commands take beyond IDs and paths: limits, Brick
 // variables, where a backup goes, and text from standard input. Each is
@@ -190,18 +198,21 @@ function parseJsonVariable(name: string, value: string): Variable {
   return parsed
 }
 
+/** `--variable name=value`, repeatable: a Brick's inputs. */
+export const variableFlag = Flag.String("variable").pipe(
+  Flag.withDescription(
+    "Set a Brick variable, name=value; prefix the value with json: for a number or boolean"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
+)
+
 /**
- * A Brick's startup as flags: `--variable`, repeatable, and the two that
- * name a variable of their own, which win over a `--variable` of it.
+ * A game server's startup as flags: `--variable`, and the two that name a
+ * variable of their own, which win over a `--variable` of it.
  */
 export const variableFlags = {
-  variable: Flag.String("variable").pipe(
-    Flag.withDescription(
-      "Set a Brick variable, name=value; prefix the value with json: for a number or boolean"
-    ),
-    Flag.atLeast(0),
-    Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
-  ),
+  variable: variableFlag,
   gameVersion: Flag.String("game-version").pipe(
     Flag.withDescription("Set the Brick's version variable"),
     Flag.optional
@@ -270,27 +281,17 @@ export function defaultRemotePath(source: string, url: URL | null) {
       )
 }
 
-/**
- * Standard input as text, refused once it passes `maximumBytes` without
- * reading the rest.
- */
-export const readStdin = Effect.fn("cli.stdin.read")(function* (
+// Text read from `input`, refused once it passes `maximumBytes` without
+// reading the rest.
+const boundedText = (
+  input: Stream.Stream<Uint8Array, CliCommandError>,
   maximumBytes: number,
   tooLarge: string
-) {
-  const stdio = yield* Stdio.Stdio
-  const chunks: Array<Uint8Array> = []
-  let size = 0
-  yield* stdio.stdin.pipe(
-    Stream.mapError((cause) =>
-      commandError({
-        cause,
-        code: "stdin_failed",
-        exitCode: exitCodes.usage,
-        message: "Could not read standard input.",
-      })
-    ),
-    Stream.runForEach((chunk) => {
+) =>
+  Effect.gen(function* () {
+    const chunks: Array<Uint8Array> = []
+    let size = 0
+    yield* Stream.runForEach(input, (chunk) => {
       size += chunk.byteLength
       if (size > maximumBytes) {
         return Effect.fail(
@@ -304,6 +305,67 @@ export const readStdin = Effect.fn("cli.stdin.read")(function* (
       chunks.push(chunk)
       return Effect.void
     })
+    return Buffer.concat(chunks).toString("utf8")
+  })
+
+/**
+ * Standard input as text, refused once it passes `maximumBytes` without
+ * reading the rest.
+ */
+export const readStdin = Effect.fn("cli.stdin.read")(function* (
+  maximumBytes: number,
+  tooLarge: string
+) {
+  const stdio = yield* Stdio.Stdio
+  return yield* boundedText(
+    stdio.stdin.pipe(
+      Stream.mapError((cause) =>
+        commandError({
+          cause,
+          code: "stdin_failed",
+          exitCode: exitCodes.usage,
+          message: "Could not read standard input.",
+        })
+      )
+    ),
+    maximumBytes,
+    tooLarge
   )
-  return Buffer.concat(chunks).toString("utf8")
+})
+
+const localFailure = (cause: unknown, path: string) =>
+  commandError({
+    cause,
+    code: "local_file_unavailable",
+    exitCode: exitCodes.usage,
+    message: `Could not read ${path}.`,
+  })
+
+/**
+ * The text of a local file, or of standard input for `-`, refused once it
+ * passes `maximumBytes`. A file that large is refused before it is read,
+ * and one that grows past it while it is read is refused there.
+ */
+export const readText = Effect.fn("cli.text.read")(function* (
+  source: string,
+  maximumBytes: number,
+  tooLarge: string
+) {
+  if (source === "-") return yield* readStdin(maximumBytes, tooLarge)
+  const details = yield* Effect.tryPromise({
+    try: () => stat(source),
+    catch: (cause) => localFailure(cause, source),
+  })
+  if (!details.isFile()) {
+    return yield* usageError(`${source} is not a regular file.`)
+  }
+  if (details.size > maximumBytes) return yield* usageError(tooLarge)
+  return yield* boundedText(
+    NodeStream.fromReadable<Uint8Array, CliCommandError>({
+      evaluate: () => createReadStream(source),
+      onError: (cause) => localFailure(cause, source),
+    }),
+    maximumBytes,
+    tooLarge
+  )
 })

@@ -682,6 +682,12 @@ from a tag or an image name today.
 16. The CLI on the pages' operations. Done: the CLI asks Hearth's one CLI
     API ([CLI API](cli-api.md)), whose every endpoint runs the read or the
     operation a page runs, by an instance's ID alone, for a game server, an
-    App, a database and, where the verb exists, a tunnel. Not offered from
-    the CLI yet: creating an App, a database or a tunnel (only a game
-    server is created from it), and SFTP for anything but a game server.
+    App, a database and, where the verb exists, a tunnel. A game server,
+    an App (from an image, a repository, or a Compose file or Dockerfile
+    sent with it, with a new or existing database) and a database are
+    created from it, from the Bricks it lists; and an instance's domains
+    are listed, added, removed and starred one at a time. Not offered from
+    the CLI yet: creating an App from a repository's Kiln file, installing
+    a group Brick, changing an App's source or settings once it is made,
+    creating a tunnel, renaming an address, and SFTP for anything but a
+    game server.

@@ -1,5 +1,5 @@
 import { cliErrors, type CliError } from "@workspace/contracts"
-import { Duration, Predicate, Schema } from "effect"
+import { Duration, Predicate, Schema, SchemaIssue } from "effect"
 import { CliError as ParseError } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
@@ -166,20 +166,60 @@ export function toCommandError(error: unknown): CliCommandError {
     })
   }
   if (HttpClientError.isHttpClientError(error)) return httpError(error)
-  // Its text quotes what didn't fit, which is the answer itself.
-  if (error instanceof Schema.SchemaError) {
-    return commandError({
-      code: "invalid_response",
-      message: "Hearth returned a response the CLI does not understand.",
-      detail: "The answer doesn't match what this version of the CLI expects.",
-    })
-  }
+  // Hearth's client marks an answer it couldn't decode (`answerNotUnderstood`),
+  // so a schema error left is the CLI API's refusal of a request before it
+  // was sent.
+  if (error instanceof Schema.SchemaError) return requestRefused(error.issue)
   if (ParseError.isCliError(error)) return usageError(parseErrorMessage(error))
   return commandError({
     cause: error,
     code: "unexpected_error",
     message: "The CLI failed unexpectedly.",
   })
+}
+
+/**
+ * An answer from Hearth that doesn't decode as its endpoint declares. The
+ * schema's text quotes what didn't fit, which is the answer itself.
+ */
+export function answerNotUnderstood(): CliCommandError {
+  return commandError({
+    code: "invalid_response",
+    message: "Hearth returned a response the CLI does not understand.",
+    detail: "The answer doesn't match what this version of the CLI expects.",
+  })
+}
+
+// A key one member of a union lacks only says the value is the other's.
+const missingKey = "kiln-cli/errors/missing-key"
+
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1({
+  leafHook: (issue) =>
+    issue._tag === "MissingKey"
+      ? missingKey
+      : SchemaIssue.defaultLeafHook(issue),
+})
+
+/**
+ * A value the CLI API's request schema refuses, as a usage error naming the
+ * request's field and the rule it breaks. Never the value: it can be a
+ * secret or a file's content. The CLI API's parse options don't report it,
+ * so the schema's message doesn't quote it either.
+ */
+function requestRefused(issue: SchemaIssue.Issue): CliCommandError {
+  const { issues } = formatIssues(issue)
+  const broken =
+    issues.find((found) => found.message !== missingKey) ?? issues[0]
+  const field = (broken?.path ?? [])
+    .map((key) => String(typeof key === "object" ? key.key : key))
+    .join(".")
+  const rule =
+    broken === undefined || broken.message === missingKey
+      ? "it is incomplete"
+      : broken.message
+  return usageError(
+    `The CLI API doesn't take that ${field || "request"}: ${rule}.`
+  )
 }
 
 /**

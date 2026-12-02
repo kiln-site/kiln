@@ -3,7 +3,15 @@ import {
   CliAuthentication,
   cliErrorResponseSchema,
 } from "@workspace/contracts"
-import { Context, Duration, Effect, Layer, Option, Stream } from "effect"
+import {
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Schema,
+  Stream,
+} from "effect"
 import {
   FetchHttpClient,
   HttpClient,
@@ -17,6 +25,7 @@ import type { z } from "zod"
 import { resolveSessionEffect, type KilnSession } from "./config.js"
 import { cliVersion } from "./distribution.js"
 import {
+  answerNotUnderstood,
   commandError,
   exitCodes,
   RequestTimedOut,
@@ -98,11 +107,27 @@ export const selected = Effect.gen(function* () {
  */
 export const longRequest = Duration.minutes(11)
 
+// The generated client fails with a schema error both when the request
+// doesn't encode, before anything is sent, and when the answer doesn't
+// decode. Only the answer's decoding, a stream's included, passes through
+// `transformResponse`, so an answer's is told apart here.
+const unreadable = (error: unknown) =>
+  error instanceof Schema.SchemaError ? answerNotUnderstood() : error
+
+const markUnreadable = (decoded: Effect.Effect<unknown, unknown, unknown>) =>
+  decoded.pipe(
+    Effect.mapError(unreadable),
+    Effect.map((value) =>
+      Stream.isStream(value) ? Stream.mapError(value, unreadable) : value
+    )
+  )
+
 /** The CLI API's client for one Hearth and credential. */
 export const hearthApi = (session: KilnSession) =>
   HttpApiClient.make(CliApi, {
     baseUrl: session.url,
     transformClient: hearthClient,
+    transformResponse: markUnreadable,
   }).pipe(
     Effect.provide(
       HttpApiMiddleware.layerClient(CliAuthentication, ({ next, request }) =>
