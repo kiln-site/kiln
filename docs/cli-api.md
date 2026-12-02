@@ -44,7 +44,7 @@ CLI is shown to what its caller may see, and each does only its part:
   where they are written (`refusal` on its Brick and file errors, and
   `RelayRefusalError` for the rest, as limits its node can't give, a port
   in use or a database that must be started first), and
-  names a Brick in them by its ID, never by a path on its disk; a parser's
+  names a Brick in them by its ID or its name, never by a path on its disk; a parser's
   diagnostic, or a remote's or the system's own text, is its failure
   (`operation_failed`). Any other Relay failure, whose text may name its paths or
   infrastructure, is reported to telemetry and answered as the Relay's with

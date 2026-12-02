@@ -128,8 +128,8 @@ not authenticated, 4 forbidden, 5 Hearth unreachable or not answering in
 time, 130 interrupted. A request that timed
 out may still be taking effect: read the instance before retrying a change.
 An answer that isn't Hearth's, such as a proxy's error page, is
-`http_<status>`, retryable for 502, 503 and 504. Hearth itself never answers
-502 or 504, which a CDN in front of it would replace with its own page.
+`http_<status>`, retryable for 502, 503 and 504. Hearth's CLI API itself never
+answers 502 or 504, which a CDN in front of it would replace with its own page.
 
 ## Account and resource permissions
 
