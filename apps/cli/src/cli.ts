@@ -6,6 +6,7 @@ import { activity } from "./commands/activity.js"
 import { backup, backups } from "./commands/backups.js"
 import { bricks, sources } from "./commands/bricks.js"
 import { createApp, createDatabase } from "./commands/create.js"
+import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
@@ -90,6 +91,7 @@ export const kiln = Command.make("kiln").pipe(
         logs(),
         consoleCommand(),
         files,
+        domains,
       ],
     },
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },

@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, remove or star an instance's domains, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -12,8 +12,9 @@ available; do not stop at providing command examples.
 ## Safety and credentials
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
-  startup changes, power actions, console commands, file writes, uploads,
-  and backup restores or deletions as remote mutations. Verify an ambiguous
+  startup changes, adding, removing or starring domains, power actions,
+  console commands, file writes, uploads, and backup restores or deletions
+  as remote mutations. Verify an ambiguous
   target or destination before running them. An explicit user request
   naming the instance, action, and path is sufficient authorization.
   Deleting an instance additionally requires its exact name through
@@ -195,7 +196,8 @@ are the same verbs with the kind checked: `kiln server info <id>`,
 kind is refused (`not_found`), saying what it is. `kiln servers create`,
 `kiln apps create` and `kiln databases create` make one of each kind. A
 game server has commands no other kind has: `kiln server brick`,
-`kiln server startup` and `kiln server console`.
+`kiln server startup` and `kiln server console`. `kiln domains` takes any
+instance's ID that has domains: a game server's, an App's or a database's.
 
 ## Relays and activity
 
@@ -440,7 +442,7 @@ A database is made from one of Kiln's database Bricks (`postgres`,
 `mysql`, `mariadb`, `redis`, `valkey`; `kiln bricks list --kind database`
 shows their versions). `--database-name` and `--username` name the
 database and user made in it, each generated when left out. It is closed
-to the internet until it has a public name. Creating one
+to the internet until it has a public name (see Domains). Creating one
 needs a full-access credential and `database.create`.
 
 ## Bricks and startup settings
@@ -725,6 +727,61 @@ kiln server console <id> "say deploy complete"
 
 If the command argument is omitted, the CLI reads it from standard input. It
 is one line of at most 512 characters.
+
+## Domains
+
+`kiln domains` works on a game server's, an App's or a database's
+domains, by the instance's ID; a tunnel, a gateway or a Relay has none of
+its own.
+
+```sh
+kiln domains list <id>
+kiln domains add <server-id>
+kiln domains add <server-id> play.example.com
+kiln domains add <server-id> map.example.com --port 8100
+kiln domains add <app-id> shop.example.com --port 3000
+kiln domains add <app-id> shop.example.com --port 8080 --service api --path /api
+kiln domains add <app-id> shop.example.com --port 3000 --primary
+kiln domains add <database-id> --port 5432
+kiln domains add <database-id> db.example.com
+kiln domains remove <id> <hostname>
+kiln domains remove <app-id> shop.example.com --path /api
+kiln domains primary <id> <hostname>
+```
+
+`list` shows each domain's hostname, its use (`join`, `web` or
+`database`), a `*` on the primary address, its port, an App route's service
+and a web route's path, its DNS status, and its last error.
+
+What `add` makes depends on the kind:
+
+- A game server: without `--port`, a join address under a vanity domain the
+  account may use, generated when the hostname is left out. With
+  `--port`, a web route to that port of the server instead, which is never
+  its primary address.
+- An App: a web route; the hostname and `--port` are required. It reaches
+  the App's one service, and a Compose App's must name one with
+  `--service`. `--path` makes it answer on one path only; `--primary` makes
+  it the App's primary address.
+- A database: a public name, generated when the hostname is left out. Its
+  first opens the database to the internet, at the `--port` it needs.
+
+A join address goes under a vanity domain, and a database's name under a
+domain on Hearth's Domains page; Hearth refuses one that isn't, or says
+when there's no vanity domain to generate one under. A web route's hostname
+under none of them is saved, and pointing its DNS at the Relay is left to
+whoever owns it (Hearth's Domains page lists it as Manual DNS).
+
+`remove` asks nothing and has no confirmation: the domain is gone at once.
+A join address stops working immediately, and removing a database's last
+public name closes it to the internet. `primary` stars a game server's join
+address or an App's web route; a database has no primary address. Where
+several web routes answer on one hostname, name the one to remove or star
+with `--path`. Without it, the route at no path is meant; when none is,
+Hearth refuses and names the paths. Renaming an address,
+taking over an existing DNS record, a route's redirect and proxy options,
+and DNS connections are Hearth's pages' alone. Changing domains needs a
+full-access credential and the network permission that kind's page needs.
 
 ## Diagnose failures
 

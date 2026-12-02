@@ -59,9 +59,11 @@ See [Instances](instances.md#one-primary-address).
 ## Web route hostnames
 
 A game server's and an App's web routes are the same thing, read and saved
-the same way: one request to the Relay that keeps them, and one operation in
-Hearth, which takes `instance.network.write` of whoever saves them, whatever
-kind of instance they belong to.
+the same way: one request to the Relay that keeps them, saved by one handler
+in Hearth, whose operations (`webRoutes.save` for the page's whole list,
+`webRoutes.add` and `webRoutes.remove` for one route at a time) take
+`instance.network.write` of whoever saves them, whatever kind of instance
+they belong to.
 
 Saving a game server's or app's web routes brings its DNS records in line,
 for every hostname a route answers on, its `www` counterpart included:

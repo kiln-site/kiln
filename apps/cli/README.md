@@ -180,6 +180,12 @@ kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpin
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
 kiln databases create <relay-id> postgres --name app-db --variable version=16
+kiln domains list <id>
+kiln domains add <server-id> play.example.com
+kiln domains add <app-id> shop.example.com --port 3000 --primary
+kiln domains add <database-id> --port 5432
+kiln domains remove <id> <hostname>
+kiln domains primary <id> <hostname>
 kiln files list <id> .
 kiln files read <id> server.properties
 kiln files write <id> server.properties ./server.properties
@@ -216,6 +222,13 @@ local file with `--file` (`-` for standard input), not both. `--new-database
 whose source couldn't be saved or whose first deployment couldn't be asked
 for is still made: the command exits 0 and warns on stderr, and `--json`
 answers `sourceError` and `deployError`.
+
+`kiln domains` lists, adds, removes and stars a game server's, an App's or a
+database's domains: a game server's join addresses (with `--port`, web
+routes), an App's web routes, a database's public names. A join address or
+a database's name is generated when the hostname is left out. Removing asks
+nothing; a database's last public name closes it to the internet. Where
+several web routes share a hostname, `--path` names one.
 
 Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin` (which
