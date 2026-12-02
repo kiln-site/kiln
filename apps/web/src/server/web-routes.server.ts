@@ -17,7 +17,6 @@ import {
   loadPrimaryAddressEffect,
   setPrimaryAddressEffect,
 } from "@/effect/primary-addresses"
-import { canonicalHostname } from "@/effect/hostname-claims"
 import {
   InvalidRequestError,
   KilnFileError,
@@ -154,7 +153,7 @@ export interface WebRouteAt {
 export function findWebRoute<
   Route extends { hostname: string; path: string | null },
 >(routes: ReadonlyArray<Route>, at: WebRouteAt): Route {
-  const hostname = canonicalHostname(at.hostname)
+  const { hostname } = at
   const there = routes.filter((route) => route.hostname === hostname)
   const named =
     at.path !== undefined

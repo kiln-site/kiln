@@ -2,11 +2,13 @@ import {
   APP_SERVICE,
   instanceNouns,
   primaryWebRoute,
+  relayInstanceWebRouteInputSchema,
   scopeType,
   type RelayInstanceWebRouteInput,
   type ResourceKind,
 } from "@workspace/contracts"
 import { Effect } from "effect"
+import type { z } from "zod"
 
 import {
   listInstanceGameAddressesEffect,
@@ -19,11 +21,11 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
-import { canonicalHostname } from "@/effect/hostname-claims"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { vanityLabelSchema } from "@/lib/domain-schemas"
 import {
   runOperation,
   type Asker,
@@ -135,6 +137,43 @@ const routesResource = (target: DomainTarget & { kind: "app" | "server" }) => ({
 const refused = (message: string) =>
   Effect.fail(InvalidRequestError.make({ message }))
 
+// A value as the pages' save takes it, or refused, saying why.
+const parse = <A>(schema: z.ZodType<A>, value: unknown) =>
+  Effect.suspend(() => {
+    const result = schema.safeParse(value)
+    return result.success
+      ? Effect.succeed(result.data)
+      : refused(result.error.issues[0]?.message ?? "That isn't a domain")
+  })
+
+// A domain is named as a web route's hostname and path are saved, trimmed
+// and lowercased, so what's found, changed and answered is what's kept.
+const routeShape = relayInstanceWebRouteInputSchema.shape
+
+const parsedAt = Effect.fnUntraced(function* (at: WebRouteAt) {
+  return {
+    hostname: yield* parse(routeShape.hostname, at.hostname),
+    path:
+      at.path === undefined
+        ? undefined
+        : yield* parse(routeShape.path, at.path),
+  }
+})
+
+const parsedAdd = Effect.fnUntraced(function* (input: AddDomainInput) {
+  return {
+    ...input,
+    hostname:
+      input.hostname === undefined
+        ? undefined
+        : yield* parse(routeShape.hostname, input.hostname),
+    path:
+      input.path === undefined
+        ? undefined
+        : yield* parse(routeShape.path.unwrap(), input.path),
+  }
+})
+
 const notFound = (hostname: string, target: DomainTarget) =>
   Effect.fail(
     ResourceNotFoundError.make({
@@ -230,7 +269,7 @@ const webRoute = Effect.fnUntraced(function* (
       ? undefined
       : (input.service ?? (yield* defaultService(target)))
   return {
-    hostname: canonicalHostname(input.hostname),
+    hostname: input.hostname,
     httpsRedirect: true,
     name: "",
     path: input.path ?? null,
@@ -299,9 +338,7 @@ const removeRoute = (
 // A game server's join address at a hostname: its row, if it has one.
 const joinAt = (target: DomainTarget, hostname: string) =>
   listInstanceGameAddressesEffect(target.relayId, target.id).pipe(
-    Effect.map((rows) =>
-      rows.find((row) => row.hostname === canonicalHostname(hostname))
-    )
+    Effect.map((rows) => rows.find((row) => row.hostname === hostname))
   )
 
 // The vanity domain a join address goes under, and its label there: the
@@ -324,19 +361,16 @@ const joinName = Effect.fnUntraced(function* (
   if (hostname === undefined) {
     return { domain: domains[0]!, vanityLabel: undefined }
   }
-  const name = canonicalHostname(hostname)
   const domain = domains
-    .filter((candidate) => name.endsWith(`.${candidate}`))
+    .filter((candidate) => hostname.endsWith(`.${candidate}`))
     .sort((left, right) => right.length - left.length)[0]
   if (!domain) {
     return yield* refused(`A join address goes under ${domains.join(", ")}`)
   }
-  const vanityLabel = name.slice(0, -(domain.length + 1))
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(vanityLabel)) {
-    return yield* refused(
-      "Use lowercase letters, numbers and single hyphens before the domain"
-    )
-  }
+  const vanityLabel = yield* parse(
+    vanityLabelSchema,
+    hostname.slice(0, -(domain.length + 1))
+  )
   return { domain, vanityLabel }
 })
 
@@ -467,9 +501,7 @@ const appDomains: DomainKind = {
         at.path === undefined
           ? (yield* listResourceWebHostnamesEffect(resourceOf(target))).find(
               (row) =>
-                row.generated &&
-                !row.routed &&
-                row.hostname === canonicalHostname(at.hostname)
+                row.generated && !row.routed && row.hostname === at.hostname
             )
           : undefined
       if (unrouted) {
@@ -555,9 +587,7 @@ const databaseDomains: DomainKind = {
       const row = (yield* listResourceWebHostnamesEffect(
         resourceOf(target)
       )).find(
-        (name) =>
-          name.status !== "removing" &&
-          name.hostname === canonicalHostname(at.hostname)
+        (name) => name.status !== "removing" && name.hostname === at.hostname
       )
       if (!row) return yield* notFound(at.hostname, target)
       yield* runOperation(releaseHostname, { id: row.id }, caller)
@@ -594,7 +624,8 @@ export const addInstanceDomainFor = (
   input: AddDomainInput
 ) =>
   mayChange(caller, target).pipe(
-    Effect.andThen(kinds[target.kind].add(caller, target, input))
+    Effect.andThen(parsedAdd(input)),
+    Effect.flatMap((parsed) => kinds[target.kind].add(caller, target, parsed))
   )
 
 /**
@@ -607,7 +638,10 @@ export const removeInstanceDomainFor = (
   at: WebRouteAt
 ) =>
   mayChange(caller, target).pipe(
-    Effect.andThen(kinds[target.kind].remove(caller, target, at))
+    Effect.andThen(parsedAt(at)),
+    Effect.flatMap((parsed) =>
+      kinds[target.kind].remove(caller, target, parsed)
+    )
   )
 
 /** Makes one of an instance's domains its primary address. */
@@ -617,5 +651,8 @@ export const primaryInstanceDomainFor = (
   at: WebRouteAt
 ) =>
   mayChange(caller, target).pipe(
-    Effect.andThen(kinds[target.kind].primary(caller, target, at))
+    Effect.andThen(parsedAt(at)),
+    Effect.flatMap((parsed) =>
+      kinds[target.kind].primary(caller, target, parsed)
+    )
   )
