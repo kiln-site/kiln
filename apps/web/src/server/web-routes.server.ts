@@ -1,5 +1,6 @@
 import {
   APP_SERVICE,
+  NO_ROUTE_PATH,
   relayInstanceWebRouteStateSchema,
   relayWebRouteInputsSchemaFor,
   webRouteHostnames,
@@ -140,8 +141,8 @@ export async function getWebRoutesHandler(
 export interface WebRouteAt {
   hostname: string
   /**
-   * Its path, null for none. Left out, it names the hostname alone: its
-   * only route, or else the one with no path, whose endpoint that is.
+   * Its path, null for none. Left out, it names the hostname's only route,
+   * and is refused where several answer on it.
    */
   path?: string | null | undefined
 }
@@ -149,27 +150,26 @@ export interface WebRouteAt {
 /**
  * The route answering at a hostname and path, named as its endpoint is
  * (`webRouteEndpoints`): `/` is a path of its own, not the same as none.
+ * A hostname several answer on needs its path, so leaving it out never
+ * picks one of them.
  */
 export function findWebRoute<
   Route extends { hostname: string; path: string | null },
 >(routes: ReadonlyArray<Route>, at: WebRouteAt): Route {
   const { hostname } = at
   const there = routes.filter((route) => route.hostname === hostname)
-  const named =
-    at.path !== undefined
-      ? there.filter((route) => route.path === at.path)
-      : there.length === 1
-        ? there
-        : there.filter((route) => route.path === null)
-  const [route] = named
-  if (route) return route
   if (at.path === undefined && there.length > 1) {
     throw InvalidRequestError.make({
       message: `Several web routes answer on ${hostname}. Name one by its path: ${there
-        .map((other) => other.path)
+        .map((other) => other.path ?? NO_ROUTE_PATH)
         .join(", ")}`,
     })
   }
+  const route =
+    at.path === undefined
+      ? there[0]
+      : there.find((other) => other.path === at.path)
+  if (route) return route
   throw ResourceNotFoundError.make({
     message: `No web route answers on ${hostname}${at.path ?? ""}`,
     resource: "web route",

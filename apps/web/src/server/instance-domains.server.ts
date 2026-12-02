@@ -1,6 +1,7 @@
 import {
   APP_SERVICE,
   instanceNouns,
+  NO_ROUTE_PATH,
   primaryWebRoute,
   relayInstanceWebRouteInputSchema,
   scopeType,
@@ -146,8 +147,11 @@ const parse = <A>(schema: z.ZodType<A>, value: unknown) =>
       : refused(result.error.issues[0]?.message ?? "That isn't a domain")
   })
 
-// A domain is named as a web route's hostname and path are saved, trimmed
-// and lowercased, so what's found, changed and answered is what's kept.
+// A domain is named as a web route's hostname and path are saved, both
+// trimmed and the hostname lowercased, so what's found, changed and
+// answered is what's kept.
+// A route with no path is named by `NO_ROUTE_PATH`, since leaving the path
+// out names only a hostname's one route.
 const routeShape = relayInstanceWebRouteInputSchema.shape
 
 const parsedAt = Effect.fnUntraced(function* (at: WebRouteAt) {
@@ -156,7 +160,9 @@ const parsedAt = Effect.fnUntraced(function* (at: WebRouteAt) {
     path:
       at.path === undefined
         ? undefined
-        : yield* parse(routeShape.path, at.path),
+        : at.path === NO_ROUTE_PATH
+          ? null
+          : yield* parse(routeShape.path, at.path),
   }
 })
 

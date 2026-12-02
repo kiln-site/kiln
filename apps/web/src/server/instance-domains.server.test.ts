@@ -172,7 +172,7 @@ describeMysql("one of an instance's domains, added or removed", () => {
           // Saved by someone else, which this caller never read.
           relay.routes.set(serverId, [
             route("shop.example.test", null, "00000001"),
-            route("api.example.test", "/v1", "00000002"),
+            route("api.example.test", null, "00000002"),
             route("api.example.test", "/v2", "00000003"),
           ])
 
@@ -183,15 +183,15 @@ describeMysql("one of an instance's domains, added or removed", () => {
             )
           )
           assert.deepStrictEqual(routed(), [
-            "api.example.test/v1",
+            "api.example.test",
             "api.example.test/v2",
             "blog.example.test",
             "docs.example.test",
             "shop.example.test",
           ])
 
-          // A hostname several routes answer on needs its path, and
-          // nothing changes until it's given.
+          // A hostname several routes answer on needs its path, even with
+          // one that has none, and nothing changes until it's given.
           assert.match(
             yield* refusal(
               removeInstanceDomainFor(caller, server, {
@@ -204,11 +204,11 @@ describeMysql("one of an instance's domains, added or removed", () => {
           yield* run(
             removeInstanceDomainFor(caller, server, {
               hostname: "api.example.test",
-              path: "/v2",
+              path: "none",
             })
           )
           assert.deepStrictEqual(routed(), [
-            "api.example.test/v1",
+            "api.example.test/v2",
             "blog.example.test",
             "docs.example.test",
             "shop.example.test",
