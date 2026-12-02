@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto"
 
-import {
-  CliBrick,
-  MAXIMUM_INSTANCE_NAME_LENGTH,
-  type CliInstanceChange,
-} from "@workspace/contracts"
-import { Effect, Option, Predicate, Schema } from "effect"
+import type { CliInstanceChange } from "@workspace/contracts"
+import { Effect, Option, Predicate } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
@@ -18,29 +14,22 @@ import {
   variablesOf,
 } from "../inputs.js"
 import { answer, line, lines } from "../output.js"
-import { instanceId, relayId } from "../params.js"
+import {
+  brickArgument,
+  brickFlag,
+  instanceId,
+  instanceName,
+  relayId,
+} from "../params.js"
 import { expectKind } from "./instances.js"
 import { stateLine } from "./verbs.js"
 
 // What only a game server has: creating one, its Brick and startup, and its
 // console.
 
-const isBrick = Schema.is(CliBrick)
-
-const brickExpectation =
-  "a Brick's ID in your catalogs, such as paper, or an HTTPS address without credentials"
-
-const brickArgument = Argument.String("brick").pipe(
-  Argument.withDescription(
-    "A Brick's ID in your catalogs, or its HTTPS address"
-  ),
-  Argument.filter(isBrick, () => brickExpectation)
-)
-
-const brickFlag = Flag.String("brick").pipe(
-  Flag.withDescription("A Brick's ID in your catalogs, or its HTTPS address"),
-  Flag.filter(isBrick, () => brickExpectation),
-  Flag.optional
+const brickOption = brickFlag(
+  "brick",
+  "A Brick's ID in your catalogs, or its HTTPS address"
 )
 
 // Started once it's ready unless this is given.
@@ -57,16 +46,8 @@ export const create = Command.make(
   {
     relayId,
     brick: Argument.optional(brickArgument),
-    brickFlag,
-    name: Flag.String("name").pipe(
-      Flag.withDescription("Its name"),
-      Flag.map((name) => name.trim()),
-      Flag.filter(
-        (name) =>
-          name.length >= 1 && name.length <= MAXIMUM_INSTANCE_NAME_LENGTH,
-        () => `a name of 1 to ${MAXIMUM_INSTANCE_NAME_LENGTH} characters`
-      )
-    ),
+    brickFlag: brickOption,
+    name: instanceName,
     ...limitFlags,
     ...variableFlags,
     start: startFlag,
@@ -241,7 +222,7 @@ export const brick = Command.make(
 /** `kiln server startup <id> [...]`. */
 export const startup = Command.make(
   "startup",
-  { id: instanceId, brick: brickFlag, ...startupFlags },
+  { id: instanceId, brick: brickOption, ...startupFlags },
   asking((input) =>
     changeStartup(
       input.id,

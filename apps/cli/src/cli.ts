@@ -4,6 +4,8 @@ import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 import { accountCommands } from "./commands/account.js"
 import { activity } from "./commands/activity.js"
 import { backup, backups } from "./commands/backups.js"
+import { bricks, sources } from "./commands/bricks.js"
+import { createApp, createDatabase } from "./commands/create.js"
 import { files } from "./commands/files.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
@@ -52,12 +54,19 @@ const kindNouns = instanceKinds.map((kind) =>
   )
 )
 
+/** How a kind is created from the CLI, where it is. */
+const creates = {
+  server: create,
+  app: createApp,
+  database: createDatabase,
+} satisfies Partial<Record<keyof typeof listKinds, unknown>>
+
 const kindLists = (Object.keys(listKinds) as Array<keyof typeof listKinds>).map(
   (kind) =>
     Command.make(listKinds[kind]).pipe(
       Command.withDescription(`Your ${nounPlural(kind)}`),
       Command.withSubcommands(
-        kind === "server" ? [list(kind), create] : [list(kind)]
+        kind === "tunnel" ? [list(kind)] : [list(kind), creates[kind]]
       )
     )
 )
@@ -86,7 +95,7 @@ export const kiln = Command.make("kiln").pipe(
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },
     {
       group: "Kiln",
-      commands: [relays, relay, activity, backups, backup],
+      commands: [relays, relay, activity, backups, backup, bricks, sources],
     },
   ]),
   Command.withGlobalFlags(globalFlags)

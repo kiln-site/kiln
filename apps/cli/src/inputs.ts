@@ -1,3 +1,4 @@
+import { readFile, stat } from "node:fs/promises"
 import { basename } from "node:path"
 
 import {
@@ -190,18 +191,21 @@ function parseJsonVariable(name: string, value: string): Variable {
   return parsed
 }
 
+/** `--variable name=value`, repeatable: a Brick's inputs. */
+export const variableFlag = Flag.String("variable").pipe(
+  Flag.withDescription(
+    "Set a Brick variable, name=value; prefix the value with json: for a number or boolean"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
+)
+
 /**
- * A Brick's startup as flags: `--variable`, repeatable, and the two that
- * name a variable of their own, which win over a `--variable` of it.
+ * A game server's startup as flags: `--variable`, and the two that name a
+ * variable of their own, which win over a `--variable` of it.
  */
 export const variableFlags = {
-  variable: Flag.String("variable").pipe(
-    Flag.withDescription(
-      "Set a Brick variable, name=value; prefix the value with json: for a number or boolean"
-    ),
-    Flag.atLeast(0),
-    Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
-  ),
+  variable: variableFlag,
   gameVersion: Flag.String("game-version").pipe(
     Flag.withDescription("Set the Brick's version variable"),
     Flag.optional
@@ -306,4 +310,36 @@ export const readStdin = Effect.fn("cli.stdin.read")(function* (
     })
   )
   return Buffer.concat(chunks).toString("utf8")
+})
+
+const localFailure = (cause: unknown, path: string) =>
+  commandError({
+    cause,
+    code: "local_file_unavailable",
+    exitCode: exitCodes.usage,
+    message: `Could not read ${path}.`,
+  })
+
+/**
+ * The text of a local file, or of standard input for `-`, refused once it
+ * passes `maximumBytes`; a file that large is refused before it is read.
+ */
+export const readText = Effect.fn("cli.text.read")(function* (
+  source: string,
+  maximumBytes: number,
+  tooLarge: string
+) {
+  if (source === "-") return yield* readStdin(maximumBytes, tooLarge)
+  const details = yield* Effect.tryPromise({
+    try: () => stat(source),
+    catch: (cause) => localFailure(cause, source),
+  })
+  if (!details.isFile()) {
+    return yield* usageError(`${source} is not a regular file.`)
+  }
+  if (details.size > maximumBytes) return yield* usageError(tooLarge)
+  return yield* Effect.tryPromise({
+    try: () => readFile(source, "utf8"),
+    catch: (cause) => localFailure(cause, source),
+  })
 })

@@ -1,4 +1,3 @@
-import { readFile, stat } from "node:fs/promises"
 import { basename } from "node:path"
 
 import type { CliDirectory } from "@workspace/contracts"
@@ -7,8 +6,8 @@ import { Argument, Command } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { forceFlag, refuseToReplace } from "../downloads.js"
-import { commandError, exitCodes, usageError } from "../errors.js"
-import { defaultRemotePath, readStdin } from "../inputs.js"
+import { usageError } from "../errors.js"
+import { defaultRemotePath, readText } from "../inputs.js"
 import { answer, formatBytes, line, tableOr } from "../output.js"
 import {
   destinationPath,
@@ -119,33 +118,6 @@ const MAXIMUM_WRITE_BYTES = 2 * 1024 * 1024
 const tooLargeToWrite =
   "The CLI API writes at most 2 MiB of text. Send a larger file with `kiln files upload`."
 
-const localFailure = (cause: unknown, path: string) =>
-  commandError({
-    cause,
-    code: "local_file_unavailable",
-    exitCode: exitCodes.usage,
-    message: `Could not read ${path}.`,
-  })
-
-// A local file's text, refused before it is read when it is too large.
-const readLocalText = (path: string) =>
-  Effect.gen(function* () {
-    const details = yield* Effect.tryPromise({
-      try: () => stat(path),
-      catch: (cause) => localFailure(cause, path),
-    })
-    if (!details.isFile()) {
-      return yield* usageError(`${path} is not a regular file.`)
-    }
-    if (details.size > MAXIMUM_WRITE_BYTES) {
-      return yield* usageError(tooLargeToWrite)
-    }
-    return yield* Effect.tryPromise({
-      try: () => readFile(path, "utf8"),
-      catch: (cause) => localFailure(cause, path),
-    })
-  })
-
 const write = Command.make(
   "write",
   {
@@ -160,10 +132,11 @@ const write = Command.make(
   },
   asking(({ id, path, source }) =>
     Effect.gen(function* () {
-      const content =
-        source === "-"
-          ? yield* readStdin(MAXIMUM_WRITE_BYTES, tooLargeToWrite)
-          : yield* readLocalText(source)
+      const content = yield* readText(
+        source,
+        MAXIMUM_WRITE_BYTES,
+        tooLargeToWrite
+      )
       const { api } = yield* Hearth
       const written = yield* api.files
         .write({ params: { id }, payload: { path, content } })

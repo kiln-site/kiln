@@ -216,7 +216,22 @@ describe("kiln", () => {
     )
   }
 
-  for (const args of [["info", "../a7c39f204bd1"]]) {
+  for (const args of [
+    ["info", "../a7c39f204bd1"],
+    // Two files for the Brick to run: neither is read, nothing is made.
+    [
+      "apps",
+      "create",
+      ID,
+      "compose",
+      "--name",
+      "web",
+      "--repo",
+      "o/n",
+      "--file",
+      "-",
+    ],
+  ]) {
     it.effect(`refuses \`${args.join(" ")}\` as usage, asking nothing`, () =>
       Effect.gen(function* () {
         const result = yield* kiln(

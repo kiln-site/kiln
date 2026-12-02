@@ -1,4 +1,10 @@
-import { CliBackupId, CliFilePath, isInstanceId } from "@workspace/contracts"
+import {
+  CliBackupId,
+  CliBrick,
+  CliFilePath,
+  isInstanceId,
+  MAXIMUM_INSTANCE_NAME_LENGTH,
+} from "@workspace/contracts"
 import { Schema } from "effect"
 import { Argument, Flag } from "effect/cli"
 
@@ -24,6 +30,37 @@ export const relayId = Argument.String("relay-id").pipe(
     (value: string) => isInstanceId(value),
     () =>
       "a Relay's full 12-character ID, such as a7c39f204bd1. Run `kiln relays list` to find it"
+  )
+)
+
+const isBrick = Schema.is(CliBrick)
+
+const brickExpectation =
+  "a Brick's ID, as `kiln bricks list` shows it, or an HTTPS address without credentials"
+
+/** What an instance is created from. */
+export const brickArgument = Argument.String("brick").pipe(
+  Argument.withDescription(
+    "A Brick's ID, as `kiln bricks list` shows it, or its HTTPS address"
+  ),
+  Argument.filter(isBrick, () => brickExpectation)
+)
+
+/** A Brick, named by a flag. */
+export const brickFlag = (name: string, description: string) =>
+  Flag.String(name).pipe(
+    Flag.withDescription(description),
+    Flag.filter(isBrick, () => brickExpectation),
+    Flag.optional
+  )
+
+/** A new instance's name. */
+export const instanceName = Flag.String("name").pipe(
+  Flag.withDescription("Its name"),
+  Flag.map((name) => name.trim()),
+  Flag.filter(
+    (name) => name.length >= 1 && name.length <= MAXIMUM_INSTANCE_NAME_LENGTH,
+    () => `a name of 1 to ${MAXIMUM_INSTANCE_NAME_LENGTH} characters`
   )
 )
 

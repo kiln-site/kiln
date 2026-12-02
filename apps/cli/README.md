@@ -173,6 +173,13 @@ kiln server info <server-id>
 kiln server startup <server-id> --memory 6GiB --java-version 25
 kiln server brick <server-id> fabric --game-version 1.21.11
 kiln server console <server-id> "say deploy complete"
+kiln bricks list --kind app
+kiln sources list
+kiln sources repos <source-id>
+kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=json:80
+kiln apps create <relay-id> compose --name stack --file ./compose.yml
+kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
+kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln files list <id> .
 kiln files read <id> server.properties
 kiln files write <id> server.properties ./server.properties
@@ -196,8 +203,19 @@ Every instance is addressed by its 12-character ID alone. The generic verbs
 `kiln app deploy <id>`, `kiln database limits <id>`) are the same with the
 kind checked. A kind without a verb, such as a tunnel's limits, is refused by
 Hearth with its reason. Files are a game server's and an App's; a database
-has none to browse. Creating a game server, its Brick and startup, and
-its console are a game server's alone.
+has none to browse. A game server's Brick and startup, and its console, are
+a game server's alone.
+
+`kiln servers create`, `kiln apps create` and `kiln databases create` make
+an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
+can create from and the variables each takes, which `--variable` sets. An
+App whose Brick builds a file takes it from a GitHub repository with
+`--repo` (read through one of your sources, `kiln sources list`) or from a
+local file with `--file` (`-` for standard input), not both. `--new-database
+<brick>` makes a database for it, and `--database <id>` connects one. An App
+whose source couldn't be saved or whose first deployment couldn't be asked
+for is still made: the command exits 0 and warns on stderr, and `--json`
+answers `sourceError` and `deployError`.
 
 Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin` (which

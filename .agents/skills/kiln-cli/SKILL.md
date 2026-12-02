@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers and change their Bricks and startup settings, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -192,8 +192,9 @@ Generic verbs take any instance's ID: `kiln info`, `power`, `deploy`,
 `rename`, `limits`, `delete`, `logs`, `console` and `files`. The kind nouns
 are the same verbs with the kind checked: `kiln server info <id>`,
 `kiln app deploy <id>`, `kiln database limits <id> ...`. An ID of another
-kind is refused (`not_found`), saying what it is. A game server has commands
-no other kind has: `kiln servers create`, `kiln server brick`,
+kind is refused (`not_found`), saying what it is. `kiln servers create`,
+`kiln apps create` and `kiln databases create` make one of each kind. A
+game server has commands no other kind has: `kiln server brick`,
 `kiln server startup` and `kiln server console`.
 
 ## Relays and activity
@@ -343,6 +344,104 @@ at most 32 characters. `--no-start` leaves the new server stopped.
 `--variable`, `--game-version` and `--java-version` work as in
 `server startup` below. Each command sends Hearth one key for the server it
 creates, so a request that is retried can't create two.
+
+## Find a Brick
+
+Every game server, App and database is made from a Brick. List the ones the
+account can create from, with the variables each takes:
+
+```sh
+kiln bricks list
+kiln bricks list --kind app
+kiln bricks list --kind database --json
+```
+
+Each Brick shows its ID (what a create command takes), its name and kind,
+and a row per input: its key (what `--variable` names), label, type,
+whether it is required, a select's options, and its default. Inputs Hearth
+generates, such as passwords, aren't listed, and a sensitive default is
+hidden. Where several catalogs give one ID, its source is shown too. `--json` prints Hearth's answer as it is.
+
+An App whose Brick builds a file can deploy it from a GitHub repository,
+read through one of the account's GitHub sources:
+
+```sh
+kiln sources list
+kiln sources repos <source-id>
+```
+
+`sources list` shows each source's account, whether it can read
+repositories now, and its ID; `sources repos` lists what one can read, with
+each repository's default branch. GitHub is connected in Hearth, not from
+the CLI.
+
+## Create an App
+
+Create an App on a Relay from an App Brick. The Brick decides what it runs;
+`--variable` sets its inputs, named as `kiln bricks list --kind app` shows
+them:
+
+```sh
+kiln apps create <relay-id> docker-image --name web \
+  --variable image=nginx:alpine --variable port=json:80
+kiln apps create <relay-id> compose --name stack --file ./compose.yml
+kiln apps create <relay-id> dockerfile --name api --file - < Dockerfile
+kiln apps create <relay-id> dockerfile --name api --repo owner/api
+kiln apps create <relay-id> compose --name stack --repo owner/stack \
+  --branch main --path deploy/compose.yml --no-auto-deploy
+kiln apps create <relay-id> docker-image --name app \
+  --variable image=ghcr.io/owner/app --new-database postgres
+kiln apps create <relay-id> docker-image --name app \
+  --variable image=ghcr.io/owner/app --database <database-id>
+```
+
+`--variable` works as on game servers (below): a number input such as
+`port` takes `json:80`, and a Brick refuses a variable it doesn't declare or
+a required one left out. A Brick that builds a file (`dockerfile`,
+`compose`) takes where the file is:
+
+- `--repo owner/name` deploys it from a GitHub repository. `--source`
+  names the source to read it through (the account's one usable source
+  when left out; with none, or several, Hearth refuses and makes
+  nothing), `--branch` the branch (its default branch), `--path` where the
+  file is in it (where the Brick says), and `--no-auto-deploy` stops each
+  push to the branch deploying it.
+- `--file <path>` sends a local Compose file or Dockerfile, at most 400 KB,
+  or standard input with `-`, saved as the App's own.
+
+`--repo` and `--file` exclude each other, as `--database` and
+`--new-database` do, and `--source`, `--branch`, `--path` and
+`--no-auto-deploy` need `--repo`; each is refused (exit 2) before anything
+is read or sent. `--new-database <brick>` makes a database for it, named
+after it, from one of Kiln's database Bricks; `--database` connects it to
+one on its Relay. The App's first deployment is asked for once it's made;
+`kiln info <id>` follows how it went.
+
+The App is made even when what comes after fails: when its repository
+can't be saved as its source or its first deployment can't be asked for,
+the command still exits 0 and prints the created line, with each problem
+as a `Warning:` line on stderr. With `--json` the answer carries them as
+`sourceError` and `deployError` (null when fine) and stderr stays empty.
+Read them, then fix the App from its page in Hearth: its source and
+settings aren't changed from the CLI. Each command sends Hearth one key, so
+a request sent again is refused because the name is taken, never made
+twice. Creating an App needs a full-access credential and `app.create`.
+
+## Create a database
+
+```sh
+kiln databases create <relay-id> postgres --name app-db
+kiln databases create <relay-id> postgres --name app-db \
+  --variable version=16 --database-name appdata --username app
+kiln databases create <relay-id> redis --name cache
+```
+
+A database is made from one of Kiln's database Bricks (`postgres`,
+`mysql`, `mariadb`, `redis`, `valkey`; `kiln bricks list --kind database`
+shows their versions). `--database-name` and `--username` name the
+database and user made in it, each generated when left out. It is closed
+to the internet until it has a public name. Creating one
+needs a full-access credential and `database.create`.
 
 ## Bricks and startup settings
 

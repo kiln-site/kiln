@@ -16,19 +16,22 @@ import { Json } from "./globals.js"
 /**
  * What a command answers, and how a person reads it; with `failure`, an
  * answer that is shown and still ends the command as that error, as a
- * change that failed in part.
+ * change that failed in part. `warning` is what a person reads on stderr
+ * about an answer that succeeded; with `--json` the answer says it.
  */
 export interface Answer<A = unknown> {
   readonly data: A
   readonly human: (data: A) => string
   readonly failure?: CliCommandError | undefined
+  readonly warning?: ((data: A) => string) | undefined
 }
 
 export const answer = <A>(
   data: A,
   human: (data: A) => string,
-  failure?: CliCommandError
-): Answer => ({ data, human, failure }) as Answer
+  failure?: CliCommandError,
+  warning?: (data: A) => string
+): Answer => ({ data, human, failure, warning }) as Answer
 
 /**
  * A failure already shown to the person, ending the command with its exit
@@ -52,8 +55,9 @@ const write = (text: string, to: "stdout" | "stderr") =>
 export const writeOut = (text: string) => write(text, "stdout")
 export const writeErr = (text: string) => write(text, "stderr")
 
-const show = (json: boolean, { data, failure, human }: Answer) =>
+const show = (json: boolean, { data, failure, human, warning }: Answer) =>
   writeOut(json ? `${JSON.stringify(data)}\n` : human(data)).pipe(
+    Effect.andThen(json || !warning ? Effect.void : writeErr(warning(data))),
     Effect.andThen(failure ? Effect.fail(failure) : Effect.void)
   )
 

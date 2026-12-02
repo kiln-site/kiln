@@ -1,0 +1,155 @@
+import {
+  CliSourceId,
+  ResourceKind,
+  type CliInstallableBrick,
+} from "@workspace/contracts"
+import { Effect, Option, Schema } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
+
+import { asking, Hearth } from "../api.js"
+import { noun } from "../kinds.js"
+import { answer, line, table, tableOr } from "../output.js"
+
+// What instances are created from: `kiln bricks list`, and the GitHub
+// sources an App's repository is read through, `kiln sources list|repos`.
+
+type Brick = typeof CliInstallableBrick.Type
+type BrickInput = Brick["inputs"][number]
+
+// Each Brick as a block: its ID and name, what it is, and every input
+// `--variable` can set, so a person can write the create command from it.
+function describeBricks(bricks: ReadonlyArray<Brick>): string {
+  const shared = new Set(
+    bricks
+      .filter((brick, index) =>
+        bricks.some((other, at) => at !== index && other.id === brick.id)
+      )
+      .map((brick) => brick.id)
+  )
+  return bricks
+    .map((brick) =>
+      [
+        line(`${brick.id}  ${brick.name} (${noun(brick.kind)})`),
+        ...(brick.description ? [line(`  ${brick.description}`)] : []),
+        // An ID several catalogs give is named by its address instead.
+        ...(shared.has(brick.id) ? [line(`  Source: ${brick.source}`)] : []),
+        brick.inputs.length === 0
+          ? line("  No inputs.")
+          : indent(
+              table(
+                // A default can be long, so it ends the row, unpadded.
+                ["INPUT", "LABEL", "TYPE", "REQUIRED", "OPTIONS", "DEFAULT"],
+                brick.inputs.map(inputRow)
+              )
+            ),
+      ].join("")
+    )
+    .join(line())
+}
+
+const inputRow = (input: BrickInput) => [
+  input.key,
+  input.label,
+  input.type,
+  input.required ? "yes" : "no",
+  input.options?.join(", ") ?? "-",
+  input.default === undefined ? "-" : String(input.default),
+]
+
+const indent = (text: string) => text.replace(/^(?=.)/gmu, "  ")
+
+const bricksList = Command.make(
+  "list",
+  {
+    kind: Flag.Literals("kind", ResourceKind.literals).pipe(
+      Flag.withDescription("Only Bricks of this kind: server, app or database"),
+      Flag.optional
+    ),
+  },
+  asking(({ kind }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const found = yield* api.bricks.list({
+        query: Option.match(kind, {
+          onNone: () => ({}),
+          onSome: (only) => ({ kind: only }),
+        }),
+      })
+      return answer(found, ({ bricks }) =>
+        bricks.length === 0 ? line("No Bricks found.") : describeBricks(bricks)
+      )
+    })
+  )
+).pipe(
+  Command.withDescription(
+    "List the Bricks you can create from, with the variables each takes"
+  )
+)
+
+export const bricks = Command.make("bricks").pipe(
+  Command.withDescription(
+    "What game servers, Apps and databases are made from"
+  ),
+  Command.withSubcommands([bricksList])
+)
+
+const sourcesList = Command.make(
+  "list",
+  {},
+  asking(() =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const found = yield* api.sources.list()
+      return answer(found, ({ sources }) =>
+        tableOr(
+          "No GitHub sources are connected.",
+          ["ACCOUNT", "USABLE", "ID"],
+          sources.map((source) => [
+            source.account ?? "-",
+            source.usable ? "yes" : "no",
+            source.id,
+          ])
+        )
+      )
+    })
+  )
+).pipe(Command.withDescription("List your GitHub sources"))
+
+const isSourceId = Schema.is(CliSourceId)
+
+const repositories = Command.make(
+  "repos",
+  {
+    id: Argument.String("source-id").pipe(
+      Argument.withDescription("The source's ID"),
+      Argument.filter(
+        isSourceId,
+        () => "a source's ID. Run `kiln sources list` to find it"
+      )
+    ),
+  },
+  asking(({ id }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const found = yield* api.sources.repositories({ params: { id } })
+      return answer(found, ({ repositories }) =>
+        tableOr(
+          "No repositories found.",
+          ["NAME", "DEFAULT BRANCH", "PRIVATE"],
+          repositories.map((repository) => [
+            repository.name,
+            repository.defaultBranch,
+            repository.private ? "yes" : "no",
+          ])
+        )
+      )
+    })
+  )
+).pipe(Command.withDescription("List the repositories a source can read"))
+
+export const sources = Command.make("sources").pipe(
+  Command.withDescription(
+    "The GitHub sources an App's repository is read through"
+  ),
+  Command.withSubcommands([sourcesList, repositories])
+)
