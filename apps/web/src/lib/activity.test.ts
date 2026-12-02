@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test"
 import type { RelayAuditRecord } from "@workspace/contracts"
 
-import { scopeAllowsAudit } from "@/lib/activity"
+import {
+  activitySourceForAudit,
+  auditUserId,
+  scopeAllowsAudit,
+} from "@/lib/activity"
 
 function audit(
   details: RelayAuditRecord["details"],
@@ -40,5 +44,19 @@ describe("activity", () => {
         audit({ instanceId: "server-a", operation: "instance.rename" })
       )
     ).toBe(true)
+  })
+
+  it("reads a record that kept a CLI's whole subject as its person's, from the CLI", () => {
+    const credentialId = "6f1e2a4c-7b39-4d2e-9a51-3c8b0f7d2e10"
+    const older = audit(
+      { subject: `cli/${credentialId}/user-1` },
+      "browser.backup.download"
+    )
+    const browser = audit({ subject: "user-1" }, "browser.backup.download")
+
+    expect(auditUserId(older)).toBe("user-1")
+    expect(activitySourceForAudit(older)).toBe("cli")
+    expect(auditUserId(browser)).toBe("user-1")
+    expect(activitySourceForAudit(browser)).toBe("web")
   })
 })
