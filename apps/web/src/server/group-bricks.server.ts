@@ -10,6 +10,7 @@ import {
   type GroupConnection,
 } from "@workspace/contracts"
 
+import { InvalidRequestError } from "@/effect/errors"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { makeBrickSecret } from "@/server/app-bricks.server"
 import { databaseBricks } from "@/server/database-bricks.server"
@@ -54,22 +55,28 @@ export async function installedGroupBrick(
   const brick = (await groupBricks(user)).find(
     (candidate) => candidate.source === source
   )
-  if (!brick) throw new Error("This isn't a group Brick in your catalogs")
+  if (!brick) {
+    throw new InvalidRequestError({
+      message: "This isn't a group Brick in your catalogs",
+    })
+  }
   const { iconSvg: _iconSvg, source: _source, ...recipe } = brick
   const installed = groupBrickInstall(
     recipe,
     brickInstallAnswers(recipe, answers, makeBrickSecret)
   )
-  if ("problem" in installed) throw new Error(installed.problem)
+  if ("problem" in installed) {
+    throw new InvalidRequestError({ message: installed.problem })
+  }
   const offered = await databaseBricks()
   const databases = installed.install.databases.map((database) => {
     const found = offered.find(
       (candidate) => candidate.metadata.id === database.brick
     )
     if (!found) {
-      throw new Error(
-        `${database.key} isn't one of Kiln's database Bricks (${database.brick})`
-      )
+      throw new InvalidRequestError({
+        message: `${database.key} isn't one of Kiln's database Bricks (${database.brick})`,
+      })
     }
     return { ...database, brick: found.source, brickId: database.brick }
   })

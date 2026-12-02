@@ -1,6 +1,7 @@
 import {
   APP_SERVICE,
   relayInstanceWebRouteStateSchema,
+  relaySubject,
   relayWebRouteInputsSchemaFor,
   webRouteHostnames,
   type KilnRoute,
@@ -15,7 +16,7 @@ import { loadPrimaryAddressEffect } from "@/effect/primary-addresses"
 import { promiseEffect } from "@/effect/promise"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { relayRpc } from "@/lib/relay-connection"
-import { runOperationPromise } from "@/operations/operation"
+import { runOperationPromise, type PersonCaller } from "@/operations/operation"
 import type { WebHostnameProxyChange } from "@/server/addresses.server"
 import { requiredRelay } from "@/server/managed-database-access"
 
@@ -71,7 +72,7 @@ const spanOf = (app: App) =>
 
 // An App's web routes, as its Relay keeps them.
 const routesOf = Effect.fn("KilnFile.routes.read")(function* (
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   app: App
 ) {
   yield* spanOf(app)
@@ -81,7 +82,7 @@ const routesOf = Effect.fn("KilnFile.routes.read")(function* (
       "instance.network.routes.read",
       { id: app.id, kind: "app" },
       30_000,
-      user.id
+      relaySubject(caller)
     )
   )
   return relayInstanceWebRouteStateSchema.parse(state).routes
@@ -90,7 +91,7 @@ const routesOf = Effect.fn("KilnFile.routes.read")(function* (
 // Saved by what saves a person's: the same operation, hostname claims and
 // DNS records.
 const save = (
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   app: App,
   routes: ReadonlyArray<RelayInstanceWebRouteInput>,
   proxy: ReadonlyArray<WebHostnameProxyChange> = []
@@ -107,7 +108,7 @@ const save = (
         resourceType: "app",
         routes,
       },
-      { initiator: "system", user }
+      { ...caller, initiator: "system" }
     )
   })
 
@@ -144,7 +145,7 @@ const held = (what: string, file: { path: string }) =>
  */
 export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
   function* (
-    user: AuthenticatedUser,
+    caller: PersonCaller,
     app: App,
     wanted: {
       /** The file's routes, as it says them. */
@@ -157,7 +158,7 @@ export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
     }
   ) {
     yield* spanOf(app)
-    const current = yield* routesOf(user, app)
+    const current = yield* routesOf(caller, app)
     const at = (route: { hostname: string; path?: string | null }) =>
       current.find((other) => routeKey(other) === routeKey(route))
     const keys = new Set(wanted.routes.map((route) => routeKey(route)))
@@ -224,7 +225,7 @@ export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
     const state = settled
       ? null
       : yield* save(
-          user,
+          caller,
           app,
           next,
           [true, false]
@@ -237,7 +238,7 @@ export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
             .filter((change) => change.hostnames.length > 0)
         )
     const primary = yield* makePrimary(
-      user,
+      caller,
       app,
       wanted.routes.find((route) => route.primary),
       state?.routes ?? current
@@ -271,7 +272,7 @@ export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
 // Makes the route the file says is its App's primary address that, as its
 // star on the Network page does, unless it is already.
 const makePrimary = Effect.fn("KilnFile.routes.primary")(function* (
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   app: App,
   route: KilnRoute | undefined,
   routes: ReadonlyArray<{ hostname: string; id: string; path?: string | null }>
@@ -292,7 +293,7 @@ const makePrimary = Effect.fn("KilnFile.routes.primary")(function* (
         relayId: app.relayId,
         routeId: chosen.id,
       },
-      { initiator: "system", user }
+      { ...caller, initiator: "system" }
     )
   })
   return [`${routeKey(route)} is its primary address now`]
@@ -327,9 +328,9 @@ function namesSettled(
 export const releaseKilnRoutesEffect = Effect.fn("KilnFile.routes.release")(
   function* (user: AuthenticatedUser, app: App) {
     yield* spanOf(app)
-    const current = yield* routesOf(user, app)
+    const current = yield* routesOf({ user }, app)
     if (current.some((route) => route.kilnFile)) {
-      yield* save(user, app, current.map(plain))
+      yield* save({ user }, app, current.map(plain))
     }
   }
 )
@@ -357,7 +358,7 @@ export const withKilnRoutesEffect = Effect.fn("KilnFile.routes.byHand")(
     const file = yield* loadAppKilnFileEffect(app.relayId, app.id)
     // An App that follows no file has no route of one's.
     if (!file) return asked
-    const theirs = (yield* routesOf(user, app)).filter(
+    const theirs = (yield* routesOf({ user }, app)).filter(
       (route) => route.kilnFile
     )
     for (const route of theirs) {

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import {
   appEnvironmentWith,
   relayAppSchema,
+  relaySubject,
   type AppBrickDeploy,
   type AppBrickWeb,
   type BrickVariableValue,
@@ -18,6 +19,7 @@ import {
   type AppBrickRecord,
   type AppKilnFile,
 } from "@/effect/managed-apps"
+import { StateConflictError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
@@ -37,9 +39,10 @@ import {
   shared,
 } from "@/operations/lanes"
 import {
+  asking,
   operation,
   runOperationPromise,
-  signedIn,
+  type PersonCaller,
 } from "@/operations/operation"
 import { publishAppChange } from "@/server/app-access"
 import {
@@ -142,11 +145,11 @@ const existingDatabasePermissions = [
 export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
   name: "app.create",
   doing: "Creating this App",
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.tap((person) =>
+  authorize: (args) =>
+    asking(args).pipe(
+      Effect.tap(({ person }) =>
         promiseEffect(async () => {
-          const { database, relayId } = input
+          const { database, relayId } = args.input
           const permissions: Array<{
             databaseId?: string
             permission: AccessPermission
@@ -184,8 +187,13 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
             ]),
     ]
   },
-  run: ({ context: user, input }) =>
-    promiseEffect(() => createAppHandler(user, input)),
+  run: ({ actor, context: { person }, input }) =>
+    promiseEffect(() =>
+      createAppHandler(
+        { credentialId: actor.credentialId, user: person },
+        input
+      )
+    ),
   audit: ({ input }) => ({
     id: input.id,
     kind: "app",
@@ -194,21 +202,19 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
 })
 
 /**
- * Creates an App for someone and, when its Brick gave it something to run,
- * asks for its first deployment once its Relay has made it. That is a
- * deploy of its own, which whoever created it may not be allowed: the App
- * exists either way, and says why it wasn't deployed.
+ * Creates an App for whoever asked, from a page or the CLI, and, when its
+ * Brick gave it something to run, asks for its first deployment once its
+ * Relay has made it. That is a deploy of its own, which whoever created it
+ * may not be allowed: the App exists either way, and says why it wasn't
+ * deployed.
  */
-export async function createAppFor(
-  user: AuthenticatedUser,
-  data: CreateAppInput
-) {
+export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
   const { deployable, web, ...created } = await runOperationPromise(
     createAppOperation,
-    await withNewAppIds(data, user),
-    { user }
+    await withNewAppIds(data, caller.user),
+    caller
   )
-  await addressNewApp(user, { ...created, web })
+  await addressNewApp(caller, { ...created, web })
   if (!deployable) return { ...created, deployError: null }
   const deployError = await recoverPromise(
     () =>
@@ -220,7 +226,7 @@ export async function createAppFor(
           relayId: created.relayId,
           trigger: "manual",
         },
-        { user }
+        caller
       ).then(() => null),
     (cause) => (cause instanceof Error ? cause.message : String(cause))
   )
@@ -228,9 +234,10 @@ export async function createAppFor(
 }
 
 async function createAppHandler(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   data: CreateAppInput & CreateAppIds
 ) {
+  const { user } = caller
   const { databaseId, id } = data
   const relay = await requiredRelay(data.relayId)
   // Before anything is made: a Brick or an answer Kiln can't install from
@@ -259,16 +266,18 @@ async function createAppHandler(
     JSON.stringify(deploys.volumes) !==
     JSON.stringify(data.volumes.map(({ folder }) => folder))
   ) {
-    throw new Error("This Brick changed while it was installed. Try again.")
+    throw new StateConflictError({
+      message: "This Brick changed while it was installed. Try again.",
+    })
   }
   const nameExists = await runAppEffect(
     "apps.name.preflight",
     appNameExistsEffect(relay.id, data.name)
   )
   if (nameExists) {
-    throw new Error(
-      `An app named "${data.name}" already exists on ${relay.name}`
-    )
+    throw new StateConflictError({
+      message: `An app named "${data.name}" already exists on ${relay.name}`,
+    })
   }
   // The database comes first: one that can't be made leaves no App, and
   // the App's first deployment already has the variables it's connected by.
@@ -284,7 +293,7 @@ async function createAppHandler(
         username: data.database.username,
         variables: data.database.variables,
       },
-      { user }
+      caller
     )
   }
   const connected =
@@ -293,7 +302,7 @@ async function createAppHandler(
       : appDatabaseEnvironment(await requiredCredential(relay.id, databaseId))
   // What its Brick sets goes in beside what reaches its database.
   const environment = appEnvironmentWith(connected, [], deploys.environment)
-  const made = await provisionApp(user, relay, {
+  const made = await provisionApp(caller, relay, {
     brick: follows,
     databaseIds: databaseId === null ? [] : [databaseId],
     deploys,
@@ -319,7 +328,7 @@ async function createAppHandler(
  * checked the person may create it.
  */
 export async function provisionApp(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   relay: PersistedRelay,
   app: {
     /** The Brick it follows, when it follows one. */
@@ -338,7 +347,7 @@ export async function provisionApp(
   }
 ) {
   const volumes = app.volumes ?? []
-  return provisionConfiguredApp(user, relay, {
+  return provisionConfiguredApp(caller, relay, {
     brick: app.brick,
     databaseIds: app.databaseIds,
     deploys: {
@@ -380,7 +389,7 @@ type AppRecordInput = Parameters<typeof createAppRecordEffect>[0]
  * configuration mounts.
  */
 export async function provisionConfiguredApp(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   relay: PersistedRelay,
   app: {
     brick?: AppBrickRecord | undefined
@@ -396,14 +405,15 @@ export async function provisionConfiguredApp(
   }
 ) {
   const { id, volumes } = app
-  await makeBrickVolumes(user, relay, volumes)
+  const subject = relaySubject(caller)
+  await makeBrickVolumes(subject, relay, volumes)
   const cancel = () =>
     databaseRpc(
       relay,
       "app.provision.cancel",
       { appId: id },
       30_000,
-      user.id
+      subject
     ).then((result) => cancelledSchema.parse(result).cancelled)
   // Its Relay is told too that it names no volume any more: one made for
   // it stays, empty, and nothing should keep it from being deleted.
@@ -426,7 +436,7 @@ export async function provisionConfiguredApp(
       appId: id,
       ...(app.brick ? { brick: app.brick } : {}),
       ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),
-      createdBy: user.id,
+      createdBy: caller.user.id,
       deploys: app.deploys,
       environment: app.environment,
       mounts: app.mounts,
@@ -449,7 +459,7 @@ export async function provisionConfiguredApp(
           name: app.name,
         },
         30_000,
-        user.id
+        subject
       )
     ).pipe(
       Effect.map((value) => relayAppSchema.parse(value)),
@@ -459,7 +469,7 @@ export async function provisionConfiguredApp(
   await claimPreparedProvisioning({
     cancel,
     claim: () =>
-      databaseRpc(relay, "app.provision.claim", { appId: id }, 30_000, user.id),
+      databaseRpc(relay, "app.provision.claim", { appId: id }, 30_000, subject),
     unconfirmed: "If it stays waiting, delete it and create it again.",
     unregister,
   })
@@ -480,7 +490,7 @@ const ADDRESS_WAIT_MS = 8_000
  * App never fails for its address: without one it opens all the same.
  */
 export async function addressNewApp(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   app: { id: string; relayId: string; web?: AppBrickWeb | undefined }
 ) {
   const { web } = app
@@ -499,7 +509,7 @@ export async function addressNewApp(
   }
   const addressed = import("@/server/web-routes.server").then(
     ({ serveNewAppBestEffort }) =>
-      serveNewAppBestEffort(user, {
+      serveNewAppBestEffort(caller, {
         appId: app.id,
         relayId: app.relayId,
         web,

@@ -59,6 +59,11 @@ export interface OperationCaller {
   readonly initiator?: Initiator
 }
 
+/** Who a person's operation runs for: someone signed in, on a page or the CLI. */
+export type PersonCaller = OperationCaller & {
+  readonly user: AuthenticatedUser
+}
+
 export interface OperationArgs<Input> {
   readonly input: Input
   readonly user: AuthenticatedUser | null

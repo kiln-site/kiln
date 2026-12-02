@@ -47,6 +47,11 @@ import {
   listAppRecordsEffect,
   updateAppConfigEffect,
 } from "@/effect/managed-apps"
+import {
+  KilnFileError,
+  RelayUnavailableError,
+  StateConflictError,
+} from "@/effect/errors"
 import { listManagedDatabaseDirectoryEffect } from "@/effect/managed-databases"
 import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { runAppEffect } from "@/effect/runtime"
@@ -676,9 +681,9 @@ export async function saveAppGitHubSourceHandler(
   // Before the repository is saved: what an App deploys is its Brick's to
   // say while it follows one.
   if (app.brick) {
-    throw new Error(
-      `What it deploys is set by its Brick, ${app.brick.name}. Detach it from the Brick to change it.`
-    )
+    throw new StateConflictError({
+      message: `What it deploys is set by its Brick, ${app.brick.name}. Detach it from the Brick to change it.`,
+    })
   }
   // What it builds, and from where, is its Kiln file's to say while it
   // follows one: the next deployment would put it back. Which repository
@@ -689,14 +694,19 @@ export async function saveAppGitHubSourceHandler(
       loadAppGitHubSourceEffect(data.appId)
     )
     if (saved && (saved.build !== data.build || saved.path !== data.path)) {
-      throw new Error(
-        heldByKilnFileMessage("What it builds", app.kilnFile)
-      )
+      throw new KilnFileError({
+        message: heldByKilnFileMessage("What it builds", app.kilnFile),
+      })
     }
   }
   // Changing its source is configuring it; deploying it at once is a deploy.
   if (data.deploy) await authorizedAppFor(user, data, "instance.deploy")
-  if (!relayConnected(relay.id)) throw new Error("The Relay is offline")
+  if (!relayConnected(relay.id)) {
+    throw new RelayUnavailableError({
+      message: "The Relay is offline",
+      retryable: true,
+    })
+  }
   const token = await connectionToken(user, data.connectionId)
   // The repository's ID survives renames, so pushes match it after one.
   const repository = await runAppEffect(

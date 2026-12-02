@@ -10,7 +10,7 @@ import {
 } from "@/effect/github-api"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { appNameExistsEffect } from "@/effect/managed-apps"
-import { KilnFileError } from "@/effect/errors"
+import { KilnFileError, StateConflictError } from "@/effect/errors"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
@@ -25,9 +25,10 @@ import {
 } from "@/lib/kiln-file.server"
 import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
 import {
+  asking,
   operation,
   runOperationPromise,
-  signedIn,
+  type PersonCaller,
 } from "@/operations/operation"
 import {
   addressNewApp,
@@ -200,10 +201,11 @@ export async function requireKilnSettings(
 const createKilnApp = operation<PreparedKilnApp>()({
   name: "app.kilnFile.create",
   doing: "Creating this App",
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.tap((person) =>
+  authorize: (args) =>
+    asking(args).pipe(
+      Effect.tap(({ person }) =>
         promiseEffect(async () => {
+          const { input } = args
           await requireRelayPermission({
             permission: "app.create",
             relayId: input.relayId,
@@ -239,8 +241,9 @@ const createKilnApp = operation<PreparedKilnApp>()({
       exclusive(resourceKey("volume", input.relayId, id))
     ),
   ],
-  run: ({ context: user, input }) =>
+  run: ({ actor, context: { person }, input }) =>
     promiseEffect(async () => {
+      const caller = { credentialId: actor.credentialId, user: person }
       const relay = await requiredRelay(input.relayId)
       if (
         await runAppEffect(
@@ -248,12 +251,12 @@ const createKilnApp = operation<PreparedKilnApp>()({
           appNameExistsEffect(relay.id, input.name)
         )
       ) {
-        throw new Error(
-          `An app named "${input.name}" already exists on ${relay.name}`
-        )
+        throw new StateConflictError({
+          message: `An app named "${input.name}" already exists on ${relay.name}`,
+        })
       }
       const { environment, mounts, ...deploys } = input.made.config
-      const made = await provisionConfiguredApp(user, relay, {
+      const made = await provisionConfiguredApp(caller, relay, {
         databaseIds: [],
         deploys,
         environment,
@@ -283,7 +286,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
                 runAppEffect(
                   "kilnFile.install.routes",
                   saveKilnRoutesEffect(
-                    user,
+                    caller,
                     { id: made.id, relayId: relay.id },
                     { follows: input.follows !== null, routes: input.routes }
                   ).pipe(
@@ -320,15 +323,16 @@ const createKilnApp = operation<PreparedKilnApp>()({
  * the App deploys is read, and what the file sets is the file's.
  */
 export function createAppFromKilnFile(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   data: CreateKilnAppInput
 ) {
-  return traceAppPromise("kilnFile.create", () => createApp(user, data), {
+  return traceAppPromise("kilnFile.create", () => createApp(caller, data), {
     "kiln.relay.id": data.relayId,
   })
 }
 
-async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
+async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
+  const { user } = caller
   const token = await connectionToken(user, data.connectionId)
   const { commit, file, files, path, repository } = await runAppEffect(
     "kilnFile.install.read",
@@ -387,10 +391,10 @@ async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
       relayId: data.relayId,
       routes: file.routes,
     },
-    { user }
+    caller
   )
   // An address of Kiln's when the file says no route of its own.
-  if (file.routes.length === 0) await addressNewApp(user, created)
+  if (file.routes.length === 0) await addressNewApp(caller, created)
   // Its repository, and its first deployment, by what saves any App's. The
   // App is made either way: a source that couldn't be saved is said, and
   // is set on the App's page.
@@ -410,7 +414,7 @@ async function createApp(user: AuthenticatedUser, data: CreateKilnAppInput) {
           relayId: created.relayId,
           repository: repository.full_name,
         },
-        { user }
+        caller
       ).then(() => null),
     errorText
   )

@@ -224,12 +224,15 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
 
 const install = (name = "Stats") =>
   Effect.promise(() =>
-    createInstanceGroupFor(person("alice"), {
-      brick: "https://bricks.test/analytics.yml",
-      idempotencyKey: crypto.randomUUID(),
-      name,
-      relayId,
-    }).then(
+    createInstanceGroupFor(
+      { user: person("alice") },
+      {
+        brick: "https://bricks.test/analytics.yml",
+        idempotencyKey: crypto.randomUUID(),
+        name,
+        relayId,
+      }
+    ).then(
       (created) => ({ created, refused: null }),
       (refused: unknown) => ({ created: null, refused: String(refused) })
     )
@@ -441,12 +444,15 @@ describeMysql("Installing a group Brick", () => {
               source: "https://github.com/billy/bricks",
             })
           const installBillys = Effect.promise(() =>
-            createInstanceGroupFor(person("alice"), {
-              brick: billys,
-              idempotencyKey: crypto.randomUUID(),
-              name: "Wiki",
-              relayId,
-            }).then(
+            createInstanceGroupFor(
+              { user: person("alice") },
+              {
+                brick: billys,
+                idempotencyKey: crypto.randomUUID(),
+                name: "Wiki",
+                relayId,
+              }
+            ).then(
               (created) => ({ created, refused: null }),
               (refused: unknown) => ({
                 created: null,

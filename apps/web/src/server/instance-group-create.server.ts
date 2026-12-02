@@ -13,6 +13,7 @@ import {
   loadInstanceGroupEffect,
   type InstanceGroupMember,
 } from "@/effect/instance-groups"
+import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { appNameExistsEffect, loadAppConfigEffect } from "@/effect/managed-apps"
 import {
@@ -31,9 +32,10 @@ import {
   shared,
 } from "@/operations/lanes"
 import {
+  asking,
   operation,
   runOperationPromise,
-  signedIn,
+  type PersonCaller,
 } from "@/operations/operation"
 import {
   brickVolumeLocks,
@@ -147,11 +149,11 @@ const createInstanceGroup = operation<
 >()({
   name: "instance-group.create",
   doing: "Installing this group",
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.tap((person) =>
+  authorize: (args) =>
+    asking(args).pipe(
+      Effect.tap(({ person }) =>
         promiseEffect(async () => {
-          const { plan, relayId } = input
+          const { plan, relayId } = args.input
           if (plan.apps.length > 0) {
             await requireRelayPermission({
               permission: "app.create",
@@ -193,8 +195,13 @@ const createInstanceGroup = operation<
       ...brickVolumeLocks(input.relayId, app.keeps),
     ]),
   ],
-  run: ({ context: user, input }) =>
-    promiseEffect(() => createInstanceGroupHandler(user, input)),
+  run: ({ actor, context: { person }, input }) =>
+    promiseEffect(() =>
+      createInstanceGroupHandler(
+        { credentialId: actor.credentialId, user: person },
+        input
+      )
+    ),
   audit: ({ input }) => ({
     id: input.plan.id,
     kind: "instance-group",
@@ -203,7 +210,7 @@ const createInstanceGroup = operation<
 })
 
 async function createInstanceGroupHandler(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   data: CreateInstanceGroupInput & { plan: GroupPlan }
 ) {
   const { plan } = data
@@ -215,9 +222,9 @@ async function createInstanceGroupHandler(
       managedDatabaseNameExistsEffect(relay.id, database.name)
     )
     if (taken) {
-      throw new Error(
-        `A database named "${database.name}" already exists on ${relay.name}`
-      )
+      throw new StateConflictError({
+        message: `A database named "${database.name}" already exists on ${relay.name}`,
+      })
     }
   }
   for (const app of plan.apps) {
@@ -226,9 +233,9 @@ async function createInstanceGroupHandler(
       appNameExistsEffect(relay.id, app.name)
     )
     if (taken) {
-      throw new Error(
-        `An app named "${app.name}" already exists on ${relay.name}`
-      )
+      throw new StateConflictError({
+        message: `An app named "${app.name}" already exists on ${relay.name}`,
+      })
     }
   }
   await runAppEffect(
@@ -244,7 +251,7 @@ async function createInstanceGroupHandler(
         ),
         source: plan.brick.source,
       },
-      createdBy: user.id,
+      createdBy: caller.user.id,
       id: plan.id,
       name: data.name,
     })
@@ -252,7 +259,7 @@ async function createInstanceGroupHandler(
   // A member that can't be made ends it there. What was made before it
   // stays, in the group, for whoever installs it to keep or delete.
   await Effect.runPromise(
-    promiseEffect(() => makeMembers(user, relay, plan)).pipe(
+    promiseEffect(() => makeMembers(caller, relay, plan)).pipe(
       Effect.tapError(() => forgetEmptyGroup(plan.id))
     )
   )
@@ -268,7 +275,7 @@ async function createInstanceGroupHandler(
 // The databases come first: an App's first deployment already has the
 // variables it reaches them by.
 async function makeMembers(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   relay: Awaited<ReturnType<typeof requiredRelay>>,
   plan: GroupPlan
 ) {
@@ -293,7 +300,7 @@ async function makeMembers(
             relayId: relay.id,
             variables: database.variables,
           },
-          { user }
+          caller
         ),
       () =>
         runAppEffect(
@@ -309,14 +316,16 @@ async function makeMembers(
   }
   for (const app of plan.apps) {
     const connected = groupConnectionEnvironment(app, connections, plan.answers)
-    if ("problem" in connected) throw new Error(connected.problem)
+    if ("problem" in connected) {
+      throw new InvalidRequestError({ message: connected.problem })
+    }
     // What the Brick sets itself, then what reaches its databases.
     const variables = { ...app.environment, ...connected.environment }
     await joining(
       plan.id,
       { instanceId: app.id, kind: "app", member: app.key, relayId: relay.id },
       () =>
-        provisionApp(user, relay, {
+        provisionApp(caller, relay, {
           // It follows the group's Brick, as the App of it that it is. Its
           // answers are the group's.
           brick: {
@@ -404,23 +413,23 @@ const forgetEmptyGroup = (groupId: string) =>
  * App wasn't deployed.
  */
 export async function createInstanceGroupFor(
-  user: AuthenticatedUser,
+  caller: PersonCaller,
   data: CreateInstanceGroupInput
 ) {
   const plan = await runAppEffect(
     "instanceGroups.create.plan",
-    planGroupEffect(data, user)
+    planGroupEffect(data, caller.user)
   )
   const created = await runOperationPromise(
     createInstanceGroup,
     { ...data, plan },
-    { user }
+    caller
   )
   // Each App gets its address, routed to its website when the Brick says
   // where that answers, before its first deployment.
   await Promise.all(
     created.apps.map((app) =>
-      addressNewApp(user, { ...app, relayId: created.relayId })
+      addressNewApp(caller, { ...app, relayId: created.relayId })
     )
   )
   let deployError: string | null = null
@@ -435,7 +444,7 @@ export async function createInstanceGroupFor(
             relayId: created.relayId,
             trigger: "manual",
           },
-          { user }
+          caller
         ).then(() => null),
       (cause) => (cause instanceof Error ? cause.message : String(cause))
     )

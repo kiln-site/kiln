@@ -107,7 +107,7 @@ export const getAppBricks = createServerFn({ method: "GET" }).handler(
 export const createApp = createServerFn({ method: "POST" })
   .validator(createAppInputSchema)
   .handler(async ({ data }) =>
-    createAppFor(await requireEligibleResourceUser(), data)
+    createAppFor({ user: await requireEligibleResourceUser() }, data)
   )
 
 // A host mount it adds also needs relay.files.write, which the run checks.

@@ -186,7 +186,7 @@ export const apps: MigratedKind = {
           () => import("@/server/app-create.server")
         )
         yield* promiseEffect(() =>
-          provisionConfiguredApp(actor, destination, {
+          provisionConfiguredApp({ user: actor }, destination, {
             brick: record.brick ?? undefined,
             // Its databases aren't the copy's: connecting to one is asked
             // for, and one on another Relay can't be reached at all.

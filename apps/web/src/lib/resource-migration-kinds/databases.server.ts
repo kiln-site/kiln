@@ -136,7 +136,7 @@ export const databases: MigratedKind = {
       )
       yield* promiseEffect(() =>
         createDatabaseHandler(
-          actor,
+          { user: actor },
           {
             brick: record.brick_source,
             ...(databaseEngineHasNamedDatabase(record.engine)
