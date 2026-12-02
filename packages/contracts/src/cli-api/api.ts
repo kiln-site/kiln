@@ -32,6 +32,12 @@ import {
   CliDeleted,
   CliDeployRequest,
   CliDirectory,
+  CliDomain,
+  CliDomainHostname,
+  CliDomainPath,
+  CliDomainRemoved,
+  CliDomainRequest,
+  CliDomains,
   CliDownloadRequest,
   CliFile,
   CliFilePath,
@@ -270,6 +276,33 @@ export class CliActivityApi extends HttpApiGroup.make("activity").add(
   })
 ) {}
 
+/**
+ * An instance's domains, by its ID: a game server's, an App's or a
+ * database's. One to remove or star is named by its hostname, and by its
+ * path where several web routes answer on it.
+ */
+export class CliDomainsApi extends HttpApiGroup.make("domains").add(
+  HttpApiEndpoint.get("list", "/instances/:id/domains", {
+    params: instance,
+    success: CliDomains,
+  }),
+  HttpApiEndpoint.post("add", "/instances/:id/domains", {
+    params: instance,
+    payload: CliDomainRequest,
+    success: CliDomain,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("remove", "/instances/:id/domains/:hostname", {
+    params: { ...instance, hostname: CliDomainHostname },
+    query: { path: Schema.optionalKey(CliDomainPath) },
+    success: CliDomainRemoved,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("primary", "/instances/:id/domains/:hostname/primary", {
+    params: { ...instance, hostname: CliDomainHostname },
+    query: { path: Schema.optionalKey(CliDomainPath) },
+    success: CliDomain,
+  }).middleware(CliChanges)
+) {}
+
 export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
@@ -283,6 +316,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliFilesApi)
   .add(CliBackupsApi)
   .add(CliActivityApi)
+  .add(CliDomainsApi)
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}

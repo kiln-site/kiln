@@ -9,11 +9,11 @@ import {
   aNoun,
   instanceNouns,
   relaySaveFileInputSchema,
+  ResourceKind,
   type CliInstanceChange,
   type CliLogEvent,
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
-  type ResourceKind,
 } from "@workspace/contracts"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
@@ -92,6 +92,13 @@ import {
   instancePower,
   instanceRename,
 } from "@/server/instance-verbs.server"
+import {
+  addInstanceDomainFor,
+  instanceDomains,
+  primaryInstanceDomainFor,
+  removeInstanceDomainFor,
+  type InstanceDomain,
+} from "@/server/instance-domains.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
 import {
   readRelayDirectoryPage,
@@ -1245,6 +1252,78 @@ const activity = HttpApiBuilder.group(CliApi, "activity", (handlers) =>
   )
 )
 
+// An instance with domains of its own: a game server, an App or a
+// database. A tunnel's names are its members', saved with it.
+const withDomains = (id: string) =>
+  Effect.flatMap(located(id), (target) => {
+    const kind = target.kind
+    return Schema.is(ResourceKind)(kind) && target.relayId !== null
+      ? Effect.succeed({ id: target.id, kind, relayId: target.relayId })
+      : Effect.fail(
+          lacks(target, (subject) => `${subject} has no domains of its own`)
+        )
+  })
+
+const cliDomain = (domain: InstanceDomain) => ({
+  hostname: domain.hostname,
+  use: domain.use,
+  primary: domain.primary,
+  status: domain.status,
+  port: domain.port,
+  service: domain.service,
+  path: domain.path,
+  error: domain.error,
+})
+
+// Where a domain to remove or star answers: its hostname, and its path
+// where several web routes answer on it.
+const domainAt = (hostname: string, path: string | undefined) => ({
+  hostname,
+  ...(path === undefined ? {} : { path }),
+})
+
+const domains = HttpApiBuilder.group(CliApi, "domains", (handlers) =>
+  handlers
+    .handle("list", ({ params }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        const listed = yield* instanceDomains(yield* asker, target)
+        return { domains: listed.map(cliDomain) }
+      }).pipe(refusals)
+    )
+    .handle("add", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        return cliDomain(
+          yield* addInstanceDomainFor(yield* caller, target, payload)
+        )
+      }).pipe(refusals)
+    )
+    .handle("remove", ({ params, query }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        yield* removeInstanceDomainFor(
+          yield* caller,
+          target,
+          domainAt(params.hostname, query.path)
+        )
+        return { removed: true as const }
+      }).pipe(refusals)
+    )
+    .handle("primary", ({ params, query }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        return cliDomain(
+          yield* primaryInstanceDomainFor(
+            yield* caller,
+            target,
+            domainAt(params.hostname, query.path)
+          )
+        )
+      }).pipe(refusals)
+    )
+)
+
 /** Every endpoint's handler. */
 export const CliApiHandlersLive = Layer.mergeAll(
   account,
@@ -1258,5 +1337,6 @@ export const CliApiHandlersLive = Layer.mergeAll(
   logs,
   files,
   backups,
-  activity
+  activity,
+  domains
 )

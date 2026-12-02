@@ -103,6 +103,36 @@ restore of the backup's kind (`backup.instance.restore`,
 credential that asks. Run for a credential, an operation's audit and the
 Relay's record the change as the CLI's (`cli/<credential>/<user>`).
 
+An instance's domains (`/instances/:id/domains`) are a game server's, an
+App's and a database's, read, added, removed and starred one at a time
+through one instance feature (`server/instance-domains.server.ts`), which
+runs the operation that kind's Network page runs:
+
+- A game server's join addresses run `domain.add`, `domain.remove` and,
+  to star one, `domain.rename` as the page's star does. A hostname left
+  out is generated under the first vanity domain the caller may use, as
+  the page's dialog chooses; one given goes under the most specific of
+  them. Given a port, it's a web route instead, which is never its primary.
+- A game server's and an App's web routes are added and removed one at a
+  time by `webRoutes.add` and `webRoutes.remove`, and an App's starred by
+  `webRoutes.primary`. Each reads the routes only once it holds the lane the
+  page's whole-list save (`webRoutes.save`) holds, and saves through the same
+  handler, so a route someone else saved meanwhile is kept. One added names
+  its hostname and port; an App's reaches its one service unless the
+  request names one, and a Compose App's must.
+- An App's own generated address, while nothing routes it, and a
+  database's public names are removed by `webHostname.release`. A
+  database's name is added by `database.names.add`, under the same rule as
+  a route: its first opens it at the port given, one left out is generated,
+  and its last removed closes it. A database has no primary address.
+
+One to remove or star is named by its hostname, and by its path where
+several web routes answer on it; without the path that's refused, naming
+the paths. A tunnel, its gateways and a Relay have no domains of their own.
+Renaming an address, taking over an existing record, Cloudflare's proxy
+switch, a route's redirect and other options, and platform-wide domain
+settings (connections, domains managed elsewhere) are the pages' alone.
+
 An adapter does four things: takes the caller the middleware gave it,
 resolves the ID, runs the operation for the caller, and shapes the answer.
 It checks no permission, takes no lane, asks no Relay, reads no current
