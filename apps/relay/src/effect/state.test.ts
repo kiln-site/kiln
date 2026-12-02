@@ -8,6 +8,8 @@ import { TestClock } from "effect/testing"
 import { SqlClient } from "effect/sql"
 import {
   migratedBackupDestinationId,
+  relayCreateInstanceSchema,
+  relayInstanceSchema,
   type BackupTaskInput,
 } from "@workspace/contracts"
 
@@ -39,6 +41,53 @@ describe("Relay state", () => {
         ])
         yield* store.setDatabasePublic("aaaaaaaaaaaa", null)
         assert.deepStrictEqual(yield* store.listDatabasePublic(), [])
+      })
+  )
+
+  // Hearth scopes a key to whoever asked; the Relay answers a key with the
+  // job it made for that instance, and never with another instance's.
+  stateTest(
+    "answers a provisioning key with its own instance's job, and refuses it for another",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* RelayStateStore
+        const job = (instanceId: string) =>
+          store.enqueueProvisioningJob(
+            {
+              idempotencyKey: "0c6f2c1e-8d1a-4b6e-9f3a-2b5c7d9e1f20",
+              input: relayCreateInstanceSchema.parse({
+                name: "Creative",
+                recipe: "https://bricks.example.test/paper.yml",
+                variables: {},
+              }),
+              instanceId,
+              kind: "server",
+              placeholder: relayInstanceSchema.parse({
+                connectAddress: "play.example.test:25565",
+                containerId: null,
+                desiredState: "stopped",
+                directory: "/data/creative",
+                game: "Minecraft",
+                id: instanceId,
+                implementation: "paper",
+                javaVersion: "21",
+                name: "Creative",
+                observedState: "provisioning",
+                service: "creative",
+                status: "provisioning",
+                version: "1.21",
+              }),
+            },
+            1
+          )
+
+        const first = yield* job("aaaaaaaaaaaa")
+        const again = yield* job("aaaaaaaaaaaa")
+        const other = yield* Effect.flip(job("bbbbbbbbbbbb"))
+
+        assert.strictEqual(first.instanceId, "aaaaaaaaaaaa")
+        assert.strictEqual(again.instanceId, "aaaaaaaaaaaa")
+        assert.instanceOf(other, Error)
       })
   )
 

@@ -32,6 +32,7 @@ import {
   databaseQueryResultSchema,
   databaseRowsInputSchema,
   databaseRowsSchema,
+  relaySubject,
   type DatabaseReadRequest,
   type DatabaseWriteRequest,
 } from "@workspace/contracts"
@@ -95,7 +96,6 @@ import { filePinsKey, fileRootKey } from "@/lib/file-lanes"
 import { exclusive, resourceKey, shared } from "@/operations/lanes"
 import {
   operation,
-  relaySubject,
   runOperationPromise,
   signedIn,
 } from "@/operations/operation"

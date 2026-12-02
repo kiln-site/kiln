@@ -40,6 +40,7 @@ const cancelProvisioningResultSchema = z.object({
 export async function provisionServer(input: {
   readonly relay: PersistedRelay
   readonly create: z.output<typeof relayCreateInstanceSchema>
+  /** The request's key, scoped to who asked as Hearth's reservation is. */
   readonly idempotencyKey: string
   /** Reserved for the request (`reserveServerInstanceIdEffect`). */
   readonly instanceId: string
@@ -76,6 +77,15 @@ export async function provisionServer(input: {
       )
     ).pipe(
       Effect.map(relayInstanceSchema.parse),
+      // The key is this request's alone, so the Relay answers with the
+      // server Hearth reserved for it or none.
+      Effect.filterOrFail(
+        (created) => created.id === instanceId,
+        () =>
+          new Error(
+            "The Relay answered this request with another game server than Hearth reserved for it"
+          )
+      ),
       Effect.tapError(() =>
         compensatePreparedProvisioning(cancelProvisioning, unregister)
       )

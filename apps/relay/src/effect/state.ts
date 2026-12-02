@@ -4142,7 +4142,10 @@ const makeRelayStateStore = Effect.gen(function* () {
               idempotencyKey: input.idempotencyKey,
             }))[0]
             if (existing) {
+              // A key names one request for one instance: the same key for
+              // another is another request, never the first one's job.
               if (
+                existing.instanceId !== input.instanceId ||
                 JSON.stringify(existing.input) !== JSON.stringify(input.input)
               ) {
                 return yield* Effect.fail(
