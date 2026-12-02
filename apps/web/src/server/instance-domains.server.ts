@@ -580,6 +580,15 @@ const kinds: { readonly [Kind in ResourceKind]: DomainKind } = {
   server: serverDomains,
 }
 
+// Whoever changes one of an instance's domains needs what every operation
+// that may run for it needs, first, so nothing about its domains is read,
+// or refused, for anyone else: whether a hostname is there or free isn't
+// theirs to learn.
+const mayChange = (caller: Caller, target: DomainTarget) =>
+  promiseEffect(() =>
+    requireResourcePermission(caller.user, resourceOf(target), true)
+  )
+
 /** An instance's domains, as far as the person may read its network. */
 export const instanceDomains = (asker: Asker, target: DomainTarget) =>
   kinds[target.kind].list(asker, target)
@@ -592,7 +601,10 @@ export const addInstanceDomainFor = (
   caller: Caller,
   target: DomainTarget,
   input: AddDomainInput
-) => kinds[target.kind].add(caller, target, input)
+) =>
+  mayChange(caller, target).pipe(
+    Effect.andThen(kinds[target.kind].add(caller, target, input))
+  )
 
 /**
  * Takes one of an instance's domains away, found by its hostname, and by
@@ -602,11 +614,17 @@ export const removeInstanceDomainFor = (
   caller: Caller,
   target: DomainTarget,
   at: WebRouteAt
-) => kinds[target.kind].remove(caller, target, at)
+) =>
+  mayChange(caller, target).pipe(
+    Effect.andThen(kinds[target.kind].remove(caller, target, at))
+  )
 
 /** Makes one of an instance's domains its primary address. */
 export const primaryInstanceDomainFor = (
   caller: Caller,
   target: DomainTarget,
   at: WebRouteAt
-) => kinds[target.kind].primary(caller, target, at)
+) =>
+  mayChange(caller, target).pipe(
+    Effect.andThen(kinds[target.kind].primary(caller, target, at))
+  )

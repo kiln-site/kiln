@@ -10,7 +10,7 @@ import {
 } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertRelay, insertUser } from "@/test/seed"
+import { insertGrant, insertRelay, insertUser } from "@/test/seed"
 
 import {
   addInstanceDomainFor,
@@ -239,6 +239,49 @@ describeMysql("one of an instance's domains, added or removed", () => {
           port: 25_432,
         })
       })
+    )
+
+    it.effect(
+      "tells someone who may not change its domains nothing about them",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          yield* insertUser("viewer")
+          yield* insertGrant({
+            relayId,
+            resourceId: databaseId,
+            resourceType: "database",
+            role: "viewer",
+            userId: "viewer",
+          })
+          yield* addManualDomainEffect("data.example", null)
+          relay.databasePublic = null
+          yield* run(
+            addInstanceDomainFor(caller, database, {
+              hostname: "orders.data.example",
+              port: 25_432,
+            })
+          )
+
+          // One it has and one it hasn't are refused alike, and nothing
+          // changes.
+          const viewer = {
+            user: { ...admin, id: "viewer", role: "user" as const },
+          }
+          const [held, missing] = yield* Effect.all(
+            ["orders.data.example", "missing.data.example"].map((hostname) =>
+              refusal(removeInstanceDomainFor(viewer, database, { hostname }))
+            )
+          )
+          assert.match(held!, /^PermissionDeniedError/u)
+          assert.strictEqual(missing, held)
+          assert.deepStrictEqual(relay.databasePublic, {
+            hostnames: ["orders.data.example"],
+            port: 25_432,
+          })
+        })
     )
   })
 })
