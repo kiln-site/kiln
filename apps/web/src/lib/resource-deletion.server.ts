@@ -87,6 +87,15 @@ export class ResourceDeletionError extends Schema.TaggedError<ResourceDeletionEr
   { message: Schema.String }
 ) {}
 
+/**
+ * A deletion, or keeping what one left, that hadn't ended when whoever
+ * asked stopped waiting: it goes on in the background, and isn't a failure.
+ */
+export class ResourceDeletionContinuesError extends Schema.TaggedError<ResourceDeletionContinuesError>()(
+  "ResourceDeletionContinuesError",
+  { message: Schema.String }
+) {}
+
 const DeletionInput = Schema.Struct({
   attempt: Schema.Number,
   deletionId: Schema.String,
@@ -1113,8 +1122,8 @@ export function requestResourceDeletion(
 
 /**
  * Waits for a deletion's attempt to end, up to `timeoutMs`: returns once
- * it's done, throws with why it stopped, or says it carries on in the
- * background.
+ * it's done, throws why it stopped (`ResourceDeletionError`), or that it
+ * carries on in the background (`ResourceDeletionContinuesError`).
  */
 export function awaitResourceDeletion(
   deletion: Pick<ResourceDeletion, "attempt" | "id" | "kind">,
@@ -1133,24 +1142,31 @@ async function awaitAttempt(
   let current: ResourceDeletion | null = null
   while (Date.now() < deadline) {
     current = await loadResourceDeletion(deletion.id)
-    if (!current) throw new Error("The deletion is gone")
+    if (!current) {
+      throw new ResourceDeletionError({ message: "The deletion is gone" })
+    }
     if (current.status === done) return
     if (current.attempt !== deletion.attempt) break
     if (current.status === "failed") {
-      throw new Error(current.error ?? `The ${subject} was not deleted`)
+      throw new ResourceDeletionError({
+        message: current.error ?? `The ${subject} was not deleted`,
+      })
     }
     if (current.status === "cancelled") {
-      throw new Error(`Deleting this ${subject} was cancelled`)
+      throw new ResourceDeletionError({
+        message: `Deleting this ${subject} was cancelled`,
+      })
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 500))
   }
-  throw new Error(
-    done === "cancelled"
-      ? `Keeping this ${subject} continues in the background.`
-      : current?.status === "backing_up"
-        ? `The final backup is still running. Deleting this ${subject} continues in the background.`
-        : `Deleting this ${subject} continues in the background.`
-  )
+  throw new ResourceDeletionContinuesError({
+    message:
+      done === "cancelled"
+        ? `Keeping this ${subject} continues in the background.`
+        : current?.status === "backing_up"
+          ? `The final backup is still running. Deleting this ${subject} continues in the background.`
+          : `Deleting this ${subject} continues in the background.`,
+  })
 }
 
 /**

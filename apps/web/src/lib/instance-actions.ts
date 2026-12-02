@@ -11,7 +11,9 @@ import type {
   InstancePowerAnswer,
   InstanceRenameAnswer,
 } from "@/lib/instance-verbs/registry.server"
+import type { DeleteConfirmation } from "@/lib/delete-confirmation"
 import {
+  deleteInstance,
   deployInstance,
   powerInstance,
   renameInstance,
@@ -100,4 +102,30 @@ export async function renameInstanceTo<
     await renameInstance({ data: { ...instance, name } }),
     instance.kind
   )
+}
+
+/**
+ * Deletes an instance: a game server, an App or a database. A game server
+ * or a database is backed up first unless `createBackup` is false, to
+ * `storageId` or its Relay's disk; an App takes the volumes named in
+ * `volumeIds` with it.
+ */
+export async function deleteInstanceConfirmed<
+  Kind extends "server" | "app" | "database",
+>(
+  instance: ShownInstance<Kind>,
+  options: DeleteConfirmation & {
+    readonly createBackup?: boolean
+    readonly storageId?: string | null
+    readonly volumeIds?: ReadonlyArray<string>
+  }
+) {
+  const { volumeIds, ...asked } = options
+  return deleteInstance({
+    data: {
+      ...instance,
+      ...asked,
+      ...(volumeIds && { volumeIds: [...volumeIds] }),
+    },
+  })
 }

@@ -127,9 +127,10 @@ Three patterns are in place. Follow them when a capability moves.
   and migrates stored grants.
 
 - **One Hearth operation that finds the kind.** Power, deploying again,
-  limits and renaming are each one operation and one server function for
-  every kind (`instance.power`, `instance.deploy`, `instance.limits.update`,
-  `instance.rename`; `apps/web/src/server/instances.ts`). Whoever asks names
+  limits, renaming and deleting are each one operation and one server
+  function for every kind (`instance.power`, `instance.deploy`,
+  `instance.limits.update`, `instance.rename`, `instance.delete`;
+  `apps/web/src/server/instances.ts`). Whoever asks names
   the instance by its ID alone: the [instance directory](instance-ids.md)
   says what it is and which Relay it is on, and its kind's verbs
   (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
@@ -140,7 +141,11 @@ Three patterns are in place. Follow them when a capability moves.
   changes, so two records that share an ID can't have one changed for the
   other. A kind that
   lacks a verb, as a tunnel has no limits of its own, leaves it out and is
-  refused by name. A page and the CLI's power command
+  refused by name. Deleting asks every kind the same confirmation, and its
+  kind says who may, whether a final backup is taken first, and what goes
+  with it; then it starts the one durable deletion every kind has
+  (`resource.delete`). A tunnel is deleted from its own page
+  (`tunnel.remove`). A page and the CLI's power command
   run the same operation, so each takes the same lanes and tells open pages
   the same way; the rest of the CLI still has paths of its own. A tunnel's
   act on every gateway it may, and a gateway is asked by its own ID.
@@ -149,8 +154,8 @@ A capability usually moves in two steps: first onto one path with no key
 change, then onto one permission with a migration on Hearth and on each
 Relay.
 
-Still one function per kind in Hearth: creating and deleting an instance,
-listing them, and renaming a tunnel, which is part of saving it.
+Still one function per kind in Hearth: creating an instance, listing them,
+and renaming a tunnel, which is part of saving it.
 
 Updates follow the same shape with one more piece, for a newer image and
 for a newer revision of an instance's Brick alike. Checking, recording,

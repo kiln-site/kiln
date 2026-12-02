@@ -45,9 +45,8 @@ const readOnlyCliCalls: Record<string, string> = {
 // account password, from the browser and the CLI alike: each of these must
 // reach the one check that does.
 const confirmedDeletions = [
-  "relay.ts:deleteInstance",
-  "databases.ts:deleteManagedDatabase",
-  "apps.ts:deleteApp",
+  // A game server, an App or a database.
+  "instances.ts:deleteInstance",
   "instance-groups.ts:deleteInstanceGroup",
   "relay-volumes.ts:deleteRelayVolume",
   "resource-deletions.ts:retryResourceDeletion",

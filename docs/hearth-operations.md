@@ -31,9 +31,9 @@ export const addInstanceDomain = operation<CreateInstanceDomainInput>()({
 that learns what it changes only then does (`doing: (input, context) => …`).
 
 What every instance has is one operation for every kind: `instance.power`,
-`instance.deploy`, `instance.limits.update` and `instance.rename` take an
-instance's ID, find its kind in the instance directory, and ask that kind's
-verb who may and what the change holds
+`instance.deploy`, `instance.limits.update`, `instance.rename` and
+`instance.delete` take an instance's ID, find its kind in the instance
+directory, and ask that kind's verb who may and what the change holds
 (`apps/web/src/lib/instance-verbs`; see
 [Instances](instances.md#how-a-shared-capability-is-built)). Add a verb
 there, not an operation per kind.
@@ -113,6 +113,10 @@ Relay changes sent at most once (`relayCommand`).
   waits days between retries would only get in the way. Deleting a
   resource holds it whole, so nothing else changes it until the deletion
   ends (see [Restore and deletion safety](backups.md#restore-and-deletion-safety)).
+  Deleting a game server, an App or a database is asked for through
+  `instance.delete`, which takes no lanes of its own: once its kind's verb
+  finds the person may and has confirmed it, it starts the deletion, which
+  takes the instance whole in lanes of its own.
 - An idempotency key makes starting it again return the same operation.
 - `queueDurableOperation` queues one for Hearth to run when its turn
   comes, for work no one waits on: it's recorded `waiting` and returns its

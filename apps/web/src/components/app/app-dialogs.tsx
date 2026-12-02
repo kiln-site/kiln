@@ -20,8 +20,8 @@ import {
 } from "@/components/delete-confirmation-fields"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { appOwnsVolume } from "@/lib/app-volumes"
+import { deleteInstanceConfirmed } from "@/lib/instance-actions"
 import { queryKeys, relayVolumesQueryOptions } from "@/lib/query-options"
-import { deleteApp } from "@/server/apps"
 
 export function DeleteAppDialog({
   app,
@@ -58,14 +58,10 @@ export function DeleteAppDialog({
     : []
   const remove = useMutation({
     mutationFn: () =>
-      deleteApp({
-        data: {
-          ...confirmation.input,
-          appId: app.id,
-          relayId: app.relayId,
-          volumeIds,
-        },
-      }),
+      deleteInstanceConfirmed(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        { ...confirmation.input, volumeIds }
+      ),
     onSuccess: async () => {
       onDeleted?.()
       await Promise.all([

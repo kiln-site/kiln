@@ -113,6 +113,14 @@ export const instanceNouns = {
 } as const satisfies Record<InstanceKind, string>
 
 /**
+ * A noun as a sentence starts with it, after the article its sound takes:
+ * "A game server", "An App".
+ */
+export function aNoun(noun: string): string {
+  return `${/^[aeiou]/i.test(noun) ? "An" : "A"} ${noun}`
+}
+
+/**
  * A Brick's `kind` for each kind of instance one makes (`kiln.brick/v2`),
  * which calls a game server `game-server`.
  */

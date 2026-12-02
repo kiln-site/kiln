@@ -22,7 +22,6 @@ import {
   relayDatabaseContainerSchema,
   relayDatabaseImportFileSchema,
   relayManagedDatabaseSchema,
-  instanceIdSchema,
 } from "@workspace/contracts"
 import type { RelayManagedDatabase } from "@workspace/contracts"
 import { Effect, Result } from "effect"
@@ -30,7 +29,6 @@ import { z } from "zod"
 
 import {
   listManagedDatabaseDirectoryEffect,
-  listManagedDatabaseRecordsEffect,
   loadManagedDatabaseCredentialEffect,
   rotateManagedDatabaseCredentialEffect,
 } from "@/effect/managed-databases"
@@ -42,12 +40,6 @@ import {
 } from "@/lib/access-control"
 import type { AccessGrant } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
-import { requireDeleteConfirmation } from "@/lib/delete-confirmation.server"
-import {
-  awaitResourceDeletion,
-  requestResourceDeletion,
-} from "@/lib/resource-deletion.server"
 import { accessPermissions, grantHasPermission } from "@/lib/permissions"
 import type { AccessPermission } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -561,86 +553,6 @@ async function managedDatabaseDataRequest(
     30_000,
     subject
   )
-}
-
-export const deleteManagedDatabase = createServerFn({ method: "POST" })
-  .validator(
-    databaseInputSchema.extend(deleteConfirmationSchema.shape).extend({
-      createBackup: z.boolean().default(true),
-      storageId: instanceIdSchema.nullable(),
-    })
-  )
-  .handler(async ({ data }) => {
-    const { relay, user } = await authorizedDatabase(data, "database.delete")
-    const database = (
-      await runAppEffect(
-        "managedDatabases.deleteTarget",
-        listManagedDatabaseRecordsEffect()
-      )
-    ).find(
-      (record) =>
-        record.relayId === relay.id && record.databaseId === data.databaseId
-    )
-    if (!database) throw new Error("Database not found on this Relay")
-    await requireDeleteConfirmation({
-      confirmation: data.confirmation,
-      name: database.name,
-      password: data.password,
-      user,
-    })
-    const onRelay = await databaseOnRelay(relay, data.databaseId, user.id)
-    // Backed up first when it holds data a dump can reach: not one that
-    // never finished provisioning, nor one the Relay lists nothing of, as
-    // when an earlier delete stopped partway, whose leftover data volume
-    // the Relay keeps.
-    const finalBackup =
-      data.createBackup &&
-      onRelay === "running" &&
-      databaseEngineSupportsLogicalBackups(database.engine)
-    if (finalBackup) {
-      await requireRelayPermission({
-        databaseId: data.databaseId,
-        permission: "backup.create",
-        relayId: relay.id,
-        user,
-      })
-    }
-    const deletion = await requestResourceDeletion({
-      finalBackup,
-      kind: "database",
-      relayId: relay.id,
-      resourceId: data.databaseId,
-      storageId: data.storageId,
-      user,
-    })
-    await awaitResourceDeletion(deletion)
-    return { deleted: true }
-  })
-
-// What the Relay has of the database: nothing, a provisioning job, or the
-// database itself.
-async function databaseOnRelay(
-  relay: Awaited<ReturnType<typeof requiredRelay>>,
-  databaseId: string,
-  userId: string
-): Promise<"missing" | "provisioning" | "running"> {
-  // Only this database. Its detail tells a failed provisioning job from a
-  // database that exists but failed, which share an observed state.
-  const [item] = z
-    .array(
-      z.object({ database: relayManagedDatabaseSchema.optional() }).loose()
-    )
-    .parse(
-      await databaseRpc(
-        relay,
-        "database.list",
-        { requests: [{ id: databaseId, view: "detail" }] },
-        30_000,
-        userId
-      )
-    )
-  if (!item) return "missing"
-  return item.database?.provisioning ? "provisioning" : "running"
 }
 
 function publishDatabaseCredentialChange(

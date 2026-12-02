@@ -13,6 +13,7 @@ import type { InstanceLocation } from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
+import type { DeleteConfirmation } from "@/lib/delete-confirmation"
 import { relayRpc } from "@/lib/relay-connection"
 import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
 import {
@@ -24,9 +25,9 @@ import {
 import type { Asker } from "@/operations/operation"
 
 // What every instance can be asked to do (docs/instances.md): power, deploy
-// again, change its limits, rename. Each is one operation for every kind
-// (`server/instance-verbs.server.ts`), and what differs by kind, who may,
-// what it holds and the work itself, is one set of verbs per kind here.
+// again, change its limits, rename, delete. Each is one operation for every
+// kind (`server/instance-verbs.server.ts`), and what differs by kind, who
+// may, what it holds and the work itself, is one set of verbs per kind here.
 
 /**
  * An instance of one kind, as the directory found it: on its Relay, or for
@@ -76,6 +77,42 @@ export interface RenameInput {
 }
 
 /**
+ * Deleting an instance: the confirmation every deletion asks, and what its
+ * kind may take with it.
+ */
+export interface DeleteInput extends DeleteConfirmation {
+  /** A final backup first, where its kind takes one. */
+  readonly createBackup: boolean
+  /** Where that backup goes: a destination, or null for its Relay's disk. */
+  readonly storageId: string | null
+  /** Volumes only it uses, deleted once it's gone, for an App. */
+  readonly volumeIds: ReadonlyArray<string>
+}
+
+/**
+ * What a kind's deletion asks for once the person may delete it and has
+ * confirmed it: whether a final backup is taken first, where it goes, and
+ * the volumes that go after it.
+ */
+export interface Deletion {
+  readonly finalBackup: boolean
+  readonly storageId: string | null
+  readonly volumeIds?: ReadonlyArray<string>
+}
+
+/**
+ * Deleting one kind: it checks the person may delete this instance, and
+ * back it up first if that's asked, and asks the confirmation, before
+ * anything is recorded. The deletion it asks for is the same for every
+ * kind (`resource.delete`).
+ */
+export type DeleteVerb<Kind extends InstanceLocation["kind"]> = (
+  asker: Asker,
+  target: Located<Kind>,
+  input: DeleteInput
+) => Effect.Effect<Deletion, unknown, AppServices>
+
+/**
  * Limits as the instance's kind takes them, which its verb reads
  * (`asked`): all of a game server's, the ones of a database's that
  * change, or each of an App's services'.
@@ -97,6 +134,7 @@ export interface InstanceVerbs<Kind extends InstanceLocation["kind"]> {
   readonly deploy?: Verb<Kind, DeployInput, unknown>
   readonly limits?: Verb<Kind, LimitsInput, unknown>
   readonly rename?: Verb<Kind, RenameInput, unknown>
+  readonly delete?: DeleteVerb<Kind>
 }
 
 /**
@@ -141,6 +179,12 @@ export const resourceVerb =
         run: definition.run(asker, target, input),
       })
     )
+
+/** A kind that deletes nothing with it is asked to delete no volumes. */
+export const withoutVolumes = (input: DeleteInput, noun: string) =>
+  input.volumeIds.length > 0
+    ? Effect.fail(new Error(`Deleting a ${noun} deletes no volumes with it`))
+    : Effect.void
 
 /** The Relay something is on, which must be paired and not paused. */
 export const relayOf = (target: { readonly relayId: string }) =>

@@ -195,6 +195,24 @@ export const nextBackup = (resourceId: string, previous: string | null) =>
     Effect.map((row) => row?.backup_id ?? "")
   )
 
+/** The Relay reports a final backup failed, as reconciling records it. */
+export const failBackup = (backupId: string) =>
+  Effect.gen(function* () {
+    const database = yield* Database
+    yield* database.execute(
+      "test.failBackup",
+      `UPDATE kiln_backup SET status = 'failed' WHERE id = ?`,
+      [backupId]
+    )
+    yield* database.execute(
+      "test.failBackupTask",
+      `UPDATE kiln_backup_task SET status = 'failed',
+              error = 'Relay disk is full'
+        WHERE backup_id = ?`,
+      [backupId]
+    )
+  })
+
 /** The Relay finished a final backup, as reconciling records it. */
 export const finishBackup = (backupId: string) =>
   Effect.gen(function* () {
@@ -219,6 +237,8 @@ export const serverRecords = selectRows<{ instance_id: string }>(
 export const deletionRelay = {
   apps: new Set<string>(),
   changes: [] as Array<string>,
+  // The databases it lists.
+  databases: new Set<string>(),
   frozen: new Map<string, string>(),
   journal: new Map<string, unknown>(),
   servers: new Set<string>(),
@@ -230,6 +250,10 @@ export const deletionRelay = {
   // Who each request said asked, by its operation.
   subjects: [] as Array<[string, string | undefined]>,
   volumes: [] as Array<FakeVolume>,
+  // Whether it can say yet which Apps use its volumes.
+  volumesReady: true,
+  // Whether Hearth can reach it at all.
+  reachable: true,
 }
 
 /** A volume as the Relay lists it, with only what deletion reads. */
@@ -274,6 +298,7 @@ export const appRecords = selectRows<{ app_id: string }>("app").pipe(
 function resetDeletionRelay(servers: ReadonlyArray<string>): void {
   deletionRelay.apps.clear()
   deletionRelay.changes.length = 0
+  deletionRelay.databases.clear()
   deletionRelay.frozen.clear()
   deletionRelay.journal.clear()
   deletionRelay.servers.clear()
@@ -281,6 +306,8 @@ function resetDeletionRelay(servers: ReadonlyArray<string>): void {
   deletionRelay.stackDns.clear()
   deletionRelay.subjects.length = 0
   deletionRelay.volumes.length = 0
+  deletionRelay.volumesReady = true
+  deletionRelay.reachable = true
   for (const id of servers) deletionRelay.servers.add(id)
 }
 
@@ -300,6 +327,7 @@ export const deletionRelayConnection = {
     frame: { operationId?: string } = {}
   ): Promise<unknown> => {
     const state = deletionRelay
+    if (!state.reachable) throw new Error("The Relay is not connected")
     state.subjects.push([operation, subject])
     if (operation === "operation.get") {
       return (
@@ -311,7 +339,9 @@ export const deletionRelayConnection = {
       const id = String(
         (payload.requests as Array<{ id: string }>)[0]?.id ?? ""
       )
-      return operation === "app.list" && state.apps.has(id) ? [{ id }] : []
+      return (operation === "app.list" ? state.apps : state.databases).has(id)
+        ? [{ id }]
+        : []
     }
     if (operation === "relay.volumes.read") return listedVolumes()
     if (operation === "tunnel.state") return stackStates()
@@ -364,6 +394,7 @@ export const deletionRelayConnection = {
       case "instance.delete":
       case "database.delete":
         state.servers.delete(id)
+        state.databases.delete(id)
         leaveNetworks(id)
         state.frozen.delete(id)
         result =
@@ -413,7 +444,9 @@ function listedVolumes() {
   return {
     filesAvailable: false,
     measuring: false,
-    protection: { ready: true, reason: null },
+    protection: deletionRelay.volumesReady
+      ? { ready: true, reason: null }
+      : { ready: false, reason: "Still reading its containers" },
     missing: [],
     uncovered: [],
     volumes: deletionRelay.volumes.map((volume) => ({
@@ -434,6 +467,7 @@ function listedVolumes() {
       sizeBytes: null,
       users: (volume.users ?? []).map((user) => ({
         ...user,
+        composeKey: null,
         mounted: !user.configured,
       })),
     })),

@@ -38,13 +38,13 @@ import {
   DeleteConfirmationFields,
   useDeleteConfirmation,
 } from "@/components/delete-confirmation-fields"
+import { deleteInstanceConfirmed } from "@/lib/instance-actions"
 import { downloadRelayFile, uploadRelayFile } from "@/lib/relay-file-transfer"
 import {
   managedDatabaseCredentialQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
 import {
-  deleteManagedDatabase,
   exportManagedDatabase,
   importManagedDatabase,
   rotateManagedDatabasePassword,
@@ -558,15 +558,14 @@ export function DeleteDatabaseDialog({
   const [backupDestination, setBackupDestination] = React.useState("local")
   const remove = useMutation({
     mutationFn: () =>
-      deleteManagedDatabase({
-        data: {
+      deleteInstanceConfirmed(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        {
           ...confirmation.input,
           createBackup: supportsBackup && createBackup,
           storageId: backupDestination === "local" ? null : backupDestination,
-          databaseId: database.id,
-          relayId: database.relayId,
-        },
-      }),
+        }
+      ),
     onSuccess: async () => {
       onDeleted?.()
       queryClient.removeQueries({

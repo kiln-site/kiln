@@ -11,11 +11,19 @@ import { Effect } from "effect"
 import { z } from "zod"
 
 import { promiseEffect } from "@/effect/promise"
+import {
+  instanceDeletionNameEffect,
+  requireDeleteConfirmationEffect,
+} from "@/lib/delete-confirmation.server"
 import { dnsKey, serverDeployDnsLocks } from "@/lib/dns-operations"
 import { updateInstanceSourceNameEffect } from "@/lib/instance-registry"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { invalidateRelayCache, relayCachePolicy } from "@/lib/relay-client"
 import type { PersistedRelay } from "@/lib/relay-registry"
+import {
+  instanceScope,
+  resolveScopeAuthorization,
+} from "@/lib/scope-authorization.server"
 import { exclusive } from "@/operations/lanes"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
 import { redeployServer } from "@/server/instance-deploy.server"
@@ -25,6 +33,7 @@ import {
   asked,
   relayOf,
   resourceVerb,
+  withoutVolumes,
   type InstanceVerbs,
 } from "./kind.server"
 
@@ -161,5 +170,37 @@ export const servers = {
       yield* serverChanged(relay, instance)
       return answered(relay, instance)
     }),
+  }),
+
+  // Its name is the one its pages show: its Relay's, or the last Hearth
+  // saw once its Relay lists it no more. A final backup is taken whenever
+  // it's asked, and takes backing it up.
+  delete: Effect.fnUntraced(function* (asker, target, input) {
+    yield* withoutVolumes(input, instanceNouns.server)
+    const relay = yield* relayOf(target)
+    // Deletion weighs delete and backup authority; resolve the grants once.
+    const authorization = yield* promiseEffect(() =>
+      resolveScopeAuthorization({
+        scope: instanceScope(relay.id, target.id),
+        user: asker.person,
+      })
+    )
+    yield* Effect.try({
+      try: () => authorization.require("instance.delete"),
+      catch: (denied) => denied,
+    })
+    yield* requireDeleteConfirmationEffect({
+      confirmation: input.confirmation,
+      name: yield* instanceDeletionNameEffect(relay, target.id),
+      password: input.password,
+      user: asker.person,
+    })
+    if (input.createBackup) {
+      yield* Effect.try({
+        try: () => authorization.require("backup.create"),
+        catch: (denied) => denied,
+      })
+    }
+    return { finalBackup: input.createBackup, storageId: input.storageId }
   }),
 } satisfies InstanceVerbs<"server">

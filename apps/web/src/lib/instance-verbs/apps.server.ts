@@ -15,9 +15,16 @@ import {
   renameAppRecordEffect,
   updateAppConfigEffect,
 } from "@/effect/managed-apps"
+import { promiseEffect } from "@/effect/promise"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
 import { askAppDeploymentEffect } from "@/lib/app-deployments.server"
+import { appOwnsVolume } from "@/lib/app-volumes"
+import { requireDeleteConfirmationEffect } from "@/lib/delete-confirmation.server"
 import { heldByKilnFile } from "@/lib/kiln-file.server"
+import type { PersistedRelay } from "@/lib/relay-registry"
+import type { Asker } from "@/operations/operation"
 import { publishAppChange } from "@/server/app-access"
+import { readRelayVolumes } from "@/server/app-backups.server"
 
 import {
   askRelay,
@@ -160,4 +167,62 @@ export const apps = {
       return { kind: "app" as const, name }
     }),
   }),
+
+  // It has no final backup: what it keeps is on its volumes, which stay
+  // unless named here, and those go once it's gone.
+  delete: Effect.fnUntraced(function* (asker, target, input) {
+    const relay = yield* relayOf(target)
+    yield* requireRelayPermissionEffect({
+      appId: target.id,
+      permission: "app.delete",
+      relayId: target.relayId,
+      user: asker.person,
+    })
+    const app = yield* savedApp(target)
+    yield* requireDeleteConfirmationEffect({
+      confirmation: input.confirmation,
+      name: app.name,
+      password: input.password,
+      user: asker.person,
+    })
+    if (input.volumeIds.length > 0) {
+      yield* ownVolumes(asker, relay, target.id, input.volumeIds)
+    }
+    return { finalBackup: false, storageId: null, volumeIds: input.volumeIds }
+  }),
 } satisfies InstanceVerbs<"app">
+
+// Deleting volumes with an App takes what deleting each alone does, and
+// only volumes nothing else uses: one another App names or mounts stays.
+const ownVolumes = Effect.fnUntraced(function* (
+  asker: Asker,
+  relay: PersistedRelay,
+  appId: string,
+  volumeIds: ReadonlyArray<string>
+) {
+  yield* requireRelayPermissionEffect({
+    permission: "relay.configure",
+    relayId: relay.id,
+    user: asker.person,
+  })
+  const listing = yield* promiseEffect(() =>
+    readRelayVolumes(relay, asker.subject)
+  )
+  if (!listing.protection.ready) {
+    return yield* Effect.fail(
+      new Error(
+        "The Relay doesn't know yet which Apps use these volumes; delete them from Volumes once it does"
+      )
+    )
+  }
+  for (const volumeId of volumeIds) {
+    const volume = listing.volumes.find(({ id }) => id === volumeId)
+    if (!volume || !appOwnsVolume(volume, appId)) {
+      return yield* Effect.fail(
+        new Error(
+          `${volume?.name ?? "A volume"} isn't this App's alone, so it can't be deleted with it`
+        )
+      )
+    }
+  }
+})
