@@ -70,9 +70,10 @@ const config = defineConfig(({ command, mode }) => {
             ],
           },
         },
+        // Tests read the workspace packages' source, so nothing is built
+        // for them first.
         test: {
           command: "vp test run",
-          dependsOn: [{ task: "build", from: "dependencies" }],
           cache: {
             // Opt-in real-MySQL suites, see src/test/database.ts.
             env: ["KILN_TEST_MYSQL", "DB_*"],

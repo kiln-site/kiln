@@ -49,8 +49,12 @@ describeMysql("database migrations", () => {
             SELECT table_name AS name FROM information_schema.tables
             WHERE table_schema = DATABASE()
           `
+          if (tables.length === 0) return
           yield* sql`SET FOREIGN_KEY_CHECKS = 0`
-          for (const table of tables) yield* sql`DROP TABLE ${sql(table.name)}`
+          // One statement for them all: a fraction of the time of one each.
+          yield* sql.unsafe(
+            `DROP TABLE ${tables.map(({ name }) => `\`${name}\``).join(", ")}`
+          )
           yield* sql`SET FOREIGN_KEY_CHECKS = 1`
         })
       )

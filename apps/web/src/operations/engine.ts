@@ -36,12 +36,8 @@ export function operationsTablePrefix(): string {
  * MySQL server would hold each other's. Each process is its own runner, so
  * no other can take the locks it holds. A Hearth that stops releases them;
  * one that crashes leaves them to expire, and the next resumes its work then.
- *
- * Each lock write must finish within a third of the expiry; one that doesn't
- * gives up every shard, cutting off running steps. 15 seconds rides out a
- * MySQL busy with other work, as a security sync after a deploy makes it.
  */
-export const OperationsEngine = ClusterWorkflowEngine.layer.pipe(
+const engine = ClusterWorkflowEngine.layer.pipe(
   Layer.provideMerge(Sharding.layer),
   Layer.provideMerge(Runners.layerNoop),
   Layer.provideMerge(
@@ -61,17 +57,30 @@ export const OperationsEngine = ClusterWorkflowEngine.layer.pipe(
     ),
     RunnerHealth.layerNoop,
   ]),
-  Layer.provide(
-    ShardingConfig.layer({
-      runnerAddress: Option.some(
-        RunnerAddress.make(`hearth-${randomUUID()}`, 0)
-      ),
-      shardLockDisableAdvisory: true,
-      shardLockExpiration: Duration.seconds(45),
-      shardLockRefreshInterval: Duration.seconds(15),
-      shardsPerGroup: 16,
-    })
-  ),
   // The cluster hashes long message keys with SHA-256 before storing them.
   Layer.provide(Digest.layerWebCrypto)
+)
+
+/**
+ * How Hearth's runner holds its shards. Each lock write must finish within a
+ * third of the expiry; one that doesn't gives up every shard, cutting off
+ * running steps. 15 seconds rides out a MySQL busy with other work, as a
+ * security sync after a deploy makes it.
+ */
+export const operationsSharding = {
+  runnerAddress: Option.some(RunnerAddress.make(`hearth-${randomUUID()}`, 0)),
+  shardLockDisableAdvisory: true,
+  shardLockExpiration: Duration.seconds(45),
+  shardLockRefreshInterval: Duration.seconds(15),
+  shardsPerGroup: 16,
+}
+
+/** The engine, for a runner that holds its shards as `sharding` says. */
+export const operationsEngineWith = (
+  sharding: Layer.Layer<ShardingConfig.ShardingConfig>
+) => Layer.provide(engine, sharding)
+
+/** Hearth's engine. */
+export const OperationsEngine = operationsEngineWith(
+  ShardingConfig.layer(operationsSharding)
 )

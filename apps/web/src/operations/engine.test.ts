@@ -2,19 +2,31 @@ import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 import { assert, layer } from "@effect/vitest"
-import { Effect, Exit, Layer, Option, Schedule, Scope } from "effect"
+import { Duration, Effect, Exit, Layer, Option, Schedule, Scope } from "effect"
+import { ShardingConfig } from "effect/cluster"
 import { TestClock } from "effect/testing"
 import { afterAll } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 
-import { OperationsEngine } from "./engine"
+import { operationsEngineWith, operationsSharding } from "./engine"
 import { Move, moveHandler } from "./test/move-workflow"
 
 afterAll(() => disposeAppRuntime())
 
 const webRoot = fileURLToPath(new URL("../../", import.meta.url))
+
+// A Hearth that takes a dead one's shards once their locks are 9 seconds
+// old, where Hearth waits 45: the wait is the same wait, only shorter. The
+// one that dies holds its locks as Hearth does.
+const TakesOverSoon = operationsEngineWith(
+  ShardingConfig.layer({
+    ...operationsSharding,
+    shardLockExpiration: Duration.seconds(9),
+    shardLockRefreshInterval: Duration.seconds(3),
+  })
+)
 
 /**
  * Runs a Hearth in another process that starts a move and stalls in its
@@ -77,7 +89,7 @@ describeMysql("operations engine", () => {
                   runs.set(name, (runs.get(name) ?? 0) + 1)
                   return runs.get(name) ?? 0
                 }),
-            }).pipe(Layer.provideMerge(OperationsEngine)),
+            }).pipe(Layer.provideMerge(TakesOverSoon)),
             scope
           )
           const result = yield* Move.poll(killed.executionId).pipe(
@@ -97,9 +109,7 @@ describeMysql("operations engine", () => {
           })
           assert(Option.isSome(result) && result.value._tag === "Complete")
           assert.deepStrictEqual(result.value.exit, Exit.succeed("1-1-1"))
-        }).pipe(TestClock.withLive),
-      // The dead Hearth's shard locks expire first.
-      120_000
+        }).pipe(TestClock.withLive)
     )
   })
 })

@@ -87,10 +87,9 @@ export default defineConfig({
           ],
         },
       },
-      test: {
-        command: "vp test run",
-        dependsOn: [{ task: "build", from: "dependencies" }],
-      },
+      // Tests read the workspace packages' source, so nothing is built for
+      // them first.
+      test: "vp test run",
       typecheck: {
         command: "node ../../scripts/typecheck.mjs",
         dependsOn: [{ task: "build", from: "dependencies" }],

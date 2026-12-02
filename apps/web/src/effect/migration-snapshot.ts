@@ -82,10 +82,11 @@ const dropSnapshotTables = Effect.fnUntraced(function* (sql: Sql) {
   const copies = rows
     .map((row) => row.name)
     .filter((name) => name.startsWith(`${list}_`))
-  // The list first: without it, what's left is never restored.
+  // The list first: without it, what's left is never restored. The copies
+  // go in one statement, which takes a fraction of the time of one each.
   yield* sql.unsafe(`DROP TABLE IF EXISTS ${quote(list)}`)
-  for (const copy of copies) {
-    yield* sql.unsafe(`DROP TABLE IF EXISTS ${quote(copy)}`)
+  if (copies.length > 0) {
+    yield* sql.unsafe(`DROP TABLE IF EXISTS ${copies.map(quote).join(", ")}`)
   }
 })
 

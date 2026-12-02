@@ -30,6 +30,9 @@ jobs:
             # Runs alone so its import-heavy suite gets the whole runner.
             mysql: mysql:8.4
             mysql-admin: mysqladmin
+            # Nothing here is kept, so MySQL needn't log changes to redo
+            # them: schema builds run about a sixth faster without.
+            mysql-setup: mysql -proot -e "ALTER INSTANCE DISABLE INNODB REDO_LOG"
             stage: hearth
             env: &hearth-env
               KILN_TEST_MYSQL: "1"
@@ -51,7 +54,8 @@ jobs:
     steps:
       # Backs the real-MySQL suites (apps/web/src/test/database.ts). Pulled
       # and booted in the background while the job sets up. The data is
-      # disposable, so it lives in memory without binlogs or flushes.
+      # disposable, so it lives in memory without binlogs, flushes, saved
+      # table statistics or instrumentation.
       - name: Start MySQL
         if: matrix.mysql
         run: |
@@ -59,7 +63,8 @@ jobs:
             --publish 127.0.0.1:3306:3306 \
             --env MYSQL_ROOT_PASSWORD=root --env MYSQL_DATABASE=kiln_test \
             ${{ matrix.mysql }} --skip-log-bin --innodb-flush-log-at-trx-commit=0 \
-            --innodb-doublewrite=0 > "$RUNNER_TEMP/mysql.log" 2>&1 &
+            --innodb-doublewrite=0 --innodb-stats-persistent=0 \
+            --performance-schema=OFF > "$RUNNER_TEMP/mysql.log" 2>&1 &
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,6 +84,10 @@ jobs:
           timeout 120 sh -c 'until docker exec mysql \
             ${{ matrix.mysql-admin }} ping -h 127.0.0.1 -proot --silent; do sleep 1; done' ||
             { cat "$RUNNER_TEMP/mysql.log"; docker logs mysql; exit 1; }
+
+      - name: Set up MySQL
+        if: matrix.mysql-setup
+        run: docker exec mysql ${{ matrix.mysql-setup }}
 
       - name: Run ${{ matrix.name }}
         env: ${{ matrix.env }}
