@@ -8,7 +8,7 @@ import {
 import { Effect } from "effect"
 import { z } from "zod"
 
-import { ResourceNotFoundError } from "@/effect/errors"
+import { KilnFileError, ResourceNotFoundError } from "@/effect/errors"
 import {
   heldByKilnFileMessage,
   loadAppConfigEffect,
@@ -125,9 +125,9 @@ export const apps = {
           )
         : null
       if (held !== null && saved.kilnFile) {
-        return yield* Effect.fail(
-          new Error(heldByKilnFileMessage(held, saved.kilnFile))
-        )
+        return yield* new KilnFileError({
+          message: heldByKilnFileMessage(held, saved.kilnFile),
+        })
       }
       // Saved once the Relay applies them, so limits it refuses aren't used
       // by the next deployment, and into the config saved by then, so other

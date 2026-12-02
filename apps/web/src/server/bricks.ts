@@ -46,6 +46,7 @@ import { listPersistedRelays } from "@/lib/relay-registry"
 import { listMcJarVersionsEffect } from "@/effect/mcjarfiles"
 import { provisionServer } from "@/lib/server-provisioning.server"
 import { asServerDeployment } from "@/lib/server-deployments.server"
+import { InvalidRequestError, PermissionDeniedError } from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { promiseEffect } from "@/effect/promise"
 import { reserveServerInstanceIdEffect } from "@/lib/provisioning.server"
@@ -56,6 +57,7 @@ import {
   operation,
   runOperationPromise,
   signedIn,
+  type OperationCaller,
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -256,21 +258,27 @@ const createInstance = operation<
   }),
 })
 
+/**
+ * Creates a game server for whoever asked, from a page or the CLI. Its ID is
+ * reserved once, outside the operation, for the person's request, so the
+ * same request sent again creates no second server.
+ */
+export async function createGameServerFor(
+  caller: OperationCaller & { readonly user: AuthenticatedUser },
+  data: z.infer<typeof hearthCreateInstanceInputSchema>
+) {
+  const instanceId = await runAppEffect(
+    "instance.create.reserveId",
+    reserveServerInstanceIdEffect(`${caller.user.id}:${data.idempotencyKey}`)
+  )
+  return runOperationPromise(createInstance, { ...data, instanceId }, caller)
+}
+
 export const createBrickInstance = createServerFn({ method: "POST" })
   .validator(hearthCreateInstanceInputSchema)
-  .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
-    // Reserved once, outside the operation, for the person's request.
-    const instanceId = await runAppEffect(
-      "instance.create.reserveId",
-      reserveServerInstanceIdEffect(`${user.id}:${data.idempotencyKey}`)
-    )
-    return runOperationPromise(
-      createInstance,
-      { ...data, instanceId },
-      { user }
-    )
-  })
+  .handler(async ({ data }) =>
+    createGameServerFor({ user: await requireEligibleResourceUser() }, data)
+  )
 
 async function createInstanceHandler(
   user: AuthenticatedUser,
@@ -342,7 +350,7 @@ export const getInstanceStartup = createServerFn({ method: "GET" })
 
 // Startup weighs several permissions against what changes, so only reading
 // its configuration is checked before the lanes; the run checks the rest.
-const changeInstanceStartup = resourceOperation({
+export const changeInstanceStartup = resourceOperation({
   kind: "instance",
   id: (input: z.infer<typeof hearthUpdateInstanceStartupInputSchema>) =>
     input.instanceId,
@@ -505,7 +513,7 @@ const customBrickInputSchema = z.object({
 
 // A person's own custom Bricks take their Brick library, as their catalog
 // adds do; the database keeps one per source.
-const saveCustom = operation<z.infer<typeof customBrickInputSchema>>()({
+export const saveCustom = operation<z.infer<typeof customBrickInputSchema>>()({
   name: "customBrick.save",
   doing: "Saving a custom Brick",
   authorize: ({ input, user }) =>
@@ -632,7 +640,9 @@ function requireBrickSourcePermission(
   permission: "platform.bricks.add-custom"
 ): void {
   if (!hasPlatformPermission(user, permission)) {
-    throw new Error("This action requires Bring your own Relay access")
+    throw new PermissionDeniedError({
+      message: "This action requires Bring your own Relay access",
+    })
   }
 }
 
@@ -649,7 +659,9 @@ async function requiredVisibleRecipeDefinition(
 ) {
   const definition = await visibleRecipeDefinition(user, source)
   if (!definition) {
-    throw new Error("This Brick is not available in your catalogs")
+    throw new InvalidRequestError({
+      message: "This Brick is not available in your catalogs",
+    })
   }
   return definition
 }
@@ -663,6 +675,17 @@ async function visibleRecipeDefinition(
   user: AuthenticatedUser,
   source: string
 ) {
+  const brick = (await visibleGameServerBricks(user)).find(
+    (candidate) => candidate.source === source
+  )
+  if (!brick) return null
+  return brickRecipeDefinition(brick)
+}
+
+// The game servers' Bricks a person may run: their catalogs', and their own
+// custom ones where they may use those. Another kind's Brick isn't one a
+// game server runs.
+async function visibleGameServerBricks(user: AuthenticatedUser) {
   const canUseCustomBricks = hasPlatformPermission(
     user,
     "platform.bricks.add-custom"
@@ -673,14 +696,32 @@ async function visibleRecipeDefinition(
       ? runAppEffect("customBricks.list", listCustomBricksEffect(user.id))
       : Promise.resolve([]),
   ])
-  // A game server's: another kind's Brick isn't one a game server runs.
-  const brick = [
+  return [
     ...catalogs.flatMap((catalog) => catalog.bricks),
     ...customBricks,
-  ].find(
-    (candidate) =>
-      candidate.source === source && candidate.kind === "game-server"
+  ].filter((brick) => brick.kind === "game-server")
+}
+
+/**
+ * The source of a game server's Brick a person may run, named by its
+ * source or by its ID in their catalogs; null when none of theirs is.
+ */
+export async function visibleGameServerBrickSource(
+  user: AuthenticatedUser,
+  reference: string
+): Promise<string | null> {
+  const bricks = await visibleGameServerBricks(user)
+  const bySource = bricks.find((brick) => brick.source === reference)
+  if (bySource) return bySource.source
+  const sources = new Set(
+    bricks
+      .filter((brick) => brick.metadata.id === reference)
+      .map((brick) => brick.source)
   )
-  if (!brick) return null
-  return brickRecipeDefinition(brick)
+  if (sources.size > 1) {
+    throw new InvalidRequestError({
+      message: `More than one of your catalogs has a Brick ${reference}; name it by its URL`,
+    })
+  }
+  return [...sources][0] ?? null
 }

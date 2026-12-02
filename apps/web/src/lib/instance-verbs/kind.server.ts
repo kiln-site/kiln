@@ -9,6 +9,7 @@ import {
 import { Effect } from "effect"
 import type { z } from "zod"
 
+import { InvalidRequestError } from "@/effect/errors"
 import type { InstanceLocation } from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
@@ -183,7 +184,11 @@ export const resourceVerb =
 /** A kind that deletes nothing with it is asked to delete no volumes. */
 export const withoutVolumes = (input: DeleteInput, noun: string) =>
   input.volumeIds.length > 0
-    ? Effect.fail(new Error(`Deleting a ${noun} deletes no volumes with it`))
+    ? Effect.fail(
+        new InvalidRequestError({
+          message: `Deleting a ${noun} deletes no volumes with it`,
+        })
+      )
     : Effect.void
 
 /** The Relay something is on, which must be paired and not paused. */
@@ -218,8 +223,8 @@ export const asked = <Schema extends z.ZodType>(
   schema: Schema,
   input: unknown,
   refusal: string
-): Effect.Effect<z.infer<Schema>, Error> =>
+): Effect.Effect<z.infer<Schema>, InvalidRequestError> =>
   Effect.try({
     try: () => schema.parse(input),
-    catch: () => new Error(refusal),
+    catch: () => new InvalidRequestError({ message: refusal }),
   })

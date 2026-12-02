@@ -1,6 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
 import {
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
+import {
   relaySnapshotSchema,
   relayVolumesSchema,
   type AccessGrantScopeType,
@@ -239,7 +244,9 @@ export async function getBackupUsageHandler(
   let target = data.target
   if (target.kind === "platform") {
     if (!isPlatformAdmin(user)) {
-      throw new Error("Platform backups require administrator access")
+      throw new PermissionDeniedError({
+        message: "Platform backups require administrator access",
+      })
     }
     target = { id: kilnInstallationId(), kind: "platform" }
   } else {
@@ -265,7 +272,11 @@ export async function cancelBackupHandler(
     "backups.getForCancel",
     getBackupCatalogRecordEffect(data.backupId)
   )
-  if (!backup) throw new Error("Backup not found")
+  if (!backup)
+    throw ResourceNotFoundError.make({
+      message: "Backup not found",
+      resource: "backup",
+    })
   if (
     backup.taskKind !== "create" ||
     (backup.taskStatus !== "queued" && backup.taskStatus !== "running")
@@ -274,7 +285,9 @@ export async function cancelBackupHandler(
   }
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   if (!hasBackupPermission(user, grants, backup, "backup.create")) {
-    throw new Error("You do not have permission to cancel this backup")
+    throw new PermissionDeniedError({
+      message: "You do not have permission to cancel this backup",
+    })
   }
   const relay = await requireBackupRelay(backup.relayId)
   const target = { id: backup.targetId, kind: backup.targetKind }
@@ -337,40 +350,55 @@ export async function deleteBackupHandler(
     "backups.getForDelete",
     getBackupCatalogRecordEffect(data.backupId)
   )
-  if (!backup) throw new Error("Backup not found")
+  if (!backup)
+    throw ResourceNotFoundError.make({
+      message: "Backup not found",
+      resource: "backup",
+    })
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   const relayPresent = (await listPersistedRelays()).some(
     (relay) => relay.id === backup.relayId
   )
   if (data.mode === "forget") {
     if (!hasBackupPermission(user, grants, backup, "backup.read")) {
-      throw new Error("You do not have permission to forget this backup")
+      throw new PermissionDeniedError({
+        message: "You do not have permission to forget this backup",
+      })
     }
     if (relayPresent) {
-      throw new Error(
-        "This Relay belongs to Hearth again. Refresh before removing the backup."
-      )
+      throw new StateConflictError({
+        message:
+          "This Relay belongs to Hearth again. Refresh before removing the backup.",
+      })
     }
     const forgetResult = await runAppEffect(
       "backups.forget",
       forgetBackupEffect(backup.id)
     )
     if (forgetResult === "relay_present") {
-      throw new Error(
-        "This Relay belongs to Hearth again. Refresh before removing the backup."
-      )
+      throw new StateConflictError({
+        message:
+          "This Relay belongs to Hearth again. Refresh before removing the backup.",
+      })
     }
-    if (forgetResult === "not_found") throw new Error("Backup not found")
+    if (forgetResult === "not_found")
+      throw ResourceNotFoundError.make({
+        message: "Backup not found",
+        resource: "backup",
+      })
     publishBackupChange(backup.relayId, backup.id)
     return { forgotten: true as const }
   }
   if (!hasBackupPermission(user, grants, backup, "backup.delete")) {
-    throw new Error("You do not have permission to delete this backup")
+    throw new PermissionDeniedError({
+      message: "You do not have permission to delete this backup",
+    })
   }
   if (!relayPresent) {
-    throw new Error(
-      "This Relay no longer belongs to Hearth. Refresh before forgetting the backup."
-    )
+    throw new StateConflictError({
+      message:
+        "This Relay no longer belongs to Hearth. Refresh before forgetting the backup.",
+    })
   }
   const relay = await requireBackupRelay(backup.relayId)
   const reservation = await runAppEffect(
@@ -406,10 +434,16 @@ export async function renameBackupHandler(
     "backups.getForRename",
     getBackupCatalogRecordEffect(data.backupId)
   )
-  if (!backup) throw new Error("Backup not found")
+  if (!backup)
+    throw ResourceNotFoundError.make({
+      message: "Backup not found",
+      resource: "backup",
+    })
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   if (!hasBackupPermission(user, grants, backup, "backup.create")) {
-    throw new Error("You do not have permission to rename this backup")
+    throw new PermissionDeniedError({
+      message: "You do not have permission to rename this backup",
+    })
   }
   const renamed = await runAppEffect(
     "backups.rename",
@@ -418,7 +452,11 @@ export async function renameBackupHandler(
       name: data.name,
     })
   )
-  if (!renamed) throw new Error("Backup not found")
+  if (!renamed)
+    throw ResourceNotFoundError.make({
+      message: "Backup not found",
+      resource: "backup",
+    })
   publishBackupChange(backup.relayId, backup.id)
   return { name: data.name }
 }
@@ -431,10 +469,16 @@ export async function copyBackupToDestinationHandler(
     "backups.getForCopy",
     getBackupCatalogRecordEffect(data.backupId)
   )
-  if (!backup) throw new Error("Backup not found")
+  if (!backup)
+    throw ResourceNotFoundError.make({
+      message: "Backup not found",
+      resource: "backup",
+    })
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   if (!hasBackupPermission(user, grants, backup, "backup.download")) {
-    throw new Error("You do not have permission to copy this backup")
+    throw new PermissionDeniedError({
+      message: "You do not have permission to copy this backup",
+    })
   }
   if (backup.artifactKind === "restic_snapshot") {
     throw new Error("Incremental snapshots cannot be copied to S3")
@@ -449,7 +493,8 @@ export async function copyBackupToDestinationHandler(
     throw new Error("A successful backup file is required before copying")
   }
   const filename = source.filename ?? backup.filename
-  if (!filename) throw new Error("Backup filename is unavailable")
+  if (!filename)
+    throw new StateConflictError({ message: "Backup filename is unavailable" })
   const reserved = await runAppEffect(
     "backups.reserveCopy",
     reserveBackupCopyEffect({
@@ -478,12 +523,20 @@ export async function getBackupDownloadUrlHandler(
     "backups.getForDownload",
     getBackupCatalogRecordEffect(data.backupId)
   )
-  if (!backup || backup.status !== "available") {
-    throw new Error("Backup is not available")
+  if (!backup) {
+    throw ResourceNotFoundError.make({
+      message: "Backup not found",
+      resource: "backup",
+    })
+  }
+  if (backup.status !== "available") {
+    throw new StateConflictError({ message: "Backup is not available" })
   }
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   if (!hasBackupPermission(user, grants, backup, "backup.download")) {
-    throw new Error("You do not have permission to download this backup")
+    throw new PermissionDeniedError({
+      message: "You do not have permission to download this backup",
+    })
   }
   if (backup.artifactKind === "restic_snapshot") {
     return resticBackupDownload({
@@ -504,10 +557,11 @@ export async function getBackupDownloadUrlHandler(
       ) ??
       backup.artifacts.find((candidate) => candidate.status === "available"))
   if (!artifact || artifact.status !== "available") {
-    throw new Error("Backup source is not available")
+    throw new StateConflictError({ message: "Backup source is not available" })
   }
   const filename = artifact.filename ?? backup.filename
-  if (!filename) throw new Error("Backup filename is unavailable")
+  if (!filename)
+    throw new StateConflictError({ message: "Backup filename is unavailable" })
   // S3 artifacts download straight from the bucket; only local ones need the Relay.
   const relay =
     artifact.storageId === null
@@ -526,7 +580,8 @@ export async function getBackupDownloadUrlHandler(
       subject,
     })
   )
-  if (!data.preview) return download
+  // Unshared, the link goes to whoever asked, who saves it under its name.
+  if (!data.preview) return { ...download, filename }
 
   const id = randomBytes(12).toString("base64url")
   await runAppEffect(
@@ -565,7 +620,9 @@ export async function getBackupExportStateHandler(
   if (!backup) throw new Error("Backup is not available")
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   if (!hasBackupPermission(user, grants, backup, "backup.download")) {
-    throw new Error("You do not have permission to download this backup")
+    throw new PermissionDeniedError({
+      message: "You do not have permission to download this backup",
+    })
   }
   return runAppEffect(
     "backups.exportState",
@@ -595,19 +652,19 @@ export async function requireRestoreAuthority(
   relayId: string
 ): Promise<void> {
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
-  if (
-    destination.id === backup.targetId &&
-    relayId === backup.relayId
-  ) {
+  if (destination.id === backup.targetId && relayId === backup.relayId) {
     if (!hasBackupPermission(user, grants, backup, "backup.restore")) {
-      throw new Error("You do not have permission to restore this backup")
+      throw new PermissionDeniedError({
+        message: "You do not have permission to restore this backup",
+      })
     }
     return
   }
   if (!hasBackupPermission(user, grants, backup, "backup.download")) {
-    throw new Error(
-      "Restoring a backup into another resource takes permission to download it"
-    )
+    throw new PermissionDeniedError({
+      message:
+        "Restoring a backup into another resource takes permission to download it",
+    })
   }
   await requireBackupTargetPermission(
     user,
@@ -638,7 +695,11 @@ async function restorableBackup(
     "backups.getLinked",
     getBackupCatalogRecordEffect(id)
   )
-  if (!linked) throw new Error("The backup was deleted")
+  if (!linked)
+    throw ResourceNotFoundError.make({
+      message: "The backup was deleted",
+      resource: "backup",
+    })
   return linked
 }
 
@@ -667,7 +728,9 @@ export async function restoreInstanceBackupHandler(
     backup.targetKind !== "instance" ||
     !restorableArtifact(backup, "archive")
   ) {
-    throw new Error("Backup is not available for an instance restore")
+    throw new StateConflictError({
+      message: "Backup is not available for an instance restore",
+    })
   }
   const destination = backupRestoreDestination(backup, data.targetId)
   const relay = await requireBackupRelay(data.relayId ?? backup.relayId)
@@ -686,12 +749,18 @@ export async function restoreInstanceBackupHandler(
   const instance = snapshot.instances.find(
     (candidate) => candidate.id === destination.id
   )
-  if (!instance) throw new Error("Restore target was not found on this Relay")
+  if (!instance)
+    throw ResourceNotFoundError.make({
+      message: "Restore target was not found on this Relay",
+      resource: "instance",
+    })
   if (
     instance.observedState !== "stopped" ||
     instance.desiredState !== "stopped"
   ) {
-    throw new Error("Stop the server before restoring a backup")
+    throw new StateConflictError({
+      message: "Stop the server before restoring a backup",
+    })
   }
 
   const restorable = await restorableBackup(user, backup, relay, destination)
@@ -729,7 +798,9 @@ export async function restoreDatabaseBackupHandler(
     backup.targetKind !== "database" ||
     !restorableArtifact(backup, "database_dump")
   ) {
-    throw new Error("Backup is not available for a database restore")
+    throw new StateConflictError({
+      message: "Backup is not available for a database restore",
+    })
   }
   const destination = backupRestoreDestination(backup, data.targetId)
   const relay = await requireBackupRelay(data.relayId ?? backup.relayId)
@@ -752,7 +823,10 @@ export async function restoreDatabaseBackupHandler(
         record.relayId === relay.id && record.databaseId === destination.id
     )
   ) {
-    throw new Error("Restore target was not found on this Relay")
+    throw ResourceNotFoundError.make({
+      message: "Restore target was not found on this Relay",
+      resource: "instance",
+    })
   }
   const restorable = await restorableBackup(user, backup, relay, destination)
   const safety = data.safetyBackup
@@ -794,7 +868,9 @@ export async function restoreResourceBackupHandler(
     backup.targetKind !== "volume" ||
     !restorableArtifact(backup, "tar_archive")
   ) {
-    throw new Error("Backup is not available for a volume restore")
+    throw new StateConflictError({
+      message: "Backup is not available for a volume restore",
+    })
   }
   const relay = await requireBackupRelay(data.relayId ?? backup.relayId)
   const destination = {
@@ -875,7 +951,9 @@ export async function updateBackupLimitsHandler(
     data.scope === "platform" &&
     !hasPlatformPermission(user, "platform.backups.manage-limits")
   ) {
-    throw new Error("Platform backup limits require administrator access")
+    throw new PermissionDeniedError({
+      message: "Platform backup limits require administrator access",
+    })
   }
   // Retention deletes the backups it no longer keeps.
   if (data.target.kind !== "platform") {
@@ -932,7 +1010,9 @@ async function requireBackupPolicyTarget(
 ): Promise<BackupTarget> {
   if (input.target.kind === "platform") {
     if (!isPlatformAdmin(user)) {
-      throw new Error("Platform backup settings require administrator access")
+      throw new PermissionDeniedError({
+        message: "Platform backup settings require administrator access",
+      })
     }
     return { id: kilnInstallationId(), kind: "platform" }
   }
@@ -954,7 +1034,8 @@ async function resticBackupDownload(input: {
   subject: string
   user: AuthenticatedUser
 }): Promise<
-  { preparing: true; taskId: string } | { expiresAt: string; url: string }
+  | { preparing: true; taskId: string }
+  | { expiresAt: string; url: string; filename?: string }
 > {
   const reserved = await runAppEffect(
     "backups.reserveExport",
@@ -989,7 +1070,7 @@ async function resticBackupDownload(input: {
     input.subject,
     remainingSeconds
   )
-  if (!input.preview) return download
+  if (!input.preview) return { ...download, filename: reserved.filename }
   const id = randomBytes(12).toString("base64url")
   await runAppEffect(
     "backups.downloadShares.createExport",

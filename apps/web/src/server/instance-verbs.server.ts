@@ -8,6 +8,7 @@ import {
 } from "@workspace/contracts"
 import { Effect, Schema } from "effect"
 
+import { InvalidRequestError } from "@/effect/errors"
 import {
   InstanceNotFoundError,
   locateInstanceEffect,
@@ -89,7 +90,9 @@ const locate = <V>(
     const verbs = verbsOf(target.kind)
     const verb = verbs && of(verbs)
     if (!verb) {
-      return yield* Effect.fail(new Error(lacks(aNoun(nounOf(target.kind)))))
+      return yield* new InvalidRequestError({
+        message: lacks(aNoun(nounOf(target.kind))),
+      })
     }
     return { target, verb }
   })

@@ -9,6 +9,7 @@ import {
 import { Effect } from "effect"
 import { z } from "zod"
 
+import { ResourceNotFoundError } from "@/effect/errors"
 import {
   listManagedDatabaseRecordsEffect,
   renameManagedDatabaseRecordEffect,
@@ -161,7 +162,10 @@ export const databases = {
       (record) => record.relayId === relay.id && record.databaseId === target.id
     )
     if (!database) {
-      return yield* Effect.fail(new Error("Database not found on this Relay"))
+      return yield* ResourceNotFoundError.make({
+        message: "Database not found on this Relay",
+        resource: "database",
+      })
     }
     yield* requireDeleteConfirmationEffect({
       confirmation: input.confirmation,

@@ -4,6 +4,7 @@ import {
   getBackupCatalogRecordEffect,
   getRestoreForTaskEffect,
 } from "@/effect/backups"
+import { PermissionDeniedError } from "@/effect/errors"
 import { kilnInstallationId } from "@/effect/installation"
 import { promiseEffect } from "@/effect/promise"
 import {
@@ -289,7 +290,9 @@ const backupOperation = <
                     definition.action(input)
                   )
                 ) {
-                  throw new Error(definition.denied(input))
+                  throw new PermissionDeniedError({
+                    message: definition.denied(input),
+                  })
                 }
               })
             }

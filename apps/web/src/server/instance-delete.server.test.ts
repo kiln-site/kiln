@@ -222,6 +222,15 @@ const refusal = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
     )
   )
 
+// What a refused deletion told whoever asked.
+const refusalMessage = <R>(deletion: Effect.Effect<unknown, unknown, R>) =>
+  deletion.pipe(
+    Effect.flip,
+    Effect.map((cause) =>
+      cause instanceof Error ? cause.message : String(cause)
+    )
+  )
+
 const deletions = selectRows<{ resource_id: string }>("resource_deletion")
 
 // The owner's wrong passwords, as the attempt limit counts them.
@@ -486,7 +495,7 @@ describeMysql("Deleting an instance", () => {
         yield* directory.claim("tunnel", tunnelId, null)
 
         assert.strictEqual(
-          yield* refusal(
+          yield* refusalMessage(
             runOperation(
               instanceDelete,
               {
