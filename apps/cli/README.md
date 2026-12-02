@@ -153,6 +153,10 @@ revoke it.
 kiln relays list
 kiln relay info <relay-id>
 kiln activity list --limit 200
+kiln list
+kiln list --kind app
+kiln info <id>
+kiln logs <id> --follow
 kiln servers list
 kiln servers create <relay-id> paper --name survival --memory 4GiB --disk 25GiB
 kiln server info <server-id>
@@ -191,6 +195,14 @@ network destinations. Other file operations use the versioned CLI API.
 Read-only credentials can discover authorized resources, follow logs, and read
 files, but cannot create or delete servers, change startup settings, power
 servers, send console commands, modify files, or upload.
+
+Every instance is addressed by its 12-character ID alone; the generic verbs
+(`list`, `info`, `logs`, `files`) take any kind, and the kind nouns
+(`kiln servers list`, `kiln app info <id>`) are the same with the kind
+checked. Add `--json` to any command for one JSON document on stdout, with
+errors as JSON on stderr. The exit code is 0 on success, 1 when Hearth
+refuses, 2 for a usage error, 3 when not signed in, 4 when forbidden, 5 when
+Hearth can't be reached, and 130 when interrupted.
 
 Run `kiln help` for the complete command reference.
 

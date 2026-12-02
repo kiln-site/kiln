@@ -87,9 +87,21 @@ Use `--profile <name>` on any command to select a saved profile, or `--url` and
 `KILN_CONFIG` support isolated automation, but prefer the user's existing
 authenticated profile for interactive work.
 
-Other options any command takes: `help`, `--help` or `-h`; `--version` or
-`-v`; `-f` for `--follow`. `--limit` (default 2000, 1–10000) caps the rows of
-logs, activity and backups.
+Other options any command takes: `help`, `--help` or `-h` (`kiln help
+<command>` too); `--version` or `-v`; `--completions <shell>` prints a shell
+completion script. `--limit` caps the rows: logs 1–10000 (default 2000),
+activity 1–1000 (default 100), backups 1–1000 (default 50).
+
+`--json`, on any command, prints exactly one JSON document on stdout, the CLI
+API's answer, and nothing else; `logs --follow --json` prints one JSON event
+per line. Errors then go to stderr as one JSON object,
+`{"error":{"code","message","retryable","requestId"?,"detail"?}}`. Prefer
+`--json` when a script or agent reads the output.
+
+The exit code says how a command ended: 0 ok, 1 failed (Hearth refused, as
+`not_found` or `conflict`), 2 a usage error (refused before any request, such
+as a malformed ID or path), 3 not authenticated, 4 forbidden, 5 Hearth
+unreachable, 130 interrupted.
 
 ## Account and resource permissions
 
@@ -133,24 +145,35 @@ Missing release assets can mean publication is still running; retry after the
 CLI release jobs finish. Failed downloads preserve the current executable.
 Windows retains the previous running executable as `.old` until a later update.
 
-## Resolve a server
+## Resolve an instance
 
 Discover targets instead of guessing identifiers:
 
 ```sh
+kiln list
+kiln list --kind database --relay <relay-id>
 kiln servers list
 ```
 
-Copy the value from the `ID` column: the server's instance ID, 12 lowercase
-hex characters. Every server command takes it alone:
+`kiln list` shows every instance you can see, of every kind, with a `KIND`
+column; `kiln servers list`, `kiln apps list`, `kiln databases list` and
+`kiln tunnels list` show one kind. Copy the value from the `ID` column: the
+instance's ID, 12 lowercase hex characters. Every instance command takes it
+alone:
 
 ```text
 <instance-id>
 ```
 
-Instance IDs are unique across every Relay, so the CLI finds the Relay that
-runs the server itself. Don't pass a Relay ID with it, part of an ID, or the
-display name.
+Instance IDs are unique across every Relay, so Hearth finds the Relay that
+runs the instance itself. Don't pass a Relay ID with it, part of an ID, or the
+display name; anything but a full ID is refused before any request.
+
+Generic verbs take any instance's ID: `kiln info <id>`, `kiln logs <id>`,
+`kiln files ... <id>`. The kind nouns are the same verbs with the kind
+checked: `kiln server info <id>`, `kiln app info <id>`,
+`kiln database info <id>`, and `logs` the same way. An ID of another kind is
+refused (`not_found`), saying what it is.
 
 ## Relays and activity
 
@@ -186,11 +209,12 @@ Inspect safe server metadata, limits, state, and current resource usage:
 
 ```sh
 kiln server info <server>
+kiln info <id>
 ```
 
-Lifecycle timestamps in the server response are represented as ordered
-`{ state, time }` events. There are no separate `startedAt` or `readyAt`
-fields.
+`kiln info` shows any kind: a game server, an App (its deployment and
+containers), a database (its engine and limits), a tunnel (its domains and
+gateways), or a gateway.
 
 The response omits Brick variables, container identifiers, and internal paths.
 For custom Brick sources, credentials, query parameters, and fragments are
@@ -377,7 +401,8 @@ Treat all remote paths as relative to the selected server root.
 - Do not include the host/container prefix `/data`; the CLI already scopes the
   operation to the server root.
 - Do not use `.` or `..` as a file path. `.` is valid only as the directory
-  argument to `files list`, which lists `.` when it's left out.
+  argument to `files list`, meaning the root, which it lists when the
+  directory is left out.
 
 For example, read the root-level Bukkit configuration with:
 
@@ -457,7 +482,12 @@ Read recent logs or follow the stream:
 ```sh
 kiln server logs <server> --limit 200
 kiln server logs <server> --limit 200 --follow
+kiln logs <id> --follow
 ```
+
+Only a game server keeps a console history; any instance's log can be
+followed with `--follow` (`-f`), which prints what the log holds so far and
+then each new line until interrupted.
 
 Send a one-line console command:
 
@@ -498,8 +528,8 @@ Use this sequence to isolate the layer:
 
 Interpret the result narrowly:
 
-- If `sftp_unavailable` says the Relay port is not published, Docker inspection
-  proved that no host mapping exists. Publish the reported TCP port and retry.
+- If a transfer is refused because the Relay's SFTP port is not published,
+  Docker inspection proved that no host mapping exists. Publish the reported TCP port and retry.
 - A loopback-only publication can work when the CLI runs on the Relay host. If
   the CLI runs elsewhere and the handshake times out, publish the port on a
   reachable host address; do not describe the loopback binding as universally
