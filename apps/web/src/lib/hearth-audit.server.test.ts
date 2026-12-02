@@ -19,6 +19,8 @@ describeMysql("Hearth audit", () => {
       Effect.gen(function* () {
         yield* resetDatabase
         const operationId = randomUUID()
+        // A CLI credential's ID, as Hearth issues them.
+        const credentialId = randomUUID()
         yield* recordRelayChangeStarted({
           operation: "instance.action",
           operationId,
@@ -30,7 +32,7 @@ describeMysql("Hearth audit", () => {
             password: "hunter2",
           },
           relayId,
-          subject: "cli/credential-1/user-1",
+          subject: `cli/${credentialId}/user-1`,
         })
         const [pending] = yield* listAuditEvents({ limit: 10 })
         assert.strictEqual(pending?.outcome, "pending")
@@ -51,7 +53,7 @@ describeMysql("Hearth audit", () => {
         assert.deepInclude(events[0], {
           action: "instance.action",
           actor: {
-            credentialId: "credential-1",
+            credentialId,
             kind: "cli",
             userId: "user-1",
           },
