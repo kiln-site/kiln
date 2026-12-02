@@ -96,26 +96,43 @@ Relay's record the change as the CLI's (`cli/<credential>/<user>`).
 
 An adapter does four things: takes the caller the middleware gave it,
 resolves the ID, runs the operation for the caller, and shapes the answer.
-It checks no permission, takes no lane, asks no Relay, writes no audit and
-publishes nothing: those are the operation's. Where the CLI's request
-differs from the page's, the adapter fills in the difference before the
-operation runs, and nothing else:
+It checks no permission, takes no lane, asks no Relay, reads no current
+state to merge into, writes no audit and publishes nothing: those are the
+operation's. Where the CLI asks differently from a page, the operation
+takes both:
 
-- Limits are a patch (one left out stays, null is no limit); a game
-  server's operation takes all of them, so the adapter reads the current
-  ones first. An App's limits are each service's, which its operation says.
-- A game server's startup variables are merged into the ones it has, and
-  sent whole; another Brick starts from its own defaults. A Brick is named
-  by its ID in the caller's catalogs or its address; an address none of
-  theirs has is saved as their custom Brick first (`customBrick.save`), as
-  the Brick picker does.
+- Limits are a patch (one left out stays, null is no limit), merged by each
+  kind's verb against what is saved now, under the lane every change of its
+  limits holds, so two changes to different limits both land. A page sends
+  them all, which is the same patch. An App's are one service's, named by
+  `service` when it has more than one; its verb names its services when
+  one isn't given. A game server's take effect when it next restarts, so
+  what a change and `info` answer are the ones saved.
+- A game server's startup variables are merged by `instance.startup.update`
+  into the ones its Relay has, under the same kind of lane; another Brick
+  starts from its own defaults. A Brick is named by its ID in the caller's
+  catalogs or its address; an address none of theirs has is saved as their
+  custom Brick first (`customBrick.save`), as the Brick picker does.
 - Creating a game server takes an idempotency key the CLI makes once per
   command, so a request sent again creates the same server
-  (`createGameServerFor`, which the page uses too).
+  (`createGameServerFor`, which the page uses too). The key is the asker's:
+  Hearth reserves the ID under it and gives the Relay a key scoped the same
+  way, and checks the Relay answers with the server it reserved.
+- Saving a file creates it when nothing is at its path yet, in a folder
+  that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
   name and the account password, and a final backup only when asked, with
-  where it goes. One that outlasts Hearth's wait goes on in the background,
-  which is answered as `{ deleted: false, continuing: true }`.
+  where it goes. A final backup that can't be taken (an App's, a database
+  whose engine has no dumps or that its Relay has nothing of) is refused,
+  saying so, before anything is frozen; it is never skipped. One that
+  outlasts Hearth's wait goes on in the background, which is answered as
+  `{ deleted: false, continuing: true }`.
+- A backup, or what to back up, is found only as the caller may see it, so
+  one they can't answers as one that doesn't exist.
+
+Each change answers with the instance's name and, for a game server, what
+it was asked to be (`desiredState`) beside what it is. A tunnel's says how
+it went on each gateway, a failure typed and worded as an error would be.
 
 A refusal an operation makes reaches the CLI typed by what it is, never by
 its words: a permission it lacks is `CliForbidden`, a verb an instance's

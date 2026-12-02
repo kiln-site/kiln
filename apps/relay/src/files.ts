@@ -697,7 +697,19 @@ export class FilesystemDriver {
           "Archived logs are read-only"
         )
       }
-      const path = yield* this.#existingFile(instance, requestedPath)
+      // A file that isn't there yet is created, unless whoever saves it
+      // expects one they read.
+      const path = yield* this.#existingFile(instance, requestedPath).pipe(
+        Effect.catchIf(
+          (error) =>
+            error.code === "not_found" &&
+            input.expectedModifiedAt === undefined,
+          () => Effect.succeed(null)
+        )
+      )
+      if (path === null) {
+        return yield* this.#createFile(instance, requestedPath, input)
+      }
       const metadata = yield* filesystemOperation("write.stat", () =>
         stat(path)
       )
@@ -1285,6 +1297,49 @@ export class FilesystemDriver {
       ),
       Effect.withSpan("relay.files.fingerprint")
     )
+  }
+
+  // A new file, in a folder that must already be there, put in place as an
+  // upload is, and only if nothing took its name meanwhile.
+  #createFile(
+    instance: FileRoot,
+    requestedPath: string,
+    input: RelaySaveFileInput
+  ) {
+    return Effect.gen({ self: this }, function* () {
+      const root = yield* this.#instanceRoot(instance)
+      const folder = dirname(requestedPath)
+      const parent = yield* filesystemOperation("write.resolveParent", () =>
+        realpath(resolve(root, folder))
+      ).pipe(
+        Effect.catchIf(
+          (error) => error.code === "not_found",
+          () =>
+            filesystemFailure(
+              "not_found",
+              "write",
+              `There is no folder ${folder}; create it first`
+            )
+        )
+      )
+      yield* ensureContained(root, parent)
+      const encoded = yield* prepareFileWrite(
+        requestedPath.toLowerCase(),
+        Buffer.alloc(0),
+        input.content,
+        input.force ?? false
+      )
+      yield* this.upload(
+        instance,
+        requestedPath,
+        (async function* () {
+          yield encoded
+        })(),
+        () => true,
+        null
+      )
+      return yield* this.read(instance, requestedPath)
+    })
   }
 
   #existingFile(instance: FileRoot, requestedPath: string) {

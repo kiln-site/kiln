@@ -35,7 +35,7 @@ import {
   CliInstanceChange,
   CliInstanceInfo,
   CliInstances,
-  CliLimitsPatch,
+  CliLimitsRequest,
   CliListKind,
   CliLogEvent,
   CliLogs,
@@ -115,7 +115,7 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
   }).middleware(CliChanges),
   HttpApiEndpoint.patch("limits", "/instances/:id/limits", {
     params: instance,
-    payload: CliLimitsPatch,
+    payload: CliLimitsRequest,
     success: CliInstanceChange,
   }).middleware(CliChanges),
   HttpApiEndpoint.delete("delete", "/instances/:id", {

@@ -372,6 +372,17 @@ export const CliLimitsPatch = Schema.Struct({
 })
 export type CliLimitsPatch = typeof CliLimitsPatch.Type
 
+/**
+ * Limits to change, as `CliLimitsPatch`; an App's are one service's, named
+ * by `service` when it has more than one.
+ */
+export const CliLimitsRequest = Schema.Struct({
+  ...CliLimitsPatch.fields,
+  service: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u))
+  ),
+})
+
 // What deleting asks in Hearth too: the instance's name, typed, and the
 // account password.
 const confirmed = {
@@ -405,19 +416,53 @@ export const CliDeleted = Schema.Struct({
   continuing: Schema.Boolean,
 })
 
+/**
+ * Why a change failed on one of a tunnel's gateways: a refusal in its own
+ * words, typed as the API's errors are, or only that it failed, with the
+ * Relay's request ID to find it by.
+ */
+const CliGatewayFailure = Schema.Struct({
+  code: Schema.Literals([
+    "CliForbidden",
+    "CliNotFound",
+    "CliConflict",
+    "CliInvalid",
+    "CliRelayUnavailable",
+    "CliUnexpected",
+  ]),
+  message: Schema.String,
+  retryable: Schema.Boolean,
+  requestId: Schema.NullOr(Schema.String),
+})
+
 /** An instance as a change left it, as far as the change says. */
 export const CliInstanceChange = Schema.Struct({
   kind: Schema.Literals(["server", "app", "database", "tunnel", "gateway"]),
   id: InstanceId,
+  name: Name,
   // Null where the change doesn't say, as for an App's deployment queued.
   state: State,
+  // What it was asked to be, for a kind that keeps one (a game server).
+  desiredState: State,
+  // A limits change: what is saved now. A game server's take effect when it
+  // next restarts; an App's are each service's.
+  limits: Schema.optionalKey(CliLimits),
+  serviceLimits: Schema.optionalKey(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        memoryBytes: Bytes,
+        cpuMillis: Schema.NullOr(Schema.Number),
+      })
+    )
+  ),
   // A tunnel's change acts on each of its gateways, and says how each went.
   gateways: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         id: InstanceId,
         relayId: InstanceId,
-        error: Schema.NullOr(Schema.String),
+        failure: Schema.NullOr(CliGatewayFailure),
       })
     )
   ),

@@ -87,7 +87,8 @@ export const fileOperation = <
 
 /**
  * Saves one file's text, as the editor does: up to the 2 MiB the Relay
- * edits, unless it changed since `expectedModifiedAt`.
+ * edits, unless it changed since `expectedModifiedAt`. One that isn't there
+ * yet is created, in a folder that must be.
  */
 export const saveFile = fileOperation({
   name: "files.save",
@@ -129,7 +130,11 @@ export const uploadFileFromUrl = fileOperation({
       await relayRpc(
         relay,
         "instance.files.upload-url",
-        relayRemoteFileUploadSchema.parse(data),
+        relayRemoteFileUploadSchema.parse({
+          instanceId: data.instanceId,
+          path: data.path,
+          url: data.url,
+        }),
         relayControlDeadlineMs("instance.files.upload-url"),
         subject
       )

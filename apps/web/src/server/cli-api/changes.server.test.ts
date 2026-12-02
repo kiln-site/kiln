@@ -12,7 +12,9 @@ import { SqlClient } from "effect/sql"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { saveCustomBrickEffect } from "@/effect/custom-bricks"
+import { RelayUnavailableError } from "@/effect/errors"
 import { InstanceDirectory } from "@/effect/instance-ids"
+import { createAppRecordEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { databaseTableName } from "@/lib/database-config"
@@ -82,8 +84,20 @@ const snapshot = relaySnapshotSchema.parse({
 })
 
 // The Relay is the only external boundary: connected, holding the game
-// server above, and answering what Hearth asks of it.
-const relay = vi.hoisted(() => ({ rpc: vi.fn() }))
+// servers it has (the one above to start with), and answering what Hearth
+// asks of it as a Relay would, from and into what it holds.
+const relay = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  servers: new Map<string, Record<string, unknown>>(),
+  // Provisioning jobs by their key, as the Relay keeps them.
+  jobs: new Map<string, string>(),
+}))
+const pushed = () => ({
+  ...snapshot,
+  instances: [...relay.servers.values()].map((instance) =>
+    relayInstanceSchema.parse(instance)
+  ),
+})
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   isRelayUpdating: () => false,
@@ -91,9 +105,9 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   relayConnected: () => true,
   relayConnectionFailing: () => false,
   relayConnectionInstances: (id: string) =>
-    id === relayId ? snapshot.instances : null,
+    id === relayId ? pushed().instances : null,
   relayConnectionNode: (id: string) => (id === relayId ? snapshot.node : null),
-  relayConnectionSnapshot: (id: string) => (id === relayId ? snapshot : null),
+  relayConnectionSnapshot: (id: string) => (id === relayId ? pushed() : null),
   relayConnectionState: () => ({ status: "authenticated" }),
   relayReportsPaused: () => false,
   relayRpc: relay.rpc,
@@ -206,26 +220,59 @@ const seed = Effect.gen(function* () {
       .token,
     reader: (yield* insertCliCredential("reader")).token,
   }
+  relay.servers.clear()
+  relay.servers.set(serverId, { ...server })
+  relay.jobs.clear()
   relay.rpc.mockImplementation(
     async (_relay, operation: string, payload: Record<string, unknown>) => {
+      // Changes take their turn, as a Relay's do.
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const held = (id: unknown) => {
+        const instance = relay.servers.get(String(id))
+        if (!instance) throw new Error(`No game server ${String(id)}`)
+        return instance
+      }
       switch (operation) {
         case "relay.snapshot":
-          return snapshot
+          return pushed()
         case "brick.recipe":
           return brick
         case "instance.action":
-        case "instance.limits.write":
+          return held(payload.id)
         case "instance.rename":
-        case "instance.startup.write":
-          return server
-        case "instance.provision.prepare":
-        case "instance.provision.claim":
-          return relayInstanceSchema.parse({
-            ...server,
-            id: payload.instanceId ?? payload.id,
-            name: "Creative",
-            observedState: "stopped",
+          return Object.assign(held(payload.instanceId), {
+            name: payload.name,
           })
+        // Saved for its next start, as a Relay keeps them.
+        case "instance.limits.write":
+          return Object.assign(held(payload.id), {
+            pendingLimits: payload.limits,
+          })
+        case "instance.startup.write":
+          return Object.assign(held(payload.instanceId), {
+            variables: payload.variables,
+          })
+        // A key is one request's: the same key prepares the same server,
+        // and never another.
+        case "instance.provision.prepare": {
+          const key = String(payload.idempotencyKey)
+          const id = String(payload.instanceId)
+          const known = relay.jobs.get(key)
+          if (known !== undefined && known !== id) {
+            throw new Error("Provisioning key already has different input")
+          }
+          relay.jobs.set(key, id)
+          const created = relay.servers.get(id) ?? {
+            ...server,
+            id,
+            name: payload.name,
+            observedState: "stopped",
+          }
+          relay.servers.set(id, created)
+          return created
+        }
+        case "instance.provision.claim":
+          return held(payload.instanceId ?? payload.id)
         case "instance.console.write":
           return { accepted: true, command: payload.command }
         case "instance.files.write":
@@ -235,9 +282,16 @@ const seed = Effect.gen(function* () {
             encoding: "utf8",
             instanceId: serverId,
             modifiedAt: "2026-01-02T00:00:00.000Z",
-            path: "server.properties",
+            path: payload.path,
             readOnly: false,
             size: 13,
+          }
+        case "instance.files.upload-url":
+          return {
+            modifiedAt: "2026-01-02T00:00:00.000Z",
+            path: payload.path,
+            sha256: "a".repeat(64),
+            size: 4,
           }
         case "tunnel.list":
         case "app.list":
@@ -326,6 +380,13 @@ describeMysql("what the CLI API lets a caller change", () => {
           const tunnelId = "7".repeat(12)
           const directory = yield* InstanceDirectory
           yield* directory.claim("tunnel", tunnelId, null)
+          yield* insertRows("tunnel", {
+            created_at: 1,
+            id: tunnelId,
+            name: "Home",
+            owner_id: "admin",
+            updated_at: 1,
+          })
           const noLimits = yield* askCliApi(`/instances/${tunnelId}/limits`, {
             body: { memoryBytes: null },
             method: "PATCH",
@@ -361,7 +422,9 @@ describeMysql("what the CLI API lets a caller change", () => {
           assert.deepStrictEqual(stopped.body, {
             kind: "server",
             id: serverId,
+            name: "Survival",
             state: "running",
+            desiredState: "running",
           })
           const sent = yield* askCliApi(`/instances/${serverId}/console`, {
             body: { command: "say hi" },
@@ -397,8 +460,11 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
+    // A patch is merged in the operation, against what the Relay has saved,
+    // under the lane every change of limits holds: two at once to different
+    // limits both land, and info shows what was saved.
     it.effect(
-      "changes only the limits a request names, and null is no limit",
+      "changes only the limits a request names, however many ask at once",
       () =>
         Effect.gen(function* () {
           const { tokens } = yield* seed
@@ -408,52 +474,61 @@ describeMysql("what the CLI API lets a caller change", () => {
               method: "PATCH",
               token: tokens.admin,
             })
-          assert.strictEqual((yield* limits({ memoryBytes: null })).status, 200)
-          assert.strictEqual((yield* limits({})).status, 200)
-          assert.strictEqual(
-            (yield* limits({ cpuMillis: 500, diskBytes: 8 * 1024 ** 3 }))
-              .status,
-            200
+          const answers = yield* Effect.all(
+            [limits({ memoryBytes: null }), limits({ cpuMillis: 500 })],
+            { concurrency: "unbounded" }
           )
+          for (const answer of answers) {
+            assert.strictEqual(answer.status, 200, answer.text)
+          }
+          const saved = {
+            cpuMillis: 500,
+            diskBytes: 4 * 1024 ** 3,
+            memoryBytes: null,
+          }
           assert.deepStrictEqual(
-            asked("instance.limits.write").map(({ payload }) => payload.limits),
-            [
-              {
-                cpuMillis: 2_000,
-                diskBytes: 4 * 1024 ** 3,
-                memoryBytes: null,
-              },
-              server.limits,
-              {
-                cpuMillis: 500,
-                diskBytes: 8 * 1024 ** 3,
-                memoryBytes: 2 * 1024 ** 3,
-              },
-            ]
+            relay.servers.get(serverId)?.pendingLimits,
+            saved
           )
+          const changed = yield* limits({})
+          assert.deepStrictEqual(changed.body?.limits, saved)
+          const info = yield* askCliApi(`/instances/${serverId}`, {
+            token: tokens.admin,
+          })
+          assert.deepStrictEqual(info.body?.limits, saved)
         })
     )
 
     it.effect(
-      "merges the startup variables a request gives into the server's",
+      "merges the startup variables a request gives into the server's, however many ask at once",
       () =>
         Effect.gen(function* () {
           const { tokens } = yield* seed
-          const changed = yield* askCliApi(`/instances/${serverId}/startup`, {
-            body: { start: false, variables: { motd: "Hello" } },
-            method: "PATCH",
-            token: tokens.admin,
-          })
-          assert.strictEqual(changed.status, 200, changed.text)
-          assert.notInclude(changed.text, "rcon-password-never-shown")
-          const [write] = asked("instance.startup.write")
-          assert.deepStrictEqual(write?.payload.variables, {
+          const startup = (variables: Record<string, string>) =>
+            askCliApi(`/instances/${serverId}/startup`, {
+              body: { start: false, variables },
+              method: "PATCH",
+              token: tokens.admin,
+            })
+          const answers = yield* Effect.all(
+            [startup({ motd: "Hello" }), startup({ memory: "2G" })],
+            { concurrency: "unbounded" }
+          )
+          for (const answer of answers) {
+            assert.strictEqual(answer.status, 200, answer.text)
+            assert.notInclude(answer.text, "rcon-password-never-shown")
+            assert.strictEqual(answer.body?.name, "Survival")
+          }
+          assert.deepStrictEqual(relay.servers.get(serverId)?.variables, {
+            memory: "2G",
             motd: "Hello",
             rcon_password: "rcon-password-never-shown",
           })
           // Limits are their own endpoint's, never sent with startup.
-          assert.isUndefined(write?.payload.limits)
-          assert.isUndefined(write?.payload.diskLimitBytes)
+          for (const { payload } of asked("instance.startup.write")) {
+            assert.isUndefined(payload.limits)
+            assert.isUndefined(payload.diskLimitBytes)
+          }
         })
     )
 
@@ -523,33 +598,274 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
-    it.effect("creates one game server however often a request is sent", () =>
+    // A request's key is the asker's: sent again, it creates the same
+    // server; the same key from someone else creates theirs.
+    it.effect(
+      "creates one game server however often a request is sent, and one for each person",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          yield* insertUser("other-admin", { ...verified, role: "admin" })
+          const { token: creator } = yield* insertCliCredential("other-admin")
+          const request = {
+            brick: testBrickSource,
+            idempotencyKey: randomUUID(),
+            name: "Creative",
+            relayId,
+            start: false,
+          }
+          const create = (token: string) =>
+            askCliApi("/servers", { body: request, method: "POST", token })
+
+          const first = yield* create(tokens.admin)
+          assert.strictEqual(first.status, 200, first.text)
+          const again = yield* create(tokens.admin)
+          assert.strictEqual(again.status, 200, again.text)
+          assert.strictEqual(again.body?.id, first.body?.id)
+          const theirs = yield* create(creator)
+          assert.strictEqual(theirs.status, 200, theirs.text)
+          assert.notStrictEqual(theirs.body?.id, first.body?.id)
+
+          assert.sameMembers(
+            [...relay.servers.keys()],
+            [serverId, first.body?.id, theirs.body?.id]
+          )
+        })
+    )
+
+    it.effect("says what a game server's name may be", () =>
       Effect.gen(function* () {
         const { tokens } = yield* seed
-        const request = {
-          brick: "kiln-test-paper",
-          idempotencyKey: randomUUID(),
-          name: "Creative",
-          relayId,
-          start: false,
-        }
-        const create = askCliApi("/servers", {
-          body: request,
+
+        const refused = yield* askCliApi(`/instances/${serverId}/rename`, {
+          body: { name: "x".repeat(33) },
           method: "POST",
           token: tokens.admin,
         })
-        const first = yield* create
-        assert.strictEqual(first.status, 200, first.text)
-        const again = yield* create
-        assert.strictEqual(again.status, 200, again.text)
-        assert.strictEqual(again.body?.id, first.body?.id)
-        assert.notStrictEqual(first.body?.id, serverId)
-        const prepared = asked("instance.provision.prepare")
-        assert.sameMembers(
-          [...new Set(prepared.map(({ payload }) => payload.instanceId))],
-          [first.body?.id]
+
+        assert.strictEqual(refused.status, 400, refused.text)
+        assert.strictEqual(
+          refused.body?.message,
+          "A game server's name is 1 to 32 characters"
         )
-        assert.strictEqual(prepared[0]?.payload.recipe, testBrickSource)
+        assert.strictEqual(relay.servers.get(serverId)?.name, "Survival")
+      })
+    )
+
+    it.effect(
+      "has a file downloaded into an instance from an HTTPS address",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+
+          const uploaded = yield* askCliApi(
+            `/instances/${serverId}/files/upload-url`,
+            {
+              body: {
+                path: "plugins/a.jar",
+                url: "https://example.test/a.jar",
+              },
+              method: "POST",
+              token: tokens.admin,
+            }
+          )
+
+          assert.strictEqual(uploaded.status, 200, uploaded.text)
+          assert.include(uploaded.body, { path: "plugins/a.jar", size: 4 })
+        })
+    )
+
+    // An App has no final backup, and a database whose engine has no dumps
+    // has none either: one asked for is refused, never skipped.
+    it.effect(
+      "refuses a final backup that can't be taken, deleting nothing",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const appId = "c".repeat(12)
+          const redisId = "b".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            name: "Site",
+            relayId,
+          })
+          yield* createManagedDatabaseRecordEffect({
+            brickId: "redis",
+            brickSource: "https://bricks.example/redis.yml",
+            createdBy: "admin",
+            databaseId: redisId,
+            databaseName: "cache",
+            engine: "redis",
+            internalPort: 6379,
+            name: "Cache",
+            password: "secret",
+            relayId,
+            username: "cache",
+          })
+          const directory = yield* InstanceDirectory
+          yield* directory.claim("app", appId, relayId)
+          yield* directory.claim("database", redisId, relayId)
+
+          for (const [id, confirmation] of [
+            [appId, "Site"],
+            [redisId, "Cache"],
+          ] as const) {
+            const refused = yield* askCliApi(`/instances/${id}`, {
+              body: {
+                confirmation,
+                finalBackup: true,
+                password: "",
+                storageId: null,
+              },
+              method: "DELETE",
+              token: tokens.admin,
+            })
+            assert.strictEqual(refused.status, 400, refused.text)
+            assert.include(
+              String(refused.body?.message),
+              "Delete it without a final backup"
+            )
+          }
+          assert.lengthOf(yield* selectRows("resource_deletion"), 0)
+        })
+    )
+
+    // A tunnel's change says how it went on each gateway: a refusal in the
+    // Relay's words, typed, and a failure of the Relay's own without them.
+    it.effect("says how a tunnel's change went on each gateway, safely", () =>
+      Effect.gen(function* () {
+        const { tokens } = yield* seed
+        const tunnelId = "7".repeat(12)
+        const [brokenId, busyId] = ["8".repeat(12), "9".repeat(12)]
+        const otherRelayId = "2".repeat(12)
+        yield* insertRelay(otherRelayId, { enabled: 1, name: "Other" })
+        const directory = yield* InstanceDirectory
+        yield* directory.claim("tunnel", tunnelId)
+        yield* insertRows("tunnel", {
+          created_at: 1,
+          id: tunnelId,
+          name: "Home",
+          owner_id: "admin",
+          updated_at: 1,
+        })
+        for (const [id, on] of [
+          [brokenId, relayId],
+          [busyId, otherRelayId],
+        ] as const) {
+          yield* directory.claim("gateway", id, on)
+          yield* insertRows("tunnel_gateway", {
+            cleanup_next_attempt_at: 1,
+            id,
+            observed_at: 1,
+            owner_id: "admin",
+            relay_id: on,
+            state: "{}",
+            tunnel_id: tunnelId,
+            updated_at: 1,
+          })
+        }
+        const fake = relay.rpc.getMockImplementation()!
+        relay.rpc.mockImplementation(async (on, operation, payload) => {
+          if (operation === "instance.action" && payload.kind === "tunnel") {
+            throw payload.id === brokenId
+              ? RelayUnavailableError.make({
+                  code: "operation_failed",
+                  message: "EACCES: open '/srv/kiln/tunnels/home/state'",
+                  requestId: "relay-request-9",
+                  retryable: false,
+                })
+              : RelayUnavailableError.make({
+                  code: "operation_refused",
+                  message: "Deleting this gateway is in progress",
+                  retryable: false,
+                })
+          }
+          return fake(on, operation, payload)
+        })
+
+        const answer = yield* askCliApi(`/instances/${tunnelId}/power`, {
+          body: { action: "stop" },
+          method: "POST",
+          token: tokens.admin,
+        })
+
+        assert.strictEqual(answer.status, 200, answer.text)
+        assert.notInclude(answer.text, "/srv/kiln")
+        assert.notInclude(answer.text, "EACCES")
+        assert.strictEqual(answer.body?.name, "Home")
+        const failures = Object.fromEntries(
+          (
+            answer.body?.gateways as Array<{ failure: unknown; id: string }>
+          ).map(({ failure, id }) => [id, failure])
+        )
+        assert.deepStrictEqual(failures, {
+          [brokenId]: {
+            code: "CliRelayUnavailable",
+            message: "The Relay could not complete the request.",
+            requestId: "relay-request-9",
+            retryable: false,
+          },
+          [busyId]: {
+            code: "CliConflict",
+            message: "Deleting this gateway is in progress",
+            requestId: null,
+            retryable: false,
+          },
+        })
+      })
+    )
+
+    // A backup, or what to back up, that the caller can't see answers as
+    // one that doesn't exist.
+    it.effect("tells no one of a backup or a Relay they can't see", () =>
+      Effect.gen(function* () {
+        const { tokens } = yield* seed
+        yield* insertUser("stranger", verified)
+        const { token } = yield* insertCliCredential("stranger")
+        yield* insertBackup(backupId, {
+          relay_id: relayId,
+          target_id: serverId,
+        })
+        yield* insertRows("backup_task", {
+          id: randomUUID(),
+          backup_id: backupId,
+          task_kind: "create",
+          status: "succeeded",
+          created_at: Date.UTC(2026, 0, 1),
+          updated_at: Date.UTC(2026, 0, 1),
+        })
+
+        const answer = (path: string, body: Record<string, unknown>) =>
+          askCliApi(path, { body, method: "POST", token }).pipe(
+            Effect.map(({ body, status }) => ({
+              ...body,
+              requestId: null,
+              status,
+            }))
+          )
+        assert.deepStrictEqual(
+          yield* answer("/backups", { storageId: null, targetId: relayId }),
+          yield* answer("/backups", {
+            storageId: null,
+            targetId: "e".repeat(12),
+          })
+        )
+        assert.deepStrictEqual(
+          yield* answer(`/backups/${backupId}/restore`, {
+            safetyBackup: false,
+          }),
+          yield* answer(`/backups/${randomUUID()}/restore`, {
+            safetyBackup: false,
+          })
+        )
+        // Whoever may see them is answered about them.
+        const seen = yield* askCliApi(`/backups/${backupId}/restore`, {
+          body: { safetyBackup: false },
+          method: "POST",
+          token: tokens.admin,
+        })
+        assert.notStrictEqual(seen.status, 404, seen.text)
       })
     )
 
