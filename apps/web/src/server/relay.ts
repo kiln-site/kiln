@@ -40,7 +40,6 @@ import {
   type DatabaseReadRequest,
   type DatabaseWriteRequest,
   relaySnapshotSchema,
-  instanceIdSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -56,10 +55,6 @@ import {
   type AccessGrant,
 } from "@/lib/access-control"
 import type { FileRootAccess } from "@/lib/file-root-permissions"
-import {
-  instanceScope,
-  resolveScopeAuthorization,
-} from "@/lib/scope-authorization.server"
 import {
   listFileActivity,
   recordFileEdited,
@@ -81,15 +76,6 @@ import {
 import { forkAppEffect, runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { applyManagedDomainAddressesEffect } from "@/server/addresses.server"
 import { syncInstanceDomainAfterPortUpdateBestEffort } from "@/server/relay-port-update.server"
-import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
-import {
-  instanceDeletionName,
-  requireDeleteConfirmation,
-} from "@/lib/delete-confirmation.server"
-import {
-  awaitResourceDeletion,
-  requestResourceDeletion,
-} from "@/lib/resource-deletion.server"
 import {
   cachedRelayFallbackJsonEffect,
   cachedRelayJsonEffect,
@@ -156,18 +142,6 @@ const directorySizesInputSchema = relayDirectorySizesInputSchema.extend({
 
 const fileSearchPageInputSchema = relayFileSearchPageInputSchema.extend({
   relayId: relayIdSchema,
-})
-
-const deleteInstanceInputSchema = instanceInputSchema
-  .extend(deleteConfirmationSchema.shape)
-  .extend({
-    createBackup: z.boolean().default(true),
-    storageId: instanceIdSchema.nullable(),
-  })
-
-const deleteInstanceResultSchema = z.object({
-  deleted: z.literal(true),
-  instanceId: z.string(),
 })
 
 const filePathSchema = z
@@ -482,44 +456,6 @@ const instanceDnsKey = (input: { instanceId: string; relayId: string }) =>
     relayId: input.relayId,
     resourceId: input.instanceId,
     resourceType: "instance",
-  })
-
-export const deleteInstance = createServerFn({ method: "POST" })
-  .validator(deleteInstanceInputSchema)
-  .handler(async ({ data }) => {
-    const { relay, user } = await instanceRelayAccess(data.relayId)
-    // Deletion weighs delete and backup authority; resolve the grants once.
-    const authorization = await resolveScopeAuthorization({
-      scope: instanceScope(relay.id, data.instanceId),
-      user,
-    })
-    authorization.require("instance.delete")
-    await requireDeleteConfirmation({
-      confirmation: data.confirmation,
-      name: await instanceDeletionName(relay, data.instanceId),
-      password: data.password,
-      user,
-    })
-
-    if (data.createBackup) authorization.require("backup.create")
-    // Frozen, backed up if asked, then deleted, as one operation that goes
-    // on in the background if it outlasts this request.
-    const deletion = await requestResourceDeletion({
-      finalBackup: data.createBackup,
-      kind: "instance",
-      relayId: relay.id,
-      resourceId: data.instanceId,
-      storageId: data.storageId,
-      user,
-    })
-    await awaitResourceDeletion(deletion)
-    return {
-      ...deleteInstanceResultSchema.parse({
-        deleted: true,
-        instanceId: data.instanceId,
-      }),
-      relayId: relay.id,
-    }
   })
 
 export const sendRelayConsoleCommand = createServerFn({ method: "POST" })

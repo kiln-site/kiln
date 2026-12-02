@@ -4,13 +4,16 @@ import {
   hostedKinds,
   instanceIdSchema,
   relayPowerActionSchema,
+  relayVolumeIdSchema,
   resourceLimitsInputSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
+import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
+  deleteInstanceFor,
   instanceDeploy,
   instanceLimits,
   instancePower,
@@ -71,4 +74,22 @@ export const renameInstance = createServerFn({ method: "POST" })
     runOperationPromise(instanceRename, data, {
       user: await requireEligibleResourceUser(),
     })
+  )
+
+/**
+ * Deletes a game server, an App or a database, once its name is typed and
+ * the account password given, and waits a while for it: a final backup
+ * first where its kind takes one and it's asked for, and for an App the
+ * volumes only it uses that are named.
+ */
+export const deleteInstance = createServerFn({ method: "POST" })
+  .validator(
+    instanceInput.extend(deleteConfirmationSchema.shape).extend({
+      createBackup: z.boolean().default(true),
+      storageId: instanceIdSchema.nullable().default(null),
+      volumeIds: z.array(relayVolumeIdSchema).max(32).default([]),
+    })
+  )
+  .handler(async ({ data }) =>
+    deleteInstanceFor({ user: await requireEligibleResourceUser() }, data)
   )

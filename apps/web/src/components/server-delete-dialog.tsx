@@ -20,7 +20,7 @@ import {
 } from "@/components/delete-confirmation-fields"
 import { FinalBackupFields } from "@/components/final-backup-fields"
 import { applyDeletedInstance } from "@/lib/realtime-client"
-import { deleteInstance } from "@/server/relay"
+import { deleteInstanceConfirmed } from "@/lib/instance-actions"
 
 export interface ServerDeleteTarget {
   backupAvailable: boolean
@@ -46,7 +46,11 @@ export const ServerDeleteDialog = React.memo(function ServerDeleteDialog({
   const [createBackup, setCreateBackup] = React.useState(target.backupAvailable)
   const [backupDestination, setBackupDestination] = React.useState("local")
   const deletion = useMutation({
-    mutationFn: deleteInstance,
+    mutationFn: (input: { createBackup: boolean; storageId: string | null }) =>
+      deleteInstanceConfirmed(
+        { id: target.id, kind: "server", relayId: target.relayId },
+        { ...confirmation.input, ...input }
+      ),
     onSuccess: () =>
       applyDeletedInstance(queryClient, {
         instanceId: target.id,
@@ -75,13 +79,8 @@ export const ServerDeleteDialog = React.memo(function ServerDeleteDialog({
       Effect.tryPromise({
         try: () =>
           deletion.mutateAsync({
-            data: {
-              ...confirmation.input,
-              createBackup,
-              instanceId: target.id,
-              relayId: target.relayId,
-              storageId: backupDestination === "local" ? null : backupDestination,
-            },
+            createBackup,
+            storageId: backupDestination === "local" ? null : backupDestination,
           }),
         catch: (cause) => cause,
       }).pipe(

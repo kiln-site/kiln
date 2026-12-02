@@ -11,6 +11,11 @@ import { Effect } from "effect"
 import { z } from "zod"
 
 import { promiseEffect } from "@/effect/promise"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
+import {
+  instanceDeletionNameEffect,
+  requireDeleteConfirmationEffect,
+} from "@/lib/delete-confirmation.server"
 import { dnsKey, serverDeployDnsLocks } from "@/lib/dns-operations"
 import { updateInstanceSourceNameEffect } from "@/lib/instance-registry"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -25,6 +30,7 @@ import {
   asked,
   relayOf,
   resourceVerb,
+  withoutVolumes,
   type InstanceVerbs,
 } from "./kind.server"
 
@@ -161,5 +167,35 @@ export const servers = {
       yield* serverChanged(relay, instance)
       return answered(relay, instance)
     }),
+  }),
+
+  // Its name is the one its pages show: its Relay's, or the last Hearth
+  // saw once its Relay lists it no more. A final backup is taken whenever
+  // it's asked, and takes backing it up.
+  delete: Effect.fnUntraced(function* (asker, target, input) {
+    yield* withoutVolumes(input, instanceNouns.server)
+    const relay = yield* relayOf(target)
+    const scope = {
+      instanceId: target.id,
+      relayId: target.relayId,
+      user: asker.person,
+    }
+    yield* requireRelayPermissionEffect({
+      ...scope,
+      permission: "instance.delete",
+    })
+    yield* requireDeleteConfirmationEffect({
+      confirmation: input.confirmation,
+      name: yield* instanceDeletionNameEffect(relay, target.id),
+      password: input.password,
+      user: asker.person,
+    })
+    if (input.createBackup) {
+      yield* requireRelayPermissionEffect({
+        ...scope,
+        permission: "backup.create",
+      })
+    }
+    return { finalBackup: input.createBackup, storageId: input.storageId }
   }),
 } satisfies InstanceVerbs<"server">

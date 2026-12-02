@@ -1,9 +1,11 @@
 import {
   instanceNouns,
+  ResourceKind,
   scopeType,
   type RelayPowerAction,
+  type ResourceType,
 } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 
 import {
   InstanceNotFoundError,
@@ -11,7 +13,10 @@ import {
   type InstanceLocation,
 } from "@/effect/instance-ids"
 import type { AppServices } from "@/effect/runtime"
+import type { ResourceDeletion } from "@/effect/resource-deletions"
 import type {
+  DeleteInput,
+  Deletion,
   InstanceVerbs,
   LimitsInput,
   Prepared,
@@ -24,7 +29,17 @@ import {
   type InstancePowerAnswer,
   type InstanceRenameAnswer,
 } from "@/lib/instance-verbs/registry.server"
-import { asking, operation } from "@/operations/operation"
+import {
+  awaitResourceDeletion,
+  requestResourceDeletionEffect,
+} from "@/lib/resource-deletion.server"
+import {
+  asking,
+  operation,
+  runOperationPromise,
+  type Asker,
+  type OperationCaller,
+} from "@/operations/operation"
 
 // What every instance can be asked to do, each one operation for every
 // kind (docs/instances.md). Whoever asks names the instance by its ID
@@ -49,6 +64,42 @@ export interface InstanceTarget {
 const nounOf = (kind: AnyKind) =>
   kind === "gateway" ? "gateway" : instanceNouns[kind]
 
+// Finds the instance and its kind's verb: one the directory holds as
+// another kind's or on another Relay than whoever asked was shown is not
+// found, and a kind without the verb is refused by name.
+const locate = <V>(
+  input: InstanceTarget,
+  of: (verbs: InstanceVerbs<AnyKind>) => V | undefined,
+  lacks: (noun: string) => string
+) =>
+  Effect.gen(function* () {
+    const target = yield* locateInstanceEffect(input.id)
+    if (
+      (input.kind !== undefined && input.kind !== target.kind) ||
+      (input.relayId !== undefined && input.relayId !== target.relayId)
+    ) {
+      return yield* new InstanceNotFoundError({ id: input.id })
+    }
+    // One name for every kind, so its kind is said beside it.
+    yield* Effect.annotateCurrentSpan({
+      "instance.id": target.id,
+      "instance.kind": target.kind,
+    })
+    const verbs = verbsOf(target.kind)
+    const verb = verbs && of(verbs)
+    if (!verb) {
+      return yield* Effect.fail(new Error(lacks(nounOf(target.kind))))
+    }
+    return { target, verb }
+  })
+
+// Recorded as scopes spell its kind, with every other change to it.
+const auditOf = (target: InstanceLocation) => ({
+  id: target.id,
+  kind: target.kind === "gateway" ? target.kind : scopeType(target.kind),
+  relayId: target.relayId,
+})
+
 /**
  * An operation every kind has: finds the instance, and asks its kind's verb
  * who may and what it holds before any lane is taken. Its kind's verb is
@@ -72,36 +123,18 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
     doing: (_input, { prepared }) => prepared.doing,
     authorize: (args) =>
       Effect.gen(function* () {
-        const { input } = args
         const asker = yield* asking(args)
-        const target = yield* locateInstanceEffect(input.id)
-        if (
-          (input.kind !== undefined && input.kind !== target.kind) ||
-          (input.relayId !== undefined && input.relayId !== target.relayId)
-        ) {
-          return yield* new InstanceNotFoundError({ id: input.id })
-        }
-        // One name for every kind, so its kind is said beside it.
-        yield* Effect.annotateCurrentSpan({
-          "instance.id": target.id,
-          "instance.kind": target.kind,
-        })
-        const verbs = verbsOf(target.kind)
-        const ask = verbs && verb.of(verbs)
-        if (!ask) {
-          return yield* Effect.fail(new Error(verb.lacks(nounOf(target.kind))))
-        }
-        const prepared = yield* ask(asker, target, input)
+        const { target, verb: ask } = yield* locate(
+          args.input,
+          verb.of,
+          verb.lacks
+        )
+        const prepared = yield* ask(asker, target, args.input)
         return { prepared: prepared as Prepared<Answer>, target }
       }),
     locks: ({ context }) => context.prepared.locks,
     run: ({ context }) => context.prepared.run,
-    // Recorded as scopes spell its kind, with every other change to it.
-    audit: ({ context: { target } }) => ({
-      id: target.id,
-      kind: target.kind === "gateway" ? target.kind : scopeType(target.kind),
-      relayId: target.relayId,
-    }),
+    audit: ({ context: { target } }) => auditOf(target),
   })
 
 /** Starts, stops, restarts or kills an instance. */
@@ -143,3 +176,75 @@ export const instanceRename = instanceVerb<
   of: (verbs) => verbs.rename,
   lacks: (noun) => `A ${noun} isn't renamed this way`,
 })
+
+/**
+ * Deletes a game server, an App or a database. Once its kind's verb finds
+ * the person may and has confirmed it, it starts the instance's deletion
+ * (`resource.delete`), which outlives a restart and holds the instance
+ * whole, in lanes of its own, until it ends; so this takes none. A tunnel
+ * is deleted with its own page's `tunnel.remove`, and refused here.
+ */
+export const instanceDelete = operation<InstanceTarget & DeleteInput>()<
+  ResourceDeletion,
+  unknown,
+  AppServices,
+  {
+    readonly asker: Asker
+    readonly deletion: Deletion
+    readonly resource: {
+      readonly id: string
+      readonly kind: ResourceType
+      readonly relayId: string
+    }
+    readonly target: InstanceLocation
+  }
+>({
+  name: "instance.delete",
+  doing: (_input, { target }) => `Deleting this ${nounOf(target.kind)}`,
+  authorize: (args) =>
+    Effect.gen(function* () {
+      const asker = yield* asking(args)
+      const { target, verb } = yield* locate(
+        args.input,
+        (verbs) => verbs.delete,
+        (noun) => `A ${noun} isn't deleted this way`
+      )
+      const deletion = yield* verb(asker, target, args.input)
+      // Only a game server, an App or a database has the verb.
+      if (!Schema.is(ResourceKind)(target.kind) || target.relayId === null) {
+        return yield* Effect.die(new Error(`A ${target.kind} can't be deleted`))
+      }
+      const resource = {
+        id: target.id,
+        kind: scopeType(target.kind),
+        relayId: target.relayId,
+      }
+      return { asker, deletion, resource, target }
+    }),
+  locks: () => [],
+  run: ({ actor, context: { asker, deletion, resource } }) =>
+    requestResourceDeletionEffect({
+      ...deletion,
+      credentialId: actor.credentialId,
+      kind: resource.kind,
+      relayId: resource.relayId,
+      resourceId: resource.id,
+      user: asker.person,
+    }),
+  audit: ({ context: { target } }) => auditOf(target),
+})
+
+/**
+ * Deletes an instance for whoever asked, from a page or the CLI, and waits a
+ * while for it to end. One that outlasts the wait goes on in the background
+ * (`ResourceDeletionContinuesError`); one that stops says why
+ * (`ResourceDeletionError`).
+ */
+export async function deleteInstanceFor(
+  caller: OperationCaller,
+  input: InstanceTarget & DeleteInput
+): Promise<{ readonly deleted: true }> {
+  const deletion = await runOperationPromise(instanceDelete, input, caller)
+  await awaitResourceDeletion(deletion)
+  return { deleted: true }
+}

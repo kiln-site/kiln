@@ -1,4 +1,5 @@
 import {
+  databaseEngineSupportsLogicalBackups,
   instanceNouns,
   instancePowerPermission,
   relayDatabaseNameSchema,
@@ -8,11 +9,18 @@ import {
 import { Effect } from "effect"
 import { z } from "zod"
 
-import { renameManagedDatabaseRecordEffect } from "@/effect/managed-databases"
+import {
+  listManagedDatabaseRecordsEffect,
+  renameManagedDatabaseRecordEffect,
+} from "@/effect/managed-databases"
 import { promiseEffect } from "@/effect/promise"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
+import { requireDeleteConfirmationEffect } from "@/lib/delete-confirmation.server"
+import type { PersistedRelay } from "@/lib/relay-registry"
 import { redeployDatabase } from "@/server/instance-deploy.server"
 import {
   databaseForViewer,
+  databaseRpc,
   publishDatabaseChange,
 } from "@/server/managed-database-access"
 
@@ -21,6 +29,7 @@ import {
   asked,
   relayOf,
   resourceVerb,
+  withoutVolumes,
   type InstanceVerbs,
 } from "./kind.server"
 
@@ -131,4 +140,72 @@ export const databases = {
       return { kind: "database" as const, name }
     }),
   }),
+
+  // Backed up first, when that's asked, only if it holds data a dump can
+  // reach: not one that never finished provisioning, nor one its Relay
+  // lists nothing of, as when an earlier delete stopped partway, whose
+  // leftover data volume the Relay keeps.
+  delete: Effect.fnUntraced(function* (asker, target, input) {
+    yield* withoutVolumes(input, instanceNouns.database)
+    const relay = yield* relayOf(target)
+    const scope = {
+      databaseId: target.id,
+      relayId: target.relayId,
+      user: asker.person,
+    }
+    yield* requireRelayPermissionEffect({
+      ...scope,
+      permission: "database.delete",
+    })
+    const database = (yield* listManagedDatabaseRecordsEffect()).find(
+      (record) => record.relayId === relay.id && record.databaseId === target.id
+    )
+    if (!database) {
+      return yield* Effect.fail(new Error("Database not found on this Relay"))
+    }
+    yield* requireDeleteConfirmationEffect({
+      confirmation: input.confirmation,
+      name: database.name,
+      password: input.password,
+      user: asker.person,
+    })
+    const finalBackup =
+      input.createBackup &&
+      (yield* onRelay(relay, target.id, asker.subject)) === "running" &&
+      databaseEngineSupportsLogicalBackups(database.engine)
+    if (finalBackup) {
+      yield* requireRelayPermissionEffect({
+        ...scope,
+        permission: "backup.create",
+      })
+    }
+    return { finalBackup, storageId: input.storageId }
+  }),
 } satisfies InstanceVerbs<"database">
+
+// What its Relay has of the database: nothing, a provisioning job, or the
+// database itself. Only this database: its detail tells a failed
+// provisioning job from a database that exists but failed, which share an
+// observed state.
+const onRelay = (relay: PersistedRelay, databaseId: string, subject: string) =>
+  promiseEffect(() =>
+    databaseRpc(
+      relay,
+      "database.list",
+      { requests: [{ id: databaseId, view: "detail" }] },
+      30_000,
+      subject
+    )
+  ).pipe(
+    Effect.map((answer) => {
+      const [item] = z
+        .array(
+          z.object({ database: relayManagedDatabaseSchema.optional() }).loose()
+        )
+        .parse(answer)
+      if (!item) return "missing" as const
+      return item.database?.provisioning
+        ? ("provisioning" as const)
+        : ("running" as const)
+    })
+  )

@@ -21,6 +21,7 @@ import {
   appRecords,
   deletionRelay as relay,
   deletionUntil as until,
+  failBackup,
   nextBackup,
   operationsEnded,
   owner,
@@ -76,24 +77,6 @@ const deleteServer = (user = owner) =>
     resourceId: serverId,
     storageId: null,
     user,
-  })
-
-// The Relay reports a final backup failed, as reconciling records it.
-const failBackup = (backupId: string) =>
-  Effect.gen(function* () {
-    const database = yield* Database
-    yield* database.execute(
-      "test.failBackup",
-      `UPDATE kiln_backup SET status = 'failed' WHERE id = ?`,
-      [backupId]
-    )
-    yield* database.execute(
-      "test.failBackupTask",
-      `UPDATE kiln_backup_task SET status = 'failed',
-              error = 'Relay disk is full'
-        WHERE backup_id = ?`,
-      [backupId]
-    )
   })
 
 describeMysql("Deleting a game server or database", () => {
