@@ -388,6 +388,11 @@ function upsertInstancesStatement(
  * snapshots never create or remove records: Hearth records a server when it
  * creates one and removes the record when it deletes one, so a snapshot read
  * before a deletion cannot bring the server back.
+ *
+ * The instance directory does learn where each server a Relay reports is,
+ * as it does when Hearth starts: a Relay paired with servers already on it
+ * has them found by their IDs at once, not from Hearth's next start. One
+ * whose ID another instance holds is refused, as then.
  */
 export const updateInstanceDirectoryEffect = Effect.fn(
   "instances.directory.update"
@@ -397,6 +402,10 @@ export const updateInstanceDirectoryEffect = Effect.fn(
     "instance.count": instances.length,
   })
   if (instances.length === 0) return
+  yield* claimServerIdsEffect(
+    relayId,
+    instances.map((instance) => instance.id)
+  )
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
   const incoming = instances
@@ -433,9 +442,11 @@ export const updateInstanceDirectoryEffect = Effect.fn(
 const claimServerIdsEffect = Effect.fn("instances.registry.claimIds")(
   function* (relayId: string, ids: ReadonlyArray<string>) {
     const directory = yield* InstanceDirectory
-    const refused = yield* directory.claimEach(
-      "server",
-      ids.map((id) => ({ id, relayId }))
+    const refused = new Set(
+      (yield* directory.claimEach(
+        "server",
+        ids.map((id) => ({ id, relayId }))
+      )).map(({ id }) => id)
     )
     if (refused.size > 0) {
       yield* Effect.logWarning(

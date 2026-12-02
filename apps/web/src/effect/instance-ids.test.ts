@@ -150,15 +150,11 @@ describeMysql("The instance directory", () => {
           { id: app, relayId: there },
           { id: server, relayId: there },
         ])
-        assert.deepStrictEqual([...refused], [app])
+        assert.deepStrictEqual(refused, [{ id: app, relayId: there }])
         assert.strictEqual((yield* directory.locate(server)).relayId, there)
         assert.deepStrictEqual(
-          [
-            ...(yield* directory.claimEach("server", [
-              { id: server, relayId: here },
-            ])),
-          ],
-          [server]
+          yield* directory.claimEach("server", [{ id: server, relayId: here }]),
+          [{ id: server, relayId: here }]
         )
         // No second App was recorded under it.
         const sql = yield* SqlClient.SqlClient

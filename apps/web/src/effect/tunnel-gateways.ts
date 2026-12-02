@@ -45,16 +45,32 @@ interface DeploymentRow extends RowDataPacket {
 
 // The directory learns which Relay each gateway is on, as it does when
 // Hearth reserves one's ID: a gateway a Relay reports that Hearth never
-// reserved, as after a failed connect, is found by its ID all the same. One
-// the directory already holds as something else is left to what holds it.
+// reserved, as after a failed connect, is found by its ID all the same.
 // Those it has already cost one read, so reading tunnels stays cheap.
-const placeGateways = (deployments: ReadonlyArray<PersistedGateway>) =>
-  InstanceDirectory.use((directory) =>
-    directory.claimEach(
-      "gateway",
-      deployments.map(({ id, relayId }) => ({ id, relayId }))
-    )
+//
+// An ID the directory holds as something else stays what it is there, so
+// nothing reaches such a gateway by its ID. Hearth hands out every ID, so
+// only a Relay that misreports its own does this; it is logged, and the
+// gateway is recorded as it was before the directory placed any.
+const placeGateways = Effect.fnUntraced(function* (
+  deployments: ReadonlyArray<PersistedGateway>
+) {
+  const directory = yield* InstanceDirectory
+  const refused = yield* directory.claimEach(
+    "gateway",
+    deployments.map(({ id, relayId }) => ({ id, relayId }))
   )
+  if (refused.length === 0) return
+  yield* Effect.logWarning(
+    "Gateways a Relay reported have IDs that belong to other instances",
+    {
+      "instance.ids": refused.map(({ id }) => id).join(" "),
+      "relay.ids": [...new Set(refused.map(({ relayId }) => relayId))].join(
+        " "
+      ),
+    }
+  )
+})
 
 /**
  * Records the deployments Hearth saw on Relays. Returns how many it hadn't
