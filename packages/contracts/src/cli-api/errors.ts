@@ -1,0 +1,88 @@
+import { Schema } from "effect"
+
+// What every CLI API refusal carries: a message safe to show, whether asking
+// again may help, the request it answers, so an operator can find it in
+// Hearth's traces, and a short detail where there is one.
+const fields = {
+  message: Schema.String,
+  retryable: Schema.Boolean,
+  requestId: Schema.optionalKey(Schema.String),
+  detail: Schema.optionalKey(Schema.String),
+}
+
+/** No credential, or one that is unknown, revoked or expired. */
+export class CliUnauthenticated extends Schema.TaggedError<CliUnauthenticated>()(
+  "CliUnauthenticated",
+  fields,
+  { httpApiStatus: 401 }
+) {}
+
+/**
+ * Not allowed: a permission the caller lacks, a read-only credential asked to
+ * change something, an account that is disabled or unverified, or a wrong
+ * confirmation or password.
+ */
+export class CliForbidden extends Schema.TaggedError<CliForbidden>()(
+  "CliForbidden",
+  fields,
+  { httpApiStatus: 403 }
+) {}
+
+/**
+ * No such instance, Relay or backup, or none the caller may see, so one that
+ * exists out of reach answers the same as one that doesn't.
+ */
+export class CliNotFound extends Schema.TaggedError<CliNotFound>()(
+  "CliNotFound",
+  fields,
+  { httpApiStatus: 404 }
+) {}
+
+/** Its state doesn't allow it now; `retryable` when it is only busy. */
+export class CliConflict extends Schema.TaggedError<CliConflict>()(
+  "CliConflict",
+  fields,
+  { httpApiStatus: 409 }
+) {}
+
+/** A malformed request, or a verb the instance's kind doesn't have. */
+export class CliInvalid extends Schema.TaggedError<CliInvalid>()(
+  "CliInvalid",
+  fields,
+  { httpApiStatus: 400 }
+) {}
+
+/** Too many attempts, such as wrong passwords, lately. */
+export class CliRateLimited extends Schema.TaggedError<CliRateLimited>()(
+  "CliRateLimited",
+  fields,
+  { httpApiStatus: 429 }
+) {}
+
+/** The Relay is away or refused. */
+export class CliRelayUnavailable extends Schema.TaggedError<CliRelayUnavailable>()(
+  "CliRelayUnavailable",
+  fields,
+  { httpApiStatus: 502 }
+) {}
+
+/** Anything else. Its message is generic and never the cause's. */
+export class CliUnexpected extends Schema.TaggedError<CliUnexpected>()(
+  "CliUnexpected",
+  fields,
+  { httpApiStatus: 500 }
+) {}
+
+/** Every way the CLI API refuses, on every endpoint. */
+export const cliErrors = [
+  CliUnauthenticated,
+  CliForbidden,
+  CliNotFound,
+  CliConflict,
+  CliInvalid,
+  CliRateLimited,
+  CliRelayUnavailable,
+  CliUnexpected,
+] as const
+
+export type CliError = InstanceType<(typeof cliErrors)[number]>

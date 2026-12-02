@@ -152,7 +152,7 @@ export class BrickCatalog {
     const ids = new Set<string>()
     for (const brick of bricks) {
       if (ids.has(brick.metadata.id)) {
-        throw recipeError(
+        throw recipeRefusal(
           "duplicate_brick_id",
           this.#catalogUrl.href,
           `Catalog contains duplicate Brick id ${brick.metadata.id}`
@@ -181,7 +181,7 @@ export class BrickCatalog {
       return this.#loadRecipe(url, true)
     }
     if (url.protocol !== "https:") {
-      throw recipeError(
+      throw recipeRefusal(
         "insecure_recipe_source",
         url.href,
         "Custom Brick recipes must use HTTPS"
@@ -196,7 +196,7 @@ export class BrickCatalog {
 
   async #loadRecipe(source: URL, fromCatalog: boolean): Promise<BrickRecipe> {
     if (!fromCatalog && source.protocol !== "https:") {
-      throw recipeError(
+      throw recipeRefusal(
         "insecure_recipe_source",
         source.href,
         "Custom Brick recipes must use HTTPS"
@@ -206,7 +206,7 @@ export class BrickCatalog {
       parseYaml(await readDocument(source, this.#catalogUrl), source)
     )
     if (!parsed.success) {
-      throw recipeError(
+      throw recipeFailure(
         "invalid_recipe",
         source.href,
         parsed.error.issues
@@ -297,7 +297,7 @@ async function writeBrickSnapshot(
 function recordedBrickRecipe(document: unknown): BrickRecipe {
   const read = readBrickRecipe(document)
   if (!read.success) {
-    throw recipeError(
+    throw recipeFailure(
       "invalid_recipe",
       "snapshot",
       read.error.issues
@@ -350,7 +350,7 @@ export function gameServerBrick(
   source = recipe.metadata.id
 ): GameServerBrick {
   const unsupported = (reason: string) =>
-    recipeError("unsupported_brick", source, reason)
+    recipeRefusal("unsupported_brick", source, reason, recipe.metadata.id)
   if (recipe.kind !== "game-server") {
     throw unsupported(`A ${recipe.kind} Brick isn't a game server`)
   }
@@ -474,7 +474,14 @@ export function tunnelBrick(
   source: string
 ): TunnelBrickRecord {
   const problem = tunnelBrickProblem(recipe)
-  if (problem) throw recipeError("unsupported_brick", source, problem)
+  if (problem) {
+    throw recipeRefusal(
+      "unsupported_brick",
+      source,
+      problem,
+      recipe.metadata.id
+    )
+  }
   return {
     id: recipe.metadata.id,
     images: tunnelBrickImages(recipe),
@@ -505,7 +512,7 @@ export function databaseBrick(
   source = recipe.metadata.id
 ): DatabaseBrick {
   const unsupported = (reason: string) =>
-    recipeError("unsupported_brick", source, reason)
+    recipeRefusal("unsupported_brick", source, reason, recipe.metadata.id)
   // What its type needs of it, which Hearth checks before offering it.
   const problem = databaseBrickProblem(recipe)
   if (problem) throw unsupported(problem)
@@ -606,7 +613,7 @@ export function resolveDatabaseBrick(
 
 // Kiln's login, rotation, dumps and viewer for a type rely on its image.
 function unsupportedImage(source: string, engine: DatabaseEngine) {
-  return recipeError(
+  return recipeRefusal(
     "unsupported_brick",
     source,
     `A ${engine} database runs from the ${databaseEngineRuntimes[engine].image} image, at a tag`
@@ -629,10 +636,11 @@ function brickAnswered(
     (name) => !inputs.some((definition) => definition.key === name)
   )
   if (unknown.length > 0) {
-    throw recipeError(
+    throw recipeRefusal(
       "unknown_variable",
       source,
-      `Unknown Brick variable${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`
+      `Unknown Brick variable${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`,
+      recipe.metadata.id
     )
   }
 
@@ -650,14 +658,15 @@ function brickAnswered(
   }
   const problem = brickAnswersProblem(inputs, values)
   if (problem) {
-    throw recipeError(
+    throw recipeRefusal(
       problem.code === "missing"
         ? "missing_variable"
         : problem.code === "invalid"
           ? "invalid_variable"
           : "unsupported_suggestion",
       source,
-      problem.message
+      problem.message,
+      recipe.metadata.id
     )
   }
 
@@ -667,10 +676,11 @@ function brickAnswered(
       if (name === "brick.name") return recipe.metadata.name
       if (Object.hasOwn(supplied, name)) return supplied[name]
       if (!Object.hasOwn(values, name)) {
-        throw recipeError(
+        throw recipeRefusal(
           "missing_variable",
           source,
-          `Template references unresolved variable ${name}`
+          `Template references unresolved variable ${name}`,
+          recipe.metadata.id
         )
       }
       return String(values[name])
@@ -690,10 +700,11 @@ export function resolveBrick(
   const { interpolate, values } = brickAnswered(recipe, input, source)
   const memory = deploy.memory === undefined ? null : interpolate(deploy.memory)
   if (memory !== null && !/^\d+[bkmgt]$/iu.test(memory)) {
-    throw recipeError(
+    throw recipeRefusal(
       "invalid_resource",
       source,
-      "Resolved memory must be a Docker memory value such as 2G"
+      "Resolved memory must be a Docker memory value such as 2G",
+      recipe.metadata.id
     )
   }
   const image = interpolate(deploy.image)
@@ -717,7 +728,7 @@ function parseCatalog(text: string): BrickCatalogDocument {
   const source = new URL("https://catalog.invalid/catalog.yml")
   const parsed = brickCatalogDocumentSchema.safeParse(parseYaml(text, source))
   if (!parsed.success) {
-    throw recipeError(
+    throw recipeFailure(
       "invalid_catalog",
       "catalog",
       parsed.error.issues
@@ -737,7 +748,7 @@ function parseYaml(text: string, source: URL): unknown {
     uniqueKeys: true,
   })
   if (document.errors.length > 0) {
-    throw recipeError(
+    throw recipeFailure(
       "invalid_yaml",
       source.href,
       document.errors[0]?.message ?? "Invalid YAML"
@@ -754,7 +765,7 @@ async function readDocument(
     validateLocalSource(source, configuredCatalog)
     const content = await readFile(fileURLToPath(source), "utf8")
     if (Buffer.byteLength(content) > MAX_DOCUMENT_BYTES) {
-      throw recipeError(
+      throw recipeRefusal(
         "document_too_large",
         source.href,
         "Brick document exceeds 1 MiB"
@@ -763,7 +774,7 @@ async function readDocument(
     return content
   }
   if (source.protocol !== "https:") {
-    throw recipeError(
+    throw recipeRefusal(
       "insecure_recipe_source",
       source.href,
       "Brick documents must use HTTPS"
@@ -779,7 +790,7 @@ function readHttpsDocument(
 ): Promise<string> {
   if (source.protocol !== "https:") {
     return Promise.reject(
-      recipeError(
+      recipeRefusal(
         "insecure_recipe_redirect",
         originalSource.href,
         "Brick source redirected away from HTTPS"
@@ -789,7 +800,7 @@ function readHttpsDocument(
   const literal = source.hostname.replace(/^\[|\]$/gu, "")
   if (isIP(literal) !== 0 && !isPublicRemoteAddress(literal)) {
     return Promise.reject(
-      recipeError(
+      recipeRefusal(
         "blocked_recipe_address",
         originalSource.href,
         "Brick source resolves to a private or reserved network address"
@@ -812,7 +823,7 @@ function readHttpsDocument(
           discardResponse(response)
           if (redirects >= MAX_REDIRECTS) {
             rejectDocument(
-              recipeError(
+              recipeRefusal(
                 "too_many_recipe_redirects",
                 originalSource.href,
                 `Brick source exceeded ${MAX_REDIRECTS} redirects`
@@ -823,7 +834,7 @@ function readHttpsDocument(
           const redirected = Result.try(() => new URL(redirectLocation, source))
           if (Result.isFailure(redirected)) {
             rejectDocument(
-              recipeError(
+              recipeRefusal(
                 "invalid_recipe_redirect",
                 originalSource.href,
                 "Brick source returned an invalid redirect URL"
@@ -850,7 +861,7 @@ function readHttpsDocument(
         if (status < 200 || status >= 300) {
           discardResponse(response)
           rejectDocument(
-            recipeError(
+            recipeRefusal(
               "recipe_fetch_failed",
               originalSource.href,
               `Brick source returned HTTP ${status}`
@@ -862,7 +873,7 @@ function readHttpsDocument(
         if (declaredLength > MAX_DOCUMENT_BYTES) {
           discardResponse(response)
           rejectDocument(
-            recipeError(
+            recipeRefusal(
               "document_too_large",
               originalSource.href,
               "Brick document exceeds 1 MiB"
@@ -884,15 +895,17 @@ function readHttpsDocument(
     )
     request.on("error", (cause: Error) => {
       rejectDocument(
-        recipeError(
-          cause instanceof BlockedRemoteAddressError
-            ? "blocked_recipe_address"
-            : "recipe_fetch_failed",
-          originalSource.href,
-          cause instanceof BlockedRemoteAddressError
-            ? "Brick source resolves to a private or reserved network address"
-            : cause.message
-        )
+        cause instanceof BlockedRemoteAddressError
+          ? recipeRefusal(
+              "blocked_recipe_address",
+              originalSource.href,
+              "Brick source resolves to a private or reserved network address"
+            )
+          : recipeFailure(
+              "recipe_fetch_failed",
+              originalSource.href,
+              cause.message
+            )
       )
     })
   })
@@ -916,7 +929,9 @@ function readResponseDocument(
       if (settled) return
       settled = true
       response.destroy()
-      rejectDocument(recipeError("recipe_fetch_failed", source, cause.message))
+      rejectDocument(
+        recipeFailure("recipe_fetch_failed", source, cause.message)
+      )
     }
 
     response.setEncoding("utf8")
@@ -927,7 +942,7 @@ function readResponseDocument(
         settled = true
         response.destroy()
         rejectDocument(
-          recipeError(
+          recipeRefusal(
             "document_too_large",
             source,
             "Brick document exceeds 1 MiB"
@@ -960,7 +975,7 @@ function readResponseDocument(
 
 function validateLocalSource(source: URL, configuredCatalog: URL): void {
   if (configuredCatalog.protocol !== "file:") {
-    throw recipeError(
+    throw recipeRefusal(
       "local_recipe_forbidden",
       source.href,
       "Local recipes require an explicitly configured file catalog"
@@ -969,7 +984,7 @@ function validateLocalSource(source: URL, configuredCatalog: URL): void {
   const root = dirname(resolve(fileURLToPath(configuredCatalog)))
   const candidate = resolve(fileURLToPath(source))
   if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) {
-    throw recipeError(
+    throw recipeRefusal(
       "local_recipe_forbidden",
       source.href,
       "Local recipe must be inside the configured catalog directory"
@@ -979,7 +994,7 @@ function validateLocalSource(source: URL, configuredCatalog: URL): void {
 
 function validateCatalogProtocol(url: URL): void {
   if (url.protocol !== "https:" && url.protocol !== "file:") {
-    throw recipeError(
+    throw recipeRefusal(
       "insecure_catalog_source",
       url.href,
       "Brick catalog must use HTTPS or an explicitly configured file URL"
@@ -992,15 +1007,33 @@ function parseUrl(value: string, base: string | URL): URL {
     () => new URL(value, base instanceof URL ? base : undefined)
   ).pipe(
     Result.getOrThrowWith(() =>
-      recipeError("invalid_recipe_url", value, "Invalid recipe URL")
+      recipeRefusal("invalid_recipe_url", value, "Invalid recipe URL")
     )
   )
 }
 
-function recipeError(
+// Words the Relay wrote for whoever asked, which Hearth may pass on.
+function recipeRefusal(
+  code: string,
+  source: string,
+  reason: string,
+  brick?: string
+): BrickRecipeError {
+  return BrickRecipeError.make({
+    code,
+    source,
+    reason,
+    refusal: true,
+    ...(brick === undefined ? {} : { brick }),
+  })
+}
+
+// Text the Relay only carries, a parser's or a remote's, which may name what
+// it read or where: Hearth reports it rather than passing it on.
+function recipeFailure(
   code: string,
   source: string,
   reason: string
 ): BrickRecipeError {
-  return BrickRecipeError.make({ code, source, reason })
+  return BrickRecipeError.make({ code, source, reason, refusal: false })
 }

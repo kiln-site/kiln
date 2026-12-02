@@ -18,11 +18,7 @@ import {
   attachRelayOwnersEffect,
   type RelayOwnerFields,
 } from "@/effect/relay-owners"
-import {
-  isPlatformAdmin,
-  isRelayCreator,
-  listUserGrants,
-} from "@/lib/access-control"
+import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
 import {
   relayScope,
   resolveScopeAuthorization,
@@ -32,7 +28,6 @@ import {
   permissionsForRelayClientPolicy,
   type AccessPermission,
 } from "@workspace/contracts"
-import { grantHasPermission } from "@/lib/permissions"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -47,6 +42,7 @@ import {
 } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { removeRelayThenCleanup } from "@/server/relay-removal"
+import { managedRelays } from "@/server/relay-snapshots.server"
 
 export type ManagedRelay = PersistedRelay & RelayOwnerFields
 
@@ -171,28 +167,6 @@ const relayAudit = (relayId: string) => ({
 async function enabledRelay(relayId: string): Promise<PersistedRelay> {
   const { activeRelay } = await import("@/lib/relay-registry")
   return activeRelay(relayId)
-}
-
-async function managedRelays(
-  user: Awaited<ReturnType<typeof requireEligibleResourceUser>>,
-  relayId?: string
-): Promise<Array<PersistedRelay>> {
-  const { listPersistedRelays } = await import("@/lib/relay-registry")
-  const relays = await listPersistedRelays()
-  if (isPlatformAdmin(user)) {
-    return relayId ? relays.filter((relay) => relay.id === relayId) : relays
-  }
-  const grants = await listUserGrants(user.id, relayId)
-  return relays.filter(
-    (relay) =>
-      (!relayId || relay.id === relayId) &&
-      grants.some(
-        (grant) =>
-          grant.relayId === relay.id &&
-          grant.resourceType === "relay" &&
-          grantHasPermission(grant, "relay.read")
-      )
-  )
 }
 
 export const getRelays = createServerFn({ method: "GET" }).handler(async () => {

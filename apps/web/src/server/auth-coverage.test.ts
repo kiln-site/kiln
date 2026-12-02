@@ -1,5 +1,11 @@
 import { resolve } from "node:path"
 
+import {
+  CliApi,
+  CliAuthentication,
+  CliChanges,
+  CliRequests,
+} from "@workspace/contracts"
 import ts from "typescript"
 import { describe, expect, it } from "vite-plus/test"
 
@@ -40,6 +46,13 @@ const readOnlyCliCalls: Record<string, string> = {
   getCliBackupDownloadEffect: "Prepares a download link; reads only",
   revokeCliCredentialEffect: "Signs this CLI out",
 }
+
+// CLI API endpoints (`group.endpoint`) that change something yet stay open
+// to read-only credentials.
+const readOnlyCliEndpoints: Record<string, string> = {}
+
+// CLI API endpoints that change something without running an operation.
+const cliEndpointsNotOperations: Record<string, string> = {}
 
 // Deleting a game server, database, App, or volume asks its name and the
 // account password, from the browser and the CLI alike: each of these must
@@ -125,6 +138,10 @@ const cliAccessFile = resolve(webRoot, "src/effect/cli-access.ts")
 const operationFile = resolve(webRoot, "src/operations/operation.ts")
 const durableOperationFile = resolve(webRoot, "src/operations/durable.ts")
 const cliRouteFile = resolve(webRoot, "src/routes/api.cli.v1.$.ts")
+const cliApiHandlersFile = resolve(
+  webRoot,
+  "src/server/cli-api/handlers.server.ts"
+)
 const deleteConfirmationFile = resolve(
   webRoot,
   "src/lib/delete-confirmation.server.ts"
@@ -191,6 +208,73 @@ describe("API authentication", () => {
       )
       .map(({ name }) => name)
     expect(unchecked).toEqual([])
+  })
+
+  // The CLI API is defined once (docs/cli-api.md), so what each endpoint
+  // requires is read from its definition rather than trusted to its handler.
+  it("authenticates every CLI API endpoint", () => {
+    const endpoints = cliApiEndpoints()
+    expect(endpoints.length).toBeGreaterThan(10)
+    expect(
+      endpoints
+        .filter(
+          ({ endpoint }) =>
+            !endpoint.middlewares.has(CliAuthentication) ||
+            !endpoint.middlewares.has(CliRequests)
+        )
+        .map(({ id }) => id)
+    ).toEqual([])
+  })
+
+  it("refuses read-only credentials on every CLI API change", () => {
+    const changing = cliApiEndpoints().filter(({ changes }) => changes)
+    expect(
+      changing
+        .filter(
+          ({ endpoint, id }) =>
+            !endpoint.middlewares.has(CliChanges) &&
+            !(id in readOnlyCliEndpoints)
+        )
+        .map(({ id }) => id)
+    ).toEqual([])
+    // A GET is a read: one marked as changing something isn't one.
+    expect(
+      cliApiEndpoints()
+        .filter(
+          ({ changes, endpoint }) =>
+            !changes && endpoint.middlewares.has(CliChanges)
+        )
+        .map(({ id }) => id)
+    ).toEqual([])
+    expect(
+      Object.keys(readOnlyCliEndpoints).filter(
+        (id) => !changing.some((endpoint) => endpoint.id === id)
+      )
+    ).toEqual([])
+  })
+
+  it("runs every CLI API change as an operation", { timeout: 60_000 }, () => {
+    const reaches = reachabilityChecker(checker, isCliOperationRun)
+    const handlers = cliApiHandlers(program)
+    const endpoints = cliApiEndpoints()
+    // Every endpoint's handler is found, so none escapes the check below.
+    expect(
+      endpoints.filter(({ id }) => !handlers.has(id)).map(({ id }) => id)
+    ).toEqual([])
+    const changing = endpoints.filter(({ changes }) => changes)
+    expect(
+      changing
+        .filter(
+          ({ id }) =>
+            !(id in cliEndpointsNotOperations) && !reaches(handlers.get(id)!)
+        )
+        .map(({ id }) => id)
+    ).toEqual([])
+    expect(
+      Object.keys(cliEndpointsNotOperations).filter(
+        (id) => !changing.some((endpoint) => endpoint.id === id)
+      )
+    ).toEqual([])
   })
 
   it(
@@ -365,6 +449,57 @@ function mutatingCliCalls(program: ts.Program, checker: ts.TypeChecker) {
   return [...calls].map(([name, declaration]) => ({ name, declaration }))
 }
 
+// Every endpoint of the CLI API, and whether its method changes something.
+function cliApiEndpoints() {
+  return Object.values(CliApi.groups).flatMap((group) =>
+    Object.values(group.endpoints).map((endpoint) => ({
+      id: `${group.identifier}.${endpoint.identifier}`,
+      endpoint,
+      changes: !["GET", "HEAD", "OPTIONS"].includes(endpoint.method),
+    }))
+  )
+}
+
+// Each CLI API endpoint's handler, by `group.endpoint`: the function given
+// to `handlers.handle("endpoint", ...)` inside
+// `HttpApiBuilder.group(CliApi, "group", ...)`.
+function cliApiHandlers(program: ts.Program) {
+  const file = program.getSourceFile(cliApiHandlersFile)
+  if (!file) throw new Error("Missing the CLI API handlers")
+  const handlers = new Map<string, ts.Node>()
+  const visitGroup = (group: string, node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "handle"
+    ) {
+      const [name, handler] = node.arguments
+      if (name && ts.isStringLiteral(name) && handler) {
+        handlers.set(`${group}.${name.text}`, handler)
+      }
+    }
+    ts.forEachChild(node, (child) => visitGroup(group, child))
+  }
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === "HttpApiBuilder" &&
+      node.expression.name.text === "group"
+    ) {
+      const [, group, build] = node.arguments
+      if (group && ts.isStringLiteral(group) && build) {
+        visitGroup(group.text, build)
+        return
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return handlers
+}
+
 // Whether code reaches a target declaration through the functions it
 // references, following imports (including `await import(...)`
 // destructuring) across the app's source.
@@ -518,6 +653,17 @@ function isOperationRun(declaration: ts.Node) {
     (file === operationFile && name === "runOperationPromise") ||
     (file === durableOperationFile &&
       (name === "startDurableOperation" || name === "queueDurableOperation"))
+  )
+}
+
+// The CLI API runs operations as effects, which a server function doesn't.
+function isCliOperationRun(declaration: ts.Node) {
+  return (
+    isOperationRun(declaration) ||
+    (declaration.getSourceFile().fileName === operationFile &&
+      ts.isVariableDeclaration(declaration) &&
+      ts.isIdentifier(declaration.name) &&
+      declaration.name.text === "runOperation")
   )
 }
 

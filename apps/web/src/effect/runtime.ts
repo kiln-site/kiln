@@ -1,6 +1,6 @@
 import * as Telemetry from "@workspace/telemetry"
 import { Cause, Effect, Exit, Layer, ManagedRuntime } from "effect"
-import type { Fiber, Tracer } from "effect"
+import type { Context, Fiber, Tracer } from "effect"
 
 import type { AppCache } from "./cache"
 import { AppCacheLive } from "./cache"
@@ -86,6 +86,20 @@ export async function runAppEffect<TResult, TError>(
     throw new DOMException("The request was aborted", "AbortError")
   }
   throw Cause.squash(exit.cause)
+}
+
+/**
+ * This runtime's services, in the trace and operation of the promise code
+ * that asks, for an Effect HTTP app (`HttpRouter.toWebHandler`) to answer a
+ * request with: its handlers then share Hearth's one database pool,
+ * operations engine and telemetry, rather than building copies of them.
+ */
+export function appRequestContext(): Promise<Context.Context<AppServices>> {
+  return runtime.runPromise(
+    inCurrentOperation(
+      Telemetry.withActiveParent(Effect.context<AppServices>())
+    )
+  )
 }
 
 /** Runs a background check, such as a worker's idle poll, without tracing it. */

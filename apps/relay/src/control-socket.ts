@@ -50,7 +50,11 @@ import type {
   RelaySnapshot,
 } from "@workspace/contracts"
 
-import { RelayNotFoundError } from "./effect/errors.js"
+import {
+  BrickRecipeError,
+  RelayFilesystemError,
+  RelayNotFoundError,
+} from "./effect/errors.js"
 import { promiseEffect } from "./effect/promise.js"
 import {
   logRelayEvent,
@@ -2372,6 +2376,19 @@ function controlFailureFor(
   if (cause instanceof RelayNotFoundError) {
     return { code: "not_found", message: cause.message, retryable: false }
   }
+  // A Brick's answers or a file request that can't be done as asked, in
+  // words the Relay wrote for whoever asked (`refusal`), which Hearth may
+  // pass on. A parser's, a remote's or the system's own text is a failure.
+  if (cause instanceof BrickRecipeError && cause.refusal) {
+    return { code: "invalid_input", message: cause.message, retryable: false }
+  }
+  if (cause instanceof RelayFilesystemError && cause.refusal) {
+    return {
+      code: filesystemRefusal(cause.code),
+      message: cause.message,
+      retryable: false,
+    }
+  }
   if (cause instanceof InstallationReplaceError) {
     return { code: cause.code, message: cause.message, retryable: false }
   }
@@ -2387,6 +2404,21 @@ function controlFailureFor(
     code: "operation_failed",
     message: relayControlErrorMessage(cause),
     retryable: false,
+  }
+}
+
+// The control code of a file refusal the Relay worded for whoever asked.
+function filesystemRefusal(
+  code: string
+): "invalid_input" | "not_found" | "state_conflict" {
+  switch (code) {
+    case "not_found":
+      return "not_found"
+    case "file_changed":
+    case "target_exists":
+      return "state_conflict"
+    default:
+      return "invalid_input"
   }
 }
 

@@ -39,7 +39,7 @@ directory, and ask that kind's verb who may and what the change holds
 there, not an operation per kind.
 
 A server function or CLI endpoint runs it for the person it signed in, in
-its handler:
+its handler (CLI endpoints: see [CLI API](cli-api.md)):
 
 ```ts
 .handler(async ({ data }) =>

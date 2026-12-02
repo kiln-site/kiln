@@ -147,7 +147,9 @@ Three patterns are in place. Follow them when a capability moves.
   (`resource.delete`). A tunnel is deleted from its own page
   (`tunnel.remove`). A page and the CLI's power command
   run the same operation, so each takes the same lanes and tells open pages
-  the same way; the rest of the CLI still has paths of its own. A tunnel's
+  the same way. The CLI's new API ([CLI API](cli-api.md)) reads through the
+  pages' reads for every kind; its changes, and the rest of today's CLI,
+  still have paths of their own. A tunnel's
   act on every gateway it may, and a gateway is asked by its own ID.
 
 A capability usually moves in two steps: first onto one path with no key

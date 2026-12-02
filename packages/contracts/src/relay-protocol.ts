@@ -895,6 +895,41 @@ export type RelayControlRequest = typeof RelayControlRequestSchema.Type
 export type RelayControlCancel = typeof RelayControlCancelSchema.Type
 export type RelayControlResponse = typeof RelayControlResponseSchema.Type
 export type RelayControlError = typeof RelayControlErrorSchema.Type
+
+/**
+ * The Relay's refusals that carry a message it wrote for whoever asked, by
+ * what each means. Any other error code's message may be a failure's own
+ * text (`operation_failed`), naming the Relay's paths or infrastructure,
+ * which only its telemetry should see.
+ */
+export const relayRefusals = {
+  /** Hearth's client may not ask for this. */
+  forbidden: "forbidden",
+  /** What was asked can't be done as it is asked: fix the request. */
+  invalid_input: "invalid",
+  /** Something the request names isn't on the Relay. */
+  not_found: "not_found",
+  /** Something the Relay keeps says it mustn't run now. */
+  operation_refused: "conflict",
+  /** What it would change has changed, or is in the way. */
+  state_conflict: "conflict",
+  /** Busy: worth asking again shortly. */
+  too_many_requests: "busy",
+  operation_withdrawn: "busy",
+  /** Paused by an administrator. */
+  relay_paused: "unavailable",
+} as const satisfies Record<
+  string,
+  "busy" | "conflict" | "forbidden" | "invalid" | "not_found" | "unavailable"
+>
+
+/** What a Relay's refusal means, or null for a code that carries no words for people. */
+export const relayRefusalOf = (
+  code: string
+): (typeof relayRefusals)[keyof typeof relayRefusals] | null =>
+  Object.hasOwn(relayRefusals, code)
+    ? relayRefusals[code as keyof typeof relayRefusals]
+    : null
 export type RelayControlEvent = typeof RelayControlEventSchema.Type
 export type RelayControlClientMessage =
   typeof RelayControlClientMessageSchema.Type

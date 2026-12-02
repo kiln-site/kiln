@@ -137,6 +137,7 @@ import { Route as AppTunnelTunnelIdTerminalRouteImport } from './routes/_app/tun
 import { Route as ApiCliAuthDeviceRouteImport } from './routes/api.cli.auth.device'
 import { Route as ApiCliAuthTokenRouteImport } from './routes/api.cli.auth.token'
 import { Route as ApiCliV1SplatRouteImport } from './routes/api.cli.v1.$'
+import { Route as ApiCliV2SplatRouteImport } from './routes/api.cli.v2.$'
 import { Route as ApiTelemetryV1SignalRouteImport } from './routes/api.telemetry.v1.$signal'
 import { Route as AppAppAppIdFilesSplatRouteImport } from './routes/_app/app/$appId.files.$'
 import { Route as AppRelayRelayIdFilesSplatRouteImport } from './routes/_app/relay/$relayId.files.$'
@@ -792,6 +793,11 @@ const ApiCliV1SplatRoute = ApiCliV1SplatRouteImport.update({
   path: '/api/cli/v1/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiCliV2SplatRoute = ApiCliV2SplatRouteImport.update({
+  id: '/api/cli/v2/$',
+  path: '/api/cli/v2/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiTelemetryV1SignalRoute = ApiTelemetryV1SignalRouteImport.update({
   id: '/api/telemetry/v1/$signal',
   path: '/api/telemetry/v1/$signal',
@@ -949,6 +955,7 @@ export interface FileRoutesByFullPath {
   '/api/cli/auth/device': typeof ApiCliAuthDeviceRoute
   '/api/cli/auth/token': typeof ApiCliAuthTokenRoute
   '/api/cli/v1/$': typeof ApiCliV1SplatRoute
+  '/api/cli/v2/$': typeof ApiCliV2SplatRoute
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/app/$appId/': typeof AppAppAppIdIndexRoute
   '/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
@@ -1074,6 +1081,7 @@ export interface FileRoutesByTo {
   '/api/cli/auth/device': typeof ApiCliAuthDeviceRoute
   '/api/cli/auth/token': typeof ApiCliAuthTokenRoute
   '/api/cli/v1/$': typeof ApiCliV1SplatRoute
+  '/api/cli/v2/$': typeof ApiCliV2SplatRoute
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/app/$appId': typeof AppAppAppIdIndexRoute
   '/db/$databaseId': typeof AppDbDatabaseIdIndexRoute
@@ -1211,6 +1219,7 @@ export interface FileRoutesById {
   '/api/cli/auth/device': typeof ApiCliAuthDeviceRoute
   '/api/cli/auth/token': typeof ApiCliAuthTokenRoute
   '/api/cli/v1/$': typeof ApiCliV1SplatRoute
+  '/api/cli/v2/$': typeof ApiCliV2SplatRoute
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/_app/app/$appId/': typeof AppAppAppIdIndexRoute
   '/_app/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
@@ -1348,6 +1357,7 @@ export interface FileRouteTypes {
     | '/api/cli/auth/device'
     | '/api/cli/auth/token'
     | '/api/cli/v1/$'
+    | '/api/cli/v2/$'
     | '/api/telemetry/v1/$signal'
     | '/app/$appId/'
     | '/db/$databaseId/'
@@ -1473,6 +1483,7 @@ export interface FileRouteTypes {
     | '/api/cli/auth/device'
     | '/api/cli/auth/token'
     | '/api/cli/v1/$'
+    | '/api/cli/v2/$'
     | '/api/telemetry/v1/$signal'
     | '/app/$appId'
     | '/db/$databaseId'
@@ -1609,6 +1620,7 @@ export interface FileRouteTypes {
     | '/api/cli/auth/device'
     | '/api/cli/auth/token'
     | '/api/cli/v1/$'
+    | '/api/cli/v2/$'
     | '/api/telemetry/v1/$signal'
     | '/_app/app/$appId/'
     | '/_app/db/$databaseId/'
@@ -1659,6 +1671,7 @@ export interface RootRouteChildren {
   ApiCliAuthDeviceRoute: typeof ApiCliAuthDeviceRoute
   ApiCliAuthTokenRoute: typeof ApiCliAuthTokenRoute
   ApiCliV1SplatRoute: typeof ApiCliV1SplatRoute
+  ApiCliV2SplatRoute: typeof ApiCliV2SplatRoute
   ApiTelemetryV1SignalRoute: typeof ApiTelemetryV1SignalRoute
   ApiRelaysRelayIdBrowserSplatRoute: typeof ApiRelaysRelayIdBrowserSplatRoute
   ApiRelaysRelayIdPeerSplatRoute: typeof ApiRelaysRelayIdPeerSplatRoute
@@ -2562,6 +2575,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiCliV1SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/cli/v2/$': {
+      id: '/api/cli/v2/$'
+      path: '/api/cli/v2/$'
+      fullPath: '/api/cli/v2/$'
+      preLoaderRoute: typeof ApiCliV2SplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/telemetry/v1/$signal': {
       id: '/api/telemetry/v1/$signal'
       path: '/api/telemetry/v1/$signal'
@@ -2970,6 +2990,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCliAuthDeviceRoute: ApiCliAuthDeviceRoute,
   ApiCliAuthTokenRoute: ApiCliAuthTokenRoute,
   ApiCliV1SplatRoute: ApiCliV1SplatRoute,
+  ApiCliV2SplatRoute: ApiCliV2SplatRoute,
   ApiTelemetryV1SignalRoute: ApiTelemetryV1SignalRoute,
   ApiRelaysRelayIdBrowserSplatRoute: ApiRelaysRelayIdBrowserSplatRoute,
   ApiRelaysRelayIdPeerSplatRoute: ApiRelaysRelayIdPeerSplatRoute,

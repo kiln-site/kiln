@@ -30,6 +30,10 @@ export function isExpectedAppError(value: unknown): boolean {
     // The Relay refused a change it mustn't make now, as to a resource being
     // deleted or one an unfinished restore fences, as it should.
     (value.code === "operation_refused" ||
+      // A request it can't do as asked, or about something it hasn't.
+      value.code === "invalid_input" ||
+      value.code === "not_found" ||
+      value.code === "state_conflict" ||
       // A browser asked of a Relay that is away, as while it restarts.
       value.code === "browser_authorization_not_connected")
   ) {

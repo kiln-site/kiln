@@ -5,26 +5,22 @@ import { runAppEffect } from "@/effect/runtime"
 import { verifyTailscaleOAuthCredentialEffect } from "@/effect/tailscale-api"
 import { loadTunnelNameEffect } from "@/effect/tunnel-names"
 import { type TailscaleOAuthCredential } from "@/effect/tunnels"
-import { isPlatformAdmin, listUserGrants } from "@/lib/access-control"
-import { type AccessPermission } from "@/lib/permissions"
-import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { tunnelBricks } from "@/server/tunnel-bricks.server"
 import { createServerFn } from "@tanstack/react-start"
 import {
-  type TunnelOverview,
   addTunnelAliasOperation,
   configureTailscaleIntegrationOperation,
   configureTailscaleIntegrationSchema,
   connectTunnelOperation,
   createTunnelOperation,
   createTunnelSchema,
-  gatewayPermissions,
   inspectTailscaleControlPlane,
   loadTunnelCredential,
   loadTunnels,
   previewTailscaleIntegrationSchema,
+  readTunnels,
   primaryTunnelNameSchema,
   removeTunnelAliasOperation,
   removeTunnelAliasSchema,
@@ -50,70 +46,8 @@ export type {
   TunnelsResult,
 } from "@/server/tunnels.server"
 
-/**
- * The tunnels the viewer sees, and what they may do with each. A platform
- * administrator sees and changes them all, and the owner of one sees and
- * changes it. Anyone else sees a tunnel through a grant reaching a Relay one
- * of its gateways is on, with that gateway and what it connects there, as
- * `requireGatewayPermission` allows.
- */
-export const getTunnels = createServerFn({ method: "GET" }).handler(
-  async () => {
-    const user = await requireEligibleResourceUser()
-    const result = await loadTunnels()
-    if (isPlatformAdmin(user)) return result
-    const grants = await listUserGrants(user.id)
-    const relayPermissions = (relayId: string) => {
-      const held = effectiveScopePermissions(grants, {
-        relayId,
-        resourceId: relayId,
-        resourceType: "relay",
-      })
-      return held.has("instance.read")
-        ? gatewayPermissions.filter((permission) => held.has(permission))
-        : null
-    }
-    const tunnels = result.tunnels.flatMap((tunnel): Array<TunnelOverview> => {
-      if (tunnel.ownerId === user.id) {
-        return [{ ...tunnel, access: { ...tunnel.access, manage: true } }]
-      }
-      const permissions: Record<string, ReadonlyArray<AccessPermission>> = {}
-      for (const gateway of tunnel.gateways) {
-        const held = relayPermissions(gateway.relayId)
-        if (held) permissions[gateway.id] = held
-      }
-      const gateways = tunnel.gateways.filter(
-        ({ id }) => permissions[id] !== undefined
-      )
-      if (gateways.length === 0) return []
-      const relays = new Set(gateways.map(({ relayId }) => relayId))
-      const bindings = tunnel.bindings.filter(({ relayId }) =>
-        relays.has(relayId)
-      )
-      const members = new Set(bindings.map(({ memberId }) => memberId))
-      return [
-        {
-          ...tunnel,
-          access: { gateways: permissions, manage: false },
-          bindings,
-          gateways,
-          // Its Tailscale login is for those who change the tunnel.
-          integration: null,
-          names: tunnel.names.filter(({ memberId }) => members.has(memberId)),
-        },
-      ]
-    })
-    // Only the Relays of the tunnels the viewer sees.
-    const relays = new Set(
-      tunnels.flatMap(({ gateways }) => gateways.map(({ relayId }) => relayId))
-    )
-    return {
-      tunnels,
-      unavailableRelays: result.unavailableRelays.filter(({ id }) =>
-        relays.has(id)
-      ),
-    }
-  }
+export const getTunnels = createServerFn({ method: "GET" }).handler(async () =>
+  readTunnels(await requireEligibleResourceUser())
 )
 
 // The Bricks a gateway can be made from, for whoever is asked which.

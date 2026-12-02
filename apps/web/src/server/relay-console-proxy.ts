@@ -61,10 +61,6 @@ export async function* openHearthRelayConsoleStream(input: {
     throw new Error("Authentication required")
   }
   const { identity, resource } = input
-  // CLI credentials only follow servers' consoles.
-  if (!identity && resource.kind !== "instance") {
-    throw new Error("Only server consoles can be followed from the CLI")
-  }
   const prepare = () =>
     identity
       ? prepareConsoleCapabilityForIdentity({
@@ -75,9 +71,9 @@ export async function* openHearthRelayConsoleStream(input: {
         })
       : prepareConsoleCapabilityForUser({
           credentialId: input.credentialId!,
-          instanceId: resource.id,
           publicKeyJwk: browserKey,
           relayId: input.relayId,
+          resource,
           user: input.user!,
         })
   const prepared = await prepare()

@@ -185,17 +185,21 @@ interface PreparedBrowserCapability {
   relayCaCertificatePem: string | null
 }
 
+/**
+ * A capability to follow a resource's console for a CLI credential: the
+ * same authorization a browser's takes, with the credential as its session.
+ */
 export function prepareConsoleCapabilityForUser(input: {
   credentialId: string
-  instanceId: string
   publicKeyJwk: BrowserPublicKey
   relayId: string
+  resource: RelayConsoleResource
   user: AuthenticatedUser
 }): Promise<PreparedBrowserCapability> {
   return runAppEffect(
     "console.capability.prepareProxy",
     prepareBrowserCapabilityEffect({
-      actions: ["instance.console.read"],
+      actions: [relayConsoleReadActions[input.resource.kind]],
       authorizationSession: {
         id: input.credentialId,
         kind: "cli_credential",
@@ -204,7 +208,7 @@ export function prepareConsoleCapabilityForUser(input: {
       publicKeyJwk: input.publicKeyJwk,
       relayId: input.relayId,
       resolveBrowserMetadata: false,
-      resource: { id: input.instanceId, kind: "instance" },
+      resource: input.resource,
       identity: Effect.succeed({
         sessionId: `cli:${input.credentialId}`,
         user: input.user,
