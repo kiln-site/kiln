@@ -2376,14 +2376,18 @@ function controlFailureFor(
   if (cause instanceof RelayNotFoundError) {
     return { code: "not_found", message: cause.message, retryable: false }
   }
-  // A Brick's answers or a file request that can't be done as asked. Each
-  // says why in words for whoever asked, and isn't the Relay's error.
-  if (cause instanceof BrickRecipeError) {
+  // A Brick's answers or a file request that can't be done as asked, in
+  // words the Relay wrote for whoever asked (`refusal`), which Hearth may
+  // pass on. A parser's, a remote's or the system's own text is a failure.
+  if (cause instanceof BrickRecipeError && cause.refusal) {
     return { code: "invalid_input", message: cause.message, retryable: false }
   }
-  if (cause instanceof RelayFilesystemError) {
-    const code = filesystemRefusal(cause.code)
-    if (code) return { code, message: cause.message, retryable: false }
+  if (cause instanceof RelayFilesystemError && cause.refusal) {
+    return {
+      code: filesystemRefusal(cause.code),
+      message: cause.message,
+      retryable: false,
+    }
   }
   if (cause instanceof InstallationReplaceError) {
     return { code: cause.code, message: cause.message, retryable: false }
@@ -2403,15 +2407,11 @@ function controlFailureFor(
   }
 }
 
-// The control code of a file refusal, or null for a failure whose message
-// is the system's own, which names the Relay's paths.
+// The control code of a file refusal the Relay worded for whoever asked.
 function filesystemRefusal(
   code: string
-): "invalid_input" | "not_found" | "state_conflict" | null {
+): "invalid_input" | "not_found" | "state_conflict" {
   switch (code) {
-    case "io_error":
-    case "read_failed":
-      return null
     case "not_found":
       return "not_found"
     case "file_changed":

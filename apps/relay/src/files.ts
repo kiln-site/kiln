@@ -1757,12 +1757,7 @@ const uploadIntoParent = Effect.fn("relay.files.uploadIntoParent")(function* <
     (file) =>
       Effect.gen(function* () {
         yield* Stream.fromAsyncIterable(source, (cause) =>
-          makeFilesystemError(
-            "read_failed",
-            "upload.read",
-            errorMessage(cause),
-            cause
-          )
+          systemFilesystemFailure("read_failed", "upload.read", cause)
         ).pipe(
           Stream.runForEach((chunk) =>
             Effect.gen(function* () {
@@ -1917,12 +1912,7 @@ function optionalFileMetadata(path: string) {
       isMissingFile(cause)
         ? Effect.succeed(null)
         : Effect.fail(
-            makeFilesystemError(
-              "io_error",
-              "upload.statTarget",
-              errorMessage(cause),
-              cause
-            )
+            systemFilesystemFailure("io_error", "upload.statTarget", cause)
           )
     )
   )
@@ -1969,7 +1959,7 @@ function systemFilesystemError(operation: string, cause: unknown) {
       cause
     )
   }
-  return makeFilesystemError("io_error", operation, errorMessage(cause), cause)
+  return systemFilesystemFailure("io_error", operation, cause)
 }
 
 interface MutationEntry {
@@ -2841,7 +2831,7 @@ function archiveExtractionCause(
   if (cause instanceof RelayFilesystemError) return cause
   if (signal.aborted) return archiveExtractionCancelled()
   return isFilesystemIoError(cause)
-    ? archiveExtractionError("io_error", errorMessage(cause), cause)
+    ? systemFilesystemFailure("io_error", "mutation.unarchive", cause)
     : archiveExtractionError(
         "invalid_archive",
         "The archive could not be extracted",
@@ -2929,14 +2919,8 @@ function prepareFileWrite(
         : converted.success
     },
     catch: (cause) =>
-      makeFilesystemError(
-        "invalid_snbt",
-        "write.nbt",
-        cause instanceof Error
-          ? cause.message
-          : "The edited SNBT could not be encoded",
-        cause
-      ),
+      // The encoder's diagnostic, not words written for whoever asked.
+      systemFilesystemFailure("invalid_snbt", "write.nbt", cause),
   })
 }
 
@@ -2971,6 +2955,8 @@ function filesystemFailure(code: string, operation: string, reason: string) {
   return Effect.fail(makeFilesystemError(code, operation, reason))
 }
 
+// A refusal in words the Relay wrote for whoever asked, which Hearth may
+// pass on.
 function makeFilesystemError(
   code: string,
   operation: string,
@@ -2981,7 +2967,24 @@ function makeFilesystemError(
     code,
     operation,
     reason,
+    refusal: true,
     ...(cause === undefined ? {} : { cause }),
+  })
+}
+
+// A failure carrying the system's or a library's own text, which can name
+// the Relay's paths: Hearth reports it rather than passing it on.
+function systemFilesystemFailure(
+  code: string,
+  operation: string,
+  cause: unknown
+) {
+  return RelayFilesystemError.make({
+    code,
+    operation,
+    reason: errorMessage(cause),
+    refusal: false,
+    cause,
   })
 }
 

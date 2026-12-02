@@ -253,9 +253,9 @@ const fileRefusals: Record<string, RelayUnavailableError> = {
     requestId: "relay-request-1",
     retryable: false,
   }),
-  "level.dat": RelayUnavailableError.make({
+  "world.bin": RelayUnavailableError.make({
     code: "invalid_input",
-    message: "The edited SNBT could not be encoded",
+    message: "This file is binary and cannot be previewed as text",
     requestId: "relay-request-2",
     retryable: false,
   }),
@@ -683,11 +683,11 @@ describeMysql("what the CLI API lets a caller read", () => {
             message: "Nothing is at this path",
             retryable: false,
           })
-          const invalid = yield* read("level.dat")
+          const invalid = yield* read("world.bin")
           assert.strictEqual(invalid.status, 400)
           assert.include(invalid.body, {
             _tag: "CliInvalid",
-            message: "The edited SNBT could not be encoded",
+            message: "This file is binary and cannot be previewed as text",
           })
           const busy = yield* read("busy.txt")
           assert.strictEqual(busy.status, 409)

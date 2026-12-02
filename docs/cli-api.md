@@ -28,10 +28,15 @@ CLI is shown to what its caller may see, and each does only its part:
   refusals with the words it wrote for people, typed by their code
   (`relayRefusals` in `@workspace/contracts`: `not_found` is
   `CliNotFound`, `invalid_input` is `CliInvalid`, `operation_refused`,
-  `state_conflict` and a busy Relay are `CliConflict`). Any other Relay
-  failure, whose text may name its paths or infrastructure, is reported to
-  telemetry and answered as the Relay's with a generic message and the
-  Relay request's ID as `detail`; anything else is `CliUnexpected`.
+  `state_conflict` and a busy Relay are `CliConflict`). The Relay gives a
+  refusal's code only to words its own code wrote for whoever asked, marked
+  where they are written (`refusal` on its Brick and file errors), and
+  names a Brick in them by its ID, never by a path on its disk; a parser's
+  diagnostic, or a remote's or the system's own text, is its failure
+  (`operation_failed`). Any other Relay failure, whose text may name its paths or
+  infrastructure, is reported to telemetry and answered as the Relay's with
+  a generic message and the Relay request's ID as `detail`; anything else is
+  `CliUnexpected`.
 
 Three middlewares wrap every endpoint:
 

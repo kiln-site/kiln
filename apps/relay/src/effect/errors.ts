@@ -56,14 +56,27 @@ export class BrickRecipeError extends Schema.TaggedError<BrickRecipeError>()(
     code: Schema.String,
     source: Schema.String,
     reason: Schema.String,
+    /** The Brick's ID, once its document has been read. */
+    brick: Schema.optional(Schema.String),
+    /**
+     * Whether the reason is words the Relay wrote for whoever asked, which
+     * Hearth may pass on. False for text it only carries: a parser's
+     * diagnostic, or a transport's or a remote's own failure.
+     */
+    refusal: Schema.Boolean,
   }
 ) {
   // The message reaches whoever asked, the deployment's log and Hearth's
-  // record of it, none of which may read the instance's configuration. A
-  // source can carry credentials, so it is named without them.
+  // record of it, none of which may read the instance's configuration or
+  // the Relay's disk. The Brick is named by its ID, or by its HTTPS source
+  // without credentials; a local source is a path on the Relay.
   override get message() {
-    const source = publicBrickSource(this.source)
-    return source === undefined ? this.reason : `${this.reason} (${source})`
+    const named =
+      this.brick ??
+      (this.source.startsWith("https:")
+        ? publicBrickSource(this.source)
+        : undefined)
+    return named === undefined ? this.reason : `${this.reason} (${named})`
   }
 }
 
@@ -130,6 +143,12 @@ export class RelayFilesystemError extends Schema.TaggedError<RelayFilesystemErro
     code: Schema.String,
     operation: Schema.String,
     reason: Schema.String,
+    /**
+     * Whether the reason is words the Relay wrote for whoever asked, which
+     * Hearth may pass on. False for the system's own text, which names the
+     * Relay's paths.
+     */
+    refusal: Schema.Boolean,
     cause: Schema.optional(Schema.Defect()),
   }
 ) {

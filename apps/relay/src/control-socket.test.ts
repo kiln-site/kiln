@@ -5,13 +5,14 @@ import {
   sign,
   verify,
 } from "node:crypto"
-import { once } from "node:events"
-import { mkdtempSync, rmSync } from "node:fs"
+import { EventEmitter, once } from "node:events"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Duplex } from "node:stream"
+import { pathToFileURL } from "node:url"
 import { Deferred, Effect, Exit, Fiber, ManagedRuntime } from "effect"
 import { WebSocket, WebSocketServer } from "ws"
 import {
@@ -39,6 +40,24 @@ import type {
 } from "@workspace/contracts"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
+// A Brick's source that fails to answer, its transport's text naming where
+// it was going, which is what the network would say.
+vi.mock("node:https", async (importOriginal) => {
+  const https = await importOriginal<typeof import("node:https")>()
+  return {
+    ...https,
+    get: (url: URL, ...rest: Array<unknown>) => {
+      if (url.hostname !== "bricks.unreachable.test") {
+        return (https.get as (...args: Array<unknown>) => unknown)(url, ...rest)
+      }
+      const request = new EventEmitter()
+      queueMicrotask(() =>
+        request.emit("error", new Error(`connect ECONNREFUSED ${url.href}`))
+      )
+      return request
+    },
+  }
+})
 
 import { attachControlSocket } from "./control-socket.js"
 import {
@@ -47,7 +66,8 @@ import {
   type ControlDials,
 } from "./control-dial.js"
 import type { ControlSocketOptions } from "./control-socket.js"
-import { BrickRecipeError, RelayFilesystemError } from "./effect/errors.js"
+import { BrickCatalog, resolveBrick } from "./bricks.js"
+import { FilesystemDriver } from "./files.js"
 import { fingerprint } from "./effect/identity.js"
 import { makeRelayStateLayer, RelayStateStore } from "./effect/state.js"
 import type { RelayClientRole } from "./effect/state.js"
@@ -60,6 +80,7 @@ import {
 } from "./operation-plans.js"
 import { fakeDocker } from "./test/docker.js"
 import { databaseBrick } from "./test/database-bricks.js"
+import { testInstance, testRelayConfig } from "./test/fixtures.js"
 import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 import { DatabaseSync } from "node:sqlite"
 
@@ -606,43 +627,87 @@ describe("Relay control socket", () => {
   })
 
   // Hearth passes on a refusal's words only for the codes that say they are
-  // meant for whoever asked (`relayRefusals`); a failure's own text names
-  // the Relay's paths, so it keeps the code that says so.
-  it("answers what can't be done as asked with a refusal's code, and its own failures as failures", async () => {
-    const failures: Record<string, unknown> = {
-      "instance.startup.write": BrickRecipeError.make({
-        code: "unknown_variable",
-        reason: "Unknown Brick variable: motd",
-        source: "paper",
-      }),
-      "instance.files.read": RelayFilesystemError.make({
-        code: "not_found",
-        operation: "read.resolve",
-        reason: "Nothing is at this path",
-      }),
-      "instance.files.write": RelayFilesystemError.make({
-        code: "io_error",
-        operation: "write",
-        reason: "EIO: i/o error, open '/srv/kiln/instances/a/world'",
-      }),
+  // meant for whoever asked (`relayRefusals`). Text the Relay only carries,
+  // a parser's, a remote's or the system's, can name its paths or a source's
+  // credentials, so it keeps the code that says it is a failure.
+  it("answers its own words with a refusal's code, and any text it only carries as a failure", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "kiln-relay-refusals-"))
+    onTestFinished(() => rmSync(directory, { force: true, recursive: true }))
+    const bricks = join(directory, "bricks")
+    const root = join(directory, "instances", "instance-1")
+    mkdirSync(bricks, { recursive: true })
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(root, "file.txt"), "x")
+    writeFileSync(
+      join(bricks, "broken.yml"),
+      "source: https://kiln:s3cret-token@bricks.internal.test/x.yml\n  : [\n"
+    )
+    const catalog = new BrickCatalog(
+      pathToFileURL(join(bricks, "catalog.yml")).href,
+      directory
+    )
+    const files = new FilesystemDriver(testRelayConfig(directory))
+    // The official Paper Brick, from the catalog Kiln ships, by the local
+    // source a Relay with a file catalog reads it from.
+    const paper = pathToFileURL(
+      join(import.meta.dirname, "../../bricks/bricks/paper.yml")
+    ).href
+    const recipe = await new BrickCatalog(
+      pathToFileURL(join(import.meta.dirname, "../../bricks/bricks.yml")).href,
+      directory
+    ).recipe(paper)
+    const failures: Record<string, () => Promise<unknown>> = {
+      "an unknown variable": async () =>
+        resolveBrick(recipe, { motd: "x" }, paper),
+      "a Brick that doesn't parse": () =>
+        catalog.recipe(pathToFileURL(join(bricks, "broken.yml")).href),
+      "a Brick source that doesn't answer": () =>
+        catalog.recipe(
+          "https://bricks.unreachable.test/paper.yml?token=s3cret-token"
+        ),
+      "nothing at a path": () =>
+        Effect.runPromise(files.read(testInstance(), "missing.txt")),
+      "the system's own failure": () =>
+        Effect.runPromise(files.read(testInstance(), "file.txt/child")),
     }
     const relay = await startRelay({
       execute: async (request) => {
-        throw failures[request.operation]
+        const { failure } = request.payload as { failure: string }
+        return failures[failure]?.()
       },
     })
     const hearth = await relay.pair()
     const { inbox, socket } = await relay.connect(hearth)
 
-    const answered = async (operation: RelayControlOperation) => {
-      const id = sendRequest(socket, operation, { instanceId: "a".repeat(12) })
-      const reply = (await inbox.next()) as { code?: string; replyTo?: string }
+    const answered = async (failure: string) => {
+      const id = sendRequest(socket, "instance.files.read", {
+        failure,
+        instanceId: "a".repeat(12),
+      })
+      const reply = (await inbox.next()) as {
+        code?: string
+        message?: string
+        replyTo?: string
+      }
       expect(reply.replyTo).toBe(id)
-      return reply.code
+      return { code: reply.code, message: reply.message }
     }
-    expect(await answered("instance.startup.write")).toBe("invalid_input")
-    expect(await answered("instance.files.read")).toBe("not_found")
-    expect(await answered("instance.files.write")).toBe("operation_failed")
+    // The Brick named by its ID, not by where the Relay keeps it.
+    expect(await answered("an unknown variable")).toEqual({
+      code: "invalid_input",
+      message: `Unknown Brick variable: motd (${recipe.metadata.id})`,
+    })
+    expect(await answered("nothing at a path")).toEqual({
+      code: "not_found",
+      message: "Nothing is at this path",
+    })
+    for (const failure of [
+      "a Brick that doesn't parse",
+      "a Brick source that doesn't answer",
+      "the system's own failure",
+    ]) {
+      expect((await answered(failure)).code).toBe("operation_failed")
+    }
   })
 
   it("closes a session on its next request once the client is revoked in state", async () => {
