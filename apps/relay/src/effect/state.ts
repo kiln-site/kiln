@@ -4138,21 +4138,42 @@ const makeRelayStateStore = Effect.gen(function* () {
         "enqueue_provisioning_job",
         sql.withTransaction(
           Effect.gen(function* () {
+            const sameRequest = (job: RelayProvisioningJob) =>
+              job.kind === input.kind &&
+              job.instanceId === input.instanceId &&
+              JSON.stringify(job.input) === JSON.stringify(input.input)
             const existing = (yield* provisioningJobs({
               idempotencyKey: input.idempotencyKey,
             }))[0]
             if (existing) {
               // A key names one request for one instance: the same key for
               // another is another request, never the first one's job.
-              if (
-                existing.instanceId !== input.instanceId ||
-                JSON.stringify(existing.input) !== JSON.stringify(input.input)
-              ) {
+              if (!sameRequest(existing)) {
                 return yield* Effect.fail(
                   new Error("Provisioning key already has different input")
                 )
               }
               return existing
+            }
+            // A job kept under the key's earlier form, before Hearth scoped
+            // game servers' keys to who asked: the instance Hearth reserved
+            // for the request finds it, and the same request takes it over
+            // under its key now.
+            const kept = (yield* provisioningJobs({
+              instanceId: input.instanceId,
+            }))[0]
+            if (kept) {
+              if (!sameRequest(kept)) {
+                return yield* Effect.fail(
+                  new Error("Instance already has a different provisioning job")
+                )
+              }
+              yield* sql`
+                UPDATE relay_instance_provisioning_jobs
+                SET idempotency_key = ${input.idempotencyKey}
+                WHERE instance_id = ${input.instanceId}
+              `
+              return { ...kept, idempotencyKey: input.idempotencyKey }
             }
             yield* sql`
               INSERT INTO relay_instance_provisioning_jobs (

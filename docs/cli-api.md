@@ -117,7 +117,10 @@ takes both:
   command, so a request sent again creates the same server
   (`createGameServerFor`, which the page uses too). The key is the asker's:
   Hearth reserves the ID under it and gives the Relay a key scoped the same
-  way, and checks the Relay answers with the server it reserved.
+  way, and checks the Relay answers with the server it reserved. A job the
+  Relay kept under a request's bare key, from before keys were scoped, is
+  found by the instance reserved for it and continues under the scoped key
+  when the same request asks again.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
