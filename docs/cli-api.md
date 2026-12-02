@@ -64,6 +64,15 @@ Three middlewares wrap every endpoint:
   `kiln.cli.request_id`. Anything that isn't a refusal is reported as an
   error and answered without its own text.
 
+Each typed error has one HTTP status, set where it is defined: 401, 403,
+404, 409, 400, 429, 503 and 500 in that order. None is 502, 504 or a
+52x: a CDN in front of Hearth, as Cloudflare, answers an origin's 502 or
+504 with a page of its own, and uses 52x for its own failures, and the CLI would
+learn only the status, without the message, the request's ID or whether to
+retry. So `CliRelayUnavailable` is 503. An answer without a Kiln error,
+such as a proxy's page, is `http_<status>` to the CLI, retryable for 502,
+503 and 504.
+
 The API runs on Hearth's one runtime: `handleCliApiRequest` answers each
 request with the runtime's own services (`appRequestContext`), in the trace
 of the request that carries it.

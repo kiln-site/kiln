@@ -63,11 +63,15 @@ export class CliRateLimited extends Schema.TaggedError<CliRateLimited>()(
   { httpApiStatus: 429 }
 ) {}
 
-/** The Relay is away or refused. */
+/**
+ * The Relay is away or refused. 503, not 502: a CDN in front of Hearth, as
+ * Cloudflare, answers an origin's 502 or 504 with a page of its own, and
+ * this error's body would never reach the CLI. No error here uses either.
+ */
 export class CliRelayUnavailable extends Schema.TaggedError<CliRelayUnavailable>()(
   "CliRelayUnavailable",
   fields,
-  { httpApiStatus: 502 }
+  { httpApiStatus: 503 }
 ) {}
 
 /** Anything else. Its message is generic and never the cause's. */

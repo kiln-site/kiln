@@ -712,7 +712,7 @@ describeMysql("what the CLI API lets a caller read", () => {
           assert.include(busy.body, { _tag: "CliConflict", retryable: true })
 
           const broken = yield* read("broken.txt")
-          assert.strictEqual(broken.status, 502)
+          assert.strictEqual(broken.status, 503)
           assert.include(broken.body, {
             _tag: "CliRelayUnavailable",
             detail: "Relay request relay-request-3",
