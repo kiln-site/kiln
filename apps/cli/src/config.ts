@@ -342,22 +342,34 @@ function migrateCredentialForUseEffect(
   profile: string
 ) {
   return Effect.gen(function* () {
-    const config = toCurrentConfig(storedConfig)
-    const stored = config.profiles[profile]
+    const stored = toCurrentConfig(storedConfig).profiles[profile]
     if (!stored || stored.credential.kind !== "legacy-file") return
+    const token = stored.credential.token
+    const url = stored.url
     const saved = yield* saveCredentialEffect(
-      credentialAccount(configPath(), profile, stored.url),
-      stored.credential.token,
+      credentialAccount(configPath(), profile, url),
+      token,
       "unavailable-only"
     )
-    const migrated: KilnConfig = {
+    // Another kiln may have signed the profile in, or changed another,
+    // since this one read the config: the migration changes only the
+    // profile it read, and only if it is still as it was.
+    const config = toCurrentConfig(yield* loadConfigEffect())
+    const current = config.profiles[profile]
+    if (
+      current?.credential.kind !== "legacy-file" ||
+      current.credential.token !== token ||
+      current.url !== url
+    ) {
+      return
+    }
+    yield* writeConfigEffect({
       ...config,
       profiles: {
         ...config.profiles,
-        [profile]: { credential: saved.credential, url: stored.url },
+        [profile]: { credential: saved.credential, url },
       },
-    }
-    yield* writeConfigEffect(migrated)
+    })
   })
 }
 

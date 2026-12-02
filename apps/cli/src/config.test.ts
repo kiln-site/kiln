@@ -190,6 +190,52 @@ describe("a profile signed in to another Hearth", () => {
   })
 })
 
+describe("a profile saved in the older shape", () => {
+  it("is migrated only if no other kiln signed it in meanwhile", async () => {
+    const keychain = memoryCredentialManager()
+    // Another kiln signs the profile in to another Hearth while this one
+    // stores the migrated credential.
+    let signedInMeanwhile = false
+    const migrating: CredentialManager = {
+      ...keychain,
+      setPassword: async (account, password) => {
+        await keychain.setPassword(account, password)
+        if (signedInMeanwhile) return
+        signedInMeanwhile = true
+        await run(
+          saveSessionEffect({
+            profile: "work",
+            token: "kiln_cli_second",
+            url: "https://second.example.test",
+          }),
+          [keychain]
+        )
+      },
+    }
+    await writeFile(
+      path,
+      JSON.stringify({
+        activeProfile: "work",
+        profiles: {
+          work: { token: "kiln_cli_first", url: "https://first.example.test" },
+        },
+        version: 1,
+      })
+    )
+
+    const read = await run(resolveSessionEffect({}), [migrating])
+    assert.deepInclude(read, {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
+    })
+    assert.isTrue(signedInMeanwhile)
+    assert.deepInclude(await run(resolveSessionEffect({}), [keychain]), {
+      token: "kiln_cli_second",
+      url: "https://second.example.test",
+    })
+  })
+})
+
 // The macOS Keychain as the CLI drives it, a child process it writes a
 // request to, standing in for the real one.
 function fakeKeychain() {
