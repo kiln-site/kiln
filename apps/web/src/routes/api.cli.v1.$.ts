@@ -20,12 +20,7 @@ const update = () =>
 
 export const Route = createFileRoute("/api/cli/v1/$")({
   server: {
-    handlers: {
-      DELETE: update,
-      GET: update,
-      PATCH: update,
-      POST: update,
-      PUT: update,
-    },
+    // Every method, whichever an old CLI sends.
+    handlers: { ANY: update },
   },
 })
