@@ -453,8 +453,13 @@ const databases: UpdatedKind = {
       exclusive(resourceKey("database", relayId, databaseId)),
     ],
     name: "database.updates.auto",
+    // A person takes an update only on its page, where their ID is how the
+    // Relay knows them.
     redeploy: async (relay, databaseId, by) =>
-      (await deploys()).redeployDatabase(relay, databaseId, by),
+      (await deploys()).redeployDatabase(relay, databaseId, {
+        ...by,
+        subject: by.userId,
+      }),
   }),
   published: publishServerDeploymentChange,
 }
@@ -498,8 +503,13 @@ const servers: UpdatedKind = {
       ...serverDeployDnsLocks(relayId, instanceId),
     ],
     name: "instance.updates.auto",
+    // A person takes an update only on its page, where their ID is how the
+    // Relay knows them.
     redeploy: async (relay, instanceId, by) =>
-      (await deploys()).redeployServer(relay, instanceId, by),
+      (await deploys()).redeployServer(relay, instanceId, {
+        ...by,
+        subject: by.userId,
+      }),
   }),
   published: publishServerDeploymentChange,
 }

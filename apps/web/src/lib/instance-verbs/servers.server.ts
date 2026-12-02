@@ -105,6 +105,7 @@ export const servers = {
       const relay = yield* relayOf(target)
       const instance = yield* promiseEffect(() =>
         redeployServer(relay, target.id, {
+          subject: asker.subject,
           trigger: "reinstall",
           userId: asker.person.id,
         })
