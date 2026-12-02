@@ -93,8 +93,9 @@ authenticated profile for interactive work.
 
 Other options any command takes: `help`, `--help` or `-h` (`kiln help
 <command>` too); `--version` or `-v`; `--completions <shell>` prints a shell
-completion script. `--limit` caps the rows: logs 1–10000 (default 2000),
-activity 1–1000 (default 100), backups 1–1000 (default 50).
+completion script. `--limit` caps the rows: logs 1–5000 (default 2000, the
+most a Relay keeps of a console), activity 1–2000 (default 100, the most
+Hearth reads from each Relay), backups 1–1000 (default 50).
 
 `--json`, on any command, prints exactly one JSON document on stdout, the CLI
 API's answer, and nothing else; `logs --follow --json` prints one JSON event
@@ -243,19 +244,25 @@ kiln deploy <id> --no-cache
 kiln rename <id> "New name"
 kiln limits <id> --memory 6GiB --cpu 2
 kiln limits <id> --disk none
+kiln limits <app-id> --service web --memory 1GiB
 ```
 
 Treat `kill` as destructive and reserve it for an explicit request or an
-instance that cannot stop normally. `deploy` builds or pulls an App's image
-again; `--no-cache` rebuilds every layer.
+instance that cannot stop normally. Each prints the instance's name and its
+state, beside what it was asked to be where that differs, such as
+`Stop requested for Survival. State: failed (desired stopped).` `deploy`
+pulls a game server's or a database's image anew and replaces its container,
+leaving it running or stopped as it was asked to be; an App's deployment is
+queued and follows on its own, and `--no-cache` rebuilds every layer.
 
 `limits` changes only the limits it names; at least one of `--memory`,
 `--cpu` (cores, such as `1.5`) or `--disk` is required, and `none` removes
 that limit. Memory limits must be at least `64MiB` (`4G` means `4GiB`), CPU
 limits at least `0.1` cores, disk limits at least `0.1GiB`. A game server
-takes new limits the next time it starts. An App's limits are each of its
-services', which `kiln limits` doesn't set: Hearth refuses it with a message
-saying so. Changing limits needs `instance.limits.write`.
+takes new limits the next time it starts; `kiln info` shows the ones saved.
+An App's limits are each of its services' memory and CPU: name the service
+with `--service` when it has more than one, and Hearth names them when it
+isn't said. Changing limits needs `instance.limits.write`.
 
 A game server's name is at most 32 characters; other kinds say what a name of
 theirs may be when they refuse one.
@@ -273,6 +280,10 @@ kiln server delete <id> --confirm <name> --storage local
 the same confirmation Hearth asks for. Then either `--storage`, where the
 final backup goes (`local` for the Relay, or a destination's 12-character
 ID), or `--no-backup` to delete it without one; one of them is required.
+A final backup is never skipped: Hearth refuses one it can't take, saying
+why, and deletes nothing. An App has none (its data is on its volumes), nor
+does a database whose engine has no dumps (Redis, Valkey) or that its Relay
+holds nothing of; delete those with `--no-backup`.
 These are checked before anything is sent. The CLI then asks for the account
 password without echoing it; pipe it with `--password-stdin` when there's no
 terminal. A wrong name or password deletes nothing (exit 4). After five
@@ -498,7 +509,7 @@ kiln files read <id> bukkit.yml
 Use `files read` for text inspection. Use `files download` for binary files or
 when preserving exact bytes matters.
 
-Replace a text file from a local file, or from standard input when the
+Write a text file from a local file, or from standard input when the
 source is `-` or left out:
 
 ```sh
@@ -508,7 +519,8 @@ kiln files write <id> whitelist.json -
 
 Text writes go through the CLI API and take at most 2 MiB; larger input is
 refused before anything is sent. Send a larger file with `files upload`.
-The file must already exist; put a new one there with `files upload`.
+A file that isn't there yet is created; its folder must already exist, and
+Hearth says so when it doesn't.
 
 Download one remote file of a game server over SFTP:
 
@@ -558,9 +570,10 @@ kiln server logs <id> --limit 200 --follow
 kiln logs <id> --follow
 ```
 
-Only a game server keeps a console history; any instance's log can be
-followed with `--follow` (`-f`), which prints what the log holds so far and
-then each new line until interrupted.
+Only a game server keeps a console history; another kind's `logs` without
+`--follow` is refused with a message saying to follow it. Any instance's log
+can be followed with `--follow` (`-f`), which prints what the log holds so
+far, up to `--limit` lines, then each new line until interrupted.
 
 Send a one-line console command to a game server:
 

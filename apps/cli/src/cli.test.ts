@@ -498,7 +498,16 @@ describe("kiln", () => {
       Effect.gen(function* () {
         const result = yield* kiln(
           ["limits", ID, flag, value, "--json", ...auth],
-          { status: 200, body: { kind: "server", id: ID, state: "running" } }
+          {
+            status: 200,
+            body: {
+              kind: "server",
+              id: ID,
+              name: "Survival",
+              state: "running",
+              desiredState: "running",
+            },
+          }
         )
         if (patch === null) {
           assert.strictEqual(result.exitCode, 2)

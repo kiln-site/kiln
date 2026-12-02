@@ -9,7 +9,7 @@ import { limit } from "../params.js"
 
 const list = Command.make(
   "list",
-  { limit: limit(100, 1_000) },
+  { limit: limit(100, 2_000) },
   asking(({ limit }) =>
     Effect.gen(function* () {
       const { api } = yield* Hearth

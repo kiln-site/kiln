@@ -50,7 +50,7 @@ export const logs = (kind?: InstanceKind) =>
     "logs",
     {
       id: instanceId,
-      limit: limit(2_000, 10_000),
+      limit: limit(2_000, 5_000),
       follow: Flag.Boolean("follow").pipe(
         Flag.withAlias("f"),
         Flag.withDescription("Keep printing new lines until interrupted"),

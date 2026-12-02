@@ -161,6 +161,7 @@ kiln power <id> restart
 kiln deploy <id> --no-cache
 kiln rename <id> "New name"
 kiln limits <id> --memory 6GiB --cpu 2
+kiln limits <app-id> --service web --memory 1GiB
 kiln delete <id> --confirm "<name>" --storage local
 kiln delete <id> --confirm "<name>" --no-backup
 kiln servers list
@@ -189,21 +190,24 @@ Every instance is addressed by its 12-character ID alone. The generic verbs
 (`list`, `info`, `power`, `deploy`, `rename`, `limits`, `delete`, `logs`,
 `console`, `files`) take any kind; the kind nouns (`kiln servers list`,
 `kiln app deploy <id>`, `kiln database limits <id>`) are the same with the
-kind checked. A kind without a verb, such as an App's limits, is refused by
+kind checked. A kind without a verb, such as a tunnel's limits, is refused by
 Hearth with its reason. Creating a game server, its Brick and startup, and
 its console are a game server's alone.
 
 Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin`, and
 either `--storage` for where its final backup goes or `--no-backup` to
-delete it without one. A deletion that outlasts Hearth's wait goes on in the
-background; the CLI says so and succeeds.
+delete it without one. A final backup Hearth can't take, such as an App's,
+is refused rather than skipped. A deletion that outlasts Hearth's wait goes
+on in the background; the CLI says so and succeeds.
 
 Limits take `none` for no limit; memory is at least `64MiB`, CPU at least
 `0.1` cores and disk at least `0.1GiB`, matching the Relay's allocation
-minimum. Server backups default to incremental restic snapshots and go to
-the Relay or one S3-compatible destination. `files write` replaces a text
-file of at most 2 MiB; larger files go through `files upload`.
+minimum. An App's are one service's, named with `--service` when it has
+several. `--limit` takes logs 1–5000, activity 1–2000, backups 1–1000. Server backups default to incremental restic snapshots and go to
+the Relay or one S3-compatible destination. `files write` writes a text
+file of at most 2 MiB, creating it in a folder that exists; larger files go
+through `files upload`.
 
 Local uploads and downloads use the Relay SFTP endpoint, which serves game
 servers' files, and verify its advertised SSH host-key fingerprint. HTTPS

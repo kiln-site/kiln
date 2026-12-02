@@ -20,6 +20,7 @@ import {
 import { answer, line, lines } from "../output.js"
 import { instanceId, relayId } from "../params.js"
 import { expectKind } from "./instances.js"
+import { stateLine } from "./verbs.js"
 
 // What only a game server has: creating one, its Brick and startup, and its
 // console.
@@ -159,14 +160,12 @@ const changeStartup = (
       : null
     return answer({ limits, startup }, (changed) =>
       lines([
-        ...(changed.limits ? [`Updated limits for ${id}.`] : []),
+        ...(changed.limits
+          ? [`Updated limits for ${changed.limits.name}.`]
+          : []),
         ...(changed.startup
           ? [
-              `Updated startup settings for ${id}.${
-                changed.startup.state === null
-                  ? ""
-                  : ` State: ${changed.startup.state}.`
-              }`,
+              `Updated startup settings for ${changed.startup.name}.${stateLine(changed.startup)}`,
             ]
           : []),
       ])

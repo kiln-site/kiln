@@ -6,7 +6,7 @@ import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { usageError } from "../errors.js"
 import { limitFlags, limitsPatch, readStdin, storageFlag } from "../inputs.js"
 import { aNoun, type InstanceKind } from "../kinds.js"
-import { answer, line, lines } from "../output.js"
+import { answer, formatBytes, line, lines } from "../output.js"
 import { instanceId } from "../params.js"
 import { promptPasswordEffect } from "../password.js"
 import { expectKind } from "./instances.js"
@@ -29,30 +29,55 @@ const powerLabels: Record<typeof CliPowerAction.Type, string> = {
   stop: "Stop",
 }
 
-// What a power action leaves a game server wanting, which its answer shows
-// beside what it is now.
-const desiredAfter: Record<typeof CliPowerAction.Type, string> = {
-  kill: "stopped",
-  restart: "running",
-  start: "running",
-  stop: "stopped",
-}
-
-function stateLine(change: CliInstanceChange, desired?: string): string {
+/**
+ * What an instance is now, beside what it was asked to be where its kind
+ * keeps that: " State: failed (desired stopped)."; nothing where the change
+ * doesn't say.
+ */
+export function stateLine(change: CliInstanceChange): string {
   if (change.state === null) return ""
   return ` State: ${
-    desired === undefined || change.state === desired
+    change.desiredState === null || change.state === change.desiredState
       ? change.state
-      : `${change.state} (desired ${desired})`
+      : `${change.state} (desired ${change.desiredState})`
   }.`
 }
 
-// A tunnel's change acts on each of its gateways.
+// A tunnel's change acts on each of its gateways, and says how each went.
 function gatewayLines(change: CliInstanceChange): Array<string> {
-  return (change.gateways ?? []).map(
-    (gateway) =>
-      `Gateway ${gateway.id} on Relay ${gateway.relayId}: ${gateway.error ?? "done"}`
-  )
+  return (change.gateways ?? []).map(({ failure, id, relayId }) => {
+    const outcome = failure
+      ? `${failure.message}${failure.requestId ? ` (Relay request ${failure.requestId})` : ""}`
+      : "done"
+    return `Gateway ${id} on Relay ${relayId}: ${outcome}`
+  })
+}
+
+// The limits a change saved, as `kiln info` shows them.
+function limitLines(change: CliInstanceChange): Array<string> {
+  const shown = (limits: {
+    readonly memoryBytes: number | null
+    readonly cpuMillis: number | null
+    readonly diskBytes?: number | null
+  }) =>
+    [
+      `memory ${limits.memoryBytes === null ? "no limit" : formatBytes(limits.memoryBytes)}`,
+      `CPU ${limits.cpuMillis === null ? "no limit" : `${limits.cpuMillis / 1000} cores`}`,
+      ...(limits.diskBytes === undefined
+        ? []
+        : [
+            `disk ${limits.diskBytes === null ? "no limit" : formatBytes(limits.diskBytes)}`,
+          ]),
+    ].join(", ")
+  return [
+    ...(change.limits ? [`Limits: ${shown(change.limits)}.`] : []),
+    ...Object.entries(change.serviceLimits ?? {}).map(
+      ([service, limits]) => `${service}: ${shown(limits)}.`
+    ),
+    ...(change.kind === "server"
+      ? ["A game server takes new limits when it next restarts."]
+      : []),
+  ]
 }
 
 /** `kiln power <id> <action>`, and `kiln <kind> power`. */
@@ -74,10 +99,7 @@ export const power = (kind?: InstanceKind) =>
           .pipe(Effect.provideService(RequestTimeout, longRequest))
         return answer(change, (changed) =>
           lines([
-            `${powerLabels[action]} requested for ${id}.${stateLine(
-              changed,
-              changed.kind === "server" ? desiredAfter[action] : undefined
-            )}`,
+            `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
             ...gatewayLines(changed),
           ])
         )
@@ -109,9 +131,14 @@ export const deploy = (kind?: InstanceKind) =>
             payload: noCache ? { noCache: true } : {},
           })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
+        // An App's deployment is queued and follows on its own; any other
+        // kind is deployed again by the time Hearth answers, left running
+        // or stopped as it was asked to be.
         return answer(change, (changed) =>
           lines([
-            `Deploy requested for ${id}.${stateLine(changed)}`,
+            changed.kind === "app"
+              ? `Deploy queued for ${changed.name}; its page in Hearth follows it.`
+              : `Deployed ${changed.name} again.${stateLine(changed)}`,
             ...gatewayLines(changed),
           ])
         )
@@ -149,11 +176,22 @@ export const rename = (kind?: InstanceKind) =>
     )
   ).pipe(described(kind, (instance) => `Rename ${instance}`))
 
-/** `kiln limits <id> [--memory] [--cpu] [--disk]`, and `kiln <kind> limits`. */
+// An App's limits are each service's.
+const serviceFlag = Flag.String("service").pipe(
+  Flag.withDescription(
+    "For an App with several services, the service whose limits change"
+  ),
+  Flag.optional
+)
+
+/**
+ * `kiln limits <id> [--memory] [--cpu] [--disk] [--service]`, and
+ * `kiln <kind> limits`.
+ */
 export const limits = (kind?: InstanceKind) =>
   Command.make(
     "limits",
-    { id: instanceId, ...limitFlags },
+    { id: instanceId, ...limitFlags, service: serviceFlag },
     asking((input) =>
       Effect.gen(function* () {
         const patch = limitsPatch(input)
@@ -165,13 +203,16 @@ export const limits = (kind?: InstanceKind) =>
         yield* expectKind(input.id, kind, "limits")
         const { api } = yield* Hearth
         const change = yield* api.instances
-          .limits({ params: { id: input.id }, payload: patch })
+          .limits({
+            params: { id: input.id },
+            payload: Option.match(input.service, {
+              onNone: () => patch,
+              onSome: (service) => ({ ...patch, service }),
+            }),
+          })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
         return answer(change, (changed) =>
-          lines([
-            `Updated limits for ${input.id}.${stateLine(changed)}`,
-            ...gatewayLines(changed),
-          ])
+          lines([`Updated limits for ${changed.name}.`, ...limitLines(changed)])
         )
       })
     )
