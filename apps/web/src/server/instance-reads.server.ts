@@ -7,7 +7,11 @@ import {
 import { Effect } from "effect"
 
 import type { Database } from "@/effect/database"
-import { PermissionDeniedError, type DatabaseError } from "@/effect/errors"
+import {
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  type DatabaseError,
+} from "@/effect/errors"
 import {
   InstanceNotFoundError,
   locateInstanceEffect,
@@ -24,6 +28,7 @@ import {
 } from "@/server/instance-inventory.server"
 import { readManagedDatabaseDirectory } from "@/server/managed-database-access"
 import { readServerWorkspace } from "@/server/relay-snapshots.server"
+import { requireTunnelVisible } from "@/server/tunnel-access.server"
 import { readTunnels } from "@/server/tunnels.server"
 
 // Every kind of instance a person can see, and one of them by its ID alone,
@@ -170,17 +175,21 @@ const readsKind = (
         permission: "database.read",
         databaseId: target.id,
       })
-    // A gateway is read through its Relay, as the tunnels page shows them.
+    // A tunnel and its gateways are seen as the Tunnels page shows them,
+    // their owner's whatever their Relays.
     case "gateway":
-      return requireRelayPermissionEffect({
-        user,
-        relayId: target.relayId,
-        permission: "instance.read",
-      })
-    // A tunnel is seen through any gateway its viewer may read, or as its
-    // owner's, which only its overview says: `readInstanceInfo` asks that.
-    case "tunnel":
-      return Effect.void
+    case "tunnel": {
+      const { id, kind } = target
+      return promiseEffect(() => requireTunnelVisible(user, { id, kind })).pipe(
+        Effect.catch((cause) =>
+          cause instanceof ResourceNotFoundError
+            ? Effect.fail(
+                new PermissionDeniedError({ message: "Not one they may see" })
+              )
+            : Effect.die(cause)
+        )
+      )
+    }
     // A Relay is read as one, not as an instance.
     case "relay":
       return Effect.fail(

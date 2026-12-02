@@ -2,7 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Effect } from "effect"
 
 import { Database } from "@/effect/database"
-import { ResourceNotFoundError } from "@/effect/errors"
+import { PermissionDeniedError, ResourceNotFoundError } from "@/effect/errors"
 import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { isPlatformAdmin, requireRelayPermission } from "@/lib/access-control"
@@ -176,6 +176,36 @@ export async function requireTunnelGateways(
     )
     if (held) allowed.push(gateway)
   }
-  if (allowed.length === 0 && gateways.length > 0) throw notFound("tunnel")
+  if (allowed.length === 0) {
+    // One with no gateways yet is its owner's, and no one else's to see.
+    const tunnel = await runAppEffect(
+      "tunnels.loadRecord",
+      loadTunnelRecordEffect(tunnelId)
+    )
+    if (!tunnel || !(isPlatformAdmin(user) || tunnel.ownerId === user.id)) {
+      throw notFound("tunnel")
+    }
+  }
   return allowed
+}
+
+/**
+ * Who may see a tunnel or a gateway, as the Tunnels page shows them: a
+ * platform administrator, the tunnel's owner, or someone a grant on a
+ * gateway's Relay lets read what runs there. One they may not see is
+ * refused as not found, just as one that doesn't exist.
+ */
+export async function requireTunnelVisible(
+  user: AuthenticatedUser,
+  target: { readonly kind: "gateway" | "tunnel"; readonly id: string }
+): Promise<void> {
+  await (target.kind === "tunnel"
+    ? requireTunnelGateways(user, target.id, "instance.read")
+    : requireGatewayPermission(user, target.id, "instance.read").catch(
+        (cause: unknown) => {
+          throw cause instanceof PermissionDeniedError
+            ? notFound("gateway")
+            : cause
+        }
+      ))
 }
