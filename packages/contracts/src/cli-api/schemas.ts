@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 
+import { brickInputKeyPattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
 import { InstanceId } from "../instance-id.js"
 import {
@@ -494,8 +495,13 @@ export const CliBrick = Schema.Union([
   ),
 ])
 
+/** A Brick variable's name, as its Brick's input declares it. */
+export const CliVariableName = Schema.String.check(
+  Schema.isPattern(brickInputKeyPattern)
+)
+
 const CliVariables = Schema.Record(
-  Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_]{0,47}$/u)),
+  CliVariableName,
   Schema.Union([
     Schema.String.check(Schema.isMaxLength(4_096)),
     Schema.Finite,
