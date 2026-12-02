@@ -839,3 +839,67 @@ export const CliBackupDeleted = Schema.Struct({
   backupId: Schema.String,
   relayAccepted: Schema.Boolean,
 })
+
+// An instance's domains: a game server's join addresses and web routes, an
+// App's web routes and its own address, a database's public names.
+
+export const CliDomain = Schema.Struct({
+  hostname: Schema.String,
+  // A game server's join address, a web route, or a database's public name.
+  use: Schema.Literals(["join", "web", "database"]),
+  // Its instance's primary address; a database has none.
+  primary: Schema.Boolean,
+  // How its DNS stands, where Hearth keeps that for it.
+  status: Schema.NullOr(Schema.String),
+  // A web route's target port, or a database's public port.
+  port: Schema.NullOr(Schema.Number),
+  // The service an App's web route reaches.
+  service: Schema.NullOr(Schema.String),
+  // The path a web route answers on; null for every path.
+  path: Schema.NullOr(Schema.String),
+  // Why its DNS last failed.
+  error: Schema.NullOr(Schema.String),
+})
+
+export const CliDomains = Schema.Struct({ domains: Schema.Array(CliDomain) })
+
+/**
+ * A domain's hostname. Bounded here; Hearth checks and normalizes it as a
+ * web route's hostname is saved, refusing one that isn't a hostname.
+ */
+export const CliDomainHostname = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(253)
+)
+
+/**
+ * The path a web route answers on, where several share its hostname,
+ * checked by Hearth as a route's path is saved. Naming one to remove or
+ * star, `none` (`NO_ROUTE_PATH`) is the route with no path.
+ */
+export const CliDomainPath = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(256)
+)
+
+/**
+ * A domain to add. A game server's is a join address, or with a port a web
+ * route; an App's a web route, to its one service unless one is named; a
+ * database's a public name, whose first opens it at the port given. A
+ * hostname left out is generated, for a join address or a database's name.
+ */
+export const CliDomainRequest = Schema.Struct({
+  hostname: Schema.optionalKey(CliDomainHostname),
+  port: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
+  ),
+  service: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u))
+  ),
+  path: Schema.optionalKey(CliDomainPath),
+  primary: Schema.optionalKey(Schema.Boolean),
+})
+
+export const CliDomainRemoved = Schema.Struct({
+  removed: Schema.Literal(true),
+})
