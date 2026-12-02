@@ -641,7 +641,10 @@ export const CliCreateAppRequest = Schema.Struct({
         ...without("file"),
       }),
       Schema.Struct({
-        file: Schema.String.check(Schema.isMaxLength(400_000)),
+        file: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(400_000)
+        ),
         ...without("repository"),
       }),
     ])

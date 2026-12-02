@@ -70,7 +70,7 @@ export const createAppInputSchema = z.strictObject({
         repository: githubRepositoryNameSchema,
       }),
       z.strictObject({
-        content: z.string().max(400_000),
+        content: z.string().min(1).max(400_000),
         kind: z.literal("file"),
       }),
     ])
