@@ -223,9 +223,12 @@ function publicLocation(
   return `${url.origin}${url.pathname}`
 }
 
-// A system error's code, such as ECONNREFUSED: what went wrong, without the
-// message, which can name the address.
-function systemCode(cause: unknown, depth = 0): string | null {
+/**
+ * A system error's code, such as ENOENT or ECONNREFUSED: what went wrong,
+ * without the message, which can name an address, a path or what a file
+ * holds. It is the only part of a cause the CLI shows.
+ */
+export function systemCode(cause: unknown, depth = 0): string | null {
   if (!Predicate.isObject(cause) || depth >= 5) return null
   if (
     "code" in cause &&
@@ -235,66 +238,4 @@ function systemCode(cause: unknown, depth = 0): string | null {
     return cause.code
   }
   return "cause" in cause ? systemCode(cause.cause, depth + 1) : null
-}
-
-/**
- * What caused an error, for a person reading it: messages only, never a
- * whole object, which could carry a request and its credential.
- */
-export function describeCause(cause: unknown, depth = 0): Array<string> {
-  if (cause === undefined || cause === null || depth >= 5) return []
-  // A request's text names its URL, query and all, and a decoding error's
-  // quotes what it decoded: neither is ever shown.
-  if (
-    HttpClientError.isHttpClientError(cause) ||
-    cause instanceof Schema.SchemaError
-  ) {
-    return []
-  }
-  if (Predicate.isObject(cause) && "issues" in cause) {
-    const issues = describeIssues(cause.issues)
-    if (issues.length > 0) return issues
-  }
-  if (cause instanceof Error) {
-    return unique([
-      normalize(cause.message || cause.name),
-      ...describeCause(cause.cause, depth + 1),
-    ])
-  }
-  if (Predicate.isObject(cause)) {
-    const message =
-      "message" in cause && Predicate.isString(cause.message)
-        ? normalize(cause.message)
-        : ""
-    return unique([
-      message,
-      ...describeCause("cause" in cause ? cause.cause : undefined, depth + 1),
-    ])
-  }
-  return [normalize(String(cause))].filter(Boolean)
-}
-
-function describeIssues(issues: unknown): Array<string> {
-  if (!Array.isArray(issues)) return []
-  return issues.flatMap((issue: unknown) => {
-    if (!Predicate.isObject(issue)) return []
-    const message =
-      "message" in issue && Predicate.isString(issue.message)
-        ? normalize(issue.message)
-        : ""
-    if (!message) return []
-    const path =
-      "path" in issue && Array.isArray(issue.path)
-        ? issue.path.map(String).join(".")
-        : ""
-    return [path ? `${path}: ${message}` : message]
-  })
-}
-
-function normalize(value: string): string {
-  return value.trim().replace(/\s+/gu, " ")
-}
-
-function unique(details: Array<string>): Array<string> {
-  return [...new Set(details.filter(Boolean))]
 }

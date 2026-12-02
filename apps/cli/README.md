@@ -195,11 +195,13 @@ Every instance is addressed by its 12-character ID alone. The generic verbs
 `console`, `files`) take any kind; the kind nouns (`kiln servers list`,
 `kiln app deploy <id>`, `kiln database limits <id>`) are the same with the
 kind checked. A kind without a verb, such as a tunnel's limits, is refused by
-Hearth with its reason. Creating a game server, its Brick and startup, and
+Hearth with its reason. Files are a game server's and an App's; a database
+has none to browse. Creating a game server, its Brick and startup, and
 its console are a game server's alone.
 
 Deleting asks for the instance's exact name with `--confirm` and your account
-password, prompted for in a terminal or piped with `--password-stdin`, and
+password, prompted for in a terminal or piped with `--password-stdin` (which
+`--json` requires), and
 either `--storage` for where its final backup goes or `--no-backup` to
 delete it without one. A final backup Hearth can't take, such as an App's,
 is refused rather than skipped. A deletion that outlasts Hearth's wait goes
@@ -220,7 +222,8 @@ authenticated control channel and reject private or reserved network
 destinations. Everything else uses the CLI API. A backup download's signed
 link is never printed. Both downloads save into an owner-only temporary file
 that takes the destination's name once it is whole, and replace an existing
-file only with `--force`. Read-only credentials can discover authorized
+file only with `--force` (which a filesystem without hard links needs for
+any download). Read-only credentials can discover authorized
 resources, follow logs, read files and download backups, but cannot change
 anything.
 

@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises"
 import { basename, posix } from "node:path"
 
 import type { CliSftp } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Predicate } from "effect"
 import { Client } from "ssh2"
 import type { SFTPWrapper } from "ssh2"
 
@@ -207,10 +207,44 @@ function expectedHostHash(connection: typeof CliSftp.Type): string {
 }
 
 function sftpError(operation: string, cause: unknown) {
+  const detail = sftpReason(cause)
   return commandError({
     cause,
     code: "sftp_failed",
     message: `SFTP ${operation} failed.`,
     retryable: true,
+    ...(detail ? { detail } : {}),
   })
+}
+
+// Why SFTP failed, in the CLI's words: the SSH client's and the server's
+// own messages can name hosts and paths, and are never shown.
+function sftpReason(cause: unknown): string | null {
+  if (!Predicate.isObject(cause)) return null
+  if ("level" in cause) {
+    switch (cause.level) {
+      case "client-authentication":
+        return "The SFTP server refused the credential; sign in again with `kiln login`."
+      case "client-timeout":
+        return "The SFTP server didn't answer in time."
+      case "client-dns":
+      case "client-socket":
+        return "The SFTP server couldn't be reached."
+      case "handshake":
+      case "protocol":
+        return "The SFTP connection couldn't be set up securely, as when the server's host key isn't the one Hearth gave."
+    }
+  }
+  // An SFTP status, as the server answered a request.
+  if ("code" in cause) {
+    switch (cause.code) {
+      case 2:
+        return "Nothing is at that path on the server."
+      case 3:
+        return "The server refused access to that path."
+      case 4:
+        return "The server couldn't do it."
+    }
+  }
+  return null
 }

@@ -1,5 +1,6 @@
 import { once } from "node:events"
 import {
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -26,6 +27,44 @@ import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import { runCli } from "./cli.js"
 
+// The local filesystem, as it is unless a test makes it one without hard
+// links, one where closing a new file fails, or one where another program
+// saves a file just before a name is taken.
+const filesystem = vi.hoisted(() => ({
+  beforeRename: null as null | ((to: string) => Promise<void>),
+  failClose: false,
+  noHardLinks: false,
+}))
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>()
+  return {
+    ...real,
+    link: (...args: Parameters<typeof real.link>) =>
+      filesystem.noHardLinks
+        ? Promise.reject(
+            Object.assign(new Error("operation not supported"), {
+              code: "ENOTSUP",
+            })
+          )
+        : real.link(...args),
+    open: async (...args: Parameters<typeof real.open>) => {
+      const file = await real.open(...args)
+      if (filesystem.failClose && args[1] === "wx") {
+        const close = file.close.bind(file)
+        file.close = async () => {
+          await close()
+          throw Object.assign(new Error("i/o error"), { code: "EIO" })
+        }
+      }
+      return file
+    },
+    rename: async (...args: Parameters<typeof real.rename>) => {
+      await filesystem.beforeRename?.(String(args[1]))
+      return real.rename(...args)
+    },
+  }
+})
+
 // The CLI's contract with scripts: how it exits, what `--json` prints, what
 // it refuses before asking Hearth anything, and where the credential goes.
 // Each runs the real command line against a stand-in for Hearth's network.
@@ -44,6 +83,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs()
+  filesystem.beforeRename = null
+  filesystem.failClose = false
+  filesystem.noHardLinks = false
   await rm(directory, { force: true, recursive: true })
 })
 
@@ -734,6 +776,40 @@ describe("kiln's secrets", () => {
       })
   )
 
+  it.effect("says what is wrong with a config without showing it", () =>
+    Effect.gen(function* () {
+      const config = process.env.KILN_CONFIG!
+      // What the parser would quote of it.
+      yield* Effect.promise(() => writeFile(config, "s3cr3t {"))
+      for (const json of [[], ["--json"]]) {
+        const result = yield* kiln(["whoami", ...json], {
+          status: 200,
+          body: whoami,
+        })
+        assert.notInclude(result.stderr, "s3cr3t")
+        assert.strictEqual(result.exitCode, 2, result.stderr)
+        assert.include(result.stderr, "invalid_config")
+        assert.include(result.stderr, "isn't valid JSON")
+        assert.strictEqual(result.requests.length, 0)
+      }
+
+      // A folder where the file should be.
+      yield* Effect.promise(() => rm(config))
+      yield* Effect.promise(() => mkdir(config))
+      const folder = yield* kiln(["whoami", "--json"], {
+        status: 200,
+        body: whoami,
+      })
+      assert.strictEqual(folder.exitCode, 1)
+      assert.deepStrictEqual(JSON.parse(folder.stderr).error, {
+        code: "config_read_failed",
+        message: `Could not read Kiln config at ${config}.`,
+        retryable: false,
+        detail: "EISDIR",
+      })
+    })
+  )
+
   it.effect(
     "follows no redirect from Hearth, so a body goes nowhere else",
     () =>
@@ -853,6 +929,57 @@ describe("kiln downloads", () => {
           ["backup.tar.gz"]
         )
       })
+  )
+
+  it.effect(
+    "never replaces a file saved meanwhile, where there are no hard links",
+    () =>
+      Effect.gen(function* () {
+        const local = join(directory, "backup.tar.gz")
+        filesystem.noHardLinks = true
+        // Another program saves a file there just before the name is taken.
+        filesystem.beforeRename = (to) =>
+          to === local ? writeFile(local, "theirs") : Promise.resolve()
+        const download = (...flags: Array<string>) =>
+          kiln(
+            ["backup", "download", BACKUP, local, "--json", ...flags, ...auth],
+            linked("downloaded")
+          )
+
+        const refused = yield* download()
+        assert.strictEqual(refused.exitCode, 2, refused.stderr)
+        assert.strictEqual(
+          JSON.parse(refused.stderr).error.code,
+          "hard_links_unavailable"
+        )
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => readdir(directory)),
+          []
+        )
+
+        const forced = yield* download("--force")
+        assert.strictEqual(forced.exitCode, 0, forced.stderr)
+        assert.strictEqual(
+          yield* Effect.promise(() => readFile(local, "utf8")),
+          "downloaded"
+        )
+      })
+  )
+
+  it.effect("leaves no temporary file when it can't be made whole", () =>
+    Effect.gen(function* () {
+      const local = join(directory, "backup.tar.gz")
+      filesystem.failClose = true
+      const result = yield* kiln(
+        ["backup", "download", BACKUP, local, "--json", ...auth],
+        linked("downloaded")
+      )
+      assert.notStrictEqual(result.exitCode, 0)
+      assert.deepStrictEqual(
+        yield* Effect.promise(() => readdir(directory)),
+        []
+      )
+    })
   )
 
   it.effect("keeps a file there when a download fails", () =>
@@ -977,6 +1104,31 @@ describe("kiln's input and logs", () => {
       )
       assert.strictEqual(result.exitCode, 2)
       assert.strictEqual(result.requests.length, 0)
+    })
+  )
+
+  it.effect("asks no password on the terminal with --json", () =>
+    Effect.gen(function* () {
+      const result = yield* kiln(
+        [
+          "delete",
+          ID,
+          "--confirm",
+          "survival",
+          "--no-backup",
+          "--json",
+          ...auth,
+        ],
+        { status: 200, body: { deleted: true, continuing: false } },
+        "",
+        true
+      )
+      assert.strictEqual(result.exitCode, 2, result.stderr)
+      assert.strictEqual(result.requests.length, 0)
+      assert.strictEqual(
+        JSON.parse(result.stderr).error.code,
+        "invalid_arguments"
+      )
     })
   )
 

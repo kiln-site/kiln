@@ -11,7 +11,8 @@ import { commandError, exitCodes } from "./errors.js"
 // file is written to a temporary file beside the destination, created
 // exclusively and readable by its owner alone, and takes the destination's
 // name only once it is whole. An interrupted download leaves whatever was
-// there as it was, and an existing file is replaced only with --force.
+// there as it was, and an existing file is replaced only with --force (on a
+// filesystem without hard links, any save needs --force).
 
 /** `--force`, on both download commands. */
 export const forceFlag = Flag.Boolean("force").pipe(
@@ -49,6 +50,30 @@ const localFailure = (cause: unknown, message: string) =>
     message,
   })
 
+// The temporary file beside the destination, created exclusively for its
+// owner alone and removed however the download ends: once it has its name,
+// there is nothing left to remove.
+const temporaryFile = (localPath: string) => {
+  const temporaryPath = `${localPath}.kiln-part-${randomUUID()}`
+  const remove = Effect.promise(() => rm(temporaryPath, { force: true }))
+  return Effect.acquireRelease(
+    Effect.tryPromise({
+      try: () => open(temporaryPath, "wx", 0o600),
+      catch: (cause) => localFailure(cause, `Could not create ${localPath}.`),
+    }).pipe(
+      Effect.flatMap((file) =>
+        Effect.tryPromise({
+          try: () => file.close(),
+          catch: (cause) =>
+            localFailure(cause, `Could not create ${localPath}.`),
+        }).pipe(Effect.onError(() => remove))
+      ),
+      Effect.as(temporaryPath)
+    ),
+    () => Effect.ignore(remove)
+  )
+}
+
 /**
  * Downloads into `localPath` through `write`, which fills the temporary
  * file it is given, by the policy above.
@@ -58,56 +83,41 @@ export const saveDownload = <A, E, R>(
   force: boolean,
   write: (temporaryPath: string) => Effect.Effect<A, E, R>
 ) =>
-  Effect.gen(function* () {
-    yield* refuseToReplace(localPath, force)
-    const temporaryPath = `${localPath}.kiln-part-${randomUUID()}`
-    yield* Effect.tryPromise({
-      try: () => open(temporaryPath, "wx", 0o600).then((file) => file.close()),
-      catch: (cause) => localFailure(cause, `Could not create ${localPath}.`),
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* refuseToReplace(localPath, force)
+      const temporaryPath = yield* temporaryFile(localPath)
+      const written = yield* write(temporaryPath)
+      yield* commit(temporaryPath, localPath, force)
+      return written
     })
-    return yield* write(temporaryPath).pipe(
-      Effect.tap(() => commit(temporaryPath, localPath, force)),
-      Effect.onError(() =>
-        Effect.promise(() => rm(temporaryPath, { force: true })).pipe(
-          Effect.ignore
-        )
-      )
-    )
-  })
+  )
 
-// The whole file takes the destination's name. Without --force it is linked
-// there, which fails if something took the name meanwhile, then unlinked.
+// The whole file takes the destination's name. With --force it is renamed
+// there. Without, it is linked there, which fails if something took the
+// name meanwhile; a filesystem without hard links has no way to take a name
+// only if it is free, so the download is refused rather than risk replacing
+// what another program saved there.
 const commit = (temporaryPath: string, localPath: string, force: boolean) =>
   Effect.tryPromise({
-    try: async () => {
-      if (force) return rename(temporaryPath, localPath)
-      await link(temporaryPath, localPath)
-      await rm(temporaryPath, { force: true })
-    },
-    catch: (cause) =>
-      (cause as NodeJS.ErrnoException | null)?.code === "EEXIST"
-        ? alreadyThere(localPath)
-        : localFailure(cause, `Could not save ${localPath}.`),
-  }).pipe(
-    // A filesystem without hard links: the name is checked, then taken.
-    Effect.catchIf(
-      (error) =>
-        error.code === "local_file_unavailable" &&
-        !force &&
-        ["EPERM", "ENOTSUP", "ENOSYS", "EOPNOTSUPP"].includes(
-          (error.cause as NodeJS.ErrnoException | null)?.code ?? ""
-        ),
-      () =>
-        Effect.gen(function* () {
-          if (yield* exists(localPath)) return yield* alreadyThere(localPath)
-          yield* Effect.tryPromise({
-            try: () => rename(temporaryPath, localPath),
-            catch: (cause) =>
-              localFailure(cause, `Could not save ${localPath}.`),
-          })
+    try: () =>
+      force ? rename(temporaryPath, localPath) : link(temporaryPath, localPath),
+    catch: (cause) => {
+      const code = (cause as NodeJS.ErrnoException | null)?.code ?? ""
+      if (code === "EEXIST") return alreadyThere(localPath)
+      if (!force && noHardLinks.includes(code)) {
+        return commandError({
+          cause,
+          code: "hard_links_unavailable",
+          exitCode: exitCodes.usage,
+          message: `This filesystem has no hard links, so ${localPath} can't be saved without the risk of replacing a file saved there meanwhile. Pass --force to save it anyway.`,
         })
-    )
-  )
+      }
+      return localFailure(cause, `Could not save ${localPath}.`)
+    },
+  })
+
+const noHardLinks = ["EPERM", "ENOTSUP", "ENOSYS", "EOPNOTSUPP"]
 
 // A failed download, said without its URL: the link's query is what lets
 // anyone download the backup.

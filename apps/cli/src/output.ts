@@ -2,8 +2,8 @@ import { Cause, Effect, Schema, Stdio, Stream } from "effect"
 
 import {
   CliCommandError,
-  describeCause,
   exitCodes,
+  systemCode,
   toCommandError,
 } from "./errors.js"
 import { Json } from "./globals.js"
@@ -95,10 +95,14 @@ export const reportError = (error: CliCommandError, json: boolean) =>
     Effect.as(error.exitCode)
   )
 
+// Only words the CLI wrote for people, and the code of the system error
+// beneath them (ENOENT): a cause's own text can quote an address, a path,
+// a signed link or what a file holds.
 function details(error: CliCommandError): Array<string> {
+  const code = systemCode(error.cause)
   return [
     ...(error.detail ? [error.detail] : []),
-    ...describeCause(error.cause),
+    ...(code ? [code] : []),
   ].filter((detail) => detail !== error.message)
 }
 

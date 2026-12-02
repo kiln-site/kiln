@@ -137,7 +137,7 @@ function updateError(cause: unknown): CliCommandError {
     cause,
     code: "cli_update_failed",
     message:
-      "Could not update the Kiln CLI. Check the error below, installation-directory permissions, and whether another update is running.",
+      "Could not update the Kiln CLI. Check installation-directory permissions, and whether another update is running.",
   })
 }
 

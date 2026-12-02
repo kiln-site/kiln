@@ -124,12 +124,14 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
     })
   )
   if (encoded === null) return emptyConfig
+  // Neither the parser's words nor the schema's are shown: they quote what
+  // the file holds, which can be a credential.
   const parsed = yield* Effect.try({
     try: () => JSON.parse(encoded) as unknown,
-    catch: (cause) =>
+    catch: () =>
       commandError({
-        cause,
         code: "invalid_config",
+        detail: "It isn't valid JSON.",
         exitCode: 2,
         message: `Kiln config at ${path} is invalid.`,
       }),
@@ -139,8 +141,8 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
   const legacy = legacyConfigSchema.safeParse(parsed)
   if (!legacy.success) {
     return yield* commandError({
-      cause: current.error,
       code: "invalid_config",
+      detail: "It isn't a Kiln config this version of the CLI reads.",
       exitCode: 2,
       message: `Kiln config at ${path} is invalid.`,
     })

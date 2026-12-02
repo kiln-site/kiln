@@ -305,7 +305,9 @@ holds nothing of; delete those with `--no-backup`.
 These are checked before anything is sent. The CLI then asks for the account
 password without echoing it; pipe it with `--password-stdin` when there's no
 terminal (`--password-stdin` is refused when standard input is a terminal,
-which would show the password). A wrong name or password deletes nothing (exit 4). After five
+which would show the password). With `--json` there is no prompt:
+`--password-stdin` is required, or the command is refused (exit 2) before
+anything is asked or sent. A wrong name or password deletes nothing (exit 4). After five
 wrong passwords in 15 minutes, the account's password checks are refused
 (`rate_limited`) until the oldest ages out; don't retry in a loop. Deletion
 requires full CLI access and `instance.delete`, plus `backup.create` for a
@@ -482,9 +484,13 @@ kiln backup download <backup-id> ./before-update.zip --force
 Both download commands, `backup download` and `files download`, save the
 same way: into a temporary file beside the destination, readable by its
 owner alone (0600), which takes the destination's name only once it is
-whole, so an interrupted download leaves what was there. An existing file
-is replaced only with `--force`; otherwise the command refuses
-(`local_file_exists`, exit 2) before downloading anything.
+whole, so an interrupted download leaves what was there and no temporary
+file. An existing file is replaced only with `--force`; otherwise the
+command refuses (`local_file_exists`, exit 2) before downloading anything.
+Without `--force` the file takes its name with a hard link, which fails if
+another program saved one there meanwhile; on a filesystem without hard
+links the command refuses instead (`hard_links_unavailable`, exit 2), and
+`--force` saves it there, replacing any file at that name.
 
 Downloading is open to read-only credentials. Permanently remove a retained
 or failed backup only after confirming the exact UUID:
@@ -518,9 +524,11 @@ kiln files read <id> bukkit.yml
 
 ## Files
 
-`kiln files` works on the files of a game server, an App or a database by
-its ID. Transfers of local files go over SFTP, which only a game server's
-files are served by.
+`kiln files` works on the files of a game server or an App by its ID. A
+database has no files to browse; every `files` command refuses it
+(`invalid_request`), and its data is reached through its backups.
+Transfers of local files go over SFTP, which only a game server's files are
+served by.
 
 List a directory before acting when the requested path is uncertain:
 
@@ -622,8 +630,11 @@ is one line of at most 512 characters.
 ## Diagnose failures
 
 Preserve the exact failing command, CLI version, active Hearth URL, instance
-ID, error code, request ID when shown, cause details, and message. Never
-include the token.
+ID, error code, request ID when shown, detail, and message. Never include
+the token. The CLI shows only words it or Hearth wrote for people, and for
+a local failure the system error's code (such as `ENOENT` or `EISDIR`),
+never a library's message, so it doesn't print a path, address, signed
+link or what a file holds.
 
 Use this sequence to isolate the layer:
 

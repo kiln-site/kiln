@@ -4,6 +4,7 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { commandError, usageError } from "../errors.js"
+import { Json } from "../globals.js"
 import { limitFlags, limitsPatch, readStdin, storageFlag } from "../inputs.js"
 import { aNoun, type InstanceKind } from "../kinds.js"
 import { answer, formatBytes, line, lines } from "../output.js"
@@ -326,6 +327,13 @@ export const remove = (kind?: InstanceKind) =>
         if (Option.isNone(input.storage) && !input.noBackup) {
           return yield* usageError(
             "Say where the final backup goes with --storage <local|destination-id>, or delete without one with --no-backup."
+          )
+        }
+        // With --json, stderr holds at most one JSON document, which a
+        // prompt would break.
+        if ((yield* Json) && !input.passwordStdin) {
+          return yield* usageError(
+            "With --json, pipe your account password with --password-stdin."
           )
         }
         yield* expectKind(input.id, kind, "delete")
