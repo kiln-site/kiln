@@ -7,6 +7,7 @@ import {
   CliRelayUnavailable,
   CliUnauthenticated,
   cliErrors,
+  relayRefusalOf,
   type CliError,
 } from "@workspace/contracts"
 import { Effect, Predicate, Schema } from "effect"
@@ -62,26 +63,13 @@ export function cliRefusal(cause: unknown): CliError | null {
     })
   }
   if (cause instanceof CliAccessError) return fromCliAccessError(cause)
-  if (cause instanceof RelayUnavailableError) {
-    return new CliRelayUnavailable({
-      // A Relay that answered says why in words meant for people; one that
-      // didn't leaves only what failed to reach it, which isn't.
-      message: cause.code ? cause.message : "Hearth could not reach the Relay.",
-      retryable: cause.retryable ?? true,
-      ...(cause.requestId
-        ? { detail: `Relay request ${cause.requestId}` }
-        : {}),
-    })
-  }
+  if (cause instanceof RelayUnavailableError) return fromRelay(cause)
+  // An answer from the Relay that Hearth couldn't read: its text is
+  // Hearth's own parsing, which says nothing the CLI can act on.
   if (cause instanceof RelayResponseError) {
-    const refusal = { message: cause.message, retryable: false }
-    if (cause.status === 400) return new CliInvalid(refusal)
-    if (cause.status === 403) return new CliForbidden(refusal)
-    if (cause.status === 404) return new CliNotFound(refusal)
-    if (cause.status === 409) return new CliConflict(refusal)
     return new CliRelayUnavailable({
-      message: cause.message,
-      retryable: cause.status >= 500,
+      message: "The Relay answered in a way Hearth couldn't read.",
+      retryable: false,
     })
   }
   switch (tagOf(cause)) {
@@ -127,6 +115,60 @@ export function cliRefusal(cause: unknown): CliError | null {
   }
 }
 
+/**
+ * A Relay's refusal, typed by its code (`relayRefusals`), with the words the
+ * Relay wrote for whoever asked; or, when Hearth never reached it, that it
+ * couldn't. Null when the Relay answered with a failure of its own, whose
+ * text may name its paths or infrastructure: `cliRelayFailure` answers it.
+ */
+function fromRelay(cause: RelayUnavailableError): CliError | null {
+  const detail = cause.requestId
+    ? { detail: `Relay request ${cause.requestId}` }
+    : {}
+  if (!cause.code) {
+    return new CliRelayUnavailable({
+      message: "Hearth could not reach the Relay.",
+      retryable: cause.retryable ?? true,
+      ...detail,
+    })
+  }
+  const refusal = {
+    message: cause.message,
+    retryable: cause.retryable ?? false,
+    ...detail,
+  }
+  switch (relayRefusalOf(cause.code)) {
+    case "forbidden":
+      return new CliForbidden(refusal)
+    case "invalid":
+      return new CliInvalid(refusal)
+    case "not_found":
+      return new CliNotFound(refusal)
+    case "conflict":
+      return new CliConflict(refusal)
+    case "busy":
+      return new CliConflict({ ...refusal, retryable: true })
+    case "unavailable":
+      return new CliRelayUnavailable(refusal)
+    case null:
+      return null
+  }
+}
+
+/**
+ * What the CLI is told of a failure Hearth reports rather than passes on: a
+ * Relay's own failure as the Relay's, with its request's ID to find it by;
+ * anything else as Hearth's. Neither carries the failure's text.
+ */
+export function cliRelayFailure(cause: unknown): CliError | null {
+  if (!(cause instanceof RelayUnavailableError) || !cause.code) return null
+  return new CliRelayUnavailable({
+    message: "The Relay could not complete the request.",
+    retryable: cause.retryable ?? false,
+    ...(cause.requestId ? { detail: `Relay request ${cause.requestId}` } : {}),
+  })
+}
+
 // The refusals Hearth's CLI credential checks make, as typed errors.
 function fromCliAccessError(cause: CliAccessError): CliError | null {
   const refusal = {
@@ -150,9 +192,13 @@ function fromCliAccessError(cause: CliAccessError): CliError | null {
     case "rate_limited":
     case "slow_down":
       return new CliRateLimited(refusal)
+    // Their words and detail can be a Relay's failure text.
     case "relay_operation_failed":
     case "relay_unavailable":
-      return new CliRelayUnavailable(refusal)
+      return new CliRelayUnavailable({
+        message: "Hearth could not reach the Relay.",
+        retryable: cause.retryable,
+      })
     case "invalid_request":
     case "authorization_pending":
       return new CliInvalid(refusal)

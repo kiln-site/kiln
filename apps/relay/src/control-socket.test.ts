@@ -47,6 +47,7 @@ import {
   type ControlDials,
 } from "./control-dial.js"
 import type { ControlSocketOptions } from "./control-socket.js"
+import { BrickRecipeError, RelayFilesystemError } from "./effect/errors.js"
 import { fingerprint } from "./effect/identity.js"
 import { makeRelayStateLayer, RelayStateStore } from "./effect/state.js"
 import type { RelayClientRole } from "./effect/state.js"
@@ -602,6 +603,46 @@ describe("Relay control socket", () => {
         status: "unknown",
       })
     })
+  })
+
+  // Hearth passes on a refusal's words only for the codes that say they are
+  // meant for whoever asked (`relayRefusals`); a failure's own text names
+  // the Relay's paths, so it keeps the code that says so.
+  it("answers what can't be done as asked with a refusal's code, and its own failures as failures", async () => {
+    const failures: Record<string, unknown> = {
+      "instance.startup.write": BrickRecipeError.make({
+        code: "unknown_variable",
+        reason: "Unknown Brick variable: motd",
+        source: "paper",
+      }),
+      "instance.files.read": RelayFilesystemError.make({
+        code: "not_found",
+        operation: "read.resolve",
+        reason: "Nothing is at this path",
+      }),
+      "instance.files.write": RelayFilesystemError.make({
+        code: "io_error",
+        operation: "write",
+        reason: "EIO: i/o error, open '/srv/kiln/instances/a/world'",
+      }),
+    }
+    const relay = await startRelay({
+      execute: async (request) => {
+        throw failures[request.operation]
+      },
+    })
+    const hearth = await relay.pair()
+    const { inbox, socket } = await relay.connect(hearth)
+
+    const answered = async (operation: RelayControlOperation) => {
+      const id = sendRequest(socket, operation, { instanceId: "a".repeat(12) })
+      const reply = (await inbox.next()) as { code?: string; replyTo?: string }
+      expect(reply.replyTo).toBe(id)
+      return reply.code
+    }
+    expect(await answered("instance.startup.write")).toBe("invalid_input")
+    expect(await answered("instance.files.read")).toBe("not_found")
+    expect(await answered("instance.files.write")).toBe("operation_failed")
   })
 
   it("closes a session on its next request once the client is revoked in state", async () => {

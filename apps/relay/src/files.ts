@@ -1953,6 +1953,14 @@ function systemFilesystemError(operation: string, cause: unknown) {
       cause
     )
   }
+  if (code === "ENOENT") {
+    return makeFilesystemError(
+      "not_found",
+      operation,
+      "Nothing is at this path",
+      cause
+    )
+  }
   if (code === "EROFS") {
     return makeFilesystemError(
       "read_only",

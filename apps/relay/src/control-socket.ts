@@ -50,7 +50,11 @@ import type {
   RelaySnapshot,
 } from "@workspace/contracts"
 
-import { RelayNotFoundError } from "./effect/errors.js"
+import {
+  BrickRecipeError,
+  RelayFilesystemError,
+  RelayNotFoundError,
+} from "./effect/errors.js"
 import { promiseEffect } from "./effect/promise.js"
 import {
   logRelayEvent,
@@ -2372,6 +2376,15 @@ function controlFailureFor(
   if (cause instanceof RelayNotFoundError) {
     return { code: "not_found", message: cause.message, retryable: false }
   }
+  // A Brick's answers or a file request that can't be done as asked. Each
+  // says why in words for whoever asked, and isn't the Relay's error.
+  if (cause instanceof BrickRecipeError) {
+    return { code: "invalid_input", message: cause.message, retryable: false }
+  }
+  if (cause instanceof RelayFilesystemError) {
+    const code = filesystemRefusal(cause.code)
+    if (code) return { code, message: cause.message, retryable: false }
+  }
   if (cause instanceof InstallationReplaceError) {
     return { code: cause.code, message: cause.message, retryable: false }
   }
@@ -2387,6 +2400,25 @@ function controlFailureFor(
     code: "operation_failed",
     message: relayControlErrorMessage(cause),
     retryable: false,
+  }
+}
+
+// The control code of a file refusal, or null for a failure whose message
+// is the system's own, which names the Relay's paths.
+function filesystemRefusal(
+  code: string
+): "invalid_input" | "not_found" | "state_conflict" | null {
+  switch (code) {
+    case "io_error":
+    case "read_failed":
+      return null
+    case "not_found":
+      return "not_found"
+    case "file_changed":
+    case "target_exists":
+      return "state_conflict"
+    default:
+      return "invalid_input"
   }
 }
 

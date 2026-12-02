@@ -20,7 +20,7 @@ import {
 import { Database } from "@/effect/database"
 import { isExpectedAppError } from "@/observability/error-policy"
 
-import { cliRefusal, refusals } from "./errors.server"
+import { cliRefusal, cliRelayFailure, refusals } from "./errors.server"
 
 type Fields = Pick<CliError, "message" | "retryable" | "detail" | "requestId">
 const errorClasses = Object.fromEntries(
@@ -38,45 +38,50 @@ const withRequestId = (error: CliError, requestId: string): CliError =>
 /**
  * Every request's outermost step: one span named for its endpoint, and
  * whatever it fails with leaves as one of the API's typed errors carrying
- * this request's ID. Anything that isn't a refusal is reported, as Hearth
- * reports what `runAppEffect` runs, and answered as `CliUnexpected`, never
- * with its own text.
+ * this request's ID, which the span carries too. Anything that isn't a
+ * refusal is reported, as Hearth reports what `runAppEffect` runs, and
+ * answered as `CliUnexpected` (or, a Relay's own failure, as the Relay's),
+ * never with its own text.
  */
 const requests = Layer.succeed(
   CliRequests,
   (httpEffect, { endpoint, group }) => {
     const name = `CliApi.${group.identifier}.${endpoint.identifier}`
-    const requestId = randomUUID()
-    return httpEffect.pipe(
-      Effect.catchCause((cause) => {
-        // The CLI hung up: there is no one left to answer.
-        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-        const failure = Cause.squash(cause)
-        const refusal = cliRefusal(failure)
-        return (
-          refusal
-            ? Effect.succeed(refusal)
-            : (isExpectedAppError(failure)
-                ? Effect.void
-                : logException(failure, { operation: name })
-              ).pipe(
-                Effect.as(
-                  new CliUnexpected({
-                    message: "Hearth could not complete the request.",
-                    retryable: false,
-                  })
+    // Built once per endpoint; each request draws its own ID as it runs.
+    return Effect.suspend(() => {
+      const requestId = randomUUID()
+      return httpEffect.pipe(
+        Effect.catchCause((cause) => {
+          // The CLI hung up: there is no one left to answer.
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+          const failure = Cause.squash(cause)
+          const refusal = cliRefusal(failure)
+          return (
+            refusal
+              ? Effect.succeed(refusal)
+              : (isExpectedAppError(failure)
+                  ? Effect.void
+                  : logException(failure, { operation: name })
+                ).pipe(
+                  Effect.as(
+                    cliRelayFailure(failure) ??
+                      new CliUnexpected({
+                        message: "Hearth could not complete the request.",
+                        retryable: false,
+                      })
+                  )
                 )
-              )
-        ).pipe(
-          Effect.flatMap((error) =>
-            Effect.fail(withRequestId(error, requestId))
+          ).pipe(
+            Effect.flatMap((error) =>
+              Effect.fail(withRequestId(error, requestId))
+            )
           )
-        )
-      }),
-      Effect.withSpan(name, {
-        attributes: { "kiln.cli.request_id": requestId },
-      })
-    )
+        }),
+        Effect.withSpan(name, {
+          attributes: { "kiln.cli.request_id": requestId },
+        })
+      )
+    })
   }
 )
 
