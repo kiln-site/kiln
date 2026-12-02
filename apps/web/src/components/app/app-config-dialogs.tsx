@@ -38,7 +38,8 @@ import {
   queryKeys,
 } from "@/lib/query-options"
 import { saveAppGitHubSource } from "@/server/app-deployments"
-import { deployApp, updateAppConfig } from "@/server/apps"
+import { deployInstanceAgain } from "@/lib/instance-actions"
+import { updateAppConfig } from "@/server/apps"
 
 // Dialogs that change what an app runs. Each saves only its own fields, then
 // deploys when asked; changes otherwise apply on the next deploy.
@@ -78,7 +79,11 @@ export function useAppConfigSave(
         return { config: saved.config, next }
       }
       if (next === "deploy") {
-        await deployApp({ data: { appId: app.id, relayId: app.relayId } })
+        await deployInstanceAgain({
+          id: app.id,
+          kind: "app",
+          relayId: app.relayId,
+        })
       }
       return { config: result.config, next }
     },

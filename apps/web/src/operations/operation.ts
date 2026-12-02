@@ -67,8 +67,11 @@ export interface OperationArgs<Input> {
 export interface Operation<Input, Context, A, E, R> {
   /** Stable, dotted: `domain.add`. Names its spans, metrics and audit. */
   readonly name: string
-  /** What it's doing, for those its locks turn away: "Deleting this App". */
-  readonly doing: string | ((input: Input) => string)
+  /**
+   * What it's doing, for those its locks turn away: "Deleting this App".
+   * One that learns what it changes as it's authorized says so from that.
+   */
+  readonly doing: string | ((input: Input, context: Context) => string)
   /**
    * Checks the caller may run it, and loads what the run needs, before its
    * lanes are taken. Run again once it has waited its turn, since what it
@@ -373,7 +376,7 @@ const attempt = <Input, Context, A, E, R>(
         occupy(label, {
           actorId: caller.user?.id ?? null,
           admittedAt,
-          doing: doingOf(definition, input),
+          doing: doingOf(definition, input, context),
           durable: false,
           id,
           initiator,
@@ -574,13 +577,16 @@ export const awaitLanesOpen = (initiator: Initiator, name: string) =>
         })
       )
 
-function doingOf<Input>(
-  definition: { readonly doing: string | ((input: Input) => string) },
-  input: Input
+function doingOf<Input, Context>(
+  definition: {
+    readonly doing: string | ((input: Input, context: Context) => string)
+  },
+  input: Input,
+  context: Context
 ): string {
   return typeof definition.doing === "string"
     ? definition.doing
-    : definition.doing(input)
+    : definition.doing(input, context)
 }
 
 /** The error a refused admission becomes, for the person who asked. */

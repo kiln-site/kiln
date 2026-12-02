@@ -56,7 +56,8 @@ import {
 } from "@/lib/query-options"
 import type { AppGitHubSourceView } from "@/server/app-deployments.server"
 import { warmSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
-import { detachAppBrick, renameApp } from "@/server/apps"
+import { renameInstanceTo } from "@/lib/instance-actions"
+import { detachAppBrick } from "@/server/apps"
 
 const APP_NAME_MAX_LENGTH = 120
 
@@ -142,9 +143,10 @@ function AppRenameButton({ app }: { app: App }) {
   const queryClient = useQueryClient()
   const rename = React.useCallback(
     async (name: string) => {
-      await renameApp({
-        data: { appId: app.id, name, relayId: app.relayId },
-      })
+      await renameInstanceTo(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        name
+      )
       await queryClient.invalidateQueries({ queryKey: queryKeys.apps.all })
     },
     [app.id, app.relayId, queryClient]

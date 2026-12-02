@@ -1,0 +1,190 @@
+import {
+  relayControlDeadlineMs,
+  scopeType,
+  type AccessPermission,
+  type RelayControlOperation,
+  type RelayPowerAction,
+  type ResourceKind,
+} from "@workspace/contracts"
+import { Effect } from "effect"
+import type { z } from "zod"
+
+import type { InstanceLocation } from "@/effect/instance-ids"
+import { promiseEffect } from "@/effect/promise"
+import type { AppServices } from "@/effect/runtime"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { relayRpc } from "@/lib/relay-connection"
+import { activeRelay, type PersistedRelay } from "@/lib/relay-registry"
+import {
+  lockAs,
+  resourceKey,
+  type LaneLock,
+  type LockPolicy,
+} from "@/operations/lanes"
+
+// What every instance can be asked to do (docs/instances.md): power, deploy
+// again, change its limits, rename. Each is one operation for every kind
+// (`server/instance-verbs.server.ts`), and what differs by kind, who may,
+// what it holds and the work itself, is one set of verbs per kind here.
+
+/**
+ * An instance of one kind, as the directory found it: on its Relay, or for
+ * a tunnel on none. The directory says what an ID is, not that the
+ * instance still exists, so each verb finds that out from the instance's
+ * own record or its Relay before it changes anything.
+ */
+export interface Located<Kind extends InstanceLocation["kind"]> {
+  readonly id: string
+  readonly kind: Kind
+  readonly relayId: Kind extends "tunnel" ? null : string
+}
+
+/**
+ * Whoever asked: the person, and how a Relay is told who that was, which
+ * for the CLI also names the link it came through.
+ */
+export interface Asker {
+  readonly person: AuthenticatedUser
+  readonly subject: string
+}
+
+/** What a verb does for someone who may: what it holds, and the change. */
+export interface Prepared<A> {
+  /** What it's doing, for whoever its locks turn away. */
+  readonly doing: string
+  /** What it changes, as lane keys. */
+  readonly locks: ReadonlyArray<LaneLock>
+  /** The change, run once its lanes are held. */
+  readonly run: Effect.Effect<A, unknown, AppServices>
+}
+
+/**
+ * One verb for one kind. It checks the person may do it to this instance
+ * and reads what its locks depend on, taking nothing yet: the operation
+ * takes the lanes it names and then runs it, and asks again once it has
+ * waited its turn, since what it read may have changed meanwhile.
+ */
+export type Verb<Kind extends InstanceLocation["kind"], Input, A> = (
+  asker: Asker,
+  target: Located<Kind>,
+  input: Input
+) => Effect.Effect<Prepared<A>, unknown, AppServices>
+
+export interface PowerInput {
+  readonly action: RelayPowerAction
+}
+
+export interface DeployInput {
+  /** Builds every layer afresh, for a kind that builds its image. */
+  readonly noCache?: boolean | undefined
+}
+
+export interface RenameInput {
+  readonly name: string
+}
+
+/**
+ * Limits as the instance's kind takes them, which its verb reads
+ * (`asked`): all of a game server's, the ones of a database's that
+ * change, or each of an App's services'.
+ */
+export interface LimitsInput {
+  readonly limits?: unknown
+  readonly serviceLimits?: unknown
+}
+
+/**
+ * A kind's verbs. One it leaves out is one that kind doesn't have, as a
+ * tunnel has no limits of its own.
+ */
+export interface InstanceVerbs<Kind extends InstanceLocation["kind"]> {
+  readonly kind: Kind
+  /** What one is called in a sentence: "this game server". */
+  readonly noun: string
+  readonly power?: Verb<Kind, PowerInput, unknown>
+  readonly deploy?: Verb<Kind, DeployInput, unknown>
+  readonly limits?: Verb<Kind, LimitsInput, unknown>
+  readonly rename?: Verb<Kind, RenameInput, unknown>
+}
+
+/**
+ * A verb on a game server, a database or an App: whoever holds its
+ * permission there may, on the instance itself or through its Relay, and it
+ * holds the instance as `lock` says. The person's permission is checked
+ * before any lane is taken, so a refusal tells nothing to one who may not
+ * change it.
+ */
+export const resourceVerb =
+  <Kind extends ResourceKind, Input, A>(definition: {
+    readonly doing: string
+    readonly permission: (input: Input) => AccessPermission
+    readonly lock: LockPolicy
+    /** What it holds besides the instance. */
+    readonly alsoLocks?: (
+      target: Located<Kind>,
+      input: Input
+    ) => ReadonlyArray<LaneLock>
+    readonly run: (
+      asker: Asker,
+      target: Located<Kind>,
+      input: Input
+    ) => Effect.Effect<A, unknown, AppServices>
+  }): Verb<Kind, Input, A> =>
+  (asker, target, input) =>
+    requireRelayPermissionEffect({
+      [`${scopeType(target.kind)}Id`]: target.id,
+      permission: definition.permission(input),
+      relayId: target.relayId,
+      user: asker.person,
+    }).pipe(
+      Effect.as({
+        doing: definition.doing,
+        locks: [
+          lockAs(
+            resourceKey(scopeType(target.kind), target.relayId, target.id),
+            definition.lock
+          ),
+          ...(definition.alsoLocks?.(target, input) ?? []),
+        ],
+        run: definition.run(asker, target, input),
+      })
+    )
+
+/** The Relay something is on, which must be paired and not paused. */
+export const relayOf = (target: { readonly relayId: string }) =>
+  promiseEffect(() => activeRelay(target.relayId))
+
+/**
+ * One change asked of a Relay for the person who asked, answered with what
+ * the Relay says the instance is now.
+ */
+export const askRelay = <A>(
+  relay: PersistedRelay,
+  operation: RelayControlOperation,
+  payload: unknown,
+  decode: (answer: unknown) => A,
+  asker: Asker,
+  timeoutMs = relayControlDeadlineMs(operation)
+) =>
+  promiseEffect(() =>
+    relayRpc(relay, operation, payload, timeoutMs, asker.subject)
+  ).pipe(
+    Effect.flatMap((answer) =>
+      Effect.try({ try: () => decode(answer), catch: (cause) => cause })
+    )
+  )
+
+/**
+ * What was asked, read as one kind takes it: its own limits, or a name as
+ * long as its kind allows.
+ */
+export const asked = <Schema extends z.ZodType>(
+  schema: Schema,
+  input: unknown,
+  refusal: string
+): Effect.Effect<z.infer<Schema>, Error> =>
+  Effect.try({
+    try: () => schema.parse(input),
+    catch: () => new Error(refusal),
+  })

@@ -88,7 +88,8 @@ import {
   domainSettingsQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
-import { deployApp, updateAppConfig, updateAppNetwork } from "@/server/apps"
+import { deployInstanceAgain } from "@/lib/instance-actions"
+import { updateAppConfig, updateAppNetwork } from "@/server/apps"
 import {
   updatePrimaryWebRoute,
   type ResourceWebHostname,
@@ -214,7 +215,7 @@ function AppNetwork({ app }: { app: App }) {
   })
   const deploy = useMutation({
     mutationFn: () =>
-      deployApp({ data: { appId: app.id, relayId: app.relayId } }),
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
     onError: (error) => showAppOperationError("Deploy failed", error),
     onSuccess: () => {
       showToast({ message: "Deploy queued", type: "success" })

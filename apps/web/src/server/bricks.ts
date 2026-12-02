@@ -69,10 +69,7 @@ import {
   requiredRelay,
   requiredRelayInstance,
 } from "@/server/bricks.server"
-import {
-  deployInstanceAgain,
-  instanceReplaced,
-} from "@/server/instance-deploy.server"
+import { instanceReplaced } from "@/server/instance-deploy.server"
 import { relayResourceLimitsRequest } from "@/lib/resource-limits.server"
 import {
   startupPowerPermission,
@@ -464,14 +461,6 @@ async function updateInstanceStartupHandler(
   )
   return instanceReplaced(relay, instance)
 }
-
-export const redeployInstance = createServerFn({ method: "POST" })
-  .validator(instanceInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(deployInstanceAgain, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
 
 function recipePreview(brick: z.infer<typeof brickSchema>) {
   const { iconSvg: _iconSvg, ...recipe } = brick

@@ -5,30 +5,19 @@ import {
   brickSourceSchema,
   brickVariableValuesSchema,
   databaseIdSchema,
-  instancePowerPermission,
   newDatabaseNamesShape,
-  appServiceLimitsSchema,
-  relayControlDeadlineMs,
   relayVolumeIdSchema,
-  relayPowerActionSchema,
-  relayAppSchema,
   relayDatabaseNameSchema,
   relayIdSchema,
 } from "@workspace/contracts"
 import type { RelayApp } from "@workspace/contracts"
 import { z } from "zod"
 
-import {
-  detachAppBrickEffect,
-  heldByKilnFileMessage,
-  renameAppRecordEffect,
-  updateAppConfigEffect,
-} from "@/effect/managed-apps"
+import { detachAppBrickEffect } from "@/effect/managed-apps"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import { appOwnsVolume } from "@/lib/app-volumes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { heldByKilnFile } from "@/lib/kiln-file.server"
 import type { AccessPermission } from "@/lib/permissions"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
@@ -50,21 +39,14 @@ import {
 } from "@/server/app-access"
 import { readRelayVolumes } from "@/server/app-backups.server"
 import { requireEligibleResourceUser } from "@/server/auth"
-import { askAppDeploy } from "@/server/app-deploy-ask.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import { createAppFor } from "@/server/app-create.server"
 import { connectDatabase } from "@/server/database-connections.server"
-import { databaseRpc } from "@/server/managed-database-access"
-import {
-  runOperationPromise,
-} from "@/operations/operation"
+import { runOperationPromise } from "@/operations/operation"
 
 const appInputSchema = z.strictObject({
   appId: appIdSchema,
   relayId: relayIdSchema,
-})
-const deployAppInputSchema = appInputSchema.extend({
-  noCache: z.boolean().optional(),
 })
 const createAppInputSchema = z.strictObject({
   // The App Brick it is installed from, and its answers.
@@ -88,16 +70,9 @@ const createAppInputSchema = z.strictObject({
   relayId: relayIdSchema,
   variables: brickVariableValuesSchema.optional(),
 })
-const appActionInputSchema = appInputSchema.extend({
-  action: relayPowerActionSchema,
-})
 const appConfigInputSchema = appInputSchema.extend({
   config: appConfigPatchSchema,
 })
-const appLimitsInputSchema = appInputSchema.extend({
-  serviceLimits: appServiceLimitsSchema,
-})
-const appRenameInputSchema = appInputSchema.extend({ name: appNameSchema })
 const appNetworkInputSchema = appInputSchema.extend({
   connected: z.boolean(),
   databaseId: databaseIdSchema,
@@ -205,146 +180,6 @@ export const detachAppBrick = createServerFn({ method: "POST" })
   .validator(appInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(detachBrick, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
-// Hearth keeps the name, so renaming doesn't need the Relay. It's
-// configuring the app, so it takes the permission that does.
-const renameAppNow = resourceOperation({
-  kind: "app",
-  id: (input: z.infer<typeof appRenameInputSchema>) => input.appId,
-  name: "app.rename",
-  lock: { part: "name" },
-  doing: "Renaming this App",
-  permission: () => "app.manage",
-  run: async (user, data) => {
-    const { relay } = await authorizedAppFor(user, data, "app.manage")
-    await runAppEffect(
-      "apps.rename",
-      renameAppRecordEffect(relay.id, data.appId, data.name)
-    )
-    publishAppChange(relay.id, true)
-    return { name: data.name }
-  },
-})
-
-export const renameApp = createServerFn({ method: "POST" })
-  .validator(appRenameInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(renameAppNow, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
-// Deploys the saved configuration, a GitHub app its branch's newest, once
-// any deployment running ends: queued until then, joining any deploy
-// already asked for. Its log and the app's state follow it from there, and
-// Hearth records how it ends.
-export const deployApp = createServerFn({ method: "POST" })
-  .validator(deployAppInputSchema)
-  .handler(async ({ data }) => {
-    const queued = await runOperationPromise(
-      askAppDeploy,
-      {
-        appId: data.appId,
-        ...(data.noCache && { noCache: true }),
-        relayId: data.relayId,
-        trigger: "manual",
-      },
-      { user: await requireEligibleResourceUser() }
-    )
-    publishAppChange(data.relayId, false)
-    return queued
-  })
-
-// Saves the app's limits and applies them to its running containers. A
-// removed memory or CPU limit applies when the app next deploys.
-const changeAppLimits = resourceOperation({
-  kind: "app",
-  id: (input: z.infer<typeof appLimitsInputSchema>) => input.appId,
-  name: "app.limits.update",
-  lock: { part: "config" },
-  doing: "Changing this App's limits",
-  permission: () => "instance.limits.write",
-  run: async (user, data) => {
-    const { app, relay } = await authorizedAppFor(
-      user,
-      data,
-      "instance.limits.write"
-    )
-    const limits = { serviceLimits: data.serviceLimits }
-    // Before its Relay applies them: a limit its Kiln file sets is the
-    // file's, and one refused only once applied would run until then.
-    const held = app.kilnFile
-      ? heldByKilnFile(app.config, { ...app.config, ...limits }, app.kilnFile)
-      : null
-    if (held !== null && app.kilnFile) {
-      throw new Error(heldByKilnFileMessage(held, app.kilnFile))
-    }
-    // Saved once the Relay applies them, so limits it refuses aren't used
-    // by the next deployment, and into the config saved by then, so other
-    // edits made meanwhile stay.
-    const updated = relayAppSchema.parse(
-      await databaseRpc(
-        relay,
-        "instance.limits.write",
-        { id: data.appId, kind: "app", ...limits },
-        relayControlDeadlineMs("instance.limits.write"),
-        user.id
-      )
-    )
-    await runAppEffect(
-      "apps.limits.save",
-      updateAppConfigEffect(data.relayId, data.appId, (config) => ({
-        ...config,
-        ...limits,
-      }))
-    )
-    publishAppChange(relay.id, false)
-    return updated
-  },
-})
-
-export const updateAppLimits = createServerFn({ method: "POST" })
-  .validator(appLimitsInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(changeAppLimits, data, {
-      user: await requireEligibleResourceUser(),
-    })
-  )
-
-const runAppActionNow = resourceOperation({
-  kind: "app",
-  id: (input: z.infer<typeof appActionInputSchema>) => input.appId,
-  name: "app.power",
-  lock: { part: "power" },
-  doing: "Changing this App's power",
-  permission: (input) => instancePowerPermission(input.action),
-  run: async (user, data) => {
-    const { relay } = await authorizedAppFor(
-      user,
-      data,
-      instancePowerPermission(data.action)
-    )
-    const app = relayAppSchema.parse(
-      await databaseRpc(
-        relay,
-        "instance.action",
-        { action: data.action, id: data.appId, kind: "app" },
-        relayControlDeadlineMs("instance.action"),
-        user.id
-      )
-    )
-    publishAppChange(relay.id, false)
-    return app
-  },
-})
-
-export const runAppAction = createServerFn({ method: "POST" })
-  .validator(appActionInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(runAppActionNow, data, {
       user: await requireEligibleResourceUser(),
     })
   )

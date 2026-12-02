@@ -56,7 +56,8 @@ import {
   updateRelaySnapshots,
 } from "@/lib/server-workspace"
 import { RedeployDialog } from "@/components/redeploy-dialog"
-import { redeployInstance, updateInstanceStartup } from "@/server/bricks"
+import { deployInstanceAgain } from "@/lib/instance-actions"
+import { updateInstanceStartup } from "@/server/bricks"
 
 const emptyBricks: Array<Brick> = []
 
@@ -230,8 +231,9 @@ const StartupForm = React.memo(function StartupForm({
     },
   })
   const redeployMutation = useMutation({
-    mutationFn: redeployInstance,
-    onSuccess: async (updated) => {
+    mutationFn: () =>
+      deployInstanceAgain({ id: instanceId, kind: "server", relayId: relayId }),
+    onSuccess: async ({ server: updated }) => {
       updateRelaySnapshots(queryClient, (current) => {
         const previous = current?.instances.find(
           (item) => item.id === updated.id && item.relayId === relayId
@@ -344,10 +346,7 @@ const StartupForm = React.memo(function StartupForm({
     submittingRef.current = true
     await Effect.runPromise(
       Effect.tryPromise({
-        try: () =>
-          redeployMutation.mutateAsync({
-            data: { instanceId, relayId },
-          }),
+        try: () => redeployMutation.mutateAsync(),
         catch: (cause) => cause,
       }).pipe(
         Effect.catch((cause) =>

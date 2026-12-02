@@ -38,10 +38,10 @@ import { tunnelDestinations } from "@/lib/navigation-destinations"
 import { queryKeys, tunnelsQueryOptions } from "@/lib/query-options"
 import { heldPowerActions } from "@/lib/use-instance-power"
 import {
-  performTunnelAction,
-  redeployTunnel,
-  type GatewayOutcome,
-} from "@/server/tunnel-instances"
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
+import type { GatewayOutcome } from "@/lib/instance-verbs/tunnels.server"
 
 // A tunnel's pages: Info, Connected, Logs and Terminal, in the
 // frame every instance's pages share. Its power and deploying it again act
@@ -196,10 +196,13 @@ function TunnelPowerControls({
   }
   const power = useMutation({
     mutationFn: (action: ServerAction) =>
-      performTunnelAction({ data: { action, tunnelId: tunnel.id } }),
+      changeInstancePower(
+        { id: tunnel.id, kind: "tunnel", relayId: null },
+        action
+      ),
     onMutate: () => onError(null),
     onSettled: refresh,
-    onSuccess: (outcomes) =>
+    onSuccess: ({ outcomes }) =>
       reportOutcomes(outcomes, "Some gateways' power didn't change"),
     onError: (cause) => {
       onError(cause.message)
@@ -213,7 +216,8 @@ function TunnelPowerControls({
   const canDeploy = available && permissions.includes("instance.deploy")
   const [redeployOpen, setRedeployOpen] = React.useState(false)
   const redeploy = useMutation({
-    mutationFn: () => redeployTunnel({ data: { tunnelId: tunnel.id } }),
+    mutationFn: () =>
+      deployInstanceAgain({ id: tunnel.id, kind: "tunnel", relayId: null }),
     onMutate: () => {
       setRedeployOpen(false)
       // Follow the deployments as they happen, as every kind's are.
@@ -226,7 +230,7 @@ function TunnelPowerControls({
       }
     },
     onSettled: refresh,
-    onSuccess: (outcomes) =>
+    onSuccess: ({ outcomes }) =>
       reportOutcomes(
         outcomes,
         "Some gateways weren't redeployed",

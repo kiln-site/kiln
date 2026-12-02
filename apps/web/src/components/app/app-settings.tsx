@@ -31,7 +31,7 @@ import {
   webRoutesQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
-import { deployApp } from "@/server/apps"
+import { deployInstanceAgain } from "@/lib/instance-actions"
 import { useAppDeployState } from "@/components/app/use-app-deploy-state"
 
 // The app's details on its Info page, one section per concern, each with
@@ -198,7 +198,7 @@ export function DeployToApplyButton({ app }: { app: App }) {
   const queryClient = useQueryClient()
   const deploy = useMutation({
     mutationFn: () =>
-      deployApp({ data: { appId: app.id, relayId: app.relayId } }),
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
     onSuccess: () => {
       showToast({ message: "Deploy queued", type: "success" })
       return queryClient.invalidateQueries({ queryKey: queryKeys.apps.all })

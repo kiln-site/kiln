@@ -101,7 +101,10 @@ import type { InstanceFavorite } from "@/lib/instance-favorites"
 import { heldPowerActions } from "@/lib/use-instance-power"
 import { TailscaleLogo } from "@/components/brand-logos"
 import { relayWebRoutesQueryOptions } from "@/lib/query-options"
-import { deployApp, runAppAction } from "@/server/apps"
+import {
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
 import type { getRelayWebRoutes } from "@/server/relays"
 
 type AppDirectory = Awaited<ReturnType<typeof getAppDirectory>>[number]
@@ -456,7 +459,7 @@ const AppActions = React.memo(function AppActions({
     (app.detail?.containerCount ?? 0) > 0 ? "Redeploy" : "Deploy"
   const deploy = useMutation({
     mutationFn: () =>
-      deployApp({ data: { appId: app.id, relayId: app.relayId } }),
+      deployInstanceAgain({ id: app.id, kind: "app", relayId: app.relayId }),
     onSuccess: async () => {
       // It runs once any deployment running ends.
       showToast({ message: `${deployName} queued`, type: "success" })
@@ -466,9 +469,10 @@ const AppActions = React.memo(function AppActions({
   })
   const action = useMutation({
     mutationFn: (nextAction: "restart" | "start" | "stop") =>
-      runAppAction({
-        data: { action: nextAction, appId: app.id, relayId: app.relayId },
-      }),
+      changeInstancePower(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        nextAction
+      ),
     onSuccess: invalidate,
     onError: (error) => showAppOperationError("App action failed", error),
   })

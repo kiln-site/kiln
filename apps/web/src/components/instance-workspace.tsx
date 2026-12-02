@@ -84,7 +84,7 @@ import {
   useServerSnapshot,
 } from "@/lib/use-server-workspace"
 import type { InstanceWorkspaceInstance } from "@/lib/relay-selectors"
-import { performRelayAction } from "@/server/relay"
+import { changeInstancePower } from "@/lib/instance-actions"
 
 export function InstanceWorkspace({
   children,
@@ -497,12 +497,13 @@ function InstancePowerControls({
     selectServerRelayConnected
   )
   const relayActionMutation = useMutation({
-    mutationFn: performRelayAction,
-    onSuccess: (updated) => {
-      const reconciled = reconcilePendingPowerInstance(
-        instance.relayId,
-        updated
-      )
+    mutationFn: (action: ServerAction) =>
+      changeInstancePower(
+        { id: instance.id, kind: "server", relayId: instance.relayId },
+        action
+      ),
+    onSuccess: ({ server }) => {
+      const reconciled = reconcilePendingPowerInstance(instance.relayId, server)
       updateRelaySnapshots(queryClient, (snapshot) =>
         replaceRelaySnapshotInstance(snapshot, reconciled)
       )
@@ -548,14 +549,7 @@ function InstancePowerControls({
       onError(null)
       await Effect.runPromise(
         Effect.tryPromise({
-          try: () =>
-            mutateRelayAction({
-              data: {
-                instanceId: instance.id,
-                relayId: instance.relayId,
-                action: nextAction,
-              },
-            }),
+          try: () => mutateRelayAction(nextAction),
           catch: (cause) => cause,
         }).pipe(
           Effect.catch((cause) =>

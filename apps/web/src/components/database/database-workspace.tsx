@@ -49,9 +49,9 @@ import { heldPowerActions, useInstancePower } from "@/lib/use-instance-power"
 import { databaseDestinations } from "@/lib/navigation-destinations"
 import { managedDatabaseDirectoryQueryOptions } from "@/lib/query-options"
 import {
-  redeployManagedDatabase,
-  runManagedDatabaseAction,
-} from "@/server/databases"
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
 
 export const DatabaseWorkspaceShell = React.memo(
   function DatabaseWorkspaceShell({ children }: { children: React.ReactNode }) {
@@ -305,13 +305,10 @@ function DatabasePowerControls({
       relayId: database.relayId,
     },
     run: (action) =>
-      runManagedDatabaseAction({
-        data: {
-          action,
-          databaseId: database.id,
-          relayId: database.relayId,
-        },
-      }),
+      changeInstancePower(
+        { id: database.id, kind: "database", relayId: database.relayId },
+        action
+      ),
     onError,
     onFailure: (cause) =>
       showDatabaseOperationError("Database action failed", cause),
@@ -323,8 +320,10 @@ function DatabasePowerControls({
   const navigate = useNavigate()
   const redeploy = useMutation({
     mutationFn: () =>
-      redeployManagedDatabase({
-        data: { databaseId: database.id, relayId: database.relayId },
+      deployInstanceAgain({
+        id: database.id,
+        kind: "database",
+        relayId: database.relayId,
       }),
     onMutate: () => {
       setRedeployOpen(false)

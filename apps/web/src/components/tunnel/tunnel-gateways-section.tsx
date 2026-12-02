@@ -44,9 +44,9 @@ import type { ServerAction } from "@/lib/instance-power-state"
 import { queryKeys } from "@/lib/query-options"
 import { heldPowerActions } from "@/lib/use-instance-power"
 import {
-  performGatewayAction,
-  redeployGateway,
-} from "@/server/tunnel-instances"
+  changeInstancePower,
+  deployInstanceAgain,
+} from "@/lib/instance-actions"
 
 // A tunnel's gateways, on its Info page: its part on each Relay something it
 // connects is on, Tailscale and CoreDNS there. They follow what's connected,
@@ -227,12 +227,20 @@ const GatewayActions = React.memo(function GatewayActions({
     showToast({ description: cause.message, message, type: "error" })
   const power = useMutation({
     mutationFn: (action: ServerAction) =>
-      performGatewayAction({ data: { action, gatewayId: gateway.id } }),
+      changeInstancePower(
+        { id: gateway.id, kind: "gateway", relayId: gateway.relayId },
+        action
+      ),
     onSettled: refresh,
     onError: onError(`The gateway on ${gateway.relayName} didn't change`),
   })
   const redeploy = useMutation({
-    mutationFn: () => redeployGateway({ data: { gatewayId: gateway.id } }),
+    mutationFn: () =>
+      deployInstanceAgain({
+        id: gateway.id,
+        kind: "gateway",
+        relayId: gateway.relayId,
+      }),
     onSettled: refresh,
     onSuccess: () =>
       showToast({

@@ -20,7 +20,7 @@ import {
 } from "@/components/resource-limits/resource-limits-section"
 import { appConfigQueryOptions, queryKeys } from "@/lib/query-options"
 import type { ResourceLimitField } from "@/lib/resource-limits"
-import { updateAppLimits } from "@/server/apps"
+import { changeInstanceLimits } from "@/lib/instance-actions"
 
 // An app's services share its data, so each has its own memory and CPU and
 // there's no disk limit to set. The dialog opens on the service the
@@ -63,10 +63,9 @@ export function AppLimitsDialog({
   }, [held, serviceLimits, services])
   const save = React.useCallback(
     async (limits: Readonly<Record<string, ResourceLimits>>) => {
-      await updateAppLimits({
-        data: {
-          appId: app.id,
-          relayId: app.relayId,
+      await changeInstanceLimits(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        {
           serviceLimits: {
             ...serviceLimits,
             ...Object.fromEntries(
@@ -88,8 +87,8 @@ export function AppLimitsDialog({
               })
             ),
           },
-        },
-      })
+        }
+      )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.apps.all }),
         queryClient.invalidateQueries({
