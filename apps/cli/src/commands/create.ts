@@ -47,7 +47,7 @@ export const createApp = Command.make(
   "create",
   {
     relayId,
-    brick: brickArgument,
+    brick: brickArgument(),
     name: instanceName,
     variable: variableFlag,
     repo: Flag.String("repo").pipe(
@@ -233,7 +233,9 @@ export const createDatabase = Command.make(
   "create",
   {
     relayId,
-    brick: brickArgument,
+    brick: brickArgument(
+      "One of Kiln's database Bricks, by its ID as `kiln bricks list --kind database` shows it"
+    ),
     name: instanceName,
     variable: variableFlag,
     databaseName: textFlag(

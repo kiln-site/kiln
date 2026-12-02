@@ -45,7 +45,7 @@ export const create = Command.make(
   "create",
   {
     relayId,
-    brick: Argument.optional(brickArgument),
+    brick: Argument.optional(brickArgument()),
     brickFlag: brickOption,
     name: instanceName,
     ...limitFlags,
@@ -209,7 +209,7 @@ const startupOf = (input: StartupFlags, brick: string | undefined) => ({
 /** `kiln server brick <id> <brick> [...]`. */
 export const brick = Command.make(
   "brick",
-  { id: instanceId, brick: brickArgument, ...startupFlags },
+  { id: instanceId, brick: brickArgument(), ...startupFlags },
   asking((input) =>
     changeStartup(input.id, "brick", startupOf(input, input.brick))
   )

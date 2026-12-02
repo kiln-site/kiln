@@ -38,13 +38,14 @@ const isBrick = Schema.is(CliBrick)
 const brickExpectation =
   "a Brick's ID, as `kiln bricks list` shows it, or an HTTPS address without credentials"
 
-/** What an instance is created from. */
-export const brickArgument = Argument.String("brick").pipe(
-  Argument.withDescription(
-    "A Brick's ID, as `kiln bricks list` shows it, or its HTTPS address"
-  ),
-  Argument.filter(isBrick, () => brickExpectation)
-)
+/** What an instance is created from, described as the command takes it. */
+export const brickArgument = (
+  description = "A Brick's ID, as `kiln bricks list` shows it, or its HTTPS address"
+) =>
+  Argument.String("brick").pipe(
+    Argument.withDescription(description),
+    Argument.filter(isBrick, () => brickExpectation)
+  )
 
 /** A Brick, named by a flag. */
 export const brickFlag = (name: string, description: string) =>
