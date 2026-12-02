@@ -126,9 +126,14 @@ runs the operation that kind's Network page runs:
   a route: its first opens it at the port given, one left out is generated,
   and its last removed closes it. A database has no primary address.
 
-One to remove or star is named by its hostname, and by its path where
-several web routes answer on it; without the path that's refused, naming
-the paths. A tunnel, its gateways and a Relay have no domains of their own.
+A hostname and a path, in a request to add one or naming one to remove or
+star, are taken as a web route's are saved: trimmed, lowercased, and
+refused as invalid when they aren't a hostname or a URL path. One to remove
+or star is named by its hostname, and by its path where several web routes
+answer on it. A path names its route exactly, `/` included; left out, it
+names the hostname's only route, or else its route with no path, and
+several with paths of their own are refused, naming them. A tunnel, its
+gateways and a Relay have no domains of their own.
 Renaming an address, taking over an existing record, Cloudflare's proxy
 switch, a route's redirect and other options, and platform-wide domain
 settings (connections, domains managed elsewhere) are the pages' alone.

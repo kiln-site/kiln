@@ -863,13 +863,19 @@ export const CliDomain = Schema.Struct({
 
 export const CliDomains = Schema.Struct({ domains: Schema.Array(CliDomain) })
 
-/** A domain's hostname, as a path names it. */
+/**
+ * A domain's hostname. Bounded here; Hearth checks and normalizes it as a
+ * web route's hostname is saved, refusing one that isn't a hostname.
+ */
 export const CliDomainHostname = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(253)
 )
 
-/** The path a web route answers on, where several share its hostname. */
+/**
+ * The path a web route answers on, where several share its hostname,
+ * checked by Hearth as a route's path is saved.
+ */
 export const CliDomainPath = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(256)
