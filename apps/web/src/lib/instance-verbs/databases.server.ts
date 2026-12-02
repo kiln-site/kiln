@@ -1,6 +1,6 @@
 import {
   MAXIMUM_RESOURCE_NAME_LENGTH,
-  databaseEngineSupportsLogicalBackups,
+  databaseFinalBackupProblem,
   instanceNouns,
   instancePowerPermission,
   relayDatabaseNameSchema,
@@ -171,15 +171,9 @@ export const databases = {
     }
     // Asked whether a backup is wanted or not, so a Relay that is away
     // refuses the deletion now rather than leave it to run on reconnect.
-    const present = yield* onRelay(relay, target.id, asker.subject)
+    const state = yield* onRelay(relay, target.id, asker.subject)
     if (input.createBackup) {
-      const nothing = !databaseEngineSupportsLogicalBackups(database.engine)
-        ? `A ${database.engine} database has no dump to back up`
-        : present === "missing"
-          ? "Its Relay has nothing of this database left to back up"
-          : present === "provisioning"
-            ? "This database hasn't finished being set up, so it has nothing to back up"
-            : null
+      const nothing = databaseFinalBackupProblem(database.engine, state)
       if (nothing) {
         return yield* new InvalidRequestError({
           message: `${nothing}. Delete it without a final backup.`,
@@ -202,10 +196,10 @@ export const databases = {
   }),
 } satisfies InstanceVerbs<"database">
 
-// What its Relay has of the database: nothing, a provisioning job, or the
-// database itself. Only this database: its detail tells a failed
-// provisioning job from a database that exists but failed, which share an
-// observed state.
+// What its Relay has of the database (`databaseFinalBackupProblem`):
+// nothing, a provisioning job, or the database in its observed state. Only
+// this database: its detail tells a failed provisioning job from a database
+// that exists but failed, which share an observed state.
 const onRelay = (relay: PersistedRelay, databaseId: string, subject: string) =>
   promiseEffect(() =>
     databaseRpc(
@@ -219,12 +213,15 @@ const onRelay = (relay: PersistedRelay, databaseId: string, subject: string) =>
     Effect.map((answer) => {
       const [item] = z
         .array(
-          z.object({ database: relayManagedDatabaseSchema.optional() }).loose()
+          z
+            .object({
+              database: relayManagedDatabaseSchema.optional(),
+              observedState: z.string(),
+            })
+            .loose()
         )
         .parse(answer)
-      if (!item) return "missing" as const
-      return item.database?.provisioning
-        ? ("provisioning" as const)
-        : ("running" as const)
+      if (!item) return "missing"
+      return item.database?.provisioning ? "provisioning" : item.observedState
     })
   )

@@ -126,7 +126,8 @@ takes both:
 - Deleting a backup takes its ID typed again; deleting an instance takes its
   name and the account password, and a final backup only when asked, with
   where it goes. A final backup that can't be taken (an App's, a database
-  whose engine has no dumps or that its Relay has nothing of) is refused,
+  whose engine has no dumps, that isn't running or that its Relay has
+  nothing of) is refused, by the rule the page's dialog follows too,
   saying so, before anything is frozen; it is never skipped. One that
   outlasts Hearth's wait goes on in the background, which is answered as
   `{ deleted: false, continuing: true }`.

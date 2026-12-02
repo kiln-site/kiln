@@ -362,8 +362,9 @@ describeMysql("Deleting an instance", () => {
     )
 
     // A database is backed up first when that's asked, which takes backing
-    // it up and data a dump can reach. One asked of a database with none is
-    // refused, recording nothing, rather than skipped.
+    // it up and a live dump: an engine that has one, of a database that
+    // runs. One asked of anything else is refused, recording nothing,
+    // rather than skipped.
     it.effect(
       "backs a database up first when asked, and refuses a backup it can't take",
       () =>
@@ -392,6 +393,18 @@ describeMysql("Deleting an instance", () => {
           const missing = yield* until(databaseId, ["completed", "failed"])
           assert.strictEqual(missing?.status, "completed")
           assert.lengthOf(yield* selectRows("backup"), 0)
+
+          // One it has stopped: no live dump to take.
+          yield* seed()
+          relay.databases.add(databaseId)
+          relay.stoppedDatabases.add(databaseId)
+          yield* alsoOn(databaseId, "backup.create")
+          assert.strictEqual(
+            yield* refusal(remove("database", { createBackup: true })),
+            "InvalidRequestError"
+          )
+          assert.lengthOf(yield* deletions, 0)
+          relay.stoppedDatabases.delete(databaseId)
 
           // One it runs: refused without backing up, then backed up first.
           yield* seed()

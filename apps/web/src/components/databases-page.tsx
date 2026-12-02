@@ -71,6 +71,7 @@ import {
   engineBadgeClasses,
   engineLabel,
   showDatabaseOperationError,
+  type ManagedDatabase,
 } from "@/components/database/database-presentation"
 import {
   FavoritesOnlyButton,
@@ -120,7 +121,12 @@ import { changeInstancePower } from "@/lib/instance-actions"
 
 type DatabaseDialog =
   | { kind: "credentials"; database: DatabaseDirectory }
-  | { kind: "delete"; database: DatabaseDirectory }
+  | {
+      kind: "delete"
+      // With what its Relay held of it when the dialog opened.
+      database: DatabaseDirectory &
+        Pick<ManagedDatabase, "inventoryStatus" | "observedState">
+    }
   | { kind: "import"; database: DatabaseDirectory }
   | null
 
@@ -567,7 +573,19 @@ const DatabaseActions = React.memo(function DatabaseActions({
     menuTriggerRef.current?.focus()
   }, [])
   const showCredentials = () => onDialog({ kind: "credentials", database })
-  const deleteDatabase = () => onDialog({ kind: "delete", database })
+  const deleteDatabase = () =>
+    onDialog({
+      kind: "delete",
+      database: {
+        ...database,
+        inventoryStatus:
+          state.phase === "ready" ? state.observation.inventory : "unavailable",
+        observedState:
+          state.phase === "ready"
+            ? (state.observation.runtime ?? undefined)
+            : undefined,
+      },
+    })
 
   return (
     <DataTableActionGroup>
