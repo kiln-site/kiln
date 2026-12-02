@@ -148,7 +148,9 @@ owner-only config file and prints a warning during login. If a manager exists
 but cannot store the credential, the warning identifies that failure instead.
 `kiln logout` tries to revoke the active credential, then removes its profile
 and deletes its system credential, even if Hearth couldn't be reached to
-revoke it.
+revoke it. No other profile becomes active: later commands say the profile
+isn't saved and list the saved ones until you choose one with `--profile` or
+run `kiln login`.
 
 ## Discover and operate
 

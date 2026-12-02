@@ -92,6 +92,11 @@ new login when an authenticated profile already targets the requested Hearth.
 `kiln logout` tries to revoke the credential, then removes both the saved
 profile and its system credential even if revoking failed. If native credential
 deletion fails, the CLI reports a warning after removing the profile.
+Logging out of the active profile leaves no other profile active: until
+`--profile <name>` names a saved one or `kiln login` signs in again, a
+command says the profile isn't saved and lists the saved ones (exit 3). The
+same answer comes for `--profile` naming a profile that isn't saved; pick a
+listed one rather than signing in again.
 
 Use `--profile <name>` on any command to select a saved profile, or `--url` and
 `--token` to target a Hearth directly. `KILN_URL`, `KILN_TOKEN`, and

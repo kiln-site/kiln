@@ -190,6 +190,19 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
     if (explicitToken) {
       return { profile, token: explicitToken, url } satisfies KilnSession
     }
+    const saved = Object.keys(config.profiles).sort()
+    // Signing in again is the answer only once nothing is saved: a profile
+    // named wrongly, or one signed out of, isn't the one they're signed in as.
+    if (!stored && (saved.length > 0 || input.profile)) {
+      return yield* commandError({
+        code: "authentication_required",
+        exitCode: 3,
+        message:
+          saved.length > 0
+            ? `No profile named "${profile}" is saved. Saved profiles: ${saved.join(", ")}. Choose one with --profile <name>, or sign in with \`kiln login --profile ${profile}\`.`
+            : `No profile named "${profile}" is saved. Sign in with \`kiln login --profile ${profile}\`, or provide KILN_TOKEN.`,
+      })
+    }
     // A saved credential is the Hearth's it was saved for: another address
     // given with --url or KILN_URL gets no token unless one is given too.
     if (stored && new URL(stored.url).origin !== new URL(url).origin) {
@@ -292,11 +305,11 @@ export const removeSessionEffect = Effect.fn("cli.config.removeSession")(
     const profiles = Object.fromEntries(
       Object.entries(storedConfig.profiles).filter(([name]) => name !== profile)
     )
+    // Signing out of the active profile leaves its name active, saved
+    // nowhere now, so a later command says so rather than going to another
+    // profile's Hearth.
     yield* writeConfigEffect({
-      activeProfile:
-        storedConfig.activeProfile === profile
-          ? "default"
-          : storedConfig.activeProfile,
+      activeProfile: storedConfig.activeProfile,
       profiles,
       version: storedConfig.version,
     })
