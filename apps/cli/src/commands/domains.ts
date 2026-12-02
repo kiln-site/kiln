@@ -2,6 +2,7 @@ import {
   CliDomainHostname,
   CliDomainPath,
   CliDomainRequest,
+  NO_ROUTE_PATH,
   type CliDomain,
 } from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
@@ -45,8 +46,16 @@ const pathFlag = (description: string) =>
   )
 
 const whichPath = pathFlag(
-  "The web route's path, where several answer on the hostname"
+  `The web route's path, where several answer on the hostname; ${NO_ROUTE_PATH} for the one with no path`
 )
+
+// As a route is written after its hostname: nothing for the one with no
+// path, however it was named.
+const routePath = (path: Option.Option<string>) =>
+  Option.match(path, {
+    onNone: () => "",
+    onSome: (at) => (at === NO_ROUTE_PATH ? "" : at),
+  })
 
 const query = (path: Option.Option<string>) =>
   Option.match(path, { onNone: () => ({}), onSome: (at) => ({ path: at }) })
@@ -211,14 +220,14 @@ const remove = Command.make(
         .remove({ params: { id, hostname }, query: query(path) })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
       return answer(removed, () =>
-        line(`Removed ${hostname}${Option.getOrElse(path, () => "")}.`)
+        line(`Removed ${hostname}${routePath(path)}.`)
       )
     })
   )
 ).pipe(
   Command.withShortDescription("Remove one of an instance's domains"),
   Command.withDescription(
-    "Remove a domain, at once and without asking. A join address stops working immediately. Removing a database's last public name closes the database to the internet. Name a web route by its --path too where several answer on the hostname."
+    "Remove a domain, at once and without asking. A join address stops working immediately. Removing a database's last public name closes the database to the internet. Where several web routes answer on the hostname, name one with --path: its path, or none for the one with no path."
   )
 )
 

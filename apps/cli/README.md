@@ -228,7 +228,8 @@ database's domains: a game server's join addresses (with `--port`, web
 routes), an App's web routes, a database's public names. A join address or
 a database's name is generated when the hostname is left out. Removing asks
 nothing; a database's last public name closes it to the internet. Where
-several web routes share a hostname, `--path` names one.
+several web routes share a hostname, `--path` names one (`none` for the
+route with no path).
 
 Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin` (which

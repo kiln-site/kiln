@@ -777,8 +777,8 @@ A join address stops working immediately, and removing a database's last
 public name closes it to the internet. `primary` stars a game server's join
 address or an App's web route; a database has no primary address. Where
 several web routes answer on one hostname, name the one to remove or star
-with `--path`. Without it, the route at no path is meant; when none is,
-Hearth refuses and names the paths. Renaming an address,
+with `--path`: its path, or `none` for the route with no path. Without
+`--path` Hearth refuses and lists them. Renaming an address,
 taking over an existing DNS record, a route's redirect and proxy options,
 and DNS connections are Hearth's pages' alone. Changing domains needs a
 full-access credential and the network permission that kind's page needs.
