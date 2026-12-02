@@ -52,7 +52,9 @@ afterEach(async () => {
 
 /**
  * Advances virtual time in `stepMs` increments until `assertion` passes,
- * giving real file I/O a chance to finish between steps.
+ * giving real file I/O a chance to finish between steps. It gives up only to
+ * say what never came true, in place of the test's own timeout: a busy box
+ * takes many times as long over the same file writes.
  */
 async function advanceUntil(assertion: () => void | Promise<void>, stepMs = 0) {
   const startedAt = performance.now()
@@ -61,7 +63,7 @@ async function advanceUntil(assertion: () => void | Promise<void>, stepMs = 0) {
       await assertion()
       return
     } catch (error) {
-      if (performance.now() - startedAt > 3_000) throw error
+      if (performance.now() - startedAt > 45_000) throw error
     }
     await vi.advanceTimersByTimeAsync(stepMs)
     await yieldToEventLoop()

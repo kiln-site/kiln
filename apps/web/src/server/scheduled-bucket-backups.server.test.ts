@@ -37,15 +37,35 @@ const reported = (task: unknown) =>
   )
 
 // The Relay is the only boundary. It takes a schedule and a backup task as
-// a Relay does, refusing what it can't parse, and keeps what it was sent.
-// It makes no backups: a task it is sent has failed by the next time Hearth
-// lists them, so nothing is left for Hearth to follow.
-const relay = vi.hoisted(() => ({
-  // How often Hearth has asked what backups it holds.
-  listed: 0,
-  schedules: [] as Array<unknown>,
-  tasks: new Map<string, Record<string, unknown>>(),
-}))
+// a Relay does, refusing what it can't parse, keeps what it was sent, and
+// says when a task reaches it. It makes no backups: a task it is sent has
+// failed by the next time Hearth lists them.
+const relay = vi.hoisted(() => {
+  const arrivals = new Map<
+    string,
+    { readonly arrived: () => void; readonly sent: Promise<void> }
+  >()
+  const arrival = (taskId: string) => {
+    let known = arrivals.get(taskId)
+    if (!known) {
+      let arrived!: () => void
+      const sent = new Promise<void>((resolve) => {
+        arrived = resolve
+      })
+      known = { arrived, sent }
+      arrivals.set(taskId, known)
+    }
+    return known
+  }
+  return {
+    arrivals,
+    arrived: (taskId: string) => arrival(taskId).arrived(),
+    schedules: [] as Array<unknown>,
+    // Resolves once the Relay has been sent this task.
+    sent: (taskId: string) => arrival(taskId).sent,
+    tasks: new Map<string, Record<string, unknown>>(),
+  }
+})
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayRpc: async (_relay: unknown, operation: string, payload: unknown) => {
@@ -70,7 +90,6 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       }
     }
     if (operation === "backup.task.list") {
-      relay.listed += 1
       const held = [...relay.tasks.values()]
       return relayBackupTaskPage(
         held.map((task) =>
@@ -107,6 +126,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         updatedAt: at,
       }
       relay.tasks.set(input.taskId, task)
+      relay.arrived(input.taskId)
       return reported(task)
     }
     throw new Error(`Unexpected Relay request ${operation}`)
@@ -198,9 +218,18 @@ const destination = (enabled: boolean) =>
 // Two Relays, a bucket, and a schedule that backs one Relay's game server
 // up to it, saved as Hearth keeps it and sent to that Relay.
 const seed = Effect.gen(function* () {
+  // Hearth also goes over a Relay's backups a second after it sends one, and
+  // again while any is unfinished. Those passes aren't what these tests are
+  // about, and one left running would read the next test's rows, so the
+  // clock that starts them stands still from the first test on. Nothing
+  // here waits on it.
+  if (!vi.isFakeTimers()) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  }
   yield* resetDatabase
   relay.schedules.length = 0
   relay.tasks.clear()
+  relay.arrivals.clear()
   yield* insertRelay(relayId, { enabled: 1 })
   yield* insertRelay(otherRelayId, { enabled: 1 })
   yield* destination(true)
@@ -254,38 +283,17 @@ const takenOf = (reply: ScheduledBucketBackupReply, member: Member) => {
   return backup
 }
 
-// Hearth sends what it took on its next pass over the Relay's backups, a
-// moment later, and follows each task until it has ended. That moment is
-// the test's to pass: each pass is started, then read after while it has
-// its turn, until no task is left to follow and Hearth has stopped asking
-// the Relay. A pass may still be ending then.
-const passesRun = Effect.gen(function* () {
-  const giveUpAt = performance.now() + 30_000
-  let quiet = 0
-  while (performance.now() < giveUpAt) {
-    const listed = relay.listed
-    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1_000))
-    let ended = false
-    for (let read = 0; read < 25; read += 1) {
-      const tasks = yield* selectRows<{ status: string }>("backup_task")
-      ended = tasks.every(({ status }) => status === "failed")
-    }
-    quiet = ended && relay.listed === listed ? quiet + 1 : 0
-    if (quiet === 2) return
-  }
-  return yield* Effect.die("Hearth never finished with the Relay's backups")
-})
-const inTestTime = <A, E, R>(test: Effect.Effect<A, E, R>) =>
-  // Faked by the first test and kept for the rest: the real clock, put back
-  // between them, would drop the timer of a pass still to come, and Hearth,
-  // still counting on it, would start none in the tests after.
-  Effect.sync(() => {
-    if (!vi.isFakeTimers()) {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-    }
-  }).pipe(
-    Effect.andThen(test),
-    Effect.tap(() => passesRun)
+// Hearth sends what it took at once, on a fiber of its own. The Relay says
+// when each task has reached it, so a test waits for the tasks themselves,
+// however long they take to come.
+const reachedRelay = (
+  reply: ScheduledBucketBackupReply,
+  members: ReadonlyArray<Member>
+) =>
+  Effect.promise(() =>
+    Promise.all(
+      members.map((member) => relay.sent(takenOf(reply, member).taskId))
+    )
   )
 
 const backups = () =>
@@ -315,7 +323,7 @@ describeMysql("A schedule's backups to a bucket", () => {
           // same backup, by the same IDs, both times.
           const taken = yield* ask(relayId)
           const again = yield* ask(relayId)
-          yield* passesRun
+          yield* reachedRelay(taken, [member])
 
           const { backupId, taskId } = takenOf(taken, member)
           assert.deepStrictEqual(takenOf(again, member), takenOf(taken, member))
@@ -360,7 +368,7 @@ describeMysql("A schedule's backups to a bucket", () => {
             JSON.stringify([relay.schedules, task]),
             secretAccessKey
           )
-        }).pipe(inTestTime),
+        }),
       60_000
     )
 
@@ -381,7 +389,8 @@ describeMysql("A schedule's backups to a bucket", () => {
             together: true,
           })
           const own = yield* ask(relayId, { members: [kiln] })
-          yield* passesRun
+          yield* reachedRelay(batch, members)
+          yield* reachedRelay(own, [kiln])
 
           const cataloged = new Map(
             (yield* backups()).map((backup) => [backup.id, backup])
@@ -412,7 +421,7 @@ describeMysql("A schedule's backups to a bucket", () => {
             target_kind: "platform",
           })
           assert.strictEqual(cataloged.size, 3)
-        }).pipe(inTestTime),
+        }),
       60_000
     )
 

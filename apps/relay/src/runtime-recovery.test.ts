@@ -73,15 +73,18 @@ const crashed = (
 
 const dockerIdle = Effect.promise(() => fakeDocker.idle())
 
-// A recovery restart runs on its own fiber and does async work before it
-// calls Docker, so under load it can outlast a quiet moment on the socket.
-const startsReached = (
-  container: { readonly starts: number },
-  starts: number
-) =>
-  Effect.promise(() =>
-    vi.waitFor(() => assert.strictEqual(container.starts, starts))
-  ).pipe(Effect.andThen(dockerIdle))
+// A recovery restart runs on its own fiber, some time after the reconcile
+// that asked for it. Its start is held where it reaches Docker, so a test
+// waits for the start itself however long it takes to come, lets it through,
+// and goes on once Docker has answered. Ask before the reconcile that starts
+// it.
+const nextStart = (container: { readonly name: string }) => {
+  const start = fakeDocker.hold({ command: "start", target: container.name })
+  return Effect.promise(() => start.reached).pipe(
+    Effect.tap(() => Effect.sync(start.release)),
+    Effect.andThen(dockerIdle)
+  )
+}
 
 const makeManager = (
   environment: Record<string, string> = {},
@@ -142,6 +145,7 @@ describe("runtime recovery", () => {
         })
 
         const firstRetryAt = firstCrashAt + 5_000
+        const firstStart = nextStart(container)
         const restarting = yield* reconcileAt(manager, firstRetryAt, [
           firstCrash,
         ])
@@ -149,7 +153,7 @@ describe("runtime recovery", () => {
           restarting.get(instanceId)?.recovery?.phase,
           "restarting"
         )
-        yield* startsReached(container, 1)
+        yield* firstStart
 
         const secondStartedAt = new Date(firstRetryAt + 1_000).toISOString()
         yield* reconcileAt(manager, firstRetryAt + 2_000, [
@@ -174,8 +178,9 @@ describe("runtime recovery", () => {
         })
 
         const secondRetryAt = secondCrashAt + 15_000
+        const secondStart = nextStart(container)
         yield* reconcileAt(manager, secondRetryAt, [secondCrash])
-        yield* startsReached(container, 2)
+        yield* secondStart
 
         const exhausted = yield* reconcileAt(manager, secondRetryAt + 2_000, [
           crashed(instanceId, {
@@ -231,8 +236,9 @@ describe("runtime recovery", () => {
           })
 
           const retryAt = killedAt + 5_000
+          const restart = nextStart(container)
           yield* reconcileAt(manager, retryAt, [killed])
-          yield* startsReached(container, 1)
+          yield* restart
 
           // It dies the same way again, and recovery gives up saying why.
           const exhausted = yield* reconcileAt(manager, retryAt + 2_000, [

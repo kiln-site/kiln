@@ -6,6 +6,7 @@ import { Database } from "@/effect/database"
 
 import { OperationsEngine } from "../engine"
 import {
+  closeEngine,
   OperationsEngineService,
   OperationsUnavailableError,
 } from "../engine-service"
@@ -33,11 +34,10 @@ export const testOperationsEngine = (
         lookup: () =>
           Effect.gen(function* () {
             const scope = yield* Scope.make()
-            yield* Effect.addFinalizer(() =>
-              Scope.close(scope, Exit.void).pipe(
-                Effect.timeoutOption("5 seconds")
-              )
-            )
+            // Closed as Hearth closes its own: a close that stalls is left
+            // behind after the grace, where a timeout on the close itself
+            // would wait for it and hang the suite's teardown.
+            yield* Effect.addFinalizer(() => closeEngine(scope))
             return yield* Layer.buildWithScope(
               workflows.pipe(
                 Layer.provideMerge(OperationsEngine),

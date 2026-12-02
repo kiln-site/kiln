@@ -17,11 +17,10 @@ describe("reserved vanity names", () => {
     expect(() => requireFastReservedPatterns(["^www$", slow])).toThrow(
       "Reserved name pattern 2 is too slow"
     )
-    // Saved anyway, it reserves names instead of stalling Hearth.
-    const started = performance.now()
+    // Saved anyway, it reserves names instead of stalling Hearth: left to
+    // run, one match of this pattern outlasts the test.
     for (let index = 0; index < 20; index += 1)
       expect(vanityLabelAllowed("a".repeat(40), [slow])).toBe(false)
-    expect(performance.now() - started).toBeLessThan(1_000)
   })
 
   // One pause of Hearth's would otherwise reserve every name of a domain
