@@ -87,7 +87,7 @@ operation the page that makes the same change runs, for the caller:
 `instance.limits.update` and `instance.delete` for any instance's ID;
 `instance.create`, `instance.startup.update` and the console's command for
 a game server's; `files.save` and `files.upload-url` for the files of a game
-server, an App or a database; `backup.run.create`, `backup.sync`, the
+server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
 `backup.delete` for backups; and `cli.credentials.revoke` for the

@@ -404,6 +404,26 @@ describeMysql("what the CLI API lets a caller change", () => {
             token: tokens.admin,
           })
           assert.strictEqual(console.status, 400, console.text)
+          // A database has no files to write to or download into.
+          for (const [path, method, body] of [
+            ["files/content", "PUT", { content: "x", path: "data.sql" }],
+            [
+              "files/upload-url",
+              "POST",
+              { path: "data.sql", url: "https://example.test/data.sql" },
+            ],
+          ] as const) {
+            const refused = yield* askCliApi(
+              `/instances/${databaseId}/${path}`,
+              { body, method, token: tokens.admin }
+            )
+            assert.strictEqual(refused.status, 400, refused.text)
+            assert.strictEqual(refused.body?._tag, "CliInvalid")
+            assert.strictEqual(
+              refused.body?.message,
+              "A database has no files to browse; its data is reached through its backups"
+            )
+          }
           assert.deepStrictEqual(changes(), [])
         })
     )
