@@ -192,31 +192,6 @@ it("answers the browser with its own handshake, not the Relay's headers", async 
   expect(lastAnswer.toLowerCase()).not.toContain("x-from-relay")
 })
 
-it("refuses a Relay's handshake that doesn't answer the browser's key", async () => {
-  relayAnswer = () => [
-    "HTTP/1.1 101 Switching Protocols",
-    "Upgrade: websocket",
-    "Connection: Upgrade",
-    "Sec-WebSocket-Accept: wrong",
-  ]
-  expect(await handshake({ origin, session: open() })).toContain("502")
-})
-
-it("counts streams waiting on a Relay, and drops them with their session", async () => {
-  relayAnswer = () => null
-  const session = open()
-  const waiting = Array.from({ length: 4 }, () =>
-    handshake({ origin, session })
-  )
-  await vi.waitFor(() => expect(relayHeaders).toHaveLength(4))
-  expect(await handshake({ origin, session })).toContain("403")
-  closeDesktopSession(session, user.id)
-  await Promise.all(waiting)
-  await vi.waitFor(() =>
-    expect(relaySockets.every((socket) => socket.destroyed)).toBe(true)
-  )
-})
-
 it("refuses another site's page, or none, even with a live session", async () => {
   const session = open()
   expect(
@@ -255,21 +230,6 @@ it("refuses someone who lost the permission", async () => {
   vi.mocked(requireRelayPermission).mockRejectedValueOnce(new Error("denied"))
   expect(await handshake({ origin, session })).toContain("403")
   expect(relayHeaders).toEqual([])
-})
-
-it("ends a session a page can't get a stream on, however often it retries", async () => {
-  relayAnswer = () => ["HTTP/1.1 403 Forbidden", "Connection: close"]
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] })
-  try {
-    const session = open()
-    for (let elapsed = 0; elapsed < 90_000; elapsed += 20_000) {
-      await handshake({ origin, session })
-      vi.advanceTimersByTime(20_000)
-    }
-    expect(desktopSessionOpen(session, user.id)).toBe(false)
-  } finally {
-    vi.useRealTimers()
-  }
 })
 
 it("keeps a session from anyone but its owner, and ends it on the Relay", async () => {

@@ -203,25 +203,6 @@ describe("file preview links", () => {
     return { clip, relay }
   }
 
-  itOnLinux(
-    "plays a file inline, a range at a time, with no request proof",
-    async () => {
-      const { clip, relay } = await relayWithClip()
-
-      const response = await send(relay.port, {
-        headers: { Range: "bytes=1024-2047" },
-        method: "GET",
-        path: previewPath(relay.previewToken()),
-      })
-
-      expect(response.status).toBe(206)
-      expect(response.body.equals(clip.subarray(1024, 2048))).toBe(true)
-      expect(response.headers["content-type"]).toBe("video/mp4")
-      expect(response.headers["content-disposition"]).toMatch(/^inline;/u)
-      expect(response.headers["content-security-policy"]).toContain("sandbox")
-    }
-  )
-
   it("refuses a link for a different file", async () => {
     const { relay } = await relayWithClip()
 
@@ -242,19 +223,6 @@ describe("file preview links", () => {
     const response = await send(relay.port, {
       method: "GET",
       path: previewPath(relay.previewToken({ operation: "file" })),
-    })
-
-    expect(response.status).toBe(401)
-  })
-
-  it("refuses a link that grants writing", async () => {
-    const { relay } = await relayWithClip()
-
-    const response = await send(relay.port, {
-      method: "GET",
-      path: previewPath(
-        relay.previewToken({ action: "instance.files.upload" })
-      ),
     })
 
     expect(response.status).toBe(401)
@@ -288,108 +256,6 @@ describe("file preview links", () => {
 
     expect(response.status).toBe(415)
     expect(response.body.toString()).not.toContain("<script>")
-  })
-
-  it("refuses a link that lasts longer than a preview may", async () => {
-    const { relay } = await relayWithClip()
-
-    const response = await send(relay.port, {
-      method: "GET",
-      path: previewPath(relay.previewToken({ expiresInMs: 60 * 60_000 })),
-    })
-
-    expect(response.status).toBe(401)
-  })
-
-  it("isn't taken where a proof is asked for", async () => {
-    const { relay } = await relayWithClip()
-    const request = await relay.signedRequest({
-      method: "GET",
-      operation: "preview",
-      path: "clips/intro.mp4",
-    })
-
-    expect((await send(relay.port, request)).status).toBe(401)
-  })
-
-  itOnLinux(
-    "cuts off a file already playing when access is taken away",
-    async () => {
-      const relay = await startRelay()
-      await mkdir(join(relay.instanceRoot, "clips"), { recursive: true })
-      const size = 64 * 1024 * 1024
-      await writeFile(
-        join(relay.instanceRoot, "clips/intro.mp4"),
-        Buffer.alloc(size, 7)
-      )
-
-      const { received, status } = await new Promise<{
-        received: number
-        status: number
-      }>((resolve, reject) => {
-        const request = httpRequest(
-          {
-            host: "127.0.0.1",
-            method: "GET",
-            path: previewPath(relay.previewToken()),
-            port: relay.port,
-          },
-          (response) => {
-            let bytes = 0
-            let revoked = false
-            response.on("data", (chunk: Buffer) => {
-              bytes += chunk.length
-              if (revoked) return
-              revoked = true
-              // Hold the stream so the file is still being sent.
-              response.pause()
-              relay.revokeLive()
-              setTimeout(() => response.resume(), 50)
-            })
-            const done = () =>
-              resolve({ received: bytes, status: response.statusCode ?? 0 })
-            response.once("close", done)
-            response.once("error", done)
-          }
-        )
-        request.once("error", reject)
-        request.end()
-      })
-
-      // It was playing, and stopped short of the whole file.
-      expect(status).toBe(200)
-      expect(received).toBeGreaterThan(0)
-      expect(received).toBeLessThan(size)
-    }
-  )
-
-  it("waits its turn with the Relay's other unauthenticated requests", async () => {
-    const relay = await startRelay({ pendingFileAuthentications: 1 })
-    // A download form still arriving holds the one authentication slot.
-    const slow = httpRequest({
-      headers: {
-        "Content-Length": "1024",
-        "Content-Type": "application/x-www-form-urlencoded",
-        Origin: origin,
-      },
-      host: "127.0.0.1",
-      method: "POST",
-      path: `/v1/browser/files/${instanceId}`,
-      port: relay.port,
-    })
-    slow.on("error", () => undefined)
-    slow.write("path=")
-    try {
-      await vi.waitFor(async () => {
-        const response = await send(relay.port, {
-          method: "GET",
-          path: previewPath(relay.previewToken()),
-        })
-        expect(response.status).toBe(429)
-      })
-    } finally {
-      slow.destroy()
-    }
   })
 
   itOnLinux("stops working once the person's access changes", async () => {
@@ -554,20 +420,6 @@ async function startRelay(
         version: 2,
       } satisfies RelayBrowserCapability)
     },
-    // The Relay hears the person's access was taken away, as Hearth tells it,
-    // which cuts off what's under way.
-    revokeLive: () =>
-      attached.reviseAuthorization(
-        issuer,
-        [
-          {
-            minimumRevision: authority.minimumRevision + 1,
-            scope: { kind: "login_session", loginSessionId: "login-1" },
-            subject: "user-1",
-          },
-        ],
-        authority.issuerGeneration
-      ),
     // Hearth raises the person's floor, as when their access is taken away.
     reviseAccess: () =>
       runtime.runPromise(

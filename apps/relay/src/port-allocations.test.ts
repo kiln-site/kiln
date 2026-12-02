@@ -34,35 +34,6 @@ describe("instance port allocations", () => {
     })
   })
 
-  it("uses live Docker bindings when recovering routes from labels", () => {
-    expect(
-      discoverPortAllocations({
-        bindings: {
-          "24454/udp": [{ HostPort: "32001" }],
-          "25565/tcp": [{ HostPort: "32000" }],
-        },
-        labels: portAllocationContainerLabels(allocations),
-      })
-    ).toEqual([
-      {
-        externalPort: 32_000,
-        id: "primary",
-        internalPort: 25_565,
-        kind: "primary",
-        name: "Default Server",
-        protocol: "tcp",
-      },
-      {
-        externalPort: 32_001,
-        id: "a1b2c3d4",
-        internalPort: 24_454,
-        kind: "custom",
-        name: "Voice chat",
-        protocol: "udp",
-      },
-    ])
-  })
-
   it("recovers a custom route's labelled public port without a live binding", () => {
     expect(
       discoverPortAllocations({

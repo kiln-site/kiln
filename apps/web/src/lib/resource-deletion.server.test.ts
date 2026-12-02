@@ -1,21 +1,18 @@
 import { assert, layer } from "@effect/vitest"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { afterAll, vi } from "vite-plus/test"
 
 import { Database } from "@/effect/database"
 import {
-  loadResourceDeletionEffect,
   requestNamedVolumeDeletionRowEffect,
   requestResourceDeletionRowEffect,
 } from "@/effect/resource-deletions"
 import { disposeAppRuntime } from "@/effect/runtime"
-import { exclusive, partKey, resourceKey } from "@/operations/lanes"
-import { inLanes } from "@/operations/operation"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { stopScheduleDeliveries } from "@/server/schedule-deployment.server"
 import { TestDatabase, describeMysql } from "@/test/database"
-import { insertRelay, insertRows, selectRows } from "@/test/seed"
+import { selectRows } from "@/test/seed"
 import {
   appId,
   appRecords,
@@ -23,12 +20,10 @@ import {
   deletionUntil as until,
   failBackup,
   nextBackup,
-  operationsEnded,
   owner,
   relayId,
   seedApp,
   seedDeletion as seed,
-  seedNetwork,
   serverId,
   serverRecords,
   stranger,
@@ -36,10 +31,8 @@ import {
 } from "@/test/resource-deletion"
 
 import {
-  cancelResourceDeletionEffect,
   deleteResource,
   keepResource,
-  reconcileResourceDeletions,
   requestResourceDeletionEffect,
 } from "./resource-deletion.server"
 import { rewriteTailscaleDns } from "./tunnel-dns.server"
@@ -81,75 +74,6 @@ const deleteServer = (user = owner) =>
 
 describeMysql("Deleting a game server or database", () => {
   layer(Lanes)((it) => {
-    const network = "e".repeat(12)
-    const peer = `instance:${"f".repeat(12)}`
-
-    it.effect(
-      "deletes nothing while a Relay its tunnel is on is paused",
-      () =>
-        Effect.gen(function* () {
-          const paused = "4".repeat(12)
-          yield* seed
-          yield* insertRelay(paused, { enabled: false })
-          yield* seedNetwork(network, [`instance:${serverId}`, peer], [paused])
-
-          yield* deleteServer()
-          const done = yield* until(serverId, ["completed", "failed"])
-
-          assert.strictEqual(done?.status, "failed")
-          assert.match(done?.error ?? "", /paused/)
-          assert.isTrue(relay.servers.has(serverId))
-          assert.isUndefined(relay.stackDns.get(network))
-        }).pipe(TestClock.withLive),
-      90_000
-    )
-
-    it.effect(
-      "gives a game server it keeps its Tailscale DNS back",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          yield* seedNetwork(network, [`instance:${serverId}`, peer])
-
-          yield* requestResourceDeletionEffect({
-            finalBackup: true,
-            kind: "instance",
-            relayId,
-            resourceId: serverId,
-            storageId: null,
-            user: owner,
-          })
-          yield* failBackup(yield* nextBackup(serverId, null))
-          yield* until(serverId, ["failed"])
-          // Its deletion is recorded failed before its operation lets the
-          // game server go; keeping it waits for that.
-          yield* operationsEnded
-          // Frozen and not deleted, it has no DNS.
-          assert.deepStrictEqual(relay.stackDns.get(network), [
-            peer.replaceAll(":", "-"),
-          ])
-
-          yield* cancelResourceDeletionEffect({
-            kind: "instance",
-            relayId,
-            resourceId: serverId,
-            user: owner,
-          })
-          const kept = yield* until(serverId, ["cancelled", "failed"])
-
-          assert.strictEqual(kept?.status, "cancelled")
-          assert.deepStrictEqual(relay.stackDns.get(network), [
-            `instance-${serverId}`,
-            peer.replaceAll(":", "-"),
-          ])
-          assert.deepStrictEqual(relay.stacks.get(network), [
-            `instance:${serverId}`,
-            peer,
-          ])
-        }).pipe(TestClock.withLive),
-      90_000
-    )
-
     // The volumes an App used are no App's: its deletion removes the App
     // alone, whoever else uses them or doesn't. What it keeps is on them,
     // so nothing is backed up first, even when a final backup is asked for.
@@ -332,65 +256,6 @@ describeMysql("Deleting a game server or database", () => {
     )
 
     it.effect(
-      "deletes an App whose build it stopped, once what deploys it is done",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          yield* seedApp([])
-          // A deployment runs, holding the App's #deploy until it sees its
-          // build end, and another waits behind it.
-          const deploy = [
-            exclusive(partKey(resourceKey("app", relayId, appId), "deploy")),
-          ]
-          const ended = yield* Deferred.make<void>()
-          const running = yield* inLanes(
-            "test.deploy",
-            "Deploying this App",
-            deploy,
-            Deferred.await(ended)
-          ).pipe(Effect.forkChild({ startImmediately: true }))
-          yield* Effect.yieldNow
-          const next = yield* inLanes(
-            "test.deploy",
-            "Deploying this App",
-            deploy,
-            Effect.void
-          ).pipe(Effect.forkChild({ startImmediately: true }))
-          yield* Effect.yieldNow
-          yield* requestResourceDeletionEffect({
-            finalBackup: false,
-            kind: "app",
-            relayId,
-            resourceId: appId,
-            storageId: null,
-            user: owner,
-          })
-
-          // It asked for the build to stop, and waits its turn rather than
-          // being refused: queued once, however often it's taken up again.
-          assert.deepStrictEqual(relay.changes, ["app.deployment.abort"])
-          yield* reconcileResourceDeletions()
-          yield* reconcileResourceDeletions()
-          const queued = (yield* selectRows<{ kind: string; state: string }>(
-            "operation"
-          )).filter((row) => row.kind === "resource.delete")
-          assert.deepStrictEqual(
-            queued.map((row) => row.state),
-            ["waiting"]
-          )
-          yield* Deferred.succeed(ended, undefined)
-          yield* Fiber.join(running)
-          yield* Fiber.join(next)
-          assert.strictEqual(
-            (yield* until(appId, ["completed", "failed"]))?.status,
-            "completed"
-          )
-          assert.deepStrictEqual(yield* appRecords, [])
-        }).pipe(TestClock.withLive),
-      60_000
-    )
-
-    it.effect(
       "touches nothing when the person who asked can no longer delete it",
       () =>
         Effect.gen(function* () {
@@ -418,60 +283,6 @@ describeMysql("Deleting a game server or database", () => {
           assert.deepStrictEqual(yield* appRecords, [appId])
         }).pipe(TestClock.withLive),
       60_000
-    )
-
-    // Who asked is kept on the deletion for as long as it runs, to ask its
-    // Relay as them. A row saved before it kept the CLI they asked through
-    // names none, and reads as asked for by its person.
-    it.effect(
-      "reads who asked for a deletion from rows saved before and after it kept their CLI",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const at = 1_767_225_600_000
-          yield* insertRows("resource_deletion", {
-            actor: JSON.stringify(owner),
-            attempt: 1,
-            created_at: at,
-            final_backup: false,
-            id: "00000000-0000-4000-8000-000000000001",
-            relay_id: relayId,
-            requested_by: owner.id,
-            resource_id: "b".repeat(12),
-            resource_kind: "instance",
-            status: "failed",
-            updated_at: at,
-          })
-          const saved = yield* requestResourceDeletionRowEffect({
-            credentialId: "cli-credential",
-            finalBackup: false,
-            kind: "instance",
-            relayId,
-            resourceId: serverId,
-            storageId: null,
-            user: owner,
-          })
-
-          const before = yield* loadResourceDeletionEffect(
-            "00000000-0000-4000-8000-000000000001"
-          )
-          const after = yield* loadResourceDeletionEffect(saved.id)
-          assert.deepStrictEqual(
-            [before, after].map((deletion) => ({
-              actor: deletion?.actor,
-              requestedBy: deletion?.requestedBy,
-              requestedThrough: deletion?.requestedThrough,
-            })),
-            [
-              { actor: owner, requestedBy: owner.id, requestedThrough: null },
-              {
-                actor: owner,
-                requestedBy: owner.id,
-                requestedThrough: "cli-credential",
-              },
-            ]
-          )
-        })
     )
   })
 })

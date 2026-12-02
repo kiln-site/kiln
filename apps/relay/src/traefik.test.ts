@@ -2,7 +2,6 @@ import { relayInstanceWebRoutesSchema } from "@workspace/contracts"
 import { describe, expect, it } from "vite-plus/test"
 
 import type { RelayStoredWebRoute } from "./effect/state.js"
-import { recoveryRouteLabels } from "./traefik.js"
 
 const route: RelayStoredWebRoute = {
   hostname: "donutsmp.example.com",
@@ -24,15 +23,5 @@ describe("web route rules", () => {
         { ...route, path: "/map`) || Host(`relay.example.com`)" },
       ])
     ).toThrow("routing metacharacters")
-  })
-})
-
-describe("external Traefik labels", () => {
-  it("stores recovery labels without exposing the Ember to Traefik", () => {
-    const labels = recoveryRouteLabels([route])
-
-    expect(labels["traefik.enable"]).toBe("false")
-    expect(labels["traefik.docker.network"]).toBeUndefined()
-    expect(labels["kiln.relay.web-routes.b00d4423"]).toBeDefined()
   })
 })

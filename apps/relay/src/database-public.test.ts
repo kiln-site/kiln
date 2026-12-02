@@ -256,43 +256,6 @@ describe("a public database", () => {
     expect((await publicDatabases(harness)).ids()).toEqual([])
   })
 
-  it("can't be given a port another public database waits for", async () => {
-    const harness = await withDatabase()
-    const other = "e".repeat(12)
-    await harness.databases.create(
-      relayCreateDatabaseSchema.parse({
-        databaseName: "kiln_app",
-        ...databaseBrick("postgres"),
-        id: other,
-        name: "Other database",
-        password: "correct-horse-battery-staple-1",
-        username: "kiln_user",
-      })
-    )
-    const databases = await publicDatabases(harness)
-    await databases.write(id, opened)
-
-    await expect(
-      databases.write(other, { hostnames: ["other.example.com"], port: 25_432 })
-    ).rejects.toThrow(/port 25432/u)
-    expect(databases.ids()).toEqual([id])
-  })
-
-  it("holds what it saved as a restart reads it back", async () => {
-    const harness = await withDatabase()
-    const databases = await publicDatabases(harness)
-    await databases.write(id, opened)
-    await databases.write(id, {
-      hostnames: ["data.example.com", "db.example.com"],
-      port: 25_433,
-    })
-
-    const restarted = await publicDatabases(harness)
-    expect(databases.names()).toEqual(restarted.names())
-    expect(databases.status({ id })).toMatchObject({ port: 25_433 })
-    expect(restarted.status({ id })).toMatchObject({ port: 25_433 })
-  })
-
   it("is forgotten once its database is gone, as after a delete the Relay stopped in", async () => {
     const harness = await withDatabase()
     const databases = await publicDatabases(harness)

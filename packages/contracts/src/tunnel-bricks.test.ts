@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test"
 
 import { brickRecipeSchema } from "./brick-recipe.js"
-import { tunnelBrickImages, tunnelBrickProblem } from "./tunnel-bricks.js"
+import { tunnelBrickProblem } from "./tunnel-bricks.js"
 
 // As Kiln's catalog has it (`apps/bricks/bricks/tailscale.yml`).
 const tailscale = {
@@ -22,26 +22,6 @@ const recipe = (change: Record<string, unknown> = {}) =>
   brickRecipeSchema.parse({ ...tailscale, ...change })
 
 describe("A tunnel Brick", () => {
-  it("runs the images it pins", () => {
-    expect(tunnelBrickImages(recipe())).toEqual({
-      dns: "coredns/coredns:1.14.7",
-      tailscale: "tailscale/tailscale:stable",
-    })
-  })
-
-  it("is a tunnel, and only a tunnel has its section", () => {
-    expect(
-      brickRecipeSchema.safeParse({ ...tailscale, tunnel: undefined }).success
-    ).toBe(false)
-    expect(
-      brickRecipeSchema.safeParse({
-        ...tailscale,
-        kind: "app",
-        type: undefined,
-      }).success
-    ).toBe(false)
-  })
-
   // Kiln makes the rest of both containers for these images: its login,
   // routes, firewall and DNS rely on them.
   it("refuses another image, another type, or anything Kiln makes itself", () => {

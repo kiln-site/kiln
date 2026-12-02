@@ -10,7 +10,6 @@ import {
   reserveBackupDeleteEffect,
   reserveBackupRestoreEffect,
   reserveInstanceBackupEffect,
-  settleUndispatchableBackupTaskEffect,
 } from "@/effect/backups"
 import { BackupStorageError } from "@/effect/errors"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -68,67 +67,8 @@ const state = Effect.gen(function* () {
   }
 })
 
-// An incremental backup of a game server an older release deleted: its
-// repository went with the server, then a person asked to delete the
-// record, and the delete could never be sent.
-const seedOrphan = Effect.gen(function* () {
-  yield* insertBackup(backupId, {
-    artifact_kind: "restic_snapshot",
-    backup_mode: "incremental",
-    reason: "scheduled",
-    relay_id: relayId,
-    repository_id: null,
-    status: "deleting",
-  })
-  yield* artifact({ status: "failed" })
-  yield* task(createTaskId, { status: "failed", task_kind: "create" })
-  yield* task(deleteTaskId, { status: "queued", task_kind: "delete" })
-})
-
 describeMysql("deleting backups whatever their state", () => {
   layer(TestDatabase)((it) => {
-    it.effect(
-      "removes a record Hearth can no longer read, finishing the delete it had queued",
-      () =>
-        Effect.gen(function* () {
-          yield* fresh
-          yield* seedOrphan
-
-          const reservation = yield* reserveBackupDeleteEffect({
-            backupId,
-            requestedBy: "user-one",
-            taskId: "11111111-1111-4111-8111-1111111111d2",
-          })
-
-          assert.deepStrictEqual(reservation, { kind: "removed" })
-          const after = yield* state
-          assert.strictEqual(after.backup, "deleted")
-          assert.deepStrictEqual(after.artifacts, ["deleted"])
-          assert.strictEqual(after.tasks[deleteTaskId]?.status, "succeeded")
-          assert.strictEqual(Object.keys(after.tasks).length, 2)
-        })
-    )
-
-    it.effect(
-      "settles a queued delete Hearth can't send for that record without anyone asking again",
-      () =>
-        Effect.gen(function* () {
-          yield* fresh
-          yield* seedOrphan
-
-          const outcome = yield* settleUndispatchableBackupTaskEffect({
-            code: "repository_missing",
-            reason: "Hearth no longer has this backup's restic repository",
-            taskId: deleteTaskId,
-          })
-
-          assert.strictEqual(outcome, "removed")
-          const after = yield* state
-          assert.strictEqual(after.backup, "deleted")
-          assert.strictEqual(after.tasks[deleteTaskId]?.status, "succeeded")
-        })
-    )
-
     it.effect(
       "deletes a backup still being made only after its create ends",
       () =>

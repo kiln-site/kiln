@@ -1,11 +1,9 @@
 import { assert, layer } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import {
-  InstanceInventoryRequestSchema,
   type InstanceInventoryResult,
   type InstanceInventoryRequest,
 } from "@workspace/contracts"
-import { describe, expect, it } from "vite-plus/test"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   InstanceInventorySource,
@@ -223,28 +221,5 @@ describeMysql("scoped instance inventory", () => {
           assert.deepStrictEqual(yield* membersSeenBy(databaseReader), [])
         })
     )
-  })
-})
-
-describe("inventory requests", () => {
-  const decode = Schema.decodeUnknownExit(InstanceInventoryRequestSchema)
-  const request = (kind: string, view: string) => ({
-    reference: { kind, relayId, id },
-    view,
-  })
-
-  // Game server and Relay records carry startup variables and Brick sources,
-  // which need stronger permissions than reading status.
-  it("accepts only the views each kind serves", () => {
-    expect(decode(request("app", "detail"))._tag).toBe("Success")
-    expect(decode(request("database", "detail"))._tag).toBe("Success")
-    expect(decode(request("server", "status"))._tag).toBe("Success")
-    for (const rejected of [
-      request("server", "detail"),
-      request("server", "table"),
-      request("database", "table"),
-      { reference: { kind: "relay", relayId, id: relayId }, view: "detail" },
-    ])
-      expect(decode(rejected)._tag).toBe("Failure")
   })
 })

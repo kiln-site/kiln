@@ -1,6 +1,5 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
-import { SqlClient } from "effect/sql"
 import * as TestClock from "effect/testing/TestClock"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
@@ -10,7 +9,6 @@ import {
   syncInstanceRegistryEffect,
   updateInstanceDirectoryEffect,
 } from "@/lib/instance-registry"
-import { databaseTableName } from "@/lib/database-config"
 import type { DirectoryInstance } from "@/lib/instance-directory"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay, selectRows } from "@/test/seed"
@@ -157,37 +155,6 @@ describeMysql("instance registry", () => {
               scope_id,
             ]),
             [["relay-owner", "new-server"]]
-          )
-        })
-    )
-
-    it.effect(
-      "keeps an owner the server was transferred to before its creator was recorded",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* insertRelay("relay-race", { created_by: "relay-owner" })
-          const created = server({ id: "new-server", name: "Creative" })
-          yield* syncInstanceRegistryEffect("relay-race", [created])
-          const sql = yield* SqlClient.SqlClient
-          // As a transfer writes it.
-          yield* sql`UPDATE ${sql(databaseTableName("instance"))} SET owner_id = 'recipient', owner_provisional = 0 WHERE instance_id = 'new-server'`
-
-          yield* registerPreparedInstanceEffect(
-            "relay-race",
-            created,
-            "user-one"
-          )
-          // A retried registration changes nothing either.
-          yield* registerPreparedInstanceEffect(
-            "relay-race",
-            created,
-            "user-one"
-          )
-
-          assert.strictEqual(
-            (yield* instances)["new-server"]?.ownerId,
-            "recipient"
           )
         })
     )

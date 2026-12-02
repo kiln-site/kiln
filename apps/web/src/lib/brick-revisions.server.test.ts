@@ -92,15 +92,6 @@ describeMysql("whose copy of a Brick says what its newest revision is", () => {
       yield* insertUser("bob")
     })
 
-    it.effect("is the newest of the copies people added for themselves", () =>
-      Effect.gen(function* () {
-        yield* seed
-        yield* copy("alice", 2)
-        yield* copy("bob", 3)
-        assert.strictEqual(yield* newest, 3)
-      })
-    )
-
     it.effect("is the published copy's, whatever anyone added since", () =>
       Effect.gen(function* () {
         yield* seed

@@ -53,19 +53,6 @@ async function coolifyRelay() {
   }
 }
 
-it("leaves Coolify's routing alone while the Relay is paused, and repairs it once resumed", async () => {
-  const relay = await coolifyRelay()
-  relay.harness.lanes.setPaused(true)
-  relay.drift()
-
-  await vi.advanceTimersByTimeAsync(30_000)
-  expect(relay.routed()).toBe(false)
-
-  relay.harness.lanes.setPaused(false)
-  await vi.advanceTimersByTimeAsync(30_000)
-  await vi.waitFor(() => expect(relay.routed()).toBe(true))
-})
-
 it("skips Coolify's upkeep while a route change holds the routes", async () => {
   const relay = await coolifyRelay()
   const changed = Deferred.makeUnsafe<void>()

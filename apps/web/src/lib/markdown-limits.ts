@@ -2,7 +2,7 @@
 // to its header's width, so a few kilobytes can ask for millions of cells.
 // Tables past these limits are left to the source view.
 
-export const MAX_MARKDOWN_TABLE_COLUMNS = 100
+const MAX_MARKDOWN_TABLE_COLUMNS = 100
 export const MAX_MARKDOWN_TABLE_CELLS = 50_000
 
 interface MarkdownNode {

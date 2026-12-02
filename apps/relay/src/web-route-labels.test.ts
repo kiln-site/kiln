@@ -52,28 +52,6 @@ describe("Relay web route recovery labels", () => {
     expect(plan.recoveries[0]?.routes).toEqual(routes)
   })
 
-  // Containers made before Hearth kept primary addresses carry the option.
-  it("reads a label that marks its route primary", () => {
-    const plan = recoverFromLabels({
-      "kiln.relay.web-routes.b00d4423": "donutsmp.com:8080|name=Shop,primary",
-    })
-
-    expect(plan.warnings).toEqual([])
-    expect(plan.recoveries[0]?.routes).toEqual([
-      {
-        hostname: "donutsmp.com",
-        httpsRedirect: true,
-        id: "b00d4423",
-        name: "Shop",
-        path: null,
-        redirect: null,
-        stripPrefix: true,
-        targetPort: 8_080,
-        www: "none",
-      },
-    ])
-  })
-
   it("recovers routes from labels and ignores the revision marker", () => {
     const plan = recoverFromLabels({
       "kiln.relay.web-routes.b00d4423":

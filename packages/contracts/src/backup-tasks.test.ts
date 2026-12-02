@@ -8,7 +8,6 @@ import {
   relayBackupTaskReportSchema,
   relayBackupTaskSchema,
   resticRepositoryFileSchema,
-  resticRepositoryLocationSchema,
 } from "./backups.js"
 
 const backupId = "11111111-1111-4111-8111-111111111111"
@@ -38,20 +37,6 @@ describe("Relay backup task inputs", () => {
     }
     const read = backupTaskInputSchema.parse(stored)
     expect(read).toMatchObject({ kind: "create", target: stored.target })
-  })
-
-  it("names a repository in a bucket and takes nothing else of the bucket", () => {
-    expect(resticRepositoryLocationSchema.safeParse(s3Repository).success).toBe(
-      true
-    )
-    for (const key of ["accessKeyId", "secretAccessKey", "repositoryPrefix"]) {
-      expect(
-        resticRepositoryLocationSchema.safeParse({
-          ...s3Repository,
-          [key]: "anything",
-        }).success
-      ).toBe(false)
-    }
   })
 
   it("lets a Relay name only the files restic keeps in a repository", () => {

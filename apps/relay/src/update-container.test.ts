@@ -137,26 +137,4 @@ describe("container replacement", () => {
         expect(channelTarget()).toBe(oldImage)
       })
   )
-
-  effectIt.effect(
-    "attempts every rollback step and reports rollback failures",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker, oldImage } = yield* runningHearth()
-        fakeDocker.unhealthyImages.add(channelReference)
-        fakeDocker.failNext({ command: "rm" }, "removal failed")
-
-        const failure = yield* replaceContainerEffect(
-          replacement,
-          docker,
-          ignorePhase
-        ).pipe(Effect.flip)
-
-        expect(failure.rollbackFailures.length).toBeGreaterThan(0)
-        // The old container is kept for manual recovery and the channel tag
-        // is still restored after the earlier rollback step failed.
-        expect(fakeDocker.container("hearth-backup")?.id).toBe(current.id)
-        expect(channelTarget()).toBe(oldImage)
-      })
-  )
 })

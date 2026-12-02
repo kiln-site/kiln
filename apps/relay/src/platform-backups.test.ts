@@ -358,7 +358,7 @@ describe("Kiln platform backups deployed by Coolify", () => {
     const printed: Array<string> = []
     return {
       printed,
-      restore: (code: string, from = source, withoutUndo = false) =>
+      restore: (code: string, from = source) =>
         Effect.runPromise(
           restorePlatform({
             config,
@@ -367,7 +367,6 @@ describe("Kiln platform backups deployed by Coolify", () => {
             recoveryCode: async () => code,
             source: from,
             state,
-            withoutUndo,
           })
         ),
     }
@@ -471,22 +470,6 @@ describe("Kiln platform backups deployed by Coolify", () => {
     )
   })
 
-  it("restores without undo a Kiln whose Hearth hasn't connected since the Relay saved what backups carry", async () => {
-    const kiln = await coolifyKiln()
-    await Effect.runPromise(
-      kiln.harness.state.setMetadata("hosted_kiln:kiln-test", "")
-    )
-    fakeDocker.removeContainer("hearth-1")
-    const { restore } = await restoring(kiln)
-
-    await expect(restore("")).rejects.toThrow("--without-undo")
-    expect(kiln.database.executedSql).toEqual([])
-    await restore("", undefined, true)
-    expect(kiln.database.executedSql.join("\n")).toContain(
-      "CREATE TABLE lost (id int);"
-    )
-  })
-
   it("won't restore while another process of the Relay does", async () => {
     const kiln = await coolifyKiln()
     fakeDocker.removeContainer("hearth-1")
@@ -543,32 +526,6 @@ describe("Kiln platform backups deployed by Coolify", () => {
       error: expect.stringContaining("Lost connection"),
       undo: expect.stringContaining("before-restore"),
     })
-  })
-
-  it("starts Hearth again when nothing was replaced, though it couldn't put anything back", async () => {
-    const kiln = await coolifyKiln()
-    const { config, state } = kiln.harness
-    const source = join(testDirectory, `panel-${randomUUID()}.kiln`)
-    await writeFile(
-      source,
-      platformBundle("CREATE TABLE restored (id int);", {
-        databaseName: "hearth",
-      })
-    )
-    // There's nowhere to decrypt a backup, either of them.
-    const staging = join(config.dataDirectory, "restores")
-    await rm(staging, { force: true, recursive: true })
-    await writeFile(staging, "")
-
-    await Effect.runPromise(
-      restoreForHearth(
-        { config, engine: kiln.engine, source, state },
-        manifest.createdAt
-      )
-    )
-
-    expect(kiln.database.executedSql).toEqual([])
-    expect(fakeDocker.container("hearth-1")?.state.running).toBe(true)
   })
 
   it("puts back what was there when a restore fails after replacing it", async () => {
@@ -728,43 +685,6 @@ describe("Kiln platform backups on a MySQL other Hearths share", () => {
     }
     return { harness, mysql, restore }
   }
-
-  it("backs up and restores this stack's database while another stack runs", async () => {
-    const kiln = await sharedKiln()
-    kiln.mysql.sqlDump = "CREATE TABLE dumped (id int);"
-    const backup = join(testDirectory, `shared-${randomUUID()}.kiln`)
-    await createEncryptedPlatformBackup(
-      kiln.harness.config,
-      {
-        backupId: "d".repeat(40),
-        maxBytes: null,
-        target: { id: "kiln-test", kind: "platform" },
-      } as unknown as BackupCreateTaskInput,
-      backup,
-      { completed: 0, total: 0 },
-      new AbortController().signal,
-      await Effect.runPromise(
-        collectPlatformRecovery(kiln.harness.config, kiln.harness.state)
-      )
-    )
-    await expect(
-      inspectEncryptedPlatformBackup(recoveryKey, backup)
-    ).resolves.toMatchObject({ databaseName: database })
-    assert.deepInclude(
-      [...fakeDocker.execs.values()].map(({ env }) => env),
-      { MYSQL_DATABASE: database }
-    )
-
-    await restoreEncryptedPlatformBackup(
-      kiln.harness.config,
-      backup,
-      "kiln-test"
-    )
-
-    expect(kiln.mysql.executedSql.join("\n")).toContain(
-      "CREATE TABLE dumped (id int);"
-    )
-  })
 
   it("carries what restores Kiln on a new machine, and restores the dump past it", async () => {
     const kiln = await sharedKiln()

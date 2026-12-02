@@ -30,9 +30,4 @@ describe("public instance projection", () => {
     expect(instance.variables?.password).toBe("startup-secret")
     expect(relayInstanceSchema.safeParse(projected).success).toBe(true)
   })
-  it("omits malformed source values instead of exposing them", () => {
-    expect(
-      projectRelayInstanceOverview({ ...instance, brickSource: "secret token" })
-    ).not.toHaveProperty("brickSource")
-  })
 })

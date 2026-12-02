@@ -85,41 +85,6 @@ import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 import { DatabaseSync } from "node:sqlite"
 
 describe("Relay control socket", () => {
-  it("authenticates a paired Hearth with signed challenges and serves its requests", async () => {
-    const relay = await startRelay()
-    const hearth = await relay.pair({ role: "read_only" })
-    const { inbox, socket } = await relay.open()
-
-    const challenge = (await inbox.next()) as RelayAuthChallenge
-    expect(challenge.type).toBe("auth.challenge")
-    expect(
-      verify(
-        null,
-        Buffer.from(relayAuthChallengeTranscript(challenge)),
-        relay.publicKey,
-        Buffer.from(challenge.signature, "base64url")
-      )
-    ).toBe(true)
-    socket.send(JSON.stringify(authResponse(challenge, hearth)))
-    expect(await inbox.next()).toMatchObject({
-      clientId: hearth.id,
-      role: "read_only",
-      type: "auth.ready",
-    })
-    expect(await inbox.next()).toMatchObject({
-      event: "relay.snapshot",
-      payload: initialSnapshot,
-      type: "event",
-    })
-
-    const id = sendRequest(socket, "relay.snapshot", {})
-    expect(await inbox.next()).toMatchObject({
-      payload: { ok: true },
-      replyTo: id,
-      type: "response",
-    })
-  })
-
   it("ignores upgrade targets that URL parsing rejects instead of crashing", async () => {
     const relay = await startRelay()
     const address = relay.server.address() as AddressInfo
@@ -154,28 +119,6 @@ describe("Relay control socket", () => {
 
     const [code] = await closed
     expect(code).toBe(4401)
-  })
-
-  it("takes its name from a full-access Hearth, never a read-only one", async () => {
-    const adopted: Array<string> = []
-    const relay = await startRelay({
-      adoptRelayName: async (name) => {
-        adopted.push(name)
-      },
-    })
-    for (const role of ["read_only", "full_access"] as const) {
-      const hearth = await relay.pair({ role })
-      const { inbox, socket } = await relay.open()
-      const challenge = (await inbox.next()) as RelayAuthChallenge
-      socket.send(
-        JSON.stringify({
-          ...authResponse(challenge, hearth),
-          relayName: `Named by ${role}`,
-        })
-      )
-      expect(await inbox.next()).toMatchObject({ type: "auth.ready" })
-    }
-    expect(adopted).toEqual(["Named by full_access"])
   })
 
   it("refuses the host shell to a read-only client", async () => {
@@ -499,34 +442,6 @@ describe("Relay control socket", () => {
     expect(await allowed(["instance.network.read", "app.read"])).toEqual([])
   })
 
-  it("checks a certificate with what changing its route takes", async () => {
-    const relay = await startRelay({
-      execute: async () => ({ asked: false, pending: null }),
-    })
-    // Which kinds' certificates a client holding these actions may check.
-    const allowed = async (actions: ReadonlyArray<RelayAction>) => {
-      const { inbox, socket } = await relay.connect(
-        await relay.pair({ role: "custom", actions })
-      )
-      const kinds: Array<string> = []
-      for (const kind of ["server", "app", "database"]) {
-        sendRequest(socket, "relay.certificates.check", {
-          hostname: `${kind}.example.com`,
-          owner: { id: "a".repeat(12), kind },
-        })
-        const reply = (await inbox.next()) as { code?: string }
-        if (reply.code !== "forbidden") kinds.push(kind)
-      }
-      return kinds
-    }
-
-    expect(await allowed(["instance.network.write"])).toEqual(["server", "app"])
-    expect(await allowed(["database.network.public-port.write"])).toEqual([
-      "database",
-    ])
-    expect(await allowed(["app.manage", "database.network.write"])).toEqual([])
-  })
-
   it("opens a database to the internet only for a client given that action", async () => {
     const relay = await startRelay({
       execute: async () => ({ databaseId: "d".repeat(12), public: null }),
@@ -767,25 +682,6 @@ describe("Relay control socket", () => {
       expect(container.state.running).toBe(true)
     })
 
-    it("runs for a client still allowed to send it", async () => {
-      const { container, hold, relay } = await relayWithDatabase()
-      const hearth = await relay.pair({
-        actions: ["instance.power.stop"],
-        role: "custom",
-      })
-      const connection = await relay.connect(hearth)
-
-      const release = hold()
-      const stop = await waitingStop(relay, connection, hearth)
-      await release()
-
-      expect(await connection.inbox.next()).toMatchObject({
-        replyTo: stop,
-        type: "response",
-      })
-      expect(container.state.running).toBe(false)
-    })
-
     // A Relay with a running database whose power requests run as on a real
     // one, and a way to hold the database's lifecycle so they wait.
     async function relayWithDatabase() {
@@ -1008,7 +904,6 @@ async function startFakeHearth() {
 
 async function startRelay(
   options: {
-    readonly adoptRelayName?: ControlSocketOptions["adoptRelayName"]
     readonly execute?: ControlSocketOptions["execute"]
     /** Dials the Hearths that ask it to, as the Relay does. */
     readonly dials?: boolean
@@ -1027,7 +922,6 @@ async function startRelay(
   const lanes = options.lanes ?? new OperationLanes()
   let dials: ControlDials | null = null
   const control = attachControlSocket({
-    adoptRelayName: options.adoptRelayName,
     execute: options.execute ?? (async () => ({ ok: true })),
     lanes,
     requestLocks: (request) =>

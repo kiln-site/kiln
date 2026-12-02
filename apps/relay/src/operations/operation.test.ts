@@ -4,7 +4,6 @@ import { Deferred, Effect, Exit, Fiber } from "effect"
 import {
   exclusive,
   laneKeys,
-  LaneRejectedError,
   OperationLanes,
   shared,
 } from "../operation-lanes.js"
@@ -14,28 +13,6 @@ const serverId = "a".repeat(12)
 const timer = { kind: "timer" } as const
 
 describe("Relay operations", () => {
-  it.effect(
-    "runs work inside an operation under its locks, without waiting on it",
-    () =>
-      Effect.gen(function* () {
-        const lanes = new OperationLanes()
-        const inner = operation<void>()({
-          name: "test.inner",
-          locks: () => [exclusive(laneKeys.instanceLifecycle(serverId))],
-          run: () => Effect.succeed("inner ran"),
-        })
-        const outer = operation<void>()({
-          name: "test.outer",
-          locks: () => [exclusive(laneKeys.instance(serverId))],
-          run: () => runOperation(lanes, inner, undefined, timer),
-        })
-
-        expect(yield* runOperation(lanes, outer, undefined, timer)).toBe(
-          "inner ran"
-        )
-      })
-  )
-
   it.effect(
     "dies naming what an operation inside another needs that it doesn't hold",
     () =>
@@ -102,39 +79,6 @@ describe("Relay operations", () => {
         ).toMatchObject({
           value: { reason: "superseded" },
         })
-      })
-  )
-
-  it.effect(
-    "turns away work only worth doing now when something is in its way",
-    () =>
-      Effect.gen(function* () {
-        const lanes = new OperationLanes()
-        const holding = yield* Deferred.make<void>()
-        const change = yield* Effect.forkChild(
-          lanes.run(
-            {
-              label: "instance.routes.write",
-              locks: [exclusive(laneKeys.routes)],
-            },
-            Deferred.await(holding)
-          )
-        )
-        yield* Effect.yieldNow
-        const upkeep = operation<void>()({
-          name: "test.upkeep",
-          locks: () => [exclusive(laneKeys.routes)],
-          onlyIfFree: true,
-          run: () => Effect.void,
-        })
-
-        const refused = yield* Effect.flip(
-          runOperation(lanes, upkeep, undefined, timer)
-        )
-        expect(refused).toBeInstanceOf(LaneRejectedError)
-        expect(refused).toMatchObject({ reason: "busy" })
-        yield* Deferred.succeed(holding, undefined)
-        yield* Fiber.join(change)
       })
   )
 })

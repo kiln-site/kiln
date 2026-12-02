@@ -110,67 +110,6 @@ const deletionOf = (resourceId: string) =>
 export const tunnelOf = (tunnelId: string, relay = relayId) =>
   `${relay.slice(0, 6)}${tunnelId.slice(0, 6)}`
 
-/**
- * A tunnel with a gateway on the seeded Relay with these members, as Hearth
- * records it and the Relay holds it.
- */
-export const seedNetwork = (
-  id: string,
-  members: ReadonlyArray<string>,
-  // Other Relays Hearth recorded a gateway of it on.
-  alsoOn: ReadonlyArray<string> = []
-) =>
-  Effect.gen(function* () {
-    yield* insertRows("tunnel", {
-      created_at: at,
-      id,
-      name: "Test network",
-      updated_at: at,
-    })
-    yield* insertRows("domain", {
-      created_at: at,
-      domain: "test",
-      enabled: 1,
-      is_default: 1,
-      position: 0,
-      provider: "tunnel",
-      tunnel_id: id,
-      updated_at: at,
-    })
-    // Each member's generated name, as it connected.
-    if (members.length > 0) {
-      yield* insertRows(
-        "tunnel_name",
-        members.map((memberId) => ({
-          created_at: at,
-          domain: "test",
-          generated_for: memberId,
-          id: randomUUID(),
-          label: memberId.replaceAll(":", "-"),
-          member_id: memberId,
-          tunnel_id: id,
-        }))
-      )
-    }
-    yield* insertRows(
-      "tunnel_gateway",
-      [relayId, ...alsoOn].map((relay) => ({
-        cleanup_next_attempt_at: at,
-        id: tunnelOf(id, relay),
-        observed_at: at,
-        relay_id: relay,
-        state: JSON.stringify({
-          id: tunnelOf(id, relay),
-          relayId: relay,
-          tailnetId: id,
-        }),
-        tunnel_id: id,
-        updated_at: at,
-      }))
-    )
-    deletionRelay.stacks.set(id, [...members])
-  })
-
 /** Waits, on the live clock, for a deletion to reach one of `statuses`. */
 export const deletionUntil = (
   resourceId: string,

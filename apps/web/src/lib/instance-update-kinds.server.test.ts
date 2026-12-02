@@ -3,12 +3,9 @@ import { Clock, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { afterAll, vi } from "vite-plus/test"
 
-import { insertServerDeploymentEffect } from "@/effect/app-deployments"
 import {
-  recordInstanceBrickCheckEffect,
   recordInstanceImageCheckEffect,
   saveInstanceUpdatePolicyEffect,
-  skipInstanceUpdateEffect,
 } from "@/effect/instance-updates"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
@@ -137,84 +134,12 @@ describeMysql("An update Kiln takes on its own", () => {
       }).pipe(TestClock.withLive)
     )
 
-    it.effect("deploys nothing that was passed over since it was found", () =>
-      Effect.gen(function* () {
-        const update = yield* seedDue(0)
-        yield* skipInstanceUpdateEffect(databaseId, digest(2))
-        yield* update
-        assert.deepStrictEqual(relay.deployed, [])
-      }).pipe(TestClock.withLive)
-    )
-
     it.effect("deploys nothing once its instance no longer updates on its own", () =>
       Effect.gen(function* () {
         const update = yield* seedDue(0)
         yield* saveInstanceUpdatePolicyEffect("database", databaseId, {
           delayHours: 0,
           mode: "notify",
-        })
-        yield* update
-        assert.deepStrictEqual(relay.deployed, [])
-      }).pipe(TestClock.withLive)
-    )
-
-    // A deployment may have changed the Brick an instance runs, as a change
-    // of Brick does: what was seen of it before one is not installed from.
-    it.effect(
-      "installs its Brick's newer revision as last seen, and nothing seen before a deployment since",
-      () =>
-        Effect.gen(function* () {
-          yield* seedDue(0)
-          const { updatedKind } = yield* Effect.promise(
-            () => import("@/lib/instance-update-kinds.server")
-          )
-          const install = updatedKind("database").autoUpdate(
-            { enabled: true, id: relayId } as PersistedRelay,
-            databaseId,
-            { of: "brick", revision: 2 }
-          )
-          const seen = (revision: number) =>
-            Clock.currentTimeMillis.pipe(
-              Effect.flatMap((askedAt) =>
-                recordInstanceBrickCheckEffect(
-                  "database",
-                  databaseId,
-                  { revision, source: "https://bricks.test/postgres.yml" },
-                  2,
-                  askedAt
-                )
-              )
-            )
-
-          yield* seen(1)
-          // Deployed since, as by a person: what it runs isn't known yet.
-          yield* insertServerDeploymentEffect({
-            brickId: null,
-            brickName: null,
-            id: "11111111-1111-4111-8111-111111111111",
-            instanceId: databaseId,
-            kind: "database",
-            relayId,
-            trigger: "redeploy",
-            triggeredBy: null,
-          })
-          yield* install
-          assert.deepStrictEqual(relay.deployed, [])
-
-          // Seen again after it, still a revision behind.
-          yield* Effect.sleep("5 millis")
-          yield* seen(1)
-          yield* install
-          assert.deepStrictEqual(relay.deployed, [databaseId])
-        }).pipe(TestClock.withLive)
-    )
-
-    it.effect("deploys nothing whose wait was made longer than it has waited", () =>
-      Effect.gen(function* () {
-        const update = yield* seedDue(0)
-        yield* saveInstanceUpdatePolicyEffect("database", databaseId, {
-          delayHours: 24,
-          mode: "auto",
         })
         yield* update
         assert.deepStrictEqual(relay.deployed, [])

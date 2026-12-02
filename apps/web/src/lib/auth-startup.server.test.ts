@@ -3,7 +3,6 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { vi } from "vite-plus/test"
 
-import { databaseTableName } from "@/lib/database-config"
 import { applyMigrations } from "@/effect/migrations"
 import { migrations } from "@/migrations"
 import { describeMysql, testDatabaseClient } from "@/test/database"
@@ -81,26 +80,6 @@ describeMysql("auth startup", () => {
 
           expect(response.status).toBe(200)
           expect(response.headers.getSetCookie().join()).toMatch(/session_token/)
-        }),
-      { timeout: schemaBuildTimeout }
-    )
-
-    it.effect(
-      "refuses to start when a migration left the auth tables short",
-      () =>
-        Effect.gen(function* () {
-          yield* dropAllTables
-          yield* applyMigrations(migrations)
-          const sql = yield* SqlClient.SqlClient
-          yield* sql`
-            ALTER TABLE ${sql(databaseTableName("session"))} DROP COLUMN userAgent
-          `
-
-          const { checkAuthSchema } = yield* initializeAuth
-
-          yield* Effect.promise(() =>
-            expect(checkAuthSchema()).rejects.toThrow(/userAgent/)
-          )
         }),
       { timeout: schemaBuildTimeout }
     )

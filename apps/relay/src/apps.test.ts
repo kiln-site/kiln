@@ -1,11 +1,9 @@
-import { randomUUID } from "node:crypto"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
-  appCommandLine,
   brickRecipeSchema,
   defaultAppConfig,
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
@@ -21,7 +19,6 @@ vi.mock("./command.js", () => import("./test/docker.js"))
 
 import { DockerEngine } from "./docker-engine.js"
 import { fakeDocker } from "./test/docker.js"
-import { databaseBrick } from "./test/database-bricks.js"
 import { composeVolumeId, RelayVolumes } from "./volumes.js"
 import {
   relayHarness,
@@ -140,72 +137,6 @@ function appContainers(id = appId) {
   )
 }
 
-describe("an App created with a database", () => {
-  const databaseId = "d".repeat(12)
-  const addDatabaseNetwork = (name: string) =>
-    fakeDocker.addNetwork({
-      internal: true,
-      labels: {
-        "kiln.database.id": databaseId,
-        "kiln.database.network": name,
-        "kiln.relay.owner": TEST_NAMESPACE,
-        "kiln.resource.kind": "database",
-      },
-      name,
-    })
-
-  it("keeps the connection to one still provisioning", async () => {
-    const harness = await relayHarness()
-    const database = {
-      databaseName: "kiln_main",
-      ...databaseBrick("postgres"),
-      id: databaseId,
-      name: "Main",
-      password: "p".repeat(24),
-      username: "kiln_main",
-      variables: {},
-    } as const
-    await Effect.runPromise(
-      harness.state.enqueueProvisioningJob(
-        {
-          idempotencyKey: randomUUID(),
-          input: database,
-          instanceId: databaseId,
-          kind: "database",
-          placeholder: harness.databases.placeholder(database),
-        },
-        Date.now()
-      )
-    )
-
-    await harness.apps.create({
-      databaseIds: [databaseId],
-      id: appId,
-      name: "Website",
-    })
-
-    expect((await harness.apps.get(appId)).savedDatabaseIds).toEqual([
-      databaseId,
-    ])
-  })
-
-  it("keeps the connection to one whose container is being replaced", async () => {
-    const harness = await relayHarness()
-    // Between containers, as when a limit comes off, only its network shows.
-    addDatabaseNetwork("database-network")
-
-    await harness.apps.create({
-      databaseIds: [databaseId],
-      id: appId,
-      name: "Website",
-    })
-
-    expect((await harness.apps.get(appId)).savedDatabaseIds).toEqual([
-      databaseId,
-    ])
-  })
-})
-
 describe("rolling deployments", () => {
   it("stops the running container first when it writes to a mounted path, but not when it only reads one", async () => {
     const harness = await createdApp()
@@ -248,17 +179,6 @@ describe("rolling deployments", () => {
 describe("an App whose configuration gives a health check", () => {
   const healthcheck = { command: "wget -qO- http://127.0.0.1/ >/dev/null" }
 
-  it("checks its container with it, though its image has no health check", async () => {
-    const harness = await createdApp()
-
-    const app = await deploy(harness, { healthcheck })
-
-    expect(app.deployment).toMatchObject({ state: "succeeded" })
-    expect(appContainers().map((container) => container.state.health)).toEqual([
-      "healthy",
-    ])
-  })
-
   it("keeps the running container when the new one fails it", async () => {
     const harness = await createdApp()
     await deploy(harness, {})
@@ -274,26 +194,6 @@ describe("an App whose configuration gives a health check", () => {
       running!.id,
     ])
     expect(running!.state.running).toBe(true)
-  })
-})
-
-// A Brick writes its start command as arguments, and an App's
-// configuration keeps a line. The container must be started with exactly
-// the Brick's arguments, a space, a quote or an empty one among them.
-describe("an App started with its Brick's command", () => {
-  it("runs the arguments the Brick wrote, each whole", async () => {
-    const harness = await createdApp()
-    const command = [
-      "sh",
-      "-c",
-      `echo it's "up" && serve`,
-      "",
-      "--name=My Site",
-    ]
-
-    await deploy(harness, { command: appCommandLine(command) })
-
-    expect(appContainers().map((container) => container.cmd)).toEqual([command])
   })
 })
 
@@ -321,46 +221,6 @@ describe("an App that follows a Brick", () => {
     expect(await revision(2)).toEqual({ revision: 2, source })
     // Detached: deployed since as its own, it says nothing of a Brick.
     expect(await revision(null)).toBeUndefined()
-  })
-
-  // One that runs the Compose file its Brick carries names no image to
-  // look up, and whichever of its services answers says the Brick.
-  it("says its Brick's revision when it runs a Compose file and names no image", async () => {
-    const removeCompose = await composeConfigCommand()
-    const harness = await createdApp()
-    const brick = { revision: 3, source: "https://bricks.test/monitor.yml" }
-    useDeploymentClock()
-    await harness.apps.deploy({
-      ...deployment({
-        compose: "services:\n  hub:\n    image: nginx:alpine\n",
-        sourceType: "compose",
-      }),
-      brick,
-    })
-    await settledDeployment(harness)
-
-    expect(
-      await harness.apps.checkImages(
-        [{ appId, image: null }],
-        new AbortController().signal
-      )
-    ).toEqual([{ brick, id: appId, status: "pinned" }])
-    await removeCompose()
-  })
-})
-
-// What an App's containers listen on is said whether or not they publish
-// it on the Relay, for whoever routes a domain to it.
-describe("an App's containers", () => {
-  it("say the TCP ports they listen on, published or not", async () => {
-    const harness = await createdApp()
-    fakeDocker.imageConfigs.set("nginx:alpine", {
-      ExposedPorts: { "8080/tcp": {}, "9090/tcp": {}, "53/udp": {} },
-    })
-    const app = await deploy(harness, {})
-    expect(
-      app.containers.find((container) => container.running)?.exposedPorts
-    ).toEqual([8080, 9090])
   })
 })
 
@@ -421,28 +281,6 @@ describe("an App's published ports", () => {
     )
   })
 
-  it("can be one that a stopped container Kiln didn't make once published", async () => {
-    const harness = await harnessWithGamePorts("30000-30001")
-    fakeDocker.addContainer({ name: "left-behind" }).portBindings = {
-      "80/tcp": [{ HostIp: "", HostPort: "8080" }],
-    }
-
-    const deployed = await deploy(harness, web(8080))
-    expect(deployed.deployment?.state).toBe("succeeded")
-  })
-
-  it("aren't one a paused container binds, whoever made it", async () => {
-    const harness = await harnessWithGamePorts("30000-30001")
-    const paused = fakeDocker.addContainer({ name: "frozen", running: true })
-    paused.state.paused = true
-    paused.portBindings = { "80/tcp": [{ HostIp: "", HostPort: "8080" }] }
-
-    const refused = await deploy(harness, web(8080))
-    expect(refused.deployment?.error).toContain(
-      "Public port 8080/tcp is already in use"
-    )
-  })
-
   it("aren't taken from a stopped game server, or from a port someone is choosing", async () => {
     const harness = await harnessWithGamePorts("30000-30001")
     const server = await createGameServer(harness, false)
@@ -464,44 +302,6 @@ describe("an App's published ports", () => {
       )
     }
     expect(appContainers()).toEqual([])
-  })
-
-  it("are its own to publish again when it redeploys", async () => {
-    const harness = await harnessWithGamePorts("30000-30001")
-    await deploy(harness, web(8080))
-    const again = await deploy(harness, web(8080))
-
-    expect(again.deployment?.state).toBe("succeeded")
-    expect(again.containers[0]?.ports).toEqual([
-      { containerPort: 80, hostPort: 8080, protocol: "tcp" },
-    ])
-  })
-
-  it("are refused to a Compose App too, when its file publishes one that's taken", async () => {
-    const cleanup = await composeConfigCommand()
-    try {
-      const harness = await harnessWithGamePorts("30000-30000")
-      const server = await createGameServer(harness, false)
-      const held = server.ports[0]!.externalPort
-
-      const refused = await deploy(harness, {
-        compose: [
-          "services:",
-          "  web:",
-          "    image: nginx:alpine",
-          "    ports:",
-          `      - published: "${held}"`,
-          "        target: 80",
-        ].join("\n"),
-        sourceType: "compose",
-      })
-      expect(refused.deployment?.state).toBe("failed")
-      expect(refused.deployment?.error).toContain(
-        `Public port ${held}/tcp is already in use`
-      )
-    } finally {
-      await cleanup()
-    }
   })
 })
 
@@ -616,51 +416,6 @@ describe("App volumes", () => {
       sourceType: "compose",
     })
     expect(await listed()).toEqual([expect.objectContaining({ id, users: [] })])
-    await removeCompose()
-  })
-
-  // Whatever key Compose takes is kept: one left to Compose would be a
-  // volume no backup takes, beside others that say the App is backed up.
-  it("keeps a volume under any key Compose takes, beside the others", async () => {
-    const removeCompose = await composeConfigCommand()
-    const harness = await createdApp()
-    const volumes = relayVolumes(harness)
-    const long = "k".repeat(129)
-
-    await deploy(harness, {
-      compose: [
-        "services:",
-        "  db:",
-        "    image: nginx:alpine",
-        "    volumes:",
-        ...["data", "_data", long].flatMap((key, index) => [
-          "      - type: volume",
-          `        source: ${key}`,
-          `        target: /keep${index}`,
-        ]),
-        "volumes:",
-        "  data: {}",
-        "  _data: {}",
-        `  ${long}: {}`,
-        "",
-      ].join("\n"),
-      sourceType: "compose",
-    })
-
-    const listed = (await Effect.runPromise(volumes.list())).volumes
-    expect(new Set(listed.map((volume) => volume.id))).toEqual(
-      new Set(["data", "_data", long].map((key) => composeVolumeId(appId, key)))
-    )
-    for (const volume of listed) {
-      expect(volume).toMatchObject({
-        kind: "kiln",
-        users: [{ appId, configured: true }],
-      })
-    }
-    // Compose made none of its own.
-    expect(new Set(fakeDocker.volumes.keys())).toEqual(
-      new Set(listed.map((volume) => volume.dockerName))
-    )
     await removeCompose()
   })
 

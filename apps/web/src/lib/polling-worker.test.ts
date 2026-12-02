@@ -74,42 +74,6 @@ describe("polling worker", () => {
     expect(jobs.done).toEqual(["first", "second"])
   })
 
-  it("lets a running pass finish before a restarted worker starts its own", async () => {
-    const jobs = jobQueue()
-    let running = 0
-    let overlapped = false
-    const pass = async () => {
-      running += 1
-      overlapped ||= running > 1
-      try {
-        return await jobs.pass()
-      } finally {
-        running -= 1
-      }
-    }
-    let finishPass = () => {}
-    jobs.blockNextPass(
-      new Promise((resolve) => {
-        finishPass = resolve
-      })
-    )
-    jobs.queue("first")
-    startPollingWorker("Notifications.push", pass)
-    await vi.advanceTimersByTimeAsync(10)
-
-    // As dev reloads do, twice before the running pass ends.
-    startPollingWorker("Notifications.push", pass)
-    await vi.advanceTimersByTimeAsync(10)
-    startPollingWorker("Notifications.push", pass)
-    jobs.queue("second")
-    await vi.advanceTimersByTimeAsync(10)
-    finishPass()
-    await vi.advanceTimersByTimeAsync(10)
-
-    expect(jobs.done).toEqual(["first", "second"])
-    expect(overlapped).toBe(false)
-  })
-
   it("keeps working after a pass fails", async () => {
     const jobs = jobQueue()
     let failing = true

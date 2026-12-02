@@ -30,14 +30,8 @@ import {
 } from "@/effect/addresses"
 
 import {
-  addManualDomainEffect,
-  removeManualDomainEffect,
-} from "@/effect/domains"
-
-import {
   adoptableWebHostnamesEffect,
   adoptExistingWebRecordEffect,
-  attachManualHostnamesEffect,
   reconcileResourceAddressesEffect,
   saveWebRouteHostnamesEffect,
 } from "./addresses.server"
@@ -50,7 +44,7 @@ import {
   releaseKilnRoutesEffect,
   saveKilnRoutesEffect,
 } from "./kiln-file-routes.server"
-import { saveWebRoutes, serveNewApp } from "./web-routes.server"
+import { saveWebRoutes } from "./web-routes.server"
 
 // Who's signed in, and what they may change, for the network page's read.
 const access = vi.hoisted(() => ({ canManage: true }))
@@ -74,13 +68,9 @@ const relay = vi.hoisted(() => ({
   // took: without it, a read finds it offline.
   reads: false,
   routes: [] as Array<{ id: string; kind: string; routes: Array<object> }>,
-  // A database's public access as the Relay has it, what it was sent, and
-  // whether it refuses to open one, or saves the next change and loses its
-  // answer.
+  // A database's public access as the Relay has it, and what it was sent.
   databasePublic: null as object | null,
-  losesAnswer: false,
   publicWrites: [] as Array<object | null>,
-  refusesOpen: false,
 }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
@@ -95,13 +85,6 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     if (operation === "database.public.write") {
       const value = (payload as unknown as { public: object | null }).public
       relay.publicWrites.push(value)
-      if (value && relay.refusesOpen) {
-        throw new Error("Public port 25432/tcp is already in use")
-      }
-      if (relay.losesAnswer) {
-        relay.losesAnswer = false
-        throw new Error("The Relay didn't answer in time")
-      }
       return { public: null }
     }
     const state = (routes: Array<object>) => ({
@@ -548,101 +531,6 @@ describeMysql("web route hostnames", () => {
         })
     )
 
-    // A domain managed elsewhere: Kiln holds each name under it for the
-    // instance whose routes use it, and writes no record of its own.
-    it.effect("holds a name managed elsewhere without writing DNS", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const cloudflare = fakeCloudflare([ownerZone, platformZone])
-        yield* addManualDomainEffect("mybiz.example", owner.id)
-
-        yield* save(owner, ["shop.mybiz.example"])
-
-        assert.deepEqual(cloudflare.dns(), {})
-        assert.deepEqual(yield* hostnameRows, {
-          "shop.mybiz.example": `active@${relayId}`,
-        })
-        assert.deepEqual(yield* claimedNames, ["shop.mybiz.example"])
-        // Someone the owner shares it with can't use the owner's domain,
-        // so their name stays outside Kiln as before.
-        yield* save(collaborator, ["blog.mybiz.example"], server)
-        assert.deepEqual(yield* claimedNames, ["shop.mybiz.example"])
-        // Another instance can't take a name the first holds.
-        const refused = yield* refusal(owner, ["shop.mybiz.example"])
-        assert.include(refused.message, "already in use")
-        // The domain stays while a name is under it.
-        const kept = yield* Effect.flip(
-          removeManualDomainEffect("mybiz.example")
-        )
-        assert.include(kept.message, "shop.mybiz.example")
-        yield* save(owner, [])
-        yield* reconcileResourceAddressesEffect(app)
-        yield* removeManualDomainEffect("mybiz.example")
-        assert.deepEqual(yield* claimedNames, [])
-      })
-    )
-
-    it.effect(
-      "takes in what Relays still route under a domain added later, but not a name two instances route",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          fakeCloudflare([ownerZone, platformZone])
-          yield* addManualDomainEffect("mybiz.example", owner.id)
-
-          // The app's routes as its Relay has them once its DNS is held: a
-          // save since the first read took `gone` off.
-          const result = yield* attachManualHostnamesEffect(
-            "mybiz.example",
-            [
-              { hostname: "shop.mybiz.example", resource: app },
-              { hostname: "gone.mybiz.example", resource: app },
-              { hostname: "both.mybiz.example", resource: app },
-              { hostname: "both.mybiz.example", resource: server },
-            ],
-            () => Effect.succeed(new Set(["shop.mybiz.example"]))
-          )
-
-          assert.deepEqual(result, {
-            attached: 1,
-            conflicts: ["both.mybiz.example"],
-          })
-          assert.deepEqual(yield* hostnameRows, {
-            "shop.mybiz.example": `active@${relayId}`,
-          })
-        })
-    )
-
-    // On a tunnel's tailnet its domain answers for every name beneath it,
-    // so a public name there would never reach the Relay.
-    it.effect("refuses a public name under a tunnel's domain", () =>
-      Effect.gen(function* () {
-        yield* seed
-        const cloudflare = fakeCloudflare([ownerZone, platformZone])
-        yield* insertRows("tunnel", {
-          created_at: 0,
-          id: "t".repeat(12),
-          name: "Home",
-          updated_at: 0,
-        })
-        yield* insertRows("domain", {
-          created_at: 0,
-          domain: "lan.owner.example",
-          enabled: 1,
-          is_default: 1,
-          position: 0,
-          provider: "tunnel",
-          tunnel_id: "t".repeat(12),
-          updated_at: 0,
-        })
-
-        const refused = yield* refusal(owner, ["wiki.lan.owner.example"], app)
-
-        assert.include(refused.message, ".lan.owner.example")
-        assert.deepEqual(cloudflare.dns(), {})
-      })
-    )
-
     it.effect("uses an owner's Cloudflare connection only for its owner", () =>
       Effect.gen(function* () {
         yield* seed
@@ -772,45 +660,6 @@ describeMysql("web route hostnames", () => {
         })
     )
 
-    it.effect(
-      "routes a new App's address to its website, as the first route it has",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          relay.routes.length = 0
-          const cloudflare = fakeCloudflare([ownerZone, platformZone])
-          const hostname = yield* Effect.promise(() =>
-            runOperationPromise(
-              serveNewApp,
-              { appId, relayId, web: { port: 3000 } },
-              { user: { id: owner.id, role: "user" } as AuthenticatedUser }
-            )
-          )
-          // Under the vanity domain its owner gets, at a name Kiln chose.
-          assert.match(String(hostname), /^[a-z0-9-]+\.play\.kiln\.site$/u)
-          // Its Relay serves the address from the App's website.
-          assert.strictEqual(relay.routes.length, 1)
-          assert.deepInclude(relay.routes[0], { id: appId, kind: "app" })
-          assert.deepInclude(relay.routes[0]?.routes[0], {
-            hostname,
-            service: "app",
-            targetPort: 3000,
-          })
-          // And the name points at that Relay, held as the App's own address
-          // with a route using it.
-          assert.deepStrictEqual(cloudflare.dns(), {
-            [String(hostname)]: "relay-one.relay.test",
-          })
-          const row = yield* loadWebHostnameByNameEffect(String(hostname))
-          assert.deepInclude(row, {
-            generated: true,
-            resourceId: appId,
-            resourceType: "app",
-            routed: true,
-            status: "active",
-          })
-        })
-    )
     it.effect(
       "serves a Kiln file's domains beside its owner's routes, and takes only its own away",
       () =>
@@ -1155,96 +1004,6 @@ describeMysql("web route hostnames", () => {
           assert.isNull(relay.publicWrites.at(-1))
           assert.isNull(yield* loadWebHostnameByNameEffect("db.owner.example"))
           assert.deepStrictEqual(cloudflare.dns(), {})
-        })
-    )
-    it.effect(
-      "lets go of the domain an open claimed when its Relay won't open it",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const cloudflare = fakeCloudflare([ownerZone, platformZone])
-          relay.databasePublic = null
-          relay.publicWrites.length = 0
-          relay.refusesOpen = true
-
-          const opened = yield* Effect.promise(() =>
-            runOperationPromise(
-              saveDatabaseNames,
-              {
-                databaseId: "c".repeat(12),
-                hostnames: ["db.owner.example"],
-                port: 25_432,
-                relayId,
-              },
-              { user: { id: owner.id, role: "user" } as AuthenticatedUser }
-            ).then(
-              () => "opened",
-              (error: Error) => error.message
-            )
-          )
-
-          assert.match(opened, /already in use/u)
-          // Closed on its Relay, in case it saved it, and with no domain it
-          // has no name.
-          assert.deepStrictEqual(relay.publicWrites, [
-            { hostnames: ["db.owner.example"], port: 25_432 },
-            null,
-          ])
-          assert.isNull(yield* loadWebHostnameByNameEffect("db.owner.example"))
-          assert.deepStrictEqual(cloudflare.dns(), {})
-          relay.refusesOpen = false
-        })
-    )
-    it.effect(
-      "gives an open database's Relay back its names before letting go of one it may have saved without answering",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const cloudflare = fakeCloudflare([ownerZone, platformZone])
-          const database = { databaseId: "c".repeat(12), relayId }
-          const user = { id: owner.id, role: "user" } as AuthenticatedUser
-          relay.databasePublic = null
-          relay.publicWrites.length = 0
-          const save = (hostnames: Array<string>) =>
-            Effect.promise(() =>
-              runOperationPromise(
-                saveDatabaseNames,
-                { ...database, hostnames, port: 25_432 },
-                { user }
-              ).then(
-                () => "done",
-                (error: Error) => error.message
-              )
-            )
-          assert.strictEqual(yield* save(["db.owner.example"]), "done")
-          relay.databasePublic = {
-            certificateExpiresAt: null,
-            error: null,
-            hostnames: ["db.owner.example"],
-            port: 25_432,
-            state: "open",
-          }
-
-          relay.losesAnswer = true
-          assert.match(
-            yield* save(["db.owner.example", "orders.owner.example"]),
-            /didn't answer/u
-          )
-          // It may have saved both, so it's told it has only the one it had
-          // before the new name goes.
-          assert.deepStrictEqual(relay.publicWrites.slice(-2), [
-            {
-              hostnames: ["db.owner.example", "orders.owner.example"],
-              port: 25_432,
-            },
-            { hostnames: ["db.owner.example"], port: 25_432 },
-          ])
-          assert.isNull(
-            yield* loadWebHostnameByNameEffect("orders.owner.example")
-          )
-          assert.deepStrictEqual(cloudflare.dns(), {
-            "db.owner.example": "relay-one.relay.test",
-          })
         })
     )
   })

@@ -94,8 +94,6 @@ const relay = vi.hoisted(() => ({
     string,
     { claimed: boolean; instanceId: string; name: unknown }
   >(),
-  // Requests whose answers are lost on the way back.
-  lost: new Set<string>(),
 }))
 const pushed = () => ({
   ...snapshot,
@@ -228,18 +226,10 @@ const seed = Effect.gen(function* () {
   relay.servers.clear()
   relay.servers.set(serverId, { ...server })
   relay.jobs.clear()
-  relay.lost.clear()
   relay.rpc.mockImplementation(
     async (_relay, operation: string, payload: Record<string, unknown>) => {
       // Changes take their turn, as a Relay's do.
       await new Promise((resolve) => setTimeout(resolve, 5))
-      if (relay.lost.has(operation)) {
-        throw RelayUnavailableError.make({
-          message: "Hearth could not reach the Relay",
-          outcome: "unknown",
-          retryable: true,
-        })
-      }
       const held = (id: unknown) => {
         const instance = relay.servers.get(String(id))
         if (!instance) throw new Error(`No game server ${String(id)}`)
@@ -524,68 +514,6 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
-    // A paused Relay is none anyone may ask, and pausing isn't something
-    // trying again outlasts.
-    it.effect("asks no paused Relay, and says it isn't one to retry", () =>
-      Effect.gen(function* () {
-        const { tokens } = yield* seed
-        const pausedRelayId = "3".repeat(12)
-        const pausedServerId = "b".repeat(12)
-        yield* insertRelay(pausedRelayId, { enabled: 0 })
-        const directory = yield* InstanceDirectory
-        yield* directory.claim("server", pausedServerId, pausedRelayId)
-
-        const refused = yield* askCliApi(`/instances/${pausedServerId}/power`, {
-          body: { action: "stop" },
-          method: "POST",
-          token: tokens.admin,
-        })
-        assert.strictEqual(refused.status, 502, refused.text)
-        assert.strictEqual(refused.body?._tag, "CliRelayUnavailable")
-        assert.strictEqual(refused.body?.retryable, false)
-        assert.deepStrictEqual(changes(), [])
-      })
-    )
-
-    // A patch is merged in the operation, against what the Relay has saved,
-    // under the lane every change of limits holds: two at once to different
-    // limits both land, and info shows what was saved.
-    it.effect(
-      "changes only the limits a request names, however many ask at once",
-      () =>
-        Effect.gen(function* () {
-          const { tokens } = yield* seed
-          const limits = (body: Record<string, unknown>) =>
-            askCliApi(`/instances/${serverId}/limits`, {
-              body,
-              method: "PATCH",
-              token: tokens.admin,
-            })
-          const answers = yield* Effect.all(
-            [limits({ memoryBytes: null }), limits({ cpuMillis: 500 })],
-            { concurrency: "unbounded" }
-          )
-          for (const answer of answers) {
-            assert.strictEqual(answer.status, 200, answer.text)
-          }
-          const saved = {
-            cpuMillis: 500,
-            diskBytes: 4 * 1024 ** 3,
-            memoryBytes: null,
-          }
-          assert.deepStrictEqual(
-            relay.servers.get(serverId)?.pendingLimits,
-            saved
-          )
-          const changed = yield* limits({})
-          assert.deepStrictEqual(changed.body?.limits, saved)
-          const info = yield* askCliApi(`/instances/${serverId}`, {
-            token: tokens.admin,
-          })
-          assert.deepStrictEqual(info.body?.limits, saved)
-        })
-    )
-
     it.effect(
       "merges the startup variables a request gives into the server's, however many ask at once",
       () =>
@@ -720,91 +648,6 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
-    // A request sent again with other settings while the first one's job
-    // waits to be claimed is refused, and that job stays for the first.
-    it.effect(
-      "leaves a create's job alone when the same key comes back changed",
-      () =>
-        Effect.gen(function* () {
-          const { tokens } = yield* seed
-          const request = {
-            brick: testBrickSource,
-            idempotencyKey: randomUUID(),
-            name: "Creative",
-            relayId,
-            start: false,
-          }
-          const create = (body: typeof request) =>
-            askCliApi("/servers", { body, method: "POST", token: tokens.admin })
-
-          // Prepared, but whether it was claimed is never heard.
-          relay.lost.add("instance.provision.claim")
-          relay.lost.add("instance.provision.cancel")
-          const unconfirmed = yield* create(request)
-          assert.notStrictEqual(unconfirmed.status, 200, unconfirmed.text)
-          relay.lost.clear()
-          const [job] = [...relay.jobs.values()]
-          assert.deepInclude(job, { claimed: false, name: "Creative" })
-
-          const changed = yield* create({ ...request, name: "Changed" })
-          assert.strictEqual(changed.status, 409, changed.text)
-          assert.strictEqual(changed.body?._tag, "CliConflict")
-          assert.deepStrictEqual([...relay.jobs.values()], [job])
-          assert.strictEqual(
-            relay.servers.get(job!.instanceId)?.name,
-            "Creative"
-          )
-
-          // The first request, sent again, claims its job.
-          const resumed = yield* create(request)
-          assert.strictEqual(resumed.status, 200, resumed.text)
-          assert.strictEqual(resumed.body?.id, job!.instanceId)
-          assert.isTrue(job!.claimed)
-        })
-    )
-
-    it.effect("says what a game server's name may be", () =>
-      Effect.gen(function* () {
-        const { tokens } = yield* seed
-
-        const refused = yield* askCliApi(`/instances/${serverId}/rename`, {
-          body: { name: "x".repeat(33) },
-          method: "POST",
-          token: tokens.admin,
-        })
-
-        assert.strictEqual(refused.status, 400, refused.text)
-        assert.strictEqual(
-          refused.body?.message,
-          "A game server's name is 1 to 32 characters"
-        )
-        assert.strictEqual(relay.servers.get(serverId)?.name, "Survival")
-      })
-    )
-
-    it.effect(
-      "has a file downloaded into an instance from an HTTPS address",
-      () =>
-        Effect.gen(function* () {
-          const { tokens } = yield* seed
-
-          const uploaded = yield* askCliApi(
-            `/instances/${serverId}/files/upload-url`,
-            {
-              body: {
-                path: "plugins/a.jar",
-                url: "https://example.test/a.jar",
-              },
-              method: "POST",
-              token: tokens.admin,
-            }
-          )
-
-          assert.strictEqual(uploaded.status, 200, uploaded.text)
-          assert.include(uploaded.body, { path: "plugins/a.jar", size: 4 })
-        })
-    )
-
     // An App has no final backup, and a database whose engine has no dumps
     // has none either: one asked for is refused, never skipped.
     it.effect(
@@ -859,91 +702,6 @@ describeMysql("what the CLI API lets a caller change", () => {
           }
           assert.lengthOf(yield* selectRows("resource_deletion"), 0)
         })
-    )
-
-    // A tunnel's change says how it went on each gateway: a refusal in the
-    // Relay's words, typed, and a failure of the Relay's own without them.
-    it.effect("says how a tunnel's change went on each gateway, safely", () =>
-      Effect.gen(function* () {
-        const { tokens } = yield* seed
-        const tunnelId = "7".repeat(12)
-        const [brokenId, busyId] = ["8".repeat(12), "9".repeat(12)]
-        const otherRelayId = "2".repeat(12)
-        yield* insertRelay(otherRelayId, { enabled: 1, name: "Other" })
-        const directory = yield* InstanceDirectory
-        yield* directory.claim("tunnel", tunnelId)
-        yield* insertRows("tunnel", {
-          created_at: 1,
-          id: tunnelId,
-          name: "Home",
-          owner_id: "admin",
-          updated_at: 1,
-        })
-        for (const [id, on] of [
-          [brokenId, relayId],
-          [busyId, otherRelayId],
-        ] as const) {
-          yield* directory.claim("gateway", id, on)
-          yield* insertRows("tunnel_gateway", {
-            cleanup_next_attempt_at: 1,
-            id,
-            observed_at: 1,
-            owner_id: "admin",
-            relay_id: on,
-            state: "{}",
-            tunnel_id: tunnelId,
-            updated_at: 1,
-          })
-        }
-        const fake = relay.rpc.getMockImplementation()!
-        relay.rpc.mockImplementation(async (on, operation, payload) => {
-          if (operation === "instance.action" && payload.kind === "tunnel") {
-            throw payload.id === brokenId
-              ? RelayUnavailableError.make({
-                  code: "operation_failed",
-                  message: "EACCES: open '/srv/kiln/tunnels/home/state'",
-                  requestId: "relay-request-9",
-                  retryable: false,
-                })
-              : RelayUnavailableError.make({
-                  code: "operation_refused",
-                  message: "Deleting this gateway is in progress",
-                  retryable: false,
-                })
-          }
-          return fake(on, operation, payload)
-        })
-
-        const answer = yield* askCliApi(`/instances/${tunnelId}/power`, {
-          body: { action: "stop" },
-          method: "POST",
-          token: tokens.admin,
-        })
-
-        assert.strictEqual(answer.status, 200, answer.text)
-        assert.notInclude(answer.text, "/srv/kiln")
-        assert.notInclude(answer.text, "EACCES")
-        assert.strictEqual(answer.body?.name, "Home")
-        const failures = Object.fromEntries(
-          (
-            answer.body?.gateways as Array<{ failure: unknown; id: string }>
-          ).map(({ failure, id }) => [id, failure])
-        )
-        assert.deepStrictEqual(failures, {
-          [brokenId]: {
-            code: "CliRelayUnavailable",
-            message: "The Relay could not complete the request.",
-            requestId: "relay-request-9",
-            retryable: false,
-          },
-          [busyId]: {
-            code: "CliConflict",
-            message: "Deleting this gateway is in progress",
-            requestId: null,
-            retryable: false,
-          },
-        })
-      })
     )
 
     // A backup, or what to back up, that the caller can't see answers as

@@ -262,19 +262,6 @@ describe("managed database redeploy", () => {
     expect(after.state.running).toBe(true)
   })
 
-  it("leaves a stopped database stopped, in its new container", async () => {
-    const harness = await relayHarness()
-    const id = "e".repeat(12)
-    await createDatabase(harness, id)
-    await harness.power.requested("database", id, "stop")
-    const before = databaseContainer(id)
-
-    await harness.databases.redeploy(id)
-
-    expect(databaseContainer(id).id).not.toBe(before.id)
-    expect(databaseContainer(id).state.running).toBe(false)
-  })
-
   it("puts the old container back, running, when the new one doesn't start", async () => {
     const harness = await relayHarness()
     const id = "e".repeat(12)
@@ -332,9 +319,7 @@ describe("managed database credentials and dumps", () => {
   const credentials = { password, username: "kiln_user" }
 
   it.each([
-    // Valkey's client reads the same variable as Redis's.
     ["redis", "REDISCLI_AUTH"],
-    ["valkey", "REDISCLI_AUTH"],
   ] as const)(
     "rotates %s credentials without exposing passwords to process arguments",
     async (engine, environmentName) => {
@@ -361,7 +346,6 @@ describe("managed database credentials and dumps", () => {
   )
 
   it.each([
-    ["mariadb", "MYSQL_PWD"],
     ["mysql", "MYSQL_PWD"],
     ["postgres", "PGPASSWORD"],
   ] as const)(

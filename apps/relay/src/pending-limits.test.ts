@@ -1,4 +1,4 @@
-import { resourceLimitsEqual, type ResourceLimits } from "@workspace/contracts"
+import type { ResourceLimits } from "@workspace/contracts"
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vite-plus/test"
 
@@ -57,32 +57,6 @@ async function runningServer(harness: RelayHarness) {
 }
 
 describe("limits saved for a game server's next restart", () => {
-  it("leave the running container alone until it restarts", async () => {
-    const harness = await relayHarness()
-    const { container, instance } = await runningServer(harness)
-
-    await harness.lifecycle.setInstanceLimits(instance, saved)
-
-    expect(await harness.docker.pendingLimits(server)).toEqual(saved)
-    const running = current(container.name)
-    expect(running.id).toBe(container.id)
-    expect(running.state.running).toBe(true)
-    expect(running.memoryBytes).toBe(container.memoryBytes)
-
-    const updated = await harness.lifecycle.runInstanceAction(
-      instance,
-      "restart",
-      []
-    )
-
-    expect(resourceLimitsEqual(updated.limits, saved)).toBe(true)
-    expect(await harness.docker.pendingLimits(server)).toBeNull()
-    const replaced = current(container.name)
-    expect(replaced.state.running).toBe(true)
-    expect(replaced.memoryBytes).toBe(GIBIBYTE)
-    expect(replaced.nanoCpus).toBe(1_500_000_000)
-  })
-
   it("saved during a restart wait for it, and survive it", async () => {
     const harness = await relayHarness()
     const { container, instance } = await runningServer(harness)

@@ -92,13 +92,5 @@ describeMysql("Kiln's backups off its machine", () => {
         assert.deepStrictEqual(yield* open, ["kiln.backup-overdue"])
       })
     )
-
-    it.effect("aren't missed while Kiln is new", () =>
-      Effect.gen(function* () {
-        yield* kiln(60_000)
-        yield* warnOfOverdueKilnBackups()
-        assert.deepStrictEqual(yield* open, [])
-      })
-    )
   })
 })

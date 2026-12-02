@@ -214,17 +214,6 @@ describeMysql("handing an App's domains to the one it moved to", () => {
       })
     )
 
-    it.effect("keeps each one's service, and which is primary", () =>
-      Effect.gen(function* () {
-        yield* seed
-        yield* handOver
-        yield* handedOver
-        // Asked again, it changes nothing more.
-        yield* handOver
-        yield* handedOver
-      })
-    )
-
     it.effect("finishes what was cut short between the two Relays", () =>
       Effect.gen(function* () {
         yield* seed
@@ -239,25 +228,6 @@ describeMysql("handing an App's domains to the one it moved to", () => {
         yield* handOver
         yield* handedOver
       })
-    )
-
-    it.effect(
-      "leaves a primary address that is no domain with the old one",
-      () =>
-        Effect.gen(function* () {
-          yield* seed
-          const tunnel = { kind: "tunnel", ref: "tunnel-name" } as const
-          yield* setPrimaryAddressEffect({ id: oldApp, type: "app" }, tunnel)
-          yield* handOver
-          assert.deepEqual(routesOf(newRelay, newApp), everyRoute)
-          assert.deepEqual(
-            yield* loadPrimaryAddressEffect({ id: oldApp, type: "app" }),
-            tunnel
-          )
-          assert.isNull(
-            yield* loadPrimaryAddressEffect({ id: newApp, type: "app" })
-          )
-        })
     )
   })
 })

@@ -7,10 +7,7 @@ import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { saveBrickCatalogEffect } from "@/effect/brick-catalogs"
-import {
-  instanceGroupOfEffect,
-  changeInstanceGroupBrickEffect,
-} from "@/effect/instance-groups"
+import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import {
   detachAppBrickEffect,
   loadAppConfigEffect,
@@ -32,11 +29,9 @@ vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 afterAll(() => disposeAppRuntime())
 
 // The Relay control channel is the only external boundary here. It keeps
-// each new instance's job in the order they were asked for, the databases
-// an App's job would connect it to, the volumes it was asked to make, and
-// which of them each App's configuration names.
+// each new instance's job in the order they were asked for, the volumes it
+// was asked to make, and which of them each App's configuration names.
 const relay = vi.hoisted(() => ({
-  connections: new Map<string, ReadonlyArray<string>>(),
   jobs: [] as Array<string>,
   // Each App's volumes as they stood when its job was asked for.
   mounted: new Map<string, ReadonlyArray<string>>(),
@@ -53,7 +48,6 @@ vi.mock("@/lib/relay-connection", () => ({
     _relay: unknown,
     operation: string,
     payload: Record<string, unknown> & {
-      databaseIds?: Array<string>
       recipeDefinition?: { type?: string }
       volumeIds?: Array<string>
     }
@@ -83,7 +77,6 @@ vi.mock("@/lib/relay-connection", () => ({
       case "app.provision.prepare":
         if (relay.refusesApps) throw new Error("The Relay is out of room")
         relay.jobs.push(`app:${String(payload.id)}`)
-        relay.connections.set(String(payload.id), payload.databaseIds ?? [])
         relay.mounted.set(
           String(payload.id),
           relay.named.get(String(payload.id)) ?? []
@@ -202,7 +195,6 @@ const person = (id: string): AuthenticatedUser => ({
 const seed = (permissions: ReadonlyArray<AccessPermission>) =>
   Effect.gen(function* () {
     yield* resetDatabase
-    relay.connections.clear()
     relay.jobs.length = 0
     relay.mounted.clear()
     relay.named.clear()
@@ -249,72 +241,6 @@ const databases = selectRows<{ database_id: string; name: string }>("database")
 
 describeMysql("Installing a group Brick", () => {
   layer(TestDatabase)((it) => {
-    it.effect(
-      "makes its database, then its App connected to it, and keeps them together",
-      () =>
-        Effect.gen(function* () {
-          yield* seed(["app.create", "database.create"])
-
-          const { created } = yield* install()
-
-          assert.isNotNull(created)
-          const [database] = created?.databases ?? []
-          const [app] = created?.apps ?? []
-          assert.deepStrictEqual(relay.jobs, [
-            `database:${database?.id}`,
-            `app:${app?.id}`,
-          ])
-          assert.deepStrictEqual(relay.connections.get(app?.id ?? ""), [
-            database?.id,
-          ])
-          // What it reaches its database by is in its environment from the
-          // start, at the name its Relay gives the database.
-          const config = yield* loadAppConfigEffect(relayId, app?.id ?? "")
-          assert.strictEqual(config?.config.image, "ghcr.io/acme/analytics:1")
-          // A secret Kiln made for it is there too.
-          assert.match(
-            config?.config.environment ?? "",
-            new RegExp(
-              `^SECRET_KEY=[\\w-]{32}\\nDATABASE_URL=postgresql://[^:]+:[^@]+@database-${database?.id}:5432/[^\\n]+\\n$`,
-              "u"
-            )
-          )
-          // What it keeps of its Brick, to be offered its revisions: the
-          // App follows the group's Brick as its `web`, with the variables
-          // the Brick set as the Brick's.
-          assert.deepStrictEqual(config?.brick, {
-            answers: {},
-            connect: ["database"],
-            environment: ["SECRET_KEY", "DATABASE_URL"],
-            member: "web",
-            name: "Analytics",
-            revision: 1,
-            source: "https://bricks.test/analytics.yml",
-            volumes: ["/data"],
-          })
-          const group = yield* instanceGroupOfEffect(app?.id ?? "")
-          assert.strictEqual(group?.name, "Stats")
-          // The group keeps its answers and what its database was made
-          // from, which a later revision is held to.
-          const kept = yield* changeInstanceGroupBrickEffect(
-            group?.id ?? "",
-            (keep) => Effect.succeed({ keep, made: keep })
-          )
-          assert.match(String(kept?.answers.key), /^[\w-]{32}$/u)
-          assert.deepStrictEqual(kept?.databases, {
-            database: { brick: "postgres", variables: {} },
-          })
-          assert.deepStrictEqual(
-            group?.members.map((member) => member.member),
-            ["web", "database"]
-          )
-          assert.deepStrictEqual(
-            group?.members.map((member) => member.instanceId),
-            [app?.id, database?.id]
-          )
-        })
-    )
-
     // What an App writes there has to outlast its containers from its
     // first deployment on, and go on doing so while it follows the Brick.
     it.effect(

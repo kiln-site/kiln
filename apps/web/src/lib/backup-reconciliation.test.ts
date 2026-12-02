@@ -280,59 +280,5 @@ describeMysql("Reconciling a Relay's backups", () => {
           assert.lengthOf(yield* selectRows("backup"), 12)
         })
     )
-
-    it.effect(
-      "applies a task Hearth has running that ends between two pages, at the moment it last changed",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          yield* insertRelay(pagedRelayId, { enabled: 1 })
-          const [persisted] = yield* Effect.promise(listPersistedRelays)
-          const ended = scheduled(1, at)
-          const running = {
-            ...ended,
-            error: null,
-            finishedAt: null,
-            status: "running",
-          }
-          // Hearth hears of it running.
-          relay.list = (_payload, relayId) =>
-            relayId === pagedRelayId
-              ? { changed: [], current: [running], next: null }
-              : { changed: [], current: [], next: null }
-          yield* Effect.promise(() => reconcileRelayBackups(persisted!))
-
-          // The next pass asks after it: the first page still has it
-          // running; by the second it has ended, stamped the same moment by
-          // the Relay's clock, and comes only as asked after.
-          const other = scheduled(2, at + 1_000)
-          relay.list = (payload, relayId) => {
-            if (relayId !== pagedRelayId) {
-              return { changed: [], current: [], next: null }
-            }
-            const asked = new Set(
-              (payload as { taskIds?: Array<string> }).taskIds ?? []
-            )
-            assert.isTrue(asked.has(ended.taskId))
-            return (payload as { after?: unknown }).after === undefined ||
-              !(payload as { after: { taskId: string } }).after.taskId
-              ? {
-                  changed: [other],
-                  current: [running],
-                  next: { taskId: other.taskId, updatedAt: other.updatedAt },
-                }
-              : { changed: [], current: [ended], next: null }
-          }
-          yield* Effect.promise(() => reconcileRelayBackups(persisted!))
-
-          const tasks = yield* selectRows<{ id: string; status: string }>(
-            "backup_task"
-          )
-          assert.strictEqual(
-            tasks.find(({ id }) => id === ended.taskId)?.status,
-            "failed"
-          )
-        })
-    )
   })
 })

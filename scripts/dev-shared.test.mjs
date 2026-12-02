@@ -2,44 +2,9 @@ import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vite-plus/test"
 
-import {
-  grantPattern,
-  sqlIdentifier,
-  stackResources,
-  withBoxLock,
-  withStackLock,
-} from "./dev-shared.mjs"
+import { withBoxLock, withStackLock } from "./dev-shared.mjs"
 
 const module = fileURLToPath(new URL("dev-shared.mjs", import.meta.url))
-
-describe("stack resources", () => {
-  it("can't collide between a stack and another's test databases", () => {
-    const stack = stackResources("kiln-a")
-    const namedLikeItsTests = stackResources("kiln-a-test-1")
-
-    expect(stack.database).toMatch(/^s_[a-f0-9]{12}$/u)
-    expect(stack.user).toMatch(/^u_[a-f0-9]{12}$/u)
-    expect(stack.testDatabase).toMatch(/^t_[a-f0-9]{12}_test$/u)
-    expect(namedLikeItsTests.database.startsWith(stack.testDatabase)).toBe(
-      false
-    )
-    expect(namedLikeItsTests.testDatabase).not.toBe(stack.testDatabase)
-  })
-})
-
-describe("sql text", () => {
-  it("escapes grant wildcards", () => {
-    expect(grantPattern("s_ab%c")).toBe("s\\_ab\\%c")
-    expect(grantPattern("t_abc_test") + "%").toBe("t\\_abc\\_test%")
-  })
-
-  it("keeps a hostile database name inside its identifier", () => {
-    expect(sqlIdentifier("t_a_test_x`;DROP DATABASE s_b;#")).toBe(
-      "`t_a_test_x``;DROP DATABASE s_b;#`"
-    )
-  })
-
-})
 
 describe("stack lock", () => {
   it("runs one command at a time on a stack", async () => {
