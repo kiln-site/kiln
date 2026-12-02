@@ -915,8 +915,9 @@ async function usableConnection(user: AuthenticatedUser, id: string) {
 
 /**
  * The connection someone deploys a repository from when they name none:
- * the one they may use whose GitHub App is installed and not suspended.
- * With none, or several, they name one.
+ * their own one whose GitHub App is installed and not suspended. With
+ * none, or several, they name one. An administrator may use anyone's, but
+ * only by naming it: another person's is never picked for them.
  */
 export async function onlyUsableConnection(
   user: AuthenticatedUser
@@ -925,7 +926,7 @@ export async function onlyUsableConnection(
     await runAppEffect("github.connections.load", loadGitHubConnectionsEffect())
   ).filter(
     (connection) =>
-      (isPlatformAdmin(user) || connection.ownerUserId === user.id) &&
+      connection.ownerUserId === user.id &&
       connection.installation &&
       !connection.installation.suspended
   )
