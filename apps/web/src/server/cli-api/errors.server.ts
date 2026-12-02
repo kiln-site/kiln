@@ -111,6 +111,11 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "Something else is changing this now."),
         retryable: true,
       })
+    case "SftpUnavailableError":
+      return new CliConflict({
+        message: messageOf(cause, "SFTP is unavailable."),
+        retryable: false,
+      })
     case "ResourceBeingDeletedError":
     case "ResourceDeletionConflictError":
       return new CliConflict({

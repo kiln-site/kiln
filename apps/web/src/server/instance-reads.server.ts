@@ -1,0 +1,367 @@
+import {
+  formatRelayInstanceStateReason,
+  type InstanceInventoryRequest,
+  type InstanceInventoryResult,
+  type ResourceKind,
+} from "@workspace/contracts"
+import { Effect } from "effect"
+
+import type { Database } from "@/effect/database"
+import { PermissionDeniedError, type DatabaseError } from "@/effect/errors"
+import {
+  InstanceNotFoundError,
+  locateInstanceEffect,
+  type InstanceLocation,
+} from "@/effect/instance-ids"
+import { promiseEffect } from "@/effect/promise"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { getAppDirectoryHandler } from "@/server/app-access"
+import { readInfraServerDirectory } from "@/server/infra-directory.server"
+import {
+  InstanceInventorySourceLive,
+  readInstanceInventory,
+} from "@/server/instance-inventory.server"
+import { readManagedDatabaseDirectory } from "@/server/managed-database-access"
+import { readServerWorkspace } from "@/server/relay-snapshots.server"
+import { readTunnels } from "@/server/tunnels.server"
+
+// Every kind of instance a person can see, and one of them by its ID alone,
+// composed from the reads each kind's pages use: the game server, App and
+// database directories Hearth keeps, the instance inventory for what each is
+// doing, and the tunnels with their gateways. Nothing here asks a Relay once
+// per instance: the inventory asks each Relay once for its Apps or its
+// databases, and holds game servers from what their Relays push.
+
+type ListKind = ResourceKind | "tunnel"
+
+const observe = (
+  user: AuthenticatedUser,
+  requests: ReadonlyArray<InstanceInventoryRequest>
+) =>
+  requests.length === 0
+    ? Effect.succeed(new Map<string, InstanceInventoryResult>())
+    : readInstanceInventory(user, requests).pipe(
+        Effect.provide(InstanceInventorySourceLive),
+        Effect.map(
+          (results) =>
+            new Map(
+              results.map((result) => [
+                `${result.request.reference.kind}:${result.request.reference.id}`,
+                result,
+              ])
+            )
+        )
+      )
+
+// What it is doing, or null when its Relay is away or didn't say.
+const stateOf = (result: InstanceInventoryResult | undefined) =>
+  result && "value" in result ? result.value.observation.runtime : null
+
+/**
+ * The instances a person can see, of every kind or `kind` alone, on every
+ * Relay or `relayId` alone. One on a Relay that is away is listed with no
+ * state, rather than hidden.
+ */
+export const readInstanceList = Effect.fn("Instances.list")(function* (
+  user: AuthenticatedUser,
+  filter: { readonly kind?: ListKind; readonly relayId?: string }
+) {
+  const wants = (kind: ListKind) => !filter.kind || filter.kind === kind
+  const onRelay = (row: { readonly relayId: string }) =>
+    !filter.relayId || row.relayId === filter.relayId
+  const [servers, apps, databases, tunnels] = yield* Effect.all(
+    [
+      wants("server") ? readInfraServerDirectory(user) : Effect.succeed([]),
+      wants("app")
+        ? promiseEffect(() => getAppDirectoryHandler(user))
+        : Effect.succeed([]),
+      wants("database")
+        ? promiseEffect(() => readManagedDatabaseDirectory(user))
+        : Effect.succeed([]),
+      wants("tunnel")
+        ? promiseEffect(() => readTunnels(user)).pipe(
+            Effect.map((result) => result.tunnels)
+          )
+        : Effect.succeed([]),
+    ],
+    { concurrency: "unbounded" }
+  )
+  const rows = {
+    server: servers.filter(onRelay),
+    app: apps.filter(onRelay),
+    database: databases.filter(onRelay),
+  }
+  const states = yield* observe(
+    user,
+    (["server", "app", "database"] as const).flatMap((kind) =>
+      rows[kind].map(
+        (row) =>
+          ({
+            reference: { kind, relayId: row.relayId, id: row.id },
+            view: "status",
+          }) as InstanceInventoryRequest
+      )
+    )
+  )
+  const located = <K extends ResourceKind>(
+    kind: K,
+    row: { id: string; name: string; relayId: string; relayName: string }
+  ) => ({
+    kind,
+    id: row.id,
+    name: row.name,
+    relayId: row.relayId,
+    relayName: row.relayName,
+    state: stateOf(states.get(`${kind}:${row.id}`)),
+  })
+  return [
+    ...rows.server.map((row) => located("server", row)),
+    ...rows.app.map((row) => located("app", row)),
+    ...rows.database.map((row) => ({
+      ...located("database", row),
+      engine: row.engine,
+    })),
+    ...tunnels.flatMap((tunnel) =>
+      tunnel.gateways.some(onRelay)
+        ? [
+            {
+              kind: "tunnel" as const,
+              id: tunnel.id,
+              name: tunnel.name,
+              gateways: tunnel.gateways.map((gateway) => ({
+                id: gateway.id,
+                name: gateway.name,
+                relayId: gateway.relayId,
+                relayName: gateway.relayName,
+                state: gateway.observedState,
+              })),
+            },
+          ]
+        : []
+    ),
+  ]
+})
+
+// The permission that reads each kind, checked on its own scope.
+const readsKind = (
+  user: AuthenticatedUser,
+  target: InstanceLocation
+): Effect.Effect<void, DatabaseError | PermissionDeniedError, Database> => {
+  switch (target.kind) {
+    case "server":
+      return requireRelayPermissionEffect({
+        user,
+        relayId: target.relayId,
+        permission: "instance.read",
+        instanceId: target.id,
+      })
+    case "app":
+      return requireRelayPermissionEffect({
+        user,
+        relayId: target.relayId,
+        permission: "app.read",
+        appId: target.id,
+      })
+    case "database":
+      return requireRelayPermissionEffect({
+        user,
+        relayId: target.relayId,
+        permission: "database.read",
+        databaseId: target.id,
+      })
+    // A gateway is read through its Relay, as the tunnels page shows them.
+    case "gateway":
+      return requireRelayPermissionEffect({
+        user,
+        relayId: target.relayId,
+        permission: "instance.read",
+      })
+    // A tunnel is seen through any gateway its viewer may read, or as its
+    // owner's, which only its overview says: `readInstanceInfo` asks that.
+    case "tunnel":
+      return Effect.void
+    // A Relay is read as one, not as an instance.
+    case "relay":
+      return Effect.fail(
+        new PermissionDeniedError({ message: "A Relay isn't an instance" })
+      )
+  }
+}
+
+/**
+ * What an ID names, for a person who may read it. One they may not read is
+ * not found, just as one that doesn't exist, so an ID never tells them that
+ * something they can't see is there.
+ */
+export const locateReadableInstance = Effect.fn("Instances.locate")(function* (
+  user: AuthenticatedUser,
+  id: string
+) {
+  const target = yield* locateInstanceEffect(id)
+  yield* readsKind(user, target).pipe(
+    Effect.catchTag("PermissionDeniedError", () =>
+      Effect.fail(new InstanceNotFoundError({ id }))
+    )
+  )
+  yield* Effect.annotateCurrentSpan({
+    "instance.id": target.id,
+    "instance.kind": target.kind,
+  })
+  return target
+})
+
+/** One instance a person may read, by its ID alone, as its kind shows it. */
+export const readInstanceInfo = Effect.fn("Instances.info")(function* (
+  user: AuthenticatedUser,
+  id: string
+) {
+  const target = yield* locateReadableInstance(user, id)
+  const notFound = new InstanceNotFoundError({ id })
+  switch (target.kind) {
+    case "server": {
+      const workspace = yield* promiseEffect(() =>
+        readServerWorkspace(user, id)
+      )
+      const server =
+        workspace.status === "found" ? workspace.snapshot.instances[0] : null
+      if (!server) return yield* notFound
+      return {
+        kind: "server" as const,
+        id: server.id,
+        name: server.name,
+        relay: { id: server.relayId, name: server.relayName },
+        state: server.relayStatus === "connected" ? server.observedState : null,
+        desiredState: server.desiredState,
+        stateReason: server.stateReason
+          ? formatRelayInstanceStateReason(server.stateReason)
+          : null,
+        game: server.game,
+        implementation: server.implementation,
+        version: server.version,
+        javaVersion: server.javaVersion,
+        brickId: server.brickId ?? null,
+        brickSource: server.brickSource ?? null,
+        connectAddress: server.connectAddress,
+        publicAddress:
+          server.publicHost && server.publicPort
+            ? `${server.publicHost}:${server.publicPort}`
+            : null,
+        limits: server.limits,
+        resources: server.resources
+          ? {
+              cpuPercent: server.resources.cpu.percent,
+              memoryUsedBytes: server.resources.memory.usedBytes,
+              storageUsedBytes: server.resources.storage.usedBytes,
+              sampledAt: server.resources.sampledAt,
+            }
+          : null,
+      }
+    }
+    case "app": {
+      const app = (yield* promiseEffect(() =>
+        getAppDirectoryHandler(user)
+      )).find((row) => row.id === id)
+      if (!app) return yield* notFound
+      const detail = (yield* observe(user, [
+        {
+          reference: { kind: "app", relayId: app.relayId, id },
+          view: "detail",
+        },
+      ])).get(`app:${id}`)
+      const relayApp =
+        detail && "value" in detail && detail.value.kind === "app"
+          ? detail.value.data
+          : null
+      return {
+        kind: "app" as const,
+        id,
+        name: app.name,
+        relay: { id: app.relayId, name: app.relayName },
+        state: stateOf(detail),
+        createdAt: app.createdAt,
+        deployment:
+          relayApp && "deployment" in relayApp && relayApp.deployment
+            ? {
+                state: relayApp.deployment.state,
+                startedAt: relayApp.deployment.startedAt,
+                finishedAt: relayApp.deployment.finishedAt,
+              }
+            : null,
+        containers:
+          relayApp && "containers" in relayApp
+            ? {
+                total: relayApp.containers.length,
+                running: relayApp.containers.filter(({ running }) => running)
+                  .length,
+              }
+            : null,
+      }
+    }
+    case "database": {
+      const database = (yield* promiseEffect(() =>
+        readManagedDatabaseDirectory(user)
+      )).find((row) => row.id === id)
+      if (!database) return yield* notFound
+      const detail = (yield* observe(user, [
+        {
+          reference: { kind: "database", relayId: database.relayId, id },
+          view: "detail",
+        },
+      ])).get(`database:${id}`)
+      const relayDatabase =
+        detail && "value" in detail && detail.value.kind === "database"
+          ? detail.value.data
+          : null
+      return {
+        kind: "database" as const,
+        id,
+        name: database.name,
+        relay: { id: database.relayId, name: database.relayName },
+        state: stateOf(detail),
+        createdAt: database.createdAt,
+        engine: database.engine,
+        image: database.image,
+        databaseName: database.databaseName,
+        limits: relayDatabase?.limits ?? null,
+      }
+    }
+    case "gateway":
+    case "tunnel": {
+      const { tunnels } = yield* promiseEffect(() => readTunnels(user))
+      if (target.kind === "tunnel") {
+        const tunnel = tunnels.find((candidate) => candidate.id === id)
+        if (!tunnel) return yield* notFound
+        return {
+          kind: "tunnel" as const,
+          id,
+          name: tunnel.name,
+          domains: tunnel.domains,
+          gateways: tunnel.gateways.map((gateway) => ({
+            id: gateway.id,
+            name: gateway.name,
+            relayId: gateway.relayId,
+            relayName: gateway.relayName,
+            state: gateway.observedState,
+          })),
+        }
+      }
+      for (const tunnel of tunnels) {
+        const gateway = tunnel.gateways.find((candidate) => candidate.id === id)
+        if (gateway) {
+          return {
+            kind: "gateway" as const,
+            id,
+            name: gateway.name,
+            relay: { id: gateway.relayId, name: gateway.relayName },
+            state: gateway.observedState,
+            tunnel: { id: tunnel.id, name: tunnel.name },
+          }
+        }
+      }
+      return yield* notFound
+    }
+    case "relay":
+      return yield* notFound
+  }
+})
