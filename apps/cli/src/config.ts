@@ -238,12 +238,13 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
   const storedConfig = yield* loadConfigEffect()
   const config = toCurrentConfig(storedConfig)
   const existing = config.profiles[session.profile]?.credential
-  const account =
-    existing && existing.kind === "external"
-      ? existing.account
-      : credentialAccount(configPath(), session.profile)
+  // A credential is stored under its own Hearth's name, so one for another
+  // Hearth never takes the place of the one the profile names: the config
+  // names the new credential with its URL in one write, and only then is
+  // the old one retired. Whenever this stops, the profile's URL and
+  // credential belong together.
   const saved = yield* saveCredentialEffect(
-    account,
+    credentialAccount(configPath(), session.profile, session.url),
     session.token,
     "allow-on-failure"
   )
@@ -270,7 +271,8 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
     existing &&
     existing.kind === "external" &&
     (saved.credential.kind === "file" ||
-      existing.manager !== saved.credential.manager)
+      existing.manager !== saved.credential.manager ||
+      existing.account !== saved.credential.account)
   ) {
     yield* deleteExternalCredentialEffect(existing).pipe(Effect.ignore)
   }
@@ -342,7 +344,7 @@ function migrateCredentialForUseEffect(
     const stored = config.profiles[profile]
     if (!stored || stored.credential.kind !== "legacy-file") return
     const saved = yield* saveCredentialEffect(
-      credentialAccount(configPath(), profile),
+      credentialAccount(configPath(), profile, stored.url),
       stored.credential.token,
       "unavailable-only"
     )
@@ -481,11 +483,16 @@ const deleteExternalCredentialEffect = Effect.fnUntraced(function* (
   )
 })
 
-function credentialAccount(path: string, profile: string): string {
+// Where a profile's credential for one Hearth is stored: by the config file,
+// the profile and the Hearth's origin. A profile saved before carries the
+// account it was stored under (without the origin), which still reads.
+function credentialAccount(path: string, profile: string, url: string): string {
   const digest = createHash("sha256")
     .update(resolve(path))
     .update("\0")
     .update(profile)
+    .update("\0")
+    .update(new URL(url).origin)
     .digest("hex")
   return `profile-${digest}`
 }
