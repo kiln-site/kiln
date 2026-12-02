@@ -1,0 +1,417 @@
+import { basename } from "node:path"
+
+import {
+  CliBackupTarget,
+  CliDownloadRequest,
+  isInstanceId,
+  type CliBackups,
+} from "@workspace/contracts"
+import { Duration, Effect, Option } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
+
+import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import {
+  downloadBackupEffect,
+  forceFlag,
+  refuseToReplace,
+} from "../downloads.js"
+import { commandError, usageError } from "../errors.js"
+import { storageFlag } from "../inputs.js"
+import { Json } from "../globals.js"
+import {
+  answer,
+  formatBytes,
+  line,
+  lines,
+  tableOr,
+  writeOut,
+} from "../output.js"
+import { backupId, limit } from "../params.js"
+
+// `kiln backups list|targets|create|sync` and
+// `kiln backup restore|download|delete <backup-id>`.
+
+const list = Command.make(
+  "list",
+  { limit: limit(50, 1_000) },
+  asking(({ limit }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const found = yield* api.backups.list({
+        query: { limit },
+      })
+      return answer(found, ({ backups }) => {
+        const listed = tableOr(
+          "No backups found.",
+          ["CREATED", "STATUS", "MODE", "NAME", "TARGET", "DEST", "SIZE", "ID"],
+          backups.map((backup) => [
+            backup.createdAt,
+            status(backup),
+            backup.backupMode,
+            backup.name,
+            `${backup.targetKind}:${backup.targetId}`,
+            backup.destinations.join("+"),
+            backup.bytes === null ? "-" : formatBytes(backup.bytes),
+            backup.id,
+          ])
+        )
+        // Every finished task's error: a timed-out create is cancelled, and
+        // a delete that left a copy behind succeeded.
+        const failures = backups.filter(
+          (backup) =>
+            backup.taskError &&
+            backup.taskStatus !== "queued" &&
+            backup.taskStatus !== "running"
+        )
+        return failures.length === 0
+          ? listed
+          : listed +
+              line() +
+              failures
+                .map((backup) =>
+                  line(`${backup.name} (${backup.id}): ${backup.taskError}`)
+                )
+                .join("")
+      })
+    })
+  )
+).pipe(Command.withDescription("List the backups you can see"))
+
+function status(backup: (typeof CliBackups.Type)["backups"][number]): string {
+  return backup.status === "available" &&
+    (backup.taskStatus === "queued" || backup.taskStatus === "running")
+    ? "restoring"
+    : backup.status
+}
+
+const targets = Command.make(
+  "targets",
+  {},
+  asking(() =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const found = yield* api.backups.targets()
+      return answer(found, ({ targets }) =>
+        tableOr(
+          "No backup targets found.",
+          ["TYPE", "NAME", "RELAY", "REFERENCE"],
+          targets.map((target) => [
+            target.kind,
+            target.name,
+            target.relayName,
+            target.id,
+          ])
+        )
+      )
+    })
+  )
+).pipe(Command.withDescription("List what you can back up"))
+
+type TargetKind = (typeof CliBackupTarget.Type)["kind"]
+
+const targetNouns: Record<TargetKind, string> = {
+  server: "a game server",
+  database: "a database",
+  platform: "a Relay's Kiln platform",
+}
+
+const create = Command.make(
+  "create",
+  {
+    kind: Argument.Literals("kind", CliBackupTarget.fields.kind.literals).pipe(
+      Argument.withDescription("server, database or platform")
+    ),
+    id: Argument.String("id").pipe(
+      Argument.withDescription(
+        "The game server's or database's ID, or for the platform its Relay's"
+      ),
+      Argument.filter(
+        (value: string) => isInstanceId(value),
+        () => "a full 12-character ID. Run `kiln backups targets` to find it"
+      )
+    ),
+    storage: storageFlag,
+    mode: Flag.Literals("mode", ["full", "incremental"]).pipe(
+      Flag.withDescription(
+        "full for a portable archive, incremental for a snapshot; the target's usual when left out"
+      ),
+      Flag.optional
+    ),
+    name: Flag.String("name").pipe(
+      Flag.withDescription("Name the backup; CLI backup when left out"),
+      Flag.map((name) => name.trim()),
+      Flag.filter(
+        (name) => name.length >= 1 && name.length <= 120,
+        () => "a name of 1 to 120 characters"
+      ),
+      Flag.optional
+    ),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      if (Option.isNone(input.storage)) {
+        return yield* usageError(
+          "Say where the backup goes with --storage <local|destination-id>."
+        )
+      }
+      if (
+        input.kind === "platform" &&
+        Option.contains(input.mode, "incremental")
+      ) {
+        return yield* usageError("Kiln's own backups are always full.")
+      }
+      const { api } = yield* Hearth
+      // Hearth backs up whatever the ID is, so an ID of another kind than
+      // the command names is refused here. One that isn't a target at all
+      // is sent on, for Hearth to say why it can't be backed up.
+      const { targets } = yield* api.backups.targets()
+      const other = targets.find(
+        (target) => target.id === input.id && target.kind !== input.kind
+      )
+      if (other) {
+        return yield* commandError({
+          code: "not_found",
+          message: `${input.id} is ${targetNouns[other.kind]}, not ${targetNouns[input.kind]}.`,
+          detail: `Run \`kiln backups create ${other.kind} ${input.id}\`.`,
+        })
+      }
+      const started = yield* api.backups
+        .create({
+          payload: {
+            targetId: input.id,
+            storageId: input.storage.value,
+            ...Option.match(input.mode, {
+              onNone: () => ({}),
+              onSome: (mode) => ({ mode }),
+            }),
+            // The client takes the request as Hearth reads it, default
+            // included.
+            name: Option.getOrElse(input.name, () => "CLI backup"),
+          },
+        })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(started, (result) =>
+        line(
+          result.relayAccepted
+            ? `Queued backup ${result.backupId}.`
+            : `Saved backup ${result.backupId}; Relay will resume it when connected.`
+        )
+      )
+    })
+  )
+).pipe(Command.withDescription("Back up a game server, a database or Kiln"))
+
+const sync = Command.make(
+  "sync",
+  {},
+  asking(() =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const synced = yield* api.backups
+        .sync()
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(synced, () =>
+        line("Backups are in step with what the Relays report.")
+      )
+    })
+  )
+).pipe(
+  Command.withDescription(
+    "Catalog what the Relays hold, and send them what they haven't taken"
+  )
+)
+
+export const backups = Command.make("backups").pipe(
+  Command.withDescription("Backups of game servers, databases and Kiln itself"),
+  Command.withSubcommands([list, targets, create, sync])
+)
+
+const restore = Command.make(
+  "restore",
+  {
+    backupId,
+    // A full backup of what it replaces is taken first unless this is given.
+    safetyBackup: Flag.Boolean("no-safety-backup").pipe(
+      Flag.withDescription(
+        "Restore without first taking a full backup of what it replaces"
+      ),
+      Flag.withoutNegation,
+      Flag.withDefault(false),
+      Flag.map((noSafetyBackup) => !noSafetyBackup)
+    ),
+    to: Flag.String("to").pipe(
+      Flag.withDescription(
+        "Restore into another game server or database of the backup's kind, by its ID"
+      ),
+      Flag.filter(
+        (value: string) => isInstanceId(value),
+        () => "a game server's or database's 12-character ID"
+      ),
+      Flag.optional
+    ),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const started = yield* api.backups
+        .restore({
+          params: { backupId: input.backupId },
+          payload: {
+            safetyBackup: input.safetyBackup,
+            ...Option.match(input.to, {
+              onNone: () => ({}),
+              onSome: (to) => ({ to }),
+            }),
+          },
+        })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(started, (result) =>
+        lines([
+          result.relayAccepted
+            ? `Queued restore ${result.restoreTaskId}.`
+            : `Saved restore ${result.restoreTaskId}; Relay will resume it when connected.`,
+          ...(result.safetyBackupId
+            ? [`Safety backup: ${result.safetyBackupId}`]
+            : []),
+        ])
+      )
+    })
+  )
+).pipe(Command.withDescription("Restore a game server or database backup"))
+
+// How long a snapshot's export may take to prepare before the command
+// stops waiting; the export goes on, and asking again picks it up.
+const PREPARING_LIMIT = Duration.minutes(30)
+const PREPARING_POLL = Duration.seconds(2)
+
+type Format = NonNullable<(typeof CliDownloadRequest.Type)["format"]>
+
+const download = Command.make(
+  "download",
+  {
+    backupId,
+    local: Argument.String("local").pipe(
+      Argument.withDescription(
+        "Where to save it; the backup's file name, here, when left out"
+      ),
+      Argument.optional
+    ),
+    format: Flag.Literals(
+      "format",
+      CliDownloadRequest.fields.format.schema.literals
+    ).pipe(
+      Flag.withDescription(
+        "For an incremental backup: zip, tar.gz or tar.zst, or a database's sql.gz, sql.zst or zip"
+      ),
+      Flag.optional
+    ),
+    force: forceFlag,
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      if (Option.isSome(input.local)) {
+        yield* refuseToReplace(input.local.value, input.force)
+      }
+      const { api } = yield* Hearth
+      const json = yield* Json
+      const format: Format | undefined = Option.getOrUndefined(input.format)
+      const ask = (poll: boolean) =>
+        api.backups
+          .download({
+            params: { backupId: input.backupId },
+            payload: { ...(format ? { format } : {}), poll },
+          })
+          .pipe(Effect.provideService(RequestTimeout, longRequest))
+      // A snapshot is exported to one file first: ask again until it's
+      // ready, for so long.
+      const link = yield* Effect.gen(function* () {
+        let answered = yield* ask(false)
+        // With --json, stderr is for one error alone.
+        if (answered.status === "preparing" && !json) {
+          yield* writeOut(line("Preparing snapshot export…"))
+        }
+        while (answered.status === "preparing") {
+          yield* Effect.sleep(PREPARING_POLL)
+          answered = yield* ask(true)
+        }
+        return answered
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: PREPARING_LIMIT,
+          orElse: () =>
+            Effect.fail(
+              commandError({
+                code: "download_not_ready",
+                message: `The snapshot export wasn't ready within ${Duration.format(PREPARING_LIMIT)}.`,
+                detail:
+                  "It goes on being prepared; run the command again to wait for it.",
+                retryable: true,
+              })
+            ),
+        })
+      )
+      // The signed link is never shown: anyone holding it can download the
+      // backup until it expires.
+      const downloaded = yield* downloadBackupEffect({
+        force: input.force,
+        localPath: Option.getOrElse(input.local, () => basename(link.filename)),
+        url: link.url,
+      })
+      return answer(
+        {
+          backupId: input.backupId,
+          bytes: downloaded.bytes,
+          localPath: downloaded.localPath,
+        },
+        (result) =>
+          line(
+            `Downloaded ${formatBytes(result.bytes)} to ${result.localPath}.`
+          )
+      )
+    })
+  )
+).pipe(Command.withDescription("Download a backup"))
+
+const remove = Command.make(
+  "delete",
+  {
+    backupId,
+    confirm: Flag.String("confirm").pipe(
+      Flag.withDescription("The backup's ID again"),
+      Flag.optional
+    ),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      if (Option.isNone(input.confirm)) {
+        return yield* usageError(
+          `Deleting permanently removes the stored backup. Repeat its ID with --confirm ${input.backupId}.`
+        )
+      }
+      if (input.confirm.value !== input.backupId) {
+        return yield* usageError(
+          `The confirmation must exactly match ${input.backupId}.`
+        )
+      }
+      const { api } = yield* Hearth
+      const deleted = yield* api.backups
+        .delete({
+          params: { backupId: input.backupId },
+          payload: { confirmation: input.confirm.value },
+        })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(deleted, (result) =>
+        line(
+          result.relayAccepted
+            ? `Queued deletion of ${result.backupId}.`
+            : `Saved deletion of ${result.backupId}; Relay will resume it when connected.`
+        )
+      )
+    })
+  )
+).pipe(Command.withDescription("Permanently delete a backup"))
+
+export const backup = Command.make("backup").pipe(
+  Command.withDescription("Restore, download or delete one backup"),
+  Command.withSubcommands([restore, download, remove])
+)

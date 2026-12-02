@@ -1,117 +1,162 @@
-import { Cause, Effect } from "effect"
+import { Cause, Effect, Schema, Stdio, Stream } from "effect"
 
-import { CliCommandError, commandError } from "./errors.js"
+import {
+  CliCommandError,
+  exitCodes,
+  systemCode,
+  toCommandError,
+} from "./errors.js"
+import { Json } from "./globals.js"
 
-export function writeLine(value = ""): void {
-  process.stdout.write(`${value}\n`)
+// Every command answers through here: it returns what Hearth answered and
+// how to show it to a person, and this prints one or the other. With
+// `--json`, stdout carries exactly one JSON document (or NDJSON for a
+// stream) and errors go to stderr as one JSON object.
+
+/**
+ * What a command answers, and how a person reads it; with `failure`, an
+ * answer that is shown and still ends the command as that error, as a
+ * change that failed in part.
+ */
+export interface Answer<A = unknown> {
+  readonly data: A
+  readonly human: (data: A) => string
+  readonly failure?: CliCommandError | undefined
 }
 
-export function writeText(value: string): void {
-  process.stdout.write(value)
-}
+export const answer = <A>(
+  data: A,
+  human: (data: A) => string,
+  failure?: CliCommandError
+): Answer => ({ data, human, failure }) as Answer
 
-interface RenderedCliError {
-  exitCode: number
-  output: string
-}
+/**
+ * A failure already shown to the person, ending the command with its exit
+ * code.
+ */
+export class Reported extends Schema.TaggedError<Reported>()("Reported", {
+  exitCode: Schema.Number,
+}) {}
 
-function renderErrorCause(
-  cause: Cause.Cause<CliCommandError>
-): RenderedCliError {
-  if (Cause.hasInterruptsOnly(cause)) return { exitCode: 130, output: "" }
-  const squashed = Cause.squash(cause)
-  const error =
-    squashed instanceof CliCommandError
-      ? squashed
-      : commandError({
-          cause: squashed,
-          code: "unexpected_error",
-          message:
-            describeCause(squashed)[0] ?? "An unknown CLI error occurred.",
-        })
-  const details = describeCause(error.cause).filter(
-    (detail) => detail !== error.message
+const write = (text: string, to: "stdout" | "stderr") =>
+  text === ""
+    ? Effect.void
+    : Stdio.Stdio.use((stdio) =>
+        Stream.run(Stream.make(text), stdio[to]())
+      ).pipe(
+        // A closed pipe, as when the output goes to `head`, ends the command
+        // as an interruption rather than an error about writing.
+        Effect.catch(() => Effect.interrupt)
+      )
+
+export const writeOut = (text: string) => write(text, "stdout")
+export const writeErr = (text: string) => write(text, "stderr")
+
+const show = (json: boolean, { data, failure, human }: Answer) =>
+  writeOut(json ? `${JSON.stringify(data)}\n` : human(data)).pipe(
+    Effect.andThen(failure ? Effect.fail(failure) : Effect.void)
   )
+
+/** A command's handler, printing what `run` answers. */
+export const answering =
+  <Input, E, R>(run: (input: Input) => Effect.Effect<Answer, E, R>) =>
+  (input: Input) =>
+    Effect.gen(function* () {
+      const json = yield* Json
+      yield* run(input).pipe(
+        Effect.flatMap((answered) => show(json, answered)),
+        Effect.catchCause((cause) => report(cause, json))
+      )
+    })
+
+/** A command's handler, printing each answer of a stream as it comes. */
+export const streaming =
+  <Input, E, R>(run: (input: Input) => Stream.Stream<Answer, E, R>) =>
+  (input: Input) =>
+    Effect.gen(function* () {
+      const json = yield* Json
+      yield* run(input).pipe(
+        Stream.runForEach((answered) => show(json, answered)),
+        Effect.catchCause((cause) => report(cause, json))
+      )
+    })
+
+const report = (cause: Cause.Cause<unknown>, json: boolean) =>
+  Cause.hasInterruptsOnly(cause)
+    ? Effect.failCause(cause as Cause.Cause<never>)
+    : Effect.flatMap(
+        reportError(toCommandError(Cause.squash(cause)), json),
+        (exitCode) => Effect.fail(new Reported({ exitCode }))
+      )
+
+/** Shows an error on stderr and says how the CLI exits on it. */
+export const reportError = (error: CliCommandError, json: boolean) =>
+  writeErr(json ? renderJson(error) : renderHuman(error)).pipe(
+    Effect.as(error.exitCode)
+  )
+
+// Only words the CLI wrote for people, and the code of the system error
+// beneath them (ENOENT): a cause's own text can quote an address, a path,
+// a signed link or what a file holds.
+function details(error: CliCommandError): Array<string> {
+  const code = systemCode(error.cause)
+  return [
+    ...(error.detail ? [error.detail] : []),
+    ...(code ? [code] : []),
+  ].filter((detail) => detail !== error.message)
+}
+
+function renderJson(error: CliCommandError): string {
+  const detail = details(error).join("; ")
+  return `${JSON.stringify({
+    error: {
+      code: error.code,
+      message: error.message,
+      retryable: error.retryable,
+      ...(error.requestId ? { requestId: error.requestId } : {}),
+      ...(detail ? { detail } : {}),
+    },
+  })}\n`
+}
+
+function renderHuman(error: CliCommandError): string {
   const lines = [`Error: ${error.message}`, `Code: ${error.code}`]
   if (error.requestId) lines.push(`Request: ${error.requestId}`)
-  details.forEach((detail, index) => {
+  details(error).forEach((detail, index) => {
     lines.push(`${index === 0 ? "Cause" : "Caused by"}: ${detail}`)
   })
-  if (error.retryable)
+  if (error.retryable) {
     lines.push("Hint: This operation may succeed if retried.")
-  return { exitCode: error.exitCode, output: `${lines.join("\n")}\n` }
-}
-
-export const reportErrorCauseEffect = Effect.fn("cli.output.error")(function* (
-  cause: Cause.Cause<CliCommandError>
-) {
-  const report = renderErrorCause(cause)
-  yield* Effect.sync(() => {
-    process.stderr.write(report.output)
-    process.exitCode = report.exitCode
-  })
-})
-
-function describeCause(cause: unknown, depth = 0): Array<string> {
-  if (cause === undefined || cause === null || depth >= 5) return []
-  if (typeof cause === "object" && "issues" in cause) {
-    const issues = describeIssues(cause.issues)
-    if (issues.length > 0) return issues
   }
-  if (cause instanceof Error) {
-    return uniqueDetails([
-      normalizeDetail(cause.message || cause.name),
-      ...describeCause(cause.cause, depth + 1),
-    ])
+  if (
+    error.exitCode === exitCodes.usage &&
+    error.code === "invalid_arguments"
+  ) {
+    lines.push("Hint: Run `kiln help` or add --help to a command for usage.")
   }
-  if (typeof cause === "object") {
-    const message =
-      "message" in cause && typeof cause.message === "string"
-        ? normalizeDetail(cause.message)
-        : ""
-    const nested = "cause" in cause ? cause.cause : undefined
-    return uniqueDetails([message, ...describeCause(nested, depth + 1)])
-  }
-  return [normalizeDetail(String(cause))].filter(Boolean)
+  return `${lines.join("\n")}\n`
 }
 
-function describeIssues(issues: unknown): Array<string> {
-  if (!Array.isArray(issues)) return []
-  return issues.flatMap((issue) => {
-    if (typeof issue !== "object" || issue === null) return []
-    const message =
-      "message" in issue && typeof issue.message === "string"
-        ? normalizeDetail(issue.message)
-        : ""
-    if (!message) return []
-    const path =
-      "path" in issue && Array.isArray(issue.path)
-        ? issue.path.map(String).join(".")
-        : ""
-    return [path ? `${path}: ${message}` : message]
-  })
+// Human output.
+
+export function line(value = ""): string {
+  return `${value}\n`
 }
 
-function normalizeDetail(value: string): string {
-  return value.trim().replace(/\s+/gu, " ")
+export function lines(values: ReadonlyArray<string>): string {
+  return values.map(line).join("")
 }
 
-function uniqueDetails(details: Array<string>): Array<string> {
-  return [...new Set(details.filter(Boolean))]
-}
-
-function renderTable(
+export function table(
   headings: ReadonlyArray<string>,
   rows: ReadonlyArray<ReadonlyArray<string>>
 ): string {
-  const normalizedRows = [headings, ...rows].map((row) =>
-    row.map(normalizeCell)
-  )
+  const cells = [headings, ...rows].map((row) => row.map(normalizeCell))
   const widths = headings.map((_, column) =>
-    Math.max(...normalizedRows.map((row) => row[column]?.length ?? 0))
+    Math.max(...cells.map((row) => row[column]?.length ?? 0))
   )
-  return normalizedRows
-    .map((row) =>
+  return lines(
+    cells.map((row) =>
       row
         .map((cell, column) =>
           column === row.length - 1 ? cell : cell.padEnd(widths[column] ?? 0)
@@ -119,14 +164,16 @@ function renderTable(
         .join("  ")
         .trimEnd()
     )
-    .join("\n")
+  )
 }
 
-export function writeTable(
+/** A table, or what to say when there is nothing in it. */
+export function tableOr(
+  empty: string,
   headings: ReadonlyArray<string>,
   rows: ReadonlyArray<ReadonlyArray<string>>
-): void {
-  writeLine(renderTable(headings, rows))
+): string {
+  return rows.length === 0 ? line(empty) : table(headings, rows)
 }
 
 export function formatBytes(bytes: number): string {

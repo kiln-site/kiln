@@ -1,0 +1,237 @@
+import {
+  CPU_LIMIT_MILLIS_PER_CORE,
+  CliListKind,
+  isInstanceId,
+  type CliInstanceInfo,
+  type CliInstanceRow,
+} from "@workspace/contracts"
+import { Effect, Option } from "effect"
+import { Command, Flag } from "effect/cli"
+
+import { asking, Hearth } from "../api.js"
+import {
+  aNoun,
+  noun,
+  nounPlural,
+  wrongKind,
+  type InstanceKind,
+} from "../kinds.js"
+import { answer, formatBytes, lines, tableOr } from "../output.js"
+import { instanceId } from "../params.js"
+
+// `kiln list` and `kiln info`, for every kind, and the kind nouns' `list`
+// and `info`, which are the same with the kind fixed.
+
+const relayFilter = Flag.String("relay").pipe(
+  Flag.withDescription("Only what this Relay hosts, by its ID"),
+  Flag.filter(
+    (value: string) => isInstanceId(value),
+    () => "a Relay's full 12-character ID"
+  ),
+  Flag.optional
+)
+
+const listing = (kind: CliListKind | undefined, relay: Option.Option<string>) =>
+  Effect.gen(function* () {
+    const { api } = yield* Hearth
+    const listed = yield* api.instances.list({
+      query: {
+        ...(kind ? { kind } : {}),
+        ...Option.match(relay, {
+          onNone: () => ({}),
+          onSome: (id) => ({ relay: id }),
+        }),
+      },
+    })
+    return answer(listed, ({ instances }) =>
+      tableOr(
+        `No ${kind ? nounPlural(kind) : "instances"} found.`,
+        [...(kind ? [] : ["KIND"]), "NAME", "STATE", "RELAY", "ID"],
+        instances.map((row) => [
+          ...(kind ? [] : [row.kind]),
+          row.name,
+          rowState(row),
+          rowRelay(row),
+          row.id,
+        ])
+      )
+    )
+  })
+
+function rowState(row: CliInstanceRow): string {
+  return row.kind === "tunnel" ? "-" : (row.state ?? "unknown")
+}
+
+function rowRelay(row: CliInstanceRow): string {
+  return row.kind === "tunnel"
+    ? row.gateways.map((gateway) => gateway.relayName).join(", ") || "-"
+    : row.relayName
+}
+
+/** `kiln list`, or with a kind, `kiln <kinds> list`. */
+export const list = (kind?: CliListKind) =>
+  kind === undefined
+    ? Command.make(
+        "list",
+        {
+          kind: Flag.Literals("kind", CliListKind.literals).pipe(
+            Flag.withDescription("Only instances of this kind"),
+            Flag.optional
+          ),
+          relay: relayFilter,
+        },
+        asking(({ kind, relay }) => listing(Option.getOrUndefined(kind), relay))
+      ).pipe(Command.withDescription("List the instances you can see"))
+    : Command.make(
+        "list",
+        { relay: relayFilter },
+        asking(({ relay }) => listing(kind, relay))
+      ).pipe(Command.withDescription(`List your ${nounPlural(kind)}`))
+
+/** `kiln info <id>`, or with a kind, `kiln <kind> info <id>`. */
+export const info = (kind?: InstanceKind) =>
+  Command.make(
+    "info",
+    { id: instanceId },
+    asking(({ id }) =>
+      Effect.gen(function* () {
+        const { api } = yield* Hearth
+        const found = yield* api.instances.info({ params: { id } })
+        if (kind !== undefined && found.kind !== kind) {
+          return yield* wrongKind(found, kind, "info")
+        }
+        return answer(found, describe)
+      })
+    )
+  ).pipe(
+    Command.withDescription(
+      kind === undefined
+        ? "Show an instance, whatever its kind"
+        : `Show ${aNoun(kind)}`
+    )
+  )
+
+/**
+ * The instance an ID names, refused unless it is of `kind`: what the kind
+ * nouns check before a verb that every kind has.
+ */
+export const expectKind = Effect.fn("cli.instances.expectKind")(function* (
+  id: string,
+  kind: InstanceKind | undefined,
+  verb: string
+) {
+  if (kind === undefined) return
+  const { api } = yield* Hearth
+  const found = yield* api.instances.info({ params: { id } })
+  if (found.kind !== kind) return yield* wrongKind(found, kind, verb)
+})
+
+function describe(info: CliInstanceInfo): string {
+  const common = [
+    `Name: ${info.name}`,
+    `ID: ${info.id}`,
+    `Kind: ${noun(info.kind)}`,
+  ]
+  switch (info.kind) {
+    case "server":
+      return lines([
+        ...common,
+        `Relay: ${info.relay.name}`,
+        `State: ${info.state ?? "unknown"} (desired ${info.desiredState})`,
+        ...(info.stateReason ? [`Reason: ${info.stateReason}`] : []),
+        `Game: ${info.game}`,
+        `Implementation: ${info.implementation} ${info.version}`,
+        `Java: ${info.javaVersion}`,
+        `Brick: ${info.brickId ?? info.brickSource ?? "unknown"}`,
+        `Connect: ${info.connectAddress}`,
+        ...(info.publicAddress ? [`Public: ${info.publicAddress}`] : []),
+        ...limitLines(info.limits),
+        ...(info.resources
+          ? [
+              `CPU usage: ${info.resources.cpuPercent.toFixed(1)}%`,
+              `Memory usage: ${formatBytes(info.resources.memoryUsedBytes)}`,
+              ...(info.resources.storageUsedBytes === null
+                ? []
+                : [
+                    `Disk usage: ${formatBytes(info.resources.storageUsedBytes)}`,
+                  ]),
+            ]
+          : []),
+      ])
+    case "app":
+      return lines([
+        ...common,
+        `Relay: ${info.relay.name}`,
+        `State: ${info.state ?? "unknown"}`,
+        `Created: ${info.createdAt}`,
+        ...(info.deployment
+          ? [
+              `Deployment: ${info.deployment.state}, started ${info.deployment.startedAt}${
+                info.deployment.finishedAt
+                  ? `, finished ${info.deployment.finishedAt}`
+                  : ""
+              }`,
+            ]
+          : []),
+        ...(info.containers
+          ? [
+              `Containers: ${info.containers.running} of ${info.containers.total} running`,
+            ]
+          : []),
+      ])
+    case "database":
+      return lines([
+        ...common,
+        `Relay: ${info.relay.name}`,
+        `State: ${info.state ?? "unknown"}`,
+        `Engine: ${info.engine}`,
+        `Image: ${info.image}`,
+        `Database: ${info.databaseName}`,
+        `Created: ${info.createdAt}`,
+        ...(info.limits ? limitLines(info.limits) : []),
+      ])
+    case "tunnel":
+      return (
+        lines([
+          ...common,
+          `Domains: ${info.domains.join(", ") || "none"}`,
+          "",
+        ]) +
+        tableOr(
+          "No gateways.",
+          ["GATEWAY", "STATE", "RELAY", "ID"],
+          info.gateways.map((gateway) => [
+            gateway.name,
+            gateway.state ?? "unknown",
+            gateway.relayName,
+            gateway.id,
+          ])
+        )
+      )
+    case "gateway":
+      return lines([
+        ...common,
+        `Relay: ${info.relay.name}`,
+        `State: ${info.state ?? "unknown"}`,
+        `Tunnel: ${info.tunnel.name} (${info.tunnel.id})`,
+      ])
+  }
+}
+
+function limitLines(limits: {
+  readonly memoryBytes: number | null
+  readonly cpuMillis: number | null
+  readonly diskBytes: number | null
+}): Array<string> {
+  const bytes = (value: number | null) =>
+    value === null ? "No limit" : formatBytes(value)
+  return [
+    `Memory limit: ${bytes(limits.memoryBytes)}`,
+    `CPU limit: ${
+      limits.cpuMillis === null
+        ? "No limit"
+        : `${limits.cpuMillis / CPU_LIMIT_MILLIS_PER_CORE} cores`
+    }`,
+    `Disk limit: ${bytes(limits.diskBytes)}`,
+  ]
+}

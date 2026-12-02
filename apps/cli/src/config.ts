@@ -124,12 +124,14 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
     })
   )
   if (encoded === null) return emptyConfig
+  // Neither the parser's words nor the schema's are shown: they quote what
+  // the file holds, which can be a credential.
   const parsed = yield* Effect.try({
     try: () => JSON.parse(encoded) as unknown,
-    catch: (cause) =>
+    catch: () =>
       commandError({
-        cause,
         code: "invalid_config",
+        detail: "It isn't valid JSON.",
         exitCode: 2,
         message: `Kiln config at ${path} is invalid.`,
       }),
@@ -139,8 +141,8 @@ const loadConfigEffect = Effect.fn("cli.config.load")(function* () {
   const legacy = legacyConfigSchema.safeParse(parsed)
   if (!legacy.success) {
     return yield* commandError({
-      cause: current.error,
       code: "invalid_config",
+      detail: "It isn't a Kiln config this version of the CLI reads.",
       exitCode: 2,
       message: `Kiln config at ${path} is invalid.`,
     })
@@ -188,6 +190,15 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
     if (explicitToken) {
       return { profile, token: explicitToken, url } satisfies KilnSession
     }
+    // A saved credential is the Hearth's it was saved for: another address
+    // given with --url or KILN_URL gets no token unless one is given too.
+    if (stored && new URL(stored.url).origin !== new URL(url).origin) {
+      return yield* commandError({
+        code: "authentication_required",
+        exitCode: 3,
+        message: `Profile "${profile}" is signed in to ${new URL(stored.url).origin}, not ${new URL(url).origin}. Provide --token or KILN_TOKEN for it, or run \`kiln login ${new URL(url).origin}\`.`,
+      })
+    }
     let token: string | null = null
     if (config.version === 1) {
       const legacyStored = config.profiles[profile]
@@ -229,12 +240,13 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
   const storedConfig = yield* loadConfigEffect()
   const config = toCurrentConfig(storedConfig)
   const existing = config.profiles[session.profile]?.credential
-  const account =
-    existing && existing.kind === "external"
-      ? existing.account
-      : credentialAccount(configPath(), session.profile)
+  // A credential is stored under its own Hearth's name, so one for another
+  // Hearth never takes the place of the one the profile names: the config
+  // names the new credential with its URL in one write, and only then is
+  // the old one retired. Whenever this stops, the profile's URL and
+  // credential belong together.
   const saved = yield* saveCredentialEffect(
-    account,
+    credentialAccount(configPath(), session.profile, session.url),
     session.token,
     "allow-on-failure"
   )
@@ -261,7 +273,8 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
     existing &&
     existing.kind === "external" &&
     (saved.credential.kind === "file" ||
-      existing.manager !== saved.credential.manager)
+      existing.manager !== saved.credential.manager ||
+      existing.account !== saved.credential.account)
   ) {
     yield* deleteExternalCredentialEffect(existing).pipe(Effect.ignore)
   }
@@ -329,22 +342,34 @@ function migrateCredentialForUseEffect(
   profile: string
 ) {
   return Effect.gen(function* () {
-    const config = toCurrentConfig(storedConfig)
-    const stored = config.profiles[profile]
+    const stored = toCurrentConfig(storedConfig).profiles[profile]
     if (!stored || stored.credential.kind !== "legacy-file") return
+    const token = stored.credential.token
+    const url = stored.url
     const saved = yield* saveCredentialEffect(
-      credentialAccount(configPath(), profile),
-      stored.credential.token,
+      credentialAccount(configPath(), profile, url),
+      token,
       "unavailable-only"
     )
-    const migrated: KilnConfig = {
+    // Another kiln may have signed the profile in, or changed another,
+    // since this one read the config: the migration changes only the
+    // profile it read, and only if it is still as it was.
+    const config = toCurrentConfig(yield* loadConfigEffect())
+    const current = config.profiles[profile]
+    if (
+      current?.credential.kind !== "legacy-file" ||
+      current.credential.token !== token ||
+      current.url !== url
+    ) {
+      return
+    }
+    yield* writeConfigEffect({
       ...config,
       profiles: {
         ...config.profiles,
-        [profile]: { credential: saved.credential, url: stored.url },
+        [profile]: { credential: saved.credential, url },
       },
-    }
-    yield* writeConfigEffect(migrated)
+    })
   })
 }
 
@@ -472,11 +497,16 @@ const deleteExternalCredentialEffect = Effect.fnUntraced(function* (
   )
 })
 
-function credentialAccount(path: string, profile: string): string {
+// Where a profile's credential for one Hearth is stored: by the config file,
+// the profile and the Hearth's origin. A profile saved before carries the
+// account it was stored under (without the origin), which still reads.
+function credentialAccount(path: string, profile: string, url: string): string {
   const digest = createHash("sha256")
     .update(resolve(path))
     .update("\0")
     .update(profile)
+    .update("\0")
+    .update(new URL(url).origin)
     .digest("hex")
   return `profile-${digest}`
 }

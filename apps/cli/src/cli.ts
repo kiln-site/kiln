@@ -1,0 +1,190 @@
+import { Cause, Effect, Stdio } from "effect"
+import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
+
+import { accountCommands } from "./commands/account.js"
+import { activity } from "./commands/activity.js"
+import { backup, backups } from "./commands/backups.js"
+import { files } from "./commands/files.js"
+import { info, list } from "./commands/instances.js"
+import { logs } from "./commands/logs.js"
+import { relay, relays } from "./commands/relays.js"
+import { brick, consoleCommand, create, startup } from "./commands/servers.js"
+import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
+import { cliVersion } from "./distribution.js"
+import {
+  commandError,
+  exitCodes,
+  parseErrorMessage,
+  toCommandError,
+  usageError,
+} from "./errors.js"
+import { globalFlags } from "./globals.js"
+import {
+  instanceKinds,
+  listKinds,
+  noun,
+  nounPlural,
+  type InstanceKind,
+} from "./kinds.js"
+import { Reported, reportError, writeOut } from "./output.js"
+
+// The whole command tree. Generic verbs take any instance's ID; each kind
+// noun is the same verbs with the kind fixed, so adding a verb that every
+// kind has is one entry in `verbs` (and, if it's generic, one in the tree).
+
+/** What `kiln <kind> ...` offers for one instance of that kind. */
+const verbs = (kind: InstanceKind) => [
+  info(kind),
+  power(kind),
+  deploy(kind),
+  rename(kind),
+  limits(kind),
+  remove(kind),
+  logs(kind),
+  // A game server's own.
+  ...(kind === "server" ? [consoleCommand(kind), brick, startup] : []),
+]
+
+const kindNouns = instanceKinds.map((kind) =>
+  Command.make(kind).pipe(
+    Command.withDescription(`Commands for one ${noun(kind)}`),
+    Command.withSubcommands(verbs(kind))
+  )
+)
+
+const kindLists = (Object.keys(listKinds) as Array<keyof typeof listKinds>).map(
+  (kind) =>
+    Command.make(listKinds[kind]).pipe(
+      Command.withDescription(`Your ${nounPlural(kind)}`),
+      Command.withSubcommands(
+        kind === "server" ? [list(kind), create] : [list(kind)]
+      )
+    )
+)
+
+const settings = { version: cliVersion }
+
+export const kiln = Command.make("kiln").pipe(
+  Command.withDescription("Manage Kiln and self-hosted Hearth instances."),
+  Command.withSubcommands([
+    { group: "Account", commands: accountCommands },
+    {
+      group: "Instances",
+      commands: [
+        list(),
+        info(),
+        power(),
+        deploy(),
+        rename(),
+        limits(),
+        remove(),
+        logs(),
+        consoleCommand(),
+        files,
+      ],
+    },
+    { group: "Kinds", commands: [...kindLists, ...kindNouns] },
+    {
+      group: "Kiln",
+      commands: [relays, relay, activity, backups, backup],
+    },
+  ]),
+  Command.withGlobalFlags(globalFlags)
+)
+
+/**
+ * Runs the command line `Stdio` holds, and answers how the CLI exits.
+ * Everything it prints goes through `Stdio`.
+ */
+export const runCli = Effect.gen(function* () {
+  const stdio = yield* Stdio.Stdio
+  const args = withHelp(yield* stdio.args)
+  const json = jsonRequested(args)
+  const presenter: CliOutput.Presenter = {
+    present: (event) =>
+      Effect.gen(function* () {
+        const formatter = yield* CliOutput.Formatter
+        switch (event._tag) {
+          case "Help":
+            return yield* out(
+              stdio,
+              `${formatter.formatHelpDoc(event.helpDoc)}\n`
+            )
+          case "Version":
+            // `kiln update` and the installer check exactly this.
+            return yield* out(stdio, `kiln ${event.version}\n`)
+          case "InvalidInvocation":
+            // Reported below, as every other error is.
+            return
+        }
+      }),
+  }
+  return yield* Command.runWith(
+    kiln,
+    settings
+  )(args).pipe(
+    Effect.as(exitCodes.ok as number),
+    Effect.catchCause((cause) => exitWith(cause, json)),
+    Effect.provideService(CliOutput.Presenter, presenter),
+    Effect.provideService(
+      CliConfig.CliConfig,
+      CliConfig.make({
+        builtIns: [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions],
+      })
+    )
+  )
+})
+
+const out = (stdio: Stdio.Stdio, text: string) =>
+  Effect.provideService(writeOut(text), Stdio.Stdio, stdio)
+
+function exitWith(cause: Cause.Cause<unknown>, json: boolean) {
+  if (Cause.hasInterruptsOnly(cause)) {
+    return Effect.failCause(cause as Cause.Cause<never>)
+  }
+  const error = Cause.squash(cause)
+  if (error instanceof Reported) return Effect.succeed(error.exitCode)
+  if (CliError.isCliError(error) && error._tag === "ShowHelp") {
+    const [first, ...others] = error.errors
+    if (first === undefined) return Effect.succeed(exitCodes.ok as number)
+    // With --json, stderr is one document: the first error, naming the
+    // rest in its detail. A person reads each on its own.
+    return Effect.as(
+      json
+        ? reportError(
+            others.length === 0
+              ? usageError(parseErrorMessage(first))
+              : commandError({
+                  code: "invalid_arguments",
+                  exitCode: exitCodes.usage,
+                  message: parseErrorMessage(first),
+                  detail: others.map(parseErrorMessage).join(" "),
+                }),
+            json
+          )
+        : Effect.forEach(
+            error.errors,
+            (each) => reportError(usageError(parseErrorMessage(each)), json),
+            { discard: true }
+          ),
+      exitCodes.usage as number
+    )
+  }
+  return reportError(toCommandError(error), json)
+}
+
+/** `kiln help [command]`, as v1 had it: the command's `--help`. */
+function withHelp(args: ReadonlyArray<string>): ReadonlyArray<string> {
+  return args[0] === "help" ? [...args.slice(1), "--help"] : args
+}
+
+/**
+ * Whether the command line asked for JSON, for an error before any command
+ * runs; a command itself reads `--json` from its flags.
+ */
+function jsonRequested(args: ReadonlyArray<string>): boolean {
+  const end = args.indexOf("--")
+  return (end === -1 ? args : args.slice(0, end)).some(
+    (arg) => arg === "--json" || arg === "--json=true"
+  )
+}

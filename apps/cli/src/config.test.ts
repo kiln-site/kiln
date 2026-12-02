@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -11,7 +12,11 @@ import {
   resolveSessionEffect,
   saveSessionEffect,
 } from "./config.js"
-import type { CredentialManager } from "./credential-store.js"
+import {
+  credentialManagersForPlatform,
+  type CredentialCommand,
+  type CredentialManager,
+} from "./credential-store.js"
 
 let directory = ""
 let path = ""
@@ -125,6 +130,129 @@ describe("CLI credential persistence", () => {
     assert.strictEqual((await stat(path)).mode & 0o777, 0o600)
   })
 })
+
+describe("a profile signed in to another Hearth", () => {
+  it("keeps its URL and credential together if the config can't be written", async () => {
+    const keychain = fakeKeychain()
+    const managers = [keychain.manager]
+    const signIn = (url: string, token: string) =>
+      run(saveSessionEffect({ profile: "work", token, url }), managers)
+    const signedIn = () => run(resolveSessionEffect({}), managers)
+    // Saved before credentials were stored by their Hearth, under the
+    // config and profile alone.
+    const earlier = `profile-${createHash("sha256")
+      .update(path)
+      .update("\0")
+      .update("work")
+      .digest("hex")}`
+    keychain.entries.set(earlier, "kiln_cli_first")
+    await writeFile(
+      path,
+      JSON.stringify({
+        activeProfile: "work",
+        profiles: {
+          work: {
+            credential: {
+              account: earlier,
+              kind: "external",
+              manager: keychain.manager.id,
+            },
+            url: "https://first.example.test",
+          },
+        },
+        version: 2,
+      })
+    )
+    assert.deepInclude(await signedIn(), {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
+    })
+
+    // The new credential is stored, then the config can't be written.
+    const blocked = `${path}.tmp-${process.pid}`
+    await mkdir(blocked)
+    await expect(
+      signIn("https://second.example.test", "kiln_cli_second")
+    ).rejects.toMatchObject({ code: "config_write_failed" })
+    assert.deepInclude(await signedIn(), {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
+    })
+
+    await rm(blocked, { recursive: true })
+    await signIn("https://second.example.test", "kiln_cli_second")
+    assert.deepInclude(await signedIn(), {
+      token: "kiln_cli_second",
+      url: "https://second.example.test",
+    })
+    // The first Hearth's credential is gone once nothing names it.
+    assert.deepStrictEqual([...keychain.entries.values()], ["kiln_cli_second"])
+  })
+})
+
+describe("a profile saved in the older shape", () => {
+  it("is migrated only if no other kiln signed it in meanwhile", async () => {
+    const keychain = memoryCredentialManager()
+    // Another kiln signs the profile in to another Hearth while this one
+    // stores the migrated credential.
+    let signedInMeanwhile = false
+    const migrating: CredentialManager = {
+      ...keychain,
+      setPassword: async (account, password) => {
+        await keychain.setPassword(account, password)
+        if (signedInMeanwhile) return
+        signedInMeanwhile = true
+        await run(
+          saveSessionEffect({
+            profile: "work",
+            token: "kiln_cli_second",
+            url: "https://second.example.test",
+          }),
+          [keychain]
+        )
+      },
+    }
+    await writeFile(
+      path,
+      JSON.stringify({
+        activeProfile: "work",
+        profiles: {
+          work: { token: "kiln_cli_first", url: "https://first.example.test" },
+        },
+        version: 1,
+      })
+    )
+
+    const read = await run(resolveSessionEffect({}), [migrating])
+    assert.deepInclude(read, {
+      token: "kiln_cli_first",
+      url: "https://first.example.test",
+    })
+    assert.isTrue(signedInMeanwhile)
+    assert.deepInclude(await run(resolveSessionEffect({}), [keychain]), {
+      token: "kiln_cli_second",
+      url: "https://second.example.test",
+    })
+  })
+})
+
+// The macOS Keychain as the CLI drives it, a child process it writes a
+// request to, standing in for the real one.
+function fakeKeychain() {
+  const entries = new Map<string, string>()
+  const respond = async (command: CredentialCommand) => {
+    const input = JSON.parse(command.input ?? "{}")
+    const answer =
+      input.operation === "set"
+        ? (entries.set(input.account, input.password), { stored: true })
+        : input.operation === "get"
+          ? { password: entries.get(input.account) ?? null }
+          : { deleted: entries.delete(input.account) }
+    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify(answer)}\n` }
+  }
+  const [manager] = credentialManagersForPlatform("darwin", respond)
+  return { entries, manager: manager as CredentialManager }
+}
 
 function memoryCredentialManager(): CredentialManager & {
   passwords: Map<string, string>

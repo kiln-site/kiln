@@ -31,17 +31,15 @@ const server = createServer((request, response) => {
     response.writeHead(401, { "Content-Type": "application/json" })
     response.end(
       JSON.stringify({
-        error: {
-          code: "authentication_required",
-          message: "Authentication required.",
-          retryable: false,
-        },
+        _tag: "CliUnauthenticated",
+        message: "Authentication required.",
+        retryable: false,
       })
     )
     return
   }
   authorizationCount += 1
-  if (request.method === "GET" && request.url === "/api/cli/v1/whoami") {
+  if (request.method === "GET" && request.url === "/api/cli/v2/whoami") {
     response.writeHead(200, { "Content-Type": "application/json" })
     response.end(
       JSON.stringify({
@@ -58,7 +56,7 @@ const server = createServer((request, response) => {
     )
     return
   }
-  if (request.method === "DELETE" && request.url === "/api/cli/v1/credential") {
+  if (request.method === "DELETE" && request.url === "/api/cli/v2/credential") {
     revoked = true
     response.writeHead(200, { "Content-Type": "application/json" })
     response.end(JSON.stringify({ revoked: true }))
