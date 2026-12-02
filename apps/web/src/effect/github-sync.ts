@@ -276,7 +276,7 @@ export const loadGitHubConnectionCredentialEffect = Effect.fn(
   )
   if (!row) {
     return yield* ResourceNotFoundError.make({
-      message: "GitHub connection not found",
+      message: "GitHub source not found",
       resource: "github_connection",
     })
   }

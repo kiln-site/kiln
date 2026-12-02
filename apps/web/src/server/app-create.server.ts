@@ -69,13 +69,14 @@ import {
 export interface CreateAppInput {
   /** The App Brick it is installed from, by its source or its ID. */
   brick: string
-  // A database to connect it to from the start, a new one or one on its
-  // Relay, whose credentials go in its environment.
+  // A database to connect it to from the start, a new one, named after the
+  // App unless named, or one on its Relay, whose credentials go in its
+  // environment.
   database?:
     | (Pick<
         CreateDatabaseInput,
-        "brick" | "databaseName" | "name" | "username" | "variables"
-      > & { kind: "new" })
+        "brick" | "databaseName" | "username" | "variables"
+      > & { kind: "new"; name?: string | undefined })
     | { id: string; kind: "existing" }
   // The same for every try of one create, so a retry gets the same IDs.
   idempotencyKey: string
@@ -408,7 +409,7 @@ async function createAppHandler(
         brick: data.database.brick,
         databaseName: data.database.databaseName,
         id: databaseId,
-        name: data.database.name,
+        name: data.database.name ?? data.name,
         relayId: relay.id,
         username: data.database.username,
         variables: data.database.variables,
@@ -433,10 +434,12 @@ async function createAppHandler(
   })
   return {
     builds,
+    databaseId,
     // An image, or a file its Brick carries, is all it needs to deploy; a
     // file's source is still to come.
     deployable: builds === null,
     id: made.id,
+    observedState: made.observedState,
     relayId: relay.id,
     /** Where its Brick says its website answers. */
     web: deploys.web,
@@ -595,7 +598,7 @@ export async function provisionConfiguredApp(
     unregister,
   })
   publishAppChange(relay.id, true)
-  return { id: placeholder.id }
+  return { id: placeholder.id, observedState: placeholder.observedState }
 }
 
 // As long as creating an App waits for its address to be routed, so its

@@ -4,6 +4,10 @@ export const LEGACY_KILN_GIT_REPO = "https://github.com/kiln-site/hearth"
 
 const repositorySegment = /^[A-Za-z\d_.-]+$/u
 
+/** A GitHub repository as owner/name, as GitHub spells them. */
+export const GITHUB_REPOSITORY_NAME_PATTERN =
+  /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u
+
 export function resolveKilnGitRepository(value?: string): string {
   const configured = value?.trim() || DEFAULT_KILN_GIT_REPO
   const candidate = configured.includes("://")

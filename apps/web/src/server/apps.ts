@@ -6,6 +6,7 @@ import {
   brickSourceSchema,
   brickVariableValuesSchema,
   databaseIdSchema,
+  MAXIMUM_APP_FILE_LENGTH,
   githubBranchNameSchema,
   githubRepositoryNameSchema,
   newDatabaseNamesShape,
@@ -37,7 +38,7 @@ const appInputSchema = z.strictObject({
   appId: appIdSchema,
   relayId: relayIdSchema,
 })
-const createAppInputSchema = z.strictObject({
+export const createAppInputSchema = z.strictObject({
   // The App Brick it is installed from, and its answers.
   brick: brickSourceSchema,
   // A database to connect it to from the start, a new one or one on its
@@ -49,7 +50,8 @@ const createAppInputSchema = z.strictObject({
         brick: brickSourceSchema,
         kind: z.literal("new"),
         variables: brickVariableValuesSchema.optional(),
-        name: relayDatabaseNameSchema,
+        // The App's own when left out.
+        name: relayDatabaseNameSchema.optional(),
       }),
       z.strictObject({ id: databaseIdSchema, kind: z.literal("existing") }),
     ])
@@ -69,7 +71,7 @@ const createAppInputSchema = z.strictObject({
         repository: githubRepositoryNameSchema,
       }),
       z.strictObject({
-        content: z.string().max(400_000),
+        content: z.string().min(1).max(MAXIMUM_APP_FILE_LENGTH),
         kind: z.literal("file"),
       }),
     ])

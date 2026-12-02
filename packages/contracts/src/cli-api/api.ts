@@ -7,6 +7,7 @@ import {
 } from "effect/http-api"
 
 import { InstanceId } from "../instance-id.js"
+import { ResourceKind } from "../instance-kind.js"
 import {
   CliActivity,
   CliBackupDeleteRequest,
@@ -18,9 +19,14 @@ import {
   CliBackupTargets,
   CliBackups,
   CliBackupsSynced,
+  CliBricks,
   CliConsoleRequest,
   CliConsoleSent,
+  CliCreateAppRequest,
+  CliCreateDatabaseRequest,
   CliCreateServerRequest,
+  CliCreatedApp,
+  CliCreatedDatabase,
   CliCreatedServer,
   CliDeleteRequest,
   CliDeleted,
@@ -44,10 +50,13 @@ import {
   CliRelays,
   CliRenameRequest,
   CliRenamed,
+  CliRepositories,
   CliRestoreRequest,
   CliRestoreStarted,
   CliRevoked,
   CliSftp,
+  CliSourceId,
+  CliSources,
   CliStartupRequest,
   CliUploadUrlRequest,
   CliWhoami,
@@ -147,6 +156,37 @@ export class CliServersApi extends HttpApiGroup.make("servers").add(
   }).middleware(CliChanges)
 ) {}
 
+/** What an App, a database or a game server is created from. */
+export class CliBricksApi extends HttpApiGroup.make("bricks").add(
+  HttpApiEndpoint.get("list", "/bricks", {
+    query: { kind: Schema.optionalKey(ResourceKind) },
+    success: CliBricks,
+  })
+) {}
+
+/** The caller's GitHub sources, which an App's repository is read through. */
+export class CliSourcesApi extends HttpApiGroup.make("sources").add(
+  HttpApiEndpoint.get("list", "/sources", { success: CliSources }),
+  HttpApiEndpoint.get("repositories", "/sources/:id/repositories", {
+    params: { id: CliSourceId },
+    success: CliRepositories,
+  })
+) {}
+
+export class CliAppsApi extends HttpApiGroup.make("apps").add(
+  HttpApiEndpoint.post("create", "/apps", {
+    payload: CliCreateAppRequest,
+    success: CliCreatedApp,
+  }).middleware(CliChanges)
+) {}
+
+export class CliDatabasesApi extends HttpApiGroup.make("databases").add(
+  HttpApiEndpoint.post("create", "/databases", {
+    payload: CliCreateDatabaseRequest,
+    success: CliCreatedDatabase,
+  }).middleware(CliChanges)
+) {}
+
 export class CliLogsApi extends HttpApiGroup.make("logs").add(
   HttpApiEndpoint.get("history", "/instances/:id/logs", {
     params: instance,
@@ -235,6 +275,10 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliRelaysApi)
   .add(CliInstancesApi)
   .add(CliServersApi)
+  .add(CliBricksApi)
+  .add(CliSourcesApi)
+  .add(CliAppsApi)
+  .add(CliDatabasesApi)
   .add(CliLogsApi)
   .add(CliFilesApi)
   .add(CliBackupsApi)

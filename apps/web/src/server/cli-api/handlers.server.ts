@@ -1,5 +1,6 @@
 import {
   CliApi,
+  CliBrickId,
   CliForbidden,
   CliInvalid,
   CliNotFound,
@@ -12,6 +13,7 @@ import {
   type CliLogEvent,
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
+  type ResourceKind,
 } from "@workspace/contracts"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
@@ -36,6 +38,8 @@ import {
   type Operation,
 } from "@/operations/operation"
 import { revokeCliCredentialOperation } from "@/server/account-access.server"
+import { createAppFor } from "@/server/app-create.server"
+import { createAppInputSchema } from "@/server/apps"
 import { getActivityForUser } from "@/server/activity-data.server"
 import {
   backUpTargets,
@@ -60,13 +64,22 @@ import {
   createGameServerFor,
   saveCustom,
 } from "@/server/game-server-changes.server"
+import { createDatabaseFor } from "@/server/database-create.server"
+import { createDatabaseInputSchema } from "@/server/databases"
 import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
 import {
   readConsoleHistory,
   readSftpConnection,
 } from "@/server/game-server-reads.server"
-import { installableBrickSource } from "@/server/installable-bricks.server"
+import {
+  getGitHubSourcesHandler,
+  listGitHubRepositoriesHandler,
+} from "@/server/github-sync.server"
+import {
+  installableBrickSource,
+  installableBricksFor,
+} from "@/server/installable-bricks.server"
 import {
   locateReadableInstance,
   readInstanceInfo,
@@ -86,7 +99,7 @@ import {
   readRelayOverviews,
 } from "@/server/relay-snapshots.server"
 
-import { refusals } from "./errors.server"
+import { cliRefusal, refusals } from "./errors.server"
 import { cliPrincipal } from "./middleware.server"
 
 // Each endpoint adapts the read or operation Hearth's pages use for the
@@ -418,25 +431,35 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
     )
 )
 
-// A Brick as a game server's operation takes it: the source of one the
-// caller may run, named by that or by its ID in their catalogs. An address
-// none of theirs has is saved as their own custom Brick first, as Hearth's
-// Brick picker does, which takes the permission that does.
-const brickSource = (relayId: string, reference: string) =>
+// A Brick as a create takes it: the source of one of its kind the caller
+// may create from, named by that or by its ID in their catalogs. An
+// address none of theirs has is saved as their own custom Brick first, as
+// Hearth's Brick picker does, which takes the permission that does: read
+// by the Relay for a game server, by Hearth for an App. A database is only
+// ever one of Kiln's own.
+const brickSource = (kind: ResourceKind, reference: string, relayId: string) =>
   Effect.gen(function* () {
     const user = yield* person
     const visible = yield* promiseEffect(() =>
-      installableBrickSource(user, "server", reference)
+      installableBrickSource(user, kind, reference)
     )
     if (visible) return visible
-    if (!reference.startsWith("https://")) {
+    // Whatever isn't an ID is an address, however it is written.
+    const address = !Schema.is(CliBrickId)(reference)
+    if (kind === "database" || !address) {
+      // An ID is said back; an address isn't, since a link can carry a
+      // token of its own.
+      const named = address ? "at that address" : reference
       return yield* new CliNotFound({
-        message: `None of your catalogs has a Brick ${reference}`,
+        message:
+          kind === "database"
+            ? `Kiln has no database Brick ${named}`
+            : `None of your catalogs has a Brick ${named}`,
         retryable: false,
       })
     }
     const saved = yield* operationFor(saveCustom, {
-      relayId,
+      ...(kind === "server" ? { relayId } : {}),
       source: reference,
     })
     return saved.brick.source
@@ -464,7 +487,11 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
     )
     .handle("create", ({ payload }) =>
       Effect.gen(function* () {
-        const recipe = yield* brickSource(payload.relayId, payload.brick)
+        const recipe = yield* brickSource(
+          "server",
+          payload.brick,
+          payload.relayId
+        )
         const input = yield* validated(hearthCreateInstanceInputSchema, {
           idempotencyKey: payload.idempotencyKey,
           ...(payload.limits ? { limits: payload.limits } : {}),
@@ -498,7 +525,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
         const recipe =
           payload.brick === undefined
             ? undefined
-            : yield* brickSource(server.relayId, payload.brick)
+            : yield* brickSource("server", payload.brick, server.relayId)
         const input = yield* validated(hearthUpdateInstanceStartupInputSchema, {
           instanceId: server.id,
           ...(recipe !== undefined ? { recipe } : {}),
@@ -572,6 +599,185 @@ const consoleResource = (
       return null
   }
 }
+
+const bricks = HttpApiBuilder.group(CliApi, "bricks", (handlers) =>
+  handlers.handle("list", ({ query }) =>
+    person.pipe(
+      Effect.flatMap((user) =>
+        promiseEffect(() => installableBricksFor(user, query.kind))
+      ),
+      Effect.map((listed) => ({
+        bricks: listed.map(({ brick, inputs, kind }) => ({
+          id: brick.metadata.id,
+          source: brick.source,
+          kind,
+          name: brick.metadata.name,
+          description: brick.metadata.summary,
+          inputs: inputs.map((input) => ({
+            key: input.key,
+            label: input.label,
+            type: input.type,
+            required: input.optional !== true,
+            ...(input.default === undefined ? {} : { default: input.default }),
+            ...(input.options === undefined
+              ? {}
+              : { options: input.options.map(String) }),
+          })),
+        })),
+      })),
+      refusals
+    )
+  )
+)
+
+const sources = HttpApiBuilder.group(CliApi, "sources", (handlers) =>
+  handlers
+    .handle("list", () =>
+      person.pipe(
+        Effect.flatMap((user) =>
+          promiseEffect(() => getGitHubSourcesHandler(user))
+        ),
+        Effect.map(({ sources: listed }) => ({
+          sources: listed.map(({ id, installation }) => ({
+            id,
+            account: installation?.accountLogin ?? null,
+            usable: installation !== null && !installation.suspended,
+          })),
+        })),
+        refusals
+      )
+    )
+    .handle("repositories", ({ params }) =>
+      person.pipe(
+        Effect.flatMap((user) =>
+          promiseEffect(() =>
+            listGitHubRepositoriesHandler(user, { connectionId: params.id })
+          )
+        ),
+        Effect.map((repositories) => ({
+          repositories: repositories.map((repository) => ({
+            name: repository.fullName,
+            defaultBranch: repository.defaultBranch,
+            private: repository.private,
+          })),
+        })),
+        refusals
+      )
+    )
+)
+
+// What the CLI is told of a source or a first deployment the App didn't
+// get: a refusal in its own words, anything else only that it failed.
+const failureFor = (failure: unknown, otherwise: string) =>
+  failure === null ? null : (cliRefusal(failure)?.message ?? otherwise)
+
+const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
+  handlers.handle("create", ({ payload }) =>
+    Effect.gen(function* () {
+      const { relayId } = payload
+      const brick = yield* brickSource("app", payload.brick, relayId)
+      const database =
+        payload.database === undefined
+          ? undefined
+          : "id" in payload.database
+            ? { id: payload.database.id, kind: "existing" as const }
+            : {
+                brick: yield* brickSource(
+                  "database",
+                  payload.database.brick,
+                  relayId
+                ),
+                kind: "new" as const,
+                ...(payload.database.name === undefined
+                  ? {}
+                  : { name: payload.database.name }),
+                ...(payload.database.variables === undefined
+                  ? {}
+                  : { variables: payload.database.variables }),
+              }
+      const source =
+        payload.source === undefined
+          ? undefined
+          : "file" in payload.source
+            ? { content: payload.source.file, kind: "file" as const }
+            : {
+                kind: "repository" as const,
+                repository: payload.source.repository,
+                ...(payload.source.source === undefined
+                  ? {}
+                  : { connectionId: payload.source.source }),
+                ...(payload.source.branch === undefined
+                  ? {}
+                  : { branch: payload.source.branch }),
+                ...(payload.source.path === undefined
+                  ? {}
+                  : { path: payload.source.path }),
+                ...(payload.source.autoDeploy === undefined
+                  ? {}
+                  : { autoDeploy: payload.source.autoDeploy }),
+              }
+      const input = yield* validated(createAppInputSchema, {
+        brick,
+        ...(database ? { database } : {}),
+        idempotencyKey: payload.idempotencyKey,
+        name: payload.name,
+        relayId,
+        ...(source ? { source } : {}),
+        ...(payload.variables ? { variables: payload.variables } : {}),
+      })
+      const who = yield* caller
+      const created = yield* promiseEffect(() => createAppFor(who, input))
+      return {
+        id: created.id,
+        name: input.name,
+        relayId: created.relayId,
+        state: created.observedState,
+        databaseId: created.databaseId,
+        deployError: failureFor(
+          created.deployFailure,
+          "Its first deployment could not be asked for."
+        ),
+        sourceError: failureFor(
+          created.sourceFailure,
+          "Its source could not be saved."
+        ),
+      }
+    }).pipe(refusals)
+  )
+)
+
+const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
+  handlers.handle("create", ({ payload }) =>
+    Effect.gen(function* () {
+      const brick = yield* brickSource(
+        "database",
+        payload.brick,
+        payload.relayId
+      )
+      const input = yield* validated(createDatabaseInputSchema, {
+        brick,
+        ...(payload.databaseName === undefined
+          ? {}
+          : { databaseName: payload.databaseName }),
+        idempotencyKey: payload.idempotencyKey,
+        name: payload.name,
+        relayId: payload.relayId,
+        ...(payload.username === undefined
+          ? {}
+          : { username: payload.username }),
+        ...(payload.variables ? { variables: payload.variables } : {}),
+      })
+      const who = yield* caller
+      const created = yield* promiseEffect(() => createDatabaseFor(who, input))
+      return {
+        id: created.id,
+        name: created.name,
+        relayId: created.relayId,
+        state: created.observedState,
+      }
+    }).pipe(refusals)
+  )
+)
 
 const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
   handlers
@@ -1045,6 +1251,10 @@ export const CliApiHandlersLive = Layer.mergeAll(
   relays,
   instances,
   servers,
+  bricks,
+  sources,
+  apps,
+  databases,
   logs,
   files,
   backups,

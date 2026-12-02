@@ -2,7 +2,9 @@ import { Effect, Schema } from "effect"
 
 import { brickInputKeyPattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
+import { ResourceKind } from "../instance-kind.js"
 import {
   MAXIMUM_INSTANCE_NAME_LENGTH,
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
@@ -476,12 +478,17 @@ export const CliRenamed = Schema.Struct({
   name: Name,
 })
 
+/** A Brick's ID, as its catalog names it: safe to say back, as an address isn't. */
+export const CliBrickId = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,63}$/u)
+)
+
 /**
- * A game server's Brick: its ID in the caller's catalogs, or the HTTPS
- * address of a catalog's or a custom Brick, without credentials.
+ * A Brick: its ID in the caller's catalogs, or the HTTPS address of a
+ * catalog's or a custom Brick, without credentials.
  */
 export const CliBrick = Schema.Union([
-  Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,63}$/u)),
+  CliBrickId,
   Schema.String.check(
     Schema.isMaxLength(2_048),
     Schema.makeFilter(
@@ -529,6 +536,166 @@ export const CliCreateServerRequest = Schema.Struct({
 })
 
 export const CliCreatedServer = Schema.Struct({
+  id: InstanceId,
+  name: Name,
+  relayId: InstanceId,
+  state: State,
+})
+
+// Creating Apps and databases, and what they are created from.
+
+const CliInstanceName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAXIMUM_INSTANCE_NAME_LENGTH)
+)
+
+const CliIdempotencyKey = Schema.String.check(Schema.isUUID())
+
+// Keys one choice of a union must not have, so a request naming two is
+// refused rather than read as one.
+const without = <const Keys extends ReadonlyArray<string>>(...keys: Keys) =>
+  Object.fromEntries(
+    keys.map((key) => [key, Schema.optionalKey(Schema.Never)])
+  ) as { readonly [Key in Keys[number]]: Schema.optionalKey<Schema.Never> }
+
+/** What creating from a Brick asks, as its page asks it. */
+export const CliBrickInput = Schema.Struct({
+  key: Schema.String,
+  label: Schema.String,
+  type: Schema.Literals(["text", "number", "boolean", "select", "secret"]),
+  required: Schema.Boolean,
+  default: Schema.optionalKey(
+    Schema.Union([Schema.String, Schema.Number, Schema.Boolean])
+  ),
+  options: Schema.optionalKey(Schema.Array(Schema.String)),
+})
+
+/** A Brick the caller may create an instance of its kind from. */
+export const CliInstallableBrick = Schema.Struct({
+  id: Schema.String,
+  source: Schema.String,
+  kind: ResourceKind,
+  name: Name,
+  description: Schema.NullOr(Schema.String),
+  inputs: Schema.Array(CliBrickInput),
+})
+
+export const CliBricks = Schema.Struct({
+  bricks: Schema.Array(CliInstallableBrick),
+})
+
+/** A GitHub source, and whether it can read repositories now. */
+export const CliSource = Schema.Struct({
+  id: Schema.String,
+  account: Schema.NullOr(Schema.String),
+  usable: Schema.Boolean,
+})
+
+export const CliSources = Schema.Struct({ sources: Schema.Array(CliSource) })
+
+export const CliSourceId = Schema.String.check(Schema.isUUID())
+
+/** A GitHub repository, owner/name, as the App page takes it. */
+export const CliGitHubRepository = Schema.String.check(
+  Schema.isPattern(GITHUB_REPOSITORY_NAME_PATTERN)
+)
+
+export const CliRepositories = Schema.Struct({
+  repositories: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      defaultBranch: Schema.String,
+      private: Schema.Boolean,
+    })
+  ),
+})
+
+/** The most characters an App's file sent whole holds. */
+export const MAXIMUM_APP_FILE_LENGTH = 400_000
+
+/**
+ * An App, from an App Brick, with a database it starts connected to (a new
+ * one, named after it unless named, or one on its Relay), and, for a Brick
+ * that builds a file, where the file is: a repository, read through one of
+ * the caller's sources, or the file itself.
+ */
+export const CliCreateAppRequest = Schema.Struct({
+  relayId: InstanceId,
+  brick: CliBrick,
+  name: CliInstanceName,
+  variables: Schema.optionalKey(CliVariables),
+  idempotencyKey: CliIdempotencyKey,
+  database: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        brick: CliBrick,
+        name: Schema.optionalKey(CliInstanceName),
+        variables: Schema.optionalKey(CliVariables),
+        ...without("id"),
+      }),
+      Schema.Struct({ id: InstanceId, ...without("brick") }),
+    ])
+  ),
+  source: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        repository: CliGitHubRepository,
+        // Left out, the caller's one usable source.
+        source: Schema.optionalKey(CliSourceId),
+        // Left out, the repository's default branch.
+        branch: Schema.optionalKey(
+          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
+        ),
+        // Left out, where the Brick says its file is.
+        path: Schema.optionalKey(
+          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_024))
+        ),
+        // Deploys every push to its branch unless false.
+        autoDeploy: Schema.optionalKey(Schema.Boolean),
+        ...without("file"),
+      }),
+      Schema.Struct({
+        file: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(MAXIMUM_APP_FILE_LENGTH)
+        ),
+        ...without("repository"),
+      }),
+    ])
+  ),
+})
+
+/**
+ * Made, whether or not its source could be saved or its first deployment
+ * asked for: each says why it wasn't.
+ */
+export const CliCreatedApp = Schema.Struct({
+  id: InstanceId,
+  name: Name,
+  relayId: InstanceId,
+  state: State,
+  databaseId: Schema.NullOr(InstanceId),
+  deployError: Schema.NullOr(Schema.String),
+  sourceError: Schema.NullOr(Schema.String),
+})
+
+/** A database, from one of Kiln's database Bricks. */
+export const CliCreateDatabaseRequest = Schema.Struct({
+  relayId: InstanceId,
+  brick: CliBrick,
+  name: CliInstanceName,
+  variables: Schema.optionalKey(CliVariables),
+  // Each generated when left out.
+  databaseName: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48))
+  ),
+  username: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32))
+  ),
+  idempotencyKey: CliIdempotencyKey,
+})
+
+export const CliCreatedDatabase = Schema.Struct({
   id: InstanceId,
   name: Name,
   relayId: InstanceId,

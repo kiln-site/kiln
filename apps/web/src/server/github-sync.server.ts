@@ -905,7 +905,7 @@ async function usableConnection(user: AuthenticatedUser, id: string) {
   )
   if (connection.ownerUserId !== user.id && !isPlatformAdmin(user)) {
     throw new ResourceNotFoundError({
-      message: "GitHub connection not found",
+      message: "GitHub source not found",
       resource: "github-connection",
     })
   }

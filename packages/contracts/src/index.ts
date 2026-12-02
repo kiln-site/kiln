@@ -18,6 +18,7 @@ import {
   backupRemoteSourceSchema,
 } from "./backups.js"
 import { readBrick } from "./brick-conversion.js"
+import { GITHUB_REPOSITORY_NAME_PATTERN } from "./git-repository.js"
 import {
   brickIdSchema,
   brickInputValueSchema,
@@ -1016,10 +1017,9 @@ export const appRepositoryPathSchema = z
     "Use a path inside the repository, like Dockerfile or deploy/compose.yaml"
   )
 
-// owner/name, as GitHub spells them.
 export const githubRepositoryNameSchema = z
   .string()
-  .regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u)
+  .regex(GITHUB_REPOSITORY_NAME_PATTERN)
 
 export const githubBranchNameSchema = z
   .string()

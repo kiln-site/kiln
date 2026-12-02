@@ -340,13 +340,14 @@ export const saveCustom = operation<z.infer<typeof customBrickInputSchema>>()({
 async function hearthReadBrick(source: string): Promise<Brick> {
   const brick = await loadBrickSource(source)
   if (brick.kind !== "app" && brick.kind !== "group") {
-    throw new Error(
-      "This isn't an App's Brick. Add a game server's from Game Server."
-    )
+    throw new InvalidRequestError({
+      message:
+        "This isn't an App's Brick. Add a game server's from Game Server.",
+    })
   }
   const problem =
     brick.kind === "group" ? groupBrickProblem(brick) : appBrickProblem(brick)
-  if (problem !== null) throw new Error(problem)
+  if (problem !== null) throw new InvalidRequestError({ message: problem })
   return brick
 }
 
