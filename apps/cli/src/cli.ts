@@ -14,6 +14,7 @@ import { cliVersion } from "./distribution.js"
 import {
   commandError,
   exitCodes,
+  parseErrorMessage,
   toCommandError,
   usageError,
 } from "./errors.js"
@@ -152,18 +153,18 @@ function exitWith(cause: Cause.Cause<unknown>, json: boolean) {
       json
         ? reportError(
             others.length === 0
-              ? usageError(first.message)
+              ? usageError(parseErrorMessage(first))
               : commandError({
                   code: "invalid_arguments",
                   exitCode: exitCodes.usage,
-                  message: first.message,
-                  detail: others.map((each) => each.message).join("; "),
+                  message: parseErrorMessage(first),
+                  detail: others.map(parseErrorMessage).join(" "),
                 }),
             json
           )
         : Effect.forEach(
             error.errors,
-            (each) => reportError(usageError(each.message), json),
+            (each) => reportError(usageError(parseErrorMessage(each)), json),
             { discard: true }
           ),
       exitCodes.usage as number

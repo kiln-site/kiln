@@ -37,7 +37,7 @@ export const backupId = Argument.String("backup-id").pipe(
 )
 
 const filePathExpectation =
-  "a path relative to the instance's files, such as logs/latest.log, without / at the start or .."
+  "a path relative to the instance's files, such as logs/latest.log, with no / at the start and no .. in it"
 
 const isRemotePath = (path: string) =>
   path !== "" && path !== "." && isFilePath(path)

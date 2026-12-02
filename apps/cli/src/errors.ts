@@ -63,6 +63,67 @@ export function usageError(message: string): CliCommandError {
 }
 
 /**
+ * A command-line error in the CLI's words, naming the argument or flag and
+ * what it takes. Never the value given, nor effect/cli's own message, which
+ * quotes it: a secret pasted in the wrong place would land on stderr, and
+ * in CI logs.
+ */
+export function parseErrorMessage(error: ParseError.CliError): string {
+  switch (error._tag) {
+    case "InvalidValue": {
+      const name =
+        error.kind === "argument" ? `<${error.option}>` : `--${error.option}`
+      const expected = error.expected.replace(/^Expected:?\s*/u, "")
+      // A count, as "2 occurrences", is the one value effect/cli makes up.
+      if (/^\d+ (?:occurrences|values)$/u.test(error.value)) {
+        return `${name} takes ${expected}.`
+      }
+      if (error.kind === "flag" && error.value === "") {
+        return `${name} needs a value: ${expected}.`
+      }
+      // A primitive's own expectation can quote the value too, as a path's
+      // does; a value this short is no secret, and may be a bound's digits.
+      return error.value.length >= 4 && expected.includes(error.value)
+        ? `${name} doesn't take that value.`
+        : `${name} takes ${expected}.`
+    }
+    case "UnexpectedArgument":
+      return error.arguments.length === 1
+        ? "This command takes one argument fewer than it was given."
+        : `This command takes ${error.arguments.length} arguments fewer than it was given.`
+    case "UnrecognizedOption":
+      return `Unknown flag${flagName(error.option)}${within(error.command)}.${suggesting(error.suggestions)}`
+    case "UnknownSubcommand":
+      return `Unknown command${within(error.parent)}.${suggesting(error.suggestions)}`
+    case "MissingOption":
+      return `--${error.option} is required.`
+    case "MissingArgument":
+      return `<${error.argument}> is required.`
+    case "ShowHelp": {
+      const [first] = error.errors
+      return first ? parseErrorMessage(first) : "Run `kiln help` for usage."
+    }
+    case "UserError":
+      return error.userMessage ?? "The command failed."
+    // The CLI's own words: a rule of a command's, or two flags of the
+    // CLI's with one name.
+    case "ValidationError":
+    case "DuplicateOption":
+      return error.message
+  }
+}
+
+// A flag's name as typed, when it is spelled as the CLI spells its own.
+const flagName = (option: string) =>
+  /^(?:-[A-Za-z]|--[a-z][a-z0-9-]{0,31})$/u.test(option) ? ` ${option}` : ""
+
+const within = (command: ReadonlyArray<string> | undefined) =>
+  command && command.length > 0 ? ` for \`${command.join(" ")}\`` : ""
+
+const suggesting = (suggestions: ReadonlyArray<string>) =>
+  suggestions.length > 0 ? ` Did you mean ${suggestions.join(" or ")}?` : ""
+
+/**
  * Why a request to Hearth gave up: no answer within `timeout`. What it asked
  * may still be in progress.
  */
@@ -113,13 +174,7 @@ export function toCommandError(error: unknown): CliCommandError {
       detail: "The answer doesn't match what this version of the CLI expects.",
     })
   }
-  if (ParseError.isCliError(error)) {
-    return commandError({
-      code: "invalid_arguments",
-      exitCode: exitCodes.usage,
-      message: error.message,
-    })
-  }
+  if (ParseError.isCliError(error)) return usageError(parseErrorMessage(error))
   return commandError({
     cause: error,
     code: "unexpected_error",

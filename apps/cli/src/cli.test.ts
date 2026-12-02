@@ -776,6 +776,43 @@ describe("kiln's secrets", () => {
       })
   )
 
+  it.effect("names what is wrong with a command line without echoing it", () =>
+    Effect.gen(function* () {
+      // What a person may have pasted in the wrong place, and what each
+      // error names instead.
+      const lines: Array<[ReadonlyArray<string>, string]> = [
+        [["info", MARKER], "<id>"],
+        [["list", "--kind", MARKER], "--kind"],
+        [["list", `--kind=${MARKER}`], "--kind"],
+        [["info", ID, MARKER], "argument"],
+        [["limits", ID, "--memory", MARKER], "--memory"],
+        [["list", "--limit", MARKER], "--limit"],
+        [[MARKER], "command"],
+      ]
+      for (const [args, named] of lines) {
+        for (const json of [[], ["--json"]]) {
+          const result = yield* kiln([...args, ...json, ...auth], {
+            status: 200,
+            body: {},
+          })
+          const line = [...args, ...json].join(" ")
+          assert.strictEqual(result.exitCode, 2, line)
+          assert.strictEqual(result.requests.length, 0, line)
+          assert.notInclude(result.stdout, MARKER, line)
+          assert.notInclude(result.stderr, MARKER, line)
+          assert.include(result.stderr, named, line)
+          if (json.length > 0) {
+            assert.strictEqual(
+              JSON.parse(result.stderr).error.code,
+              "invalid_arguments",
+              line
+            )
+          }
+        }
+      }
+    })
+  )
+
   it.effect("says what is wrong with a config without showing it", () =>
     Effect.gen(function* () {
       const config = process.env.KILN_CONFIG!
