@@ -56,9 +56,10 @@ describe("instance port lifecycle", () => {
 
       const abandoned = lease(await reserve(first))
       expect(abandoned.externalPort).toBe(32_125)
-      // A failed renewal must not release the port it already holds.
+      // A failed renewal must not release the port it already holds. A port
+      // outside the range is refused, as one whoever asked can change.
       expect(failureCode(await reserve(first, abandoned.id, 32_126))).toBe(
-        "allocation_failed"
+        "invalid_input"
       )
       expect(Exit.isFailure(await reserve(second))).toBe(true)
 

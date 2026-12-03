@@ -55,6 +55,7 @@ import {
   ProvisioningConflictError,
   RelayFilesystemError,
   RelayNotFoundError,
+  RelayRefusalError,
 } from "./effect/errors.js"
 import { promiseEffect } from "./effect/promise.js"
 import {
@@ -2376,6 +2377,9 @@ function controlFailureFor(
   // stays, so Hearth leaves it alone.
   if (cause instanceof ProvisioningConflictError) {
     return { code: "state_conflict", message: cause.message, retryable: false }
+  }
+  if (cause instanceof RelayRefusalError) {
+    return { code: cause.code, message: cause.message, retryable: false }
   }
   // A Brick's answers or a file request that can't be done as asked, in
   // words the Relay wrote for whoever asked (`refusal`), which Hearth may

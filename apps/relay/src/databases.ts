@@ -48,6 +48,7 @@ import {
 import { Effect, Option, Result } from "effect"
 
 import { resolveDatabaseBrick, type ResolvedDatabaseBrick } from "./bricks.js"
+import { RelayRefusalError } from "./effect/errors.js"
 import { ensuringPromise } from "./effect/promise.js"
 import { traceRelayEffect, traceRelayPromise } from "./effect/runtime.js"
 import { collectProcessErrors } from "./database-backups.js"
@@ -488,7 +489,10 @@ export class DatabaseDriver {
   async wipe(input: RelayDatabaseWipe): Promise<RelayManagedDatabase> {
     const database = await this.#required(input.databaseId)
     if (!database.observedState.match(/^(?:running|starting)$/u)) {
-      throw new Error("Start the database before wiping it")
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "Start the database before wiping it",
+      })
     }
     const container = requiredContainerId(database)
     const wipe = databaseWipeClient(database, input.username, input.password)
@@ -1119,7 +1123,10 @@ export class DatabaseDriver {
     const database = await this.#required(input.databaseId)
     const container = requiredContainerId(database)
     if (!database.observedState.match(/^(?:running|starting)$/u)) {
-      throw new Error("Start the database before rotating its password")
+      throw RelayRefusalError.make({
+        code: "state_conflict",
+        message: "Start the database before rotating its password",
+      })
     }
     if (database.engine === "redis" || database.engine === "valkey") {
       const engine = database.engine

@@ -26,6 +26,7 @@ import {
 } from "vite-plus/test"
 
 import {
+  NO_RESOURCE_LIMITS,
   relayAuthChallengeTranscript,
   relayAuthResponseTranscript,
   relayControlProtocol,
@@ -74,6 +75,7 @@ import type { RelayClientRole } from "./effect/state.js"
 import type { RelayAction } from "./permissions.js"
 import { sendRawRequest } from "./test/raw-http.js"
 import { OperationLanes } from "./operation-lanes.js"
+import { assertResourceLimitsFit } from "./resource-limits.js"
 import {
   controlRequestLocks,
   databaseLifecycleLocks,
@@ -582,6 +584,15 @@ describe("Relay control socket", () => {
         ),
       "nothing at a path": () =>
         Effect.runPromise(files.read(testInstance(), "missing.txt")),
+      "a limit the node can't give": async () =>
+        assertResourceLimitsFit({
+          assignableMemoryBytes: 2 * 1024 ** 3,
+          currentDiskBytes: null,
+          currentMemoryBytes: null,
+          limits: { ...NO_RESOURCE_LIMITS, memoryBytes: 4 * 1024 ** 3 },
+          nodeDiskBytes: 0,
+          others: [],
+        }),
       "the system's own failure": () =>
         Effect.runPromise(files.read(testInstance(), "file.txt/child")),
     }
@@ -615,6 +626,12 @@ describe("Relay control socket", () => {
     expect(await answered("nothing at a path")).toEqual({
       code: "not_found",
       message: "Nothing is at this path",
+    })
+    // Asking for less would do.
+    expect(await answered("a limit the node can't give")).toEqual({
+      code: "invalid_input",
+      message:
+        "Memory limit exceeds the node's assignable capacity (2.0 GiB available)",
     })
     for (const failure of [
       "a Brick that doesn't parse",

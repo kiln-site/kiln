@@ -41,8 +41,10 @@ CLI is shown to what its caller may see, and each does only its part:
   "too_large"`, so the CLI can offer another way to fetch it without
   reading the words. The Relay gives a
   refusal's code only to words its own code wrote for whoever asked, marked
-  where they are written (`refusal` on its Brick and file errors), and
-  names a Brick in them by its ID, never by a path on its disk; a parser's
+  where they are written (`refusal` on its Brick and file errors, and
+  `RelayRefusalError` for the rest, as limits its node can't give, a port
+  in use or a database that must be started first), and
+  names a Brick in them by its ID or its name, never by a path on its disk; a parser's
   diagnostic, or a remote's or the system's own text, is its failure
   (`operation_failed`). Any other Relay failure, whose text may name its paths or
   infrastructure, is reported to telemetry and answered as the Relay's with
@@ -63,6 +65,15 @@ Three middlewares wrap every endpoint:
   which is drawn for each request and is on its span as
   `kiln.cli.request_id`. Anything that isn't a refusal is reported as an
   error and answered without its own text.
+
+Each typed error has one HTTP status, set where it is defined: 401, 403,
+404, 409, 400, 429, 503 and 500 in that order. None is 502, 504 or a
+52x: a CDN in front of Hearth, as Cloudflare, answers an origin's 502 or
+504 with a page of its own, and uses 52x for its own failures, and the CLI would
+learn only the status, without the message, the request's ID or whether to
+retry. So `CliRelayUnavailable` is 503. An answer without a Kiln error,
+such as a proxy's page, is `http_<status>` to the CLI, retryable for 502,
+503 and 504.
 
 The API runs on Hearth's one runtime: `handleCliApiRequest` answers each
 request with the runtime's own services (`appRequestContext`), in the trace
