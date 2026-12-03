@@ -57,6 +57,32 @@ describe("an App Brick", () => {
     })
   })
 
+  // A command line and a group's template only ever give text. Read by
+  // the input, not by how it looks: a version stays the text it is.
+  it("reads an answer given as text as its input holds it, and guesses at none", () => {
+    const typed = recipe({
+      inputs: [
+        { key: "port", label: "Port", type: "number" },
+        { key: "debug", label: "Debug", type: "boolean" },
+        { key: "version", label: "Version", type: "text" },
+      ],
+      deploy: { type: "image", image: "nginx:{{ version }}" },
+    })
+    expect(
+      brickInstallAnswers(
+        typed,
+        { debug: "true", port: "8080", version: "1.27" },
+        () => ""
+      )
+    ).toEqual({ debug: true, port: 8080, version: "1.27" })
+    expect(
+      appBrickDeploy(typed, { debug: "yes", port: "8080", version: "1.27" })
+    ).toEqual({ problem: "Debug must be a boolean" })
+    expect(
+      appBrickDeploy(typed, { debug: true, port: "80 ", version: "1.27" })
+    ).toEqual({ problem: "Port must be a number" })
+  })
+
   // The Relay splits an App's start command into arguments again, so what
   // a Brick's arguments are written as must read back as exactly those.
   it("writes its start command as a line that keeps each argument whole", () => {

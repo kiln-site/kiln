@@ -153,56 +153,34 @@ export function limitsPatch(input: LimitInput) {
   }
 }
 
-type Variable = string | number | boolean
-
 // A name as the CLI API takes it, which is a Brick input's key.
 const isVariableName = Schema.is(CliVariableName)
 
 /**
  * `name=value` pairs. The value is everything after the first `=`, so it may
- * hold `=` itself; `json:` makes it a number or a boolean.
+ * hold `=` itself, and is sent as the text it is: Hearth reads it as its
+ * Brick's input holds it, a number or a boolean where that is what it asks.
  */
 function parseVariableAssignments(
   assignments: ReadonlyArray<string>
-): Record<string, Variable> {
-  const variables: Record<string, Variable> = {}
+): Record<string, string> {
+  const variables: Record<string, string> = {}
   for (const assignment of assignments) {
     const separator = assignment.indexOf("=")
     const name = assignment.slice(0, separator).trim()
-    const input = assignment.slice(separator + 1)
     if (separator <= 0 || !isVariableName(name)) {
       throw new Refused(
         "name=value, with the name a Brick gives the variable (lowercase letters, digits and underscores, up to 48), such as max_players=20"
       )
     }
-    variables[name] = input.startsWith("json:")
-      ? parseJsonVariable(name, input.slice(5))
-      : input
+    variables[name] = assignment.slice(separator + 1)
   }
   return variables
 }
 
-function parseJsonVariable(name: string, value: string): Variable {
-  const parsed: unknown = Result.try(() => JSON.parse(value)).pipe(
-    Result.getOrThrowWith(
-      () => new Refused(`valid JSON after json: for ${name}`)
-    )
-  )
-  if (
-    typeof parsed !== "string" &&
-    typeof parsed !== "number" &&
-    typeof parsed !== "boolean"
-  ) {
-    throw new Refused(`a string, number or boolean after json: for ${name}`)
-  }
-  return parsed
-}
-
 /** `--variable name=value`, repeatable: a Brick's inputs. */
 export const variableFlag = Flag.String("variable").pipe(
-  Flag.withDescription(
-    "Set a Brick variable, name=value; prefix the value with json: for a number or boolean"
-  ),
+  Flag.withDescription("Set a Brick variable, name=value"),
   Flag.atLeast(0),
   Flag.mapTryCatch(parseVariableAssignments, refusedMessage)
 )
@@ -224,10 +202,10 @@ export const variableFlags = {
 }
 
 export function variablesOf(input: {
-  readonly variable: Record<string, Variable>
+  readonly variable: Record<string, string>
   readonly gameVersion: Option.Option<string>
   readonly javaVersion: Option.Option<string>
-}): Record<string, Variable> {
+}): Record<string, string> {
   return {
     ...input.variable,
     ...Option.match(input.javaVersion, {

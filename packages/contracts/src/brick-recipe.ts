@@ -983,9 +983,29 @@ export function brickSuggestedValue(
 }
 
 /**
- * Every input's answer. One that was given stands as it is. Any other is
- * the first of its `suggest` rules that applies to the answers there are,
- * else its own default, else nothing.
+ * An answer as its input holds it. A command line and a template only ever
+ * give text, so text given to an input that holds a number or a boolean is
+ * read as one when it is written as one. Anything else stays as it was
+ * given, for `brickAnswersProblem` to refuse.
+ */
+function answerRead(
+  input: BrickInput,
+  value: BrickInputValue | undefined
+): BrickInputValue | undefined {
+  if (typeof value !== "string") return value
+  const type = inputValueType(input)
+  if (type === "boolean") {
+    return value === "true" ? true : value === "false" ? false : value
+  }
+  if (type !== "number" || !/^-?\d+(?:\.\d+)?$/u.test(value)) return value
+  const number = Number(value)
+  return Number.isFinite(number) ? number : value
+}
+
+/**
+ * Every input's answer. One that was given stands, read as its input holds
+ * it (`answerRead`). Any other is the first of its `suggest` rules that
+ * applies to the answers there are, else its own default, else nothing.
  *
  * Inputs can follow each other in any order of the form, and through one
  * another, so they are worked out until nothing changes. The format refuses
@@ -1012,7 +1032,7 @@ export function brickAnswers(
     const value = working.includes(input)
       ? input.default
       : Object.hasOwn(given, input.key)
-        ? given[input.key]
+        ? answerRead(input, given[input.key])
         : undefined
     if (value !== undefined) answers[input.key] = value
   }

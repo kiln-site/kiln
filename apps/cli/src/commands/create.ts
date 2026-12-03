@@ -207,7 +207,7 @@ export const createApp = Command.make(
   Command.withExamples([
     {
       command:
-        "kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=json:80",
+        "kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80",
       description: "An image from a registry",
     },
     {

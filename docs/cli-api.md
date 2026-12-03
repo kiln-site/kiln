@@ -195,6 +195,10 @@ takes both:
   deployment that couldn't be asked for is answered as `sourceError` or
   `deployError`, a refusal in its own words and anything else only that it
   failed.
+- A Brick's variables are sent as the text the command line gave. Whatever
+  works a Brick's answers out reads text given to an input that holds a
+  number or a boolean as one (`brickAnswers`), for every way of asking, so
+  the CLI knows no Brick's inputs and a page's form sends the same values.
 - Not offered from the CLI: creating an App from a repository's Kiln
   file, installing a group Brick, changing an App's source or settings
   once it is made, and creating a tunnel.

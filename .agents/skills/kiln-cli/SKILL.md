@@ -387,7 +387,7 @@ them:
 
 ```sh
 kiln apps create <relay-id> docker-image --name web \
-  --variable image=nginx:alpine --variable port=json:80
+  --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --file - < Dockerfile
 kiln apps create <relay-id> dockerfile --name api --repo owner/api
@@ -399,9 +399,8 @@ kiln apps create <relay-id> docker-image --name app \
   --variable image=ghcr.io/owner/app --database <database-id>
 ```
 
-`--variable` works as on game servers (below): a number input such as
-`port` takes `json:80`, and a Brick refuses a variable it doesn't declare or
-a required one left out. A Brick that builds a file (`dockerfile`,
+`--variable` works as on game servers (below): a Brick refuses a variable
+it doesn't declare or a required one left out. A Brick that builds a file (`dockerfile`,
 `compose`) takes where the file is:
 
 - `--repo owner/name` deploys it from a GitHub repository. `--source`
@@ -468,7 +467,7 @@ mentioned:
 kiln server startup <id> --memory 6GiB --cpu 2
 kiln server startup <id> --disk none --java-version 25
 kiln server startup <id> --game-version 1.21.11 \
-  --variable online_mode=json:false
+  --variable online_mode=false
 kiln server startup <id> \
   --variable java_args="-XX:+UseG1GC -XX:+AlwaysPreTouch"
 ```
@@ -477,8 +476,9 @@ kiln server startup <id> \
 `--variable name=value`, repeatable; the value is everything after the first
 `=`, so it may contain `=` itself. A name is the variable's as its Brick
 declares it: lowercase letters, digits and underscores, starting with a
-letter, up to 48 characters. Prefix the value with `json:` for numbers or booleans, such as
-`slots=json:20` or `debug=json:true`. `--game-version` sets `version` and
+letter, up to 48 characters. A value is written as it is, a number or a
+boolean too, such as `slots=20` or `debug=true`: Hearth reads it as the
+Brick's input holds it. `--game-version` sets `version` and
 `--java-version` sets `java_version`, overriding a `--variable` for the same
 name. A Brick refuses a variable it doesn't declare.
 
