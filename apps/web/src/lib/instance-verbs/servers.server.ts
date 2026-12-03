@@ -120,6 +120,13 @@ const choosingPublicPort = (input: {
     ? "instance.network.write"
     : "instance.network.public-port.write"
 
+// Moving its game port to another public port takes choosing one, whether
+// it's asked for or already reserved for it.
+const movingPublicPort = (input: PortUpdateInput): AccessPermission =>
+  input.lease === undefined
+    ? choosingPublicPort(input)
+    : "instance.network.public-port.write"
+
 const located = (target: Located<"server">) => ({
   instanceId: target.id,
   relayId: target.relayId,
@@ -291,7 +298,8 @@ export const servers = {
 
   // Its ports are read once their lane is held, so a port someone else
   // saved meanwhile is kept (`server/instance-ports.server.ts`). TCP unless
-  // asked, as the page's dialog starts.
+  // asked, as the page's dialog starts. A public port its dialog already
+  // reserved took choosing one to reserve, if it was chosen.
   addPort: resourceVerb({
     ...changingPorts,
     permission: (input: PortAddInput) => choosingPublicPort(input),
@@ -308,6 +316,7 @@ export const servers = {
             ...(input.externalPort === undefined
               ? {}
               : { externalPort: input.externalPort }),
+            ...(input.lease === undefined ? {} : { lease: input.lease }),
           },
           asker.subject
         )
@@ -316,7 +325,7 @@ export const servers = {
 
   updatePort: resourceVerb({
     ...changingPorts,
-    permission: (input: PortUpdateInput) => choosingPublicPort(input),
+    permission: movingPublicPort,
     run: (asker, target, input) =>
       promiseEffect(() =>
         updateServerPort(

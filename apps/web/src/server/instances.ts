@@ -3,6 +3,8 @@ import {
   appServiceLimitsSchema,
   hostedKinds,
   instanceIdSchema,
+  relayInstancePortLeaseSchema,
+  relayInstancePortProtocolSchema,
   relayPowerActionSchema,
   relayVolumeIdSchema,
   resourceLimitsInputSchema,
@@ -13,11 +15,14 @@ import { deleteConfirmationSchema } from "@/lib/delete-confirmation"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
+  addInstancePort,
   deleteInstanceFor,
   instanceDeploy,
   instanceLimits,
   instancePower,
   instanceRename,
+  removeInstancePort,
+  updateInstancePort,
 } from "@/server/instance-verbs.server"
 
 // What every instance can be asked to do, for every kind: each takes the
@@ -72,6 +77,56 @@ export const renameInstance = createServerFn({ method: "POST" })
   .validator(instanceInput.extend({ name: z.string().max(256) }))
   .handler(async ({ data }) =>
     runOperationPromise(instanceRename, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+// A port's fields, as every kind's are asked; its kind refuses what it
+// doesn't take, in its own words.
+const portNumber = z.number().int().min(1).max(65_535)
+const portFields = {
+  name: z.string().max(256).optional(),
+  protocol: relayInstancePortProtocolSchema.optional(),
+  externalPort: portNumber.optional(),
+  // A game server's public port its dialog already reserved.
+  lease: relayInstancePortLeaseSchema
+    .pick({ externalPort: true, id: true })
+    .strict()
+    .optional(),
+}
+// One port, named as its kind names it: a game server's allocation ID, an
+// App's public port and protocol (`8080-tcp`).
+const portName = z.string().min(1).max(64)
+
+/** Adds a port to a game server or an App. */
+export const createInstancePort = createServerFn({ method: "POST" })
+  .validator(instanceInput.extend({ ...portFields, internalPort: portNumber }))
+  .handler(async ({ data }) =>
+    runOperationPromise(addInstancePort, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+/** Changes one of a game server's or an App's ports. */
+export const saveInstancePort = createServerFn({ method: "POST" })
+  .validator(
+    instanceInput.extend({
+      ...portFields,
+      internalPort: portNumber.optional(),
+      port: portName,
+    })
+  )
+  .handler(async ({ data }) =>
+    runOperationPromise(updateInstancePort, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+/** Removes one of a game server's or an App's ports. */
+export const deleteInstancePort = createServerFn({ method: "POST" })
+  .validator(instanceInput.extend({ port: portName }))
+  .handler(async ({ data }) =>
+    runOperationPromise(removeInstancePort, data, {
       user: await requireEligibleResourceUser(),
     })
   )

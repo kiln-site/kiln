@@ -385,13 +385,21 @@ const appListed = (
   status,
 })
 
-// What an App's port takes of what every kind's is asked: no name, and TCP
-// or UDP.
+// What an App's port takes of what every kind's is asked: no name, no
+// reserved public port, and TCP or UDP.
 const appPortAsked = (input: PortAddInput | PortUpdateInput) => {
   if (input.name !== undefined) {
     return Effect.fail(
       new InvalidRequestError({
         message: `An App's port has no name: it's named by its public port and protocol, as 8080-tcp`,
+      })
+    )
+  }
+  if (input.lease !== undefined) {
+    return Effect.fail(
+      new InvalidRequestError({
+        message:
+          "An App's public port isn't reserved: it's published on the one asked for",
       })
     )
   }

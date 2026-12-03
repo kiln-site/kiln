@@ -2,13 +2,9 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Network, RotateCcw } from "lucide-react"
-import {
-  instanceTailscaleMemberId,
-  relayInstancePortInputSchema,
-} from "@workspace/contracts"
+import { instanceTailscaleMemberId } from "@workspace/contracts"
 import type {
   RelayInstancePortAllocation,
-  RelayInstancePortInput,
   RelayInstancePortProtocol,
 } from "@workspace/contracts"
 
@@ -101,11 +97,12 @@ import {
   type ManagedDomainOverview,
   type ResourceWebHostname,
 } from "@/server/domains"
-import { changeInstancePower } from "@/lib/instance-actions"
 import {
-  removeInstanceDatabaseConnection,
-  updateInstancePorts,
-} from "@/server/relay"
+  changeInstancePort,
+  changeInstancePower,
+  type InstancePortChange,
+} from "@/lib/instance-actions"
+import { removeInstanceDatabaseConnection } from "@/server/relay"
 
 // A game server's Network page: its ports, the domains and join addresses
 // that lead to them, and its names in tunnels, as one Routes table.
@@ -289,22 +286,23 @@ function ServerNetwork({
       queryClient.invalidateQueries({ queryKey: queryKeys.domains.settings }),
   })
 
+  // One port at a time, by its allocation ID; the server keeps its kind's
+  // rules and refuses what breaks them in its own words.
   const updatePorts = useMutation({
-    mutationFn: (ports: Array<RelayInstancePortInput>) =>
-      updateInstancePorts({
-        data: { instanceId: instance.id, ports, relayId: instance.relayId },
-      }),
-    onSuccess: async (updated) => {
+    mutationFn: (change: InstancePortChange) =>
+      changeInstancePort(
+        { id: instance.id, kind: "server", relayId: instance.relayId },
+        change
+      ),
+    onSuccess: async ({ restartRequired, server }) => {
       updateRelaySnapshots(queryClient, (snapshot) =>
-        replaceRelaySnapshotInstance(snapshot, updated)
+        replaceRelaySnapshotInstance(snapshot, server)
       )
       showToast({
-        description: updated.pendingPrimaryPort
+        description: restartRequired
           ? "Restart the server when you are ready to apply it."
           : undefined,
-        message: updated.pendingPrimaryPort
-          ? "Default Server saved"
-          : "Ports saved",
+        message: restartRequired ? "Default Server saved" : "Ports saved",
         type: "success",
       })
       await Promise.all([
@@ -745,7 +743,7 @@ function ServerNetwork({
           tunnels={tunnels}
           web={web}
           onClose={closeDialog}
-          onSavePorts={updatePorts.mutateAsync}
+          onSavePort={updatePorts.mutateAsync}
         />
       ) : null}
       {removal?.kind === "port" ? (
@@ -756,14 +754,7 @@ function ServerNetwork({
           title="Remove port"
           onConfirm={() =>
             updatePorts.mutate(
-              instance.ports
-                .filter(({ id }) => id !== removal.allocation.id)
-                .map(({ id, internalPort, name, protocol }) => ({
-                  id,
-                  internalPort,
-                  name,
-                  protocol,
-                })),
+              { action: "remove", port: removal.allocation.id },
               { onSuccess: () => setRemoval(null) }
             )
           }
@@ -819,7 +810,7 @@ function ServerRouteDialog({
   tunnels,
   web,
   onClose,
-  onSavePorts,
+  onSavePort,
 }: {
   canEditPublicPort: boolean
   instance: InstanceWorkspaceInstance
@@ -831,7 +822,7 @@ function ServerRouteDialog({
   tunnels: TunnelRoutes
   web: WebRoutes
   onClose: () => void
-  onSavePorts: (ports: Array<RelayInstancePortInput>) => Promise<unknown>
+  onSavePort: (change: InstancePortChange) => Promise<unknown>
 }) {
   const queryClient = useQueryClient()
   const editingId = state.mode === "edit" ? state.id : null
@@ -979,7 +970,7 @@ function ServerRouteDialog({
           recovering={editing?.kind === "port" && editing.allocation === null}
           onCancel={onClose}
           onDone={onClose}
-          onSavePorts={onSavePorts}
+          onSavePort={onSavePort}
         />
       ) : form === "domain" ? (
         <DomainPane
@@ -1023,7 +1014,7 @@ function ServerPortPane({
   recovering,
   onCancel,
   onDone,
-  onSavePorts,
+  onSavePort,
 }: {
   /** The port being edited; none for a new one. */
   allocation: RelayInstancePortAllocation | null
@@ -1033,7 +1024,7 @@ function ServerPortPane({
   recovering: boolean
   onCancel: () => void
   onDone: () => void
-  onSavePorts: (ports: Array<RelayInstancePortInput>) => Promise<unknown>
+  onSavePort: (change: InstancePortChange) => Promise<unknown>
 }) {
   const adding = allocation === null && !recovering
   const gamePort = recovering || allocation?.kind === "primary"
@@ -1062,53 +1053,35 @@ function ServerPortPane({
     protocol,
     relayId: instance.relayId,
   })
-  const portInputs = instance.ports.map(
-    ({ id, internalPort: port, name: portName, protocol: portProtocol }) => ({
-      id,
-      internalPort: port,
-      name: portName,
-      protocol: portProtocol,
-    })
-  )
-
   const submit = async () => {
-    const draft = relayInstancePortInputSchema.safeParse({
-      id: allocation?.id ?? (recovering ? "primary" : undefined),
-      // A new port's follows its public one until another is typed.
-      internalPort: Number(internalPort ?? lease.portValue),
-      name: gamePort ? "Default Server" : name,
-      protocol,
-    })
-    if (!draft.success) {
-      const field = draft.error.issues[0]?.path[0]
-      setError(
-        field === "name"
-          ? "Name the port."
-          : field === "internalPort"
-            ? "Enter an internal port from 1 to 65535."
-            : (draft.error.issues[0]?.message ?? "That port can't be saved.")
-      )
+    // A new port's follows its public one until another is typed.
+    const port = Number(internalPort ?? lease.portValue)
+    if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+      setError("Enter an internal port from 1 to 65535.")
       return
     }
     setError(null)
     setPending(true)
     const problem = await attempt(async () => {
+      // The public port this dialog reserved, which the save takes; the
+      // dialog keeps it until it closes, so a save refused can be tried
+      // again, and gives it back then.
       const reserved = leased ? await lease.commitForSubmit() : null
-      const port = reserved
-        ? {
-            ...draft.data,
-            externalPort: reserved.externalPort,
-            leaseId: reserved.id,
-          }
-        : draft.data
-      await onSavePorts(
-        allocation
-          ? portInputs.map((existing) =>
-              existing.id === allocation.id ? port : existing
-            )
-          : recovering
-            ? [port, ...portInputs]
-            : [...portInputs, port]
+      const held = reserved
+        ? { lease: { externalPort: reserved.externalPort, id: reserved.id } }
+        : {}
+      await onSavePort(
+        adding
+          ? { action: "add", internalPort: port, name, protocol, ...held }
+          : {
+              action: "update",
+              internalPort: port,
+              // The game port's name is always Default Server.
+              ...(gamePort ? {} : { name }),
+              port: allocation?.id ?? "primary",
+              protocol,
+              ...held,
+            }
       )
     }, "The port wasn't saved.")
     setPending(false)

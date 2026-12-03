@@ -17,6 +17,10 @@ import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
 import {
+  leaseInstancePort,
+  releaseInstancePortLease,
+} from "./instance-ports.server"
+import {
   addInstancePort,
   removeInstancePort,
   updateInstancePort,
@@ -64,6 +68,9 @@ const relay = vi.hoisted(() => ({
   desired: "stopped" as "running" | "stopped",
   container: 0,
   leases: new Map<string, { externalPort: number; protocol: string }>(),
+  // Every reservation made and every one given back, saved or not.
+  reserved: 0,
+  released: 0,
   nextPort: 30_000,
   nextId: 0,
   failWrite: false,
@@ -136,6 +143,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         })
       }
       case "instance.network.ports.reserve": {
+        relay.reserved++
         const id = randomUUID().replaceAll("-", "")
         const externalPort =
           typeof payload.externalPort === "number"
@@ -153,6 +161,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         }
       }
       case "instance.network.ports.release":
+        relay.released++
         relay.leases.delete(String(payload.leaseId))
         return { released: true }
       case "instance.network.ports.write": {
@@ -330,6 +339,8 @@ const seed = Effect.gen(function* () {
   relay.container = 0
   relay.stale = null
   relay.leases.clear()
+  relay.reserved = 0
+  relay.released = 0
   relay.nextPort = 30_000
   relay.nextId = 0
   relay.failWrite = false
@@ -477,6 +488,101 @@ describeMysql("one of a game server's ports, added, changed or removed", () => {
       })
     )
 
+    it.effect(
+      "saves with a public port its dialog reserved, leaving the dialog to give it back",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const instance = { instanceId: serverId, relayId }
+          // The dialog reserves one as it opens.
+          const lease = yield* run(() =>
+            runOperationPromise(
+              leaseInstancePort,
+              { ...instance, protocol: "tcp" },
+              admin
+            )
+          )
+          const held = { externalPort: lease.externalPort, id: lease.id }
+          const map = {
+            ...at,
+            internalPort: 8_100,
+            lease: held,
+            name: "Map",
+            protocol: "tcp" as const,
+          }
+
+          // A save that fails reserves no other and keeps the dialog's, so
+          // it can be tried again.
+          relay.failWrite = true
+          yield* Effect.flip(
+            run(() => runOperationPromise(addInstancePort, map, admin))
+          )
+          assert.strictEqual(relay.reserved, 1)
+          assert.strictEqual(relay.released, 0)
+          assert.isTrue(relay.leases.has(lease.id))
+
+          // Tried again, it saves at the port the dialog shows.
+          relay.failWrite = false
+          const added = yield* run(() =>
+            runOperationPromise(addInstancePort, map, admin)
+          )
+          assert.strictEqual(added.port?.externalPort, lease.externalPort)
+          assert.include(ports(), `Map 8100->${lease.externalPort}/tcp`)
+          assert.strictEqual(relay.reserved, 1)
+          assert.strictEqual(relay.released, 0)
+
+          // Closing the dialog gives it back once, which does nothing to
+          // the port the save took.
+          yield* run(() =>
+            runOperationPromise(
+              releaseInstancePortLease,
+              { ...instance, leaseId: lease.id },
+              admin
+            )
+          )
+          assert.strictEqual(relay.released, 1)
+          assert.include(ports(), `Map 8100->${lease.externalPort}/tcp`)
+
+          // The game port moved to one its dialog reserved, the same way.
+          const moved = yield* run(() =>
+            runOperationPromise(
+              leaseInstancePort,
+              { ...instance, externalPort: 31_500, protocol: "tcp" },
+              admin
+            )
+          )
+          relay.failWrite = true
+          const move = {
+            ...at,
+            lease: { externalPort: moved.externalPort, id: moved.id },
+            port: "primary",
+          }
+          yield* Effect.flip(
+            run(() => runOperationPromise(updateInstancePort, move, admin))
+          )
+          assert.strictEqual(relay.reserved, 2)
+          assert.strictEqual(relay.released, 1)
+          assert.isTrue(relay.leases.has(moved.id))
+          relay.failWrite = false
+          yield* run(() => runOperationPromise(updateInstancePort, move, admin))
+          assert.include(ports(), "Default Server 25565->31500/tcp")
+          assert.strictEqual(relay.reserved, 2)
+          assert.strictEqual(relay.released, 1)
+
+          // Asking for a public port beside one reserved is refused.
+          const both = yield* Effect.flip(
+            run(() =>
+              runOperationPromise(
+                addInstancePort,
+                { ...map, externalPort: 32_000 },
+                admin
+              )
+            )
+          )
+          assert.strictEqual(both._tag, "InvalidRequestError")
+        })
+    )
+
     it.effect("takes choosing a public port to choose one", () =>
       Effect.gen(function* () {
         yield* seed
@@ -537,7 +643,8 @@ describeMysql("one of a game server's ports, added, changed or removed", () => {
         assert.deepStrictEqual(ports(), startingPorts().map(described).sort())
         assert.strictEqual(relay.leases.size, 0)
 
-        // One its Relay picks is theirs to add.
+        // One its Relay picks is theirs to add, picked by the save or
+        // reserved by their dialog.
         yield* run(() =>
           runOperationPromise(
             addInstancePort,
@@ -546,6 +653,52 @@ describeMysql("one of a game server's ports, added, changed or removed", () => {
           )
         )
         assert.include(ports(), "Map 8100->30000/tcp")
+        const instance = { instanceId: serverId, relayId }
+        const picked = yield* run(() =>
+          runOperationPromise(
+            leaseInstancePort,
+            { ...instance, protocol: "tcp" },
+            networker
+          )
+        )
+        yield* run(() =>
+          runOperationPromise(
+            addInstancePort,
+            {
+              ...at,
+              internalPort: 8_101,
+              lease: { externalPort: picked.externalPort, id: picked.id },
+              name: "Metrics",
+              protocol: "tcp",
+            },
+            networker
+          )
+        )
+        assert.include(ports(), `Metrics 8101->${picked.externalPort}/tcp`)
+
+        // Moving its game port to one reserved still takes choosing it.
+        const another = yield* run(() =>
+          runOperationPromise(
+            leaseInstancePort,
+            { ...instance, protocol: "tcp" },
+            networker
+          )
+        )
+        const moving = yield* Effect.flip(
+          run(() =>
+            runOperationPromise(
+              updateInstancePort,
+              {
+                ...at,
+                lease: { externalPort: another.externalPort, id: another.id },
+                port: "primary",
+              },
+              networker
+            )
+          )
+        )
+        assert.strictEqual(moving._tag, "PermissionDeniedError")
+        assert.include(ports(), "Default Server 25565->25565/tcp")
       })
     )
 

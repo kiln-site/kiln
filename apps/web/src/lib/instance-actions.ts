@@ -6,18 +6,27 @@ import type {
 import type { z } from "zod"
 
 import type {
+  PortAddInput,
+  PortRemoveInput,
+  PortUpdateInput,
+} from "@/lib/instance-verbs/kind.server"
+import type {
   InstanceDeployAnswer,
   InstanceLimitsAnswer,
+  InstancePortAnswer,
   InstancePowerAnswer,
   InstanceRenameAnswer,
 } from "@/lib/instance-verbs/registry.server"
 import type { DeleteConfirmation } from "@/lib/delete-confirmation"
 import {
+  createInstancePort,
   deleteInstance,
+  deleteInstancePort,
   deployInstance,
   powerInstance,
   renameInstance,
   saveInstanceLimits,
+  saveInstancePort,
 } from "@/server/instances"
 
 // What every instance can be asked to do, from a page. Each is one server
@@ -102,6 +111,47 @@ export async function renameInstanceTo<
     await renameInstance({ data: { ...instance, name } }),
     instance.kind
   )
+}
+
+/**
+ * One change of an instance's ports: a port added, or one changed or
+ * removed, named as its kind names it (a game server's allocation ID, an
+ * App's `8080-tcp`).
+ */
+export type InstancePortChange =
+  | ({ readonly action: "add" } & PortAddInput)
+  | ({ readonly action: "update" } & PortUpdateInput)
+  | ({ readonly action: "remove" } & PortRemoveInput)
+
+/**
+ * Adds, changes or removes one of a game server's or an App's ports. Its
+ * kind's rules are the server's, which refuses what breaks them in its own
+ * words.
+ */
+export async function changeInstancePort<
+  Kind extends InstancePortAnswer["kind"],
+>(instance: ShownInstance<Kind>, change: InstancePortChange) {
+  return ofKind(await sentPortChange(instance, change), instance.kind)
+}
+
+function sentPortChange(
+  instance: ShownInstance<InstancePortAnswer["kind"]>,
+  change: InstancePortChange
+) {
+  switch (change.action) {
+    case "add": {
+      const { action: _add, ...port } = change
+      return createInstancePort({ data: { ...instance, ...port } })
+    }
+    case "update": {
+      const { action: _update, ...port } = change
+      return saveInstancePort({ data: { ...instance, ...port } })
+    }
+    case "remove": {
+      const { action: _remove, ...port } = change
+      return deleteInstancePort({ data: { ...instance, ...port } })
+    }
+  }
 }
 
 /**

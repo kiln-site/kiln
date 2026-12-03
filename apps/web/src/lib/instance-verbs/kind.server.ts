@@ -175,16 +175,29 @@ export type PortsRead<Kind extends InstanceLocation["kind"]> = (
 >
 
 /**
+ * A public port its Relay already reserved for a game server's port
+ * change, as its Network page's dialog holds one while it's open: the
+ * reservation's ID and the port it holds. Whoever reserved it gives it
+ * back; the change saves with it and reserves none of its own.
+ */
+export interface PortLease {
+  readonly id: string
+  readonly externalPort: number
+}
+
+/**
  * A port to add. A game server's is named, and TCP unless a protocol is
- * given, at the public port asked for or one its Relay picks. An App's has
- * no name, is TCP or UDP, and is published on its internal port unless a
- * public port is given. Each kind refuses what it doesn't take.
+ * given, at the public port asked for, one already reserved for it
+ * (`lease`), or one its Relay picks. An App's has no name, is TCP or UDP,
+ * and is published on its internal port unless a public port is given.
+ * Each kind refuses what it doesn't take.
  */
 export interface PortAddInput {
   readonly name?: string | undefined
   readonly internalPort: number
   readonly protocol?: "tcp" | "udp" | "both" | undefined
   readonly externalPort?: number | undefined
+  readonly lease?: PortLease | undefined
 }
 
 /** One port, named as its kind names it (`InstancePort.id`), and what changes. */
@@ -194,6 +207,7 @@ export interface PortUpdateInput {
   readonly internalPort?: number | undefined
   readonly protocol?: "tcp" | "udp" | "both" | undefined
   readonly externalPort?: number | undefined
+  readonly lease?: PortLease | undefined
 }
 
 /** One port to remove, named as its kind names it. */

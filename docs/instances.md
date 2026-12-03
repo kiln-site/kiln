@@ -55,7 +55,7 @@ Every kind gets these from the platform.
 | Domains     | Every kind, automatic for an App's web services | One table of addresses, one reconcile and one Routes table for game servers, Apps and databases, tunnel names included                                   |
 | Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                             |
 | Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                       |
-| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list, one Port form, and one operation per port change by ID. Each page still saves its kind's list                  |
+| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list, one Port form, and one operation per port change by ID. A game server's page saves one port at a time through them; an App's page still saves its list |
 | Networking  | One page for every kind                         | Done: one Routes table, one Add Route dialog and one rail of networks for game servers, Apps and databases. Each kind still saves its routes its own way |
 | Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                           |
 | Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                              |
@@ -133,7 +133,9 @@ Three patterns are in place. Follow them when a capability moves.
   `apps/web/src/server/instances.ts`). Adding, changing and removing one
   port are too (`instance.port.add`, `instance.port.update`,
   `instance.port.remove`), with the read that lists an instance's ports,
-  for the CLI's API so far; the Network pages still save a whole list.
+  for the CLI's API and, through `createInstancePort`, `saveInstancePort`
+  and `deleteInstancePort`, a game server's Network page; an App's page
+  still saves its whole list.
   Whoever asks names the instance by its ID alone: the
   [instance directory](instance-ids.md) says what it is and which Relay it is on, and its kind's verbs
   (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
