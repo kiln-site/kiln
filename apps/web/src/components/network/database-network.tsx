@@ -89,7 +89,7 @@ import {
   queryKeys,
   resourceWebHostnamesQueryOptions,
 } from "@/lib/query-options"
-import { saveManagedDatabaseNames } from "@/server/databases"
+import { createDatabaseName, saveDatabaseName } from "@/server/databases"
 import type { ResourceWebHostname } from "@/server/domains"
 
 // A database's Network page: its public domains, reached at one port with
@@ -218,8 +218,7 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
   const candidates = useDatabaseMemberCandidates(database)
   const { pendingKey, toggle } = useDatabaseNetworkToggle(database)
 
-  // Each of its names is its own; no route serves them. Every save sends
-  // the whole list, so names that didn't load aren't none.
+  // Each of its names is its own; no route serves them.
   const loaded = React.useMemo(
     () => names.data?.hostnames.filter((row) => row.status !== "removing"),
     [names.data]
@@ -466,6 +465,7 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
           forms={forms}
           held={held}
           members={members}
+          opened={Boolean(open)}
           port={publicPort}
           state={dialog}
           suffixes={suffixes ?? noSuffixes}
@@ -564,6 +564,7 @@ function DatabaseRouteDialog({
   forms,
   held,
   members,
+  opened,
   port,
   state,
   suffixes,
@@ -574,6 +575,8 @@ function DatabaseRouteDialog({
   forms: ReadonlyArray<RouteForm>
   held: ReadonlyArray<ResourceWebHostname>
   members: ReadonlyArray<TunnelMember>
+  /** Whether it has a domain yet: its first opens it, at a port. */
+  opened: boolean
   /** The port every one of its domains is reached at. */
   port: number
   state: RouteDialogState
@@ -642,7 +645,7 @@ function DatabaseRouteDialog({
           key="domain"
           database={database}
           editing={editing?.kind === "name" ? editing.name : null}
-          held={held}
+          opened={opened}
           port={port}
           suffixes={suffixes}
           onCancel={onClose}
@@ -660,7 +663,7 @@ function DatabaseRouteDialog({
 function DatabaseDomainPane({
   database,
   editing,
-  held,
+  opened,
   port: savedPort,
   suffixes,
   onCancel,
@@ -668,7 +671,7 @@ function DatabaseDomainPane({
 }: {
   database: ManagedDatabase
   editing: ResourceWebHostname | null
-  held: ReadonlyArray<ResourceWebHostname>
+  opened: boolean
   port: number
   suffixes: ReadonlyArray<DomainSuffix>
   onCancel: () => void
@@ -694,25 +697,36 @@ function DatabaseDomainPane({
       setError("Enter a port from 1 to 65535.")
       return
     }
-    const current = held.map((name) => name.hostname)
+    const of = { databaseId: database.id, relayId: database.relayId }
+    // An edit names only what changed, so a name added or renamed
+    // meanwhile stays.
+    const change = {
+      ...(editing && hostname !== editing.hostname ? { hostname } : {}),
+      ...(Number(port) !== savedPort ? { port: Number(port) } : {}),
+    }
+    if (editing && Object.keys(change).length === 0) {
+      onDone()
+      return
+    }
     setError(null)
     setPending(true)
     const problem = await attempt(async () => {
-      await saveManagedDatabaseNames({
-        data: {
-          databaseId: database.id,
-          generate: !hostname,
-          hostnames: !hostname
-            ? current
-            : editing
-              ? current.map((name) =>
-                  name === editing.hostname ? hostname : name
-                )
-              : [...current, hostname],
-          port: Number(port),
-          relayId: database.relayId,
-        },
-      })
+      await (editing
+        ? saveDatabaseName({
+            data: { ...of, change, hostname: editing.hostname },
+          })
+        : // Left empty, one is generated.
+          createDatabaseName({
+            data: {
+              ...of,
+              ...(hostname ? { hostname } : {}),
+              // Its first opens it at a port; after that only a port the
+              // person changed is sent, so one changed meanwhile stays.
+              ...(!opened || Number(port) !== savedPort
+                ? { port: Number(port) }
+                : {}),
+            },
+          }))
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: queryKeys.domains.hostnames(

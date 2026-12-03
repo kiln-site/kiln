@@ -18,6 +18,7 @@ import {
   newDatabaseNamesShape,
   relayDatabaseNameSchema,
   relayIdSchema,
+  relayInstanceWebRouteInputSchema,
   relayDatabaseContainerSchema,
   relayDatabaseImportFileSchema,
   relayManagedDatabaseSchema,
@@ -38,7 +39,10 @@ import { partKey, resourceKey, shared } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { connectDatabase } from "@/server/database-connections.server"
-import { saveDatabaseNames } from "@/server/database-public.server"
+import {
+  addDatabaseName,
+  updateDatabaseName,
+} from "@/server/database-public.server"
 import { createDatabaseFor } from "@/server/database-create.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
@@ -68,10 +72,20 @@ const databaseNetworkInputSchema = databaseInputSchema.extend({
   connected: z.boolean(),
   member: databaseConnectionMemberSchema,
 })
-const databaseNamesInputSchema = databaseInputSchema.extend({
-  generate: z.boolean().optional(),
-  hostnames: z.array(z.string().trim().min(1).max(253)).max(16),
-  port: z.number().int().min(1).max(65_535).optional(),
+// One of a database's public names, written as a web route's hostname is.
+const databaseHostnameSchema = relayInstanceWebRouteInputSchema.shape.hostname
+const databasePortSchema = z.number().int().min(1).max(65_535)
+const createDatabaseNameInputSchema = databaseInputSchema.extend({
+  /** Left out, one is generated. */
+  hostname: databaseHostnameSchema.optional(),
+  port: databasePortSchema.optional(),
+})
+const saveDatabaseNameInputSchema = databaseInputSchema.extend({
+  change: z.strictObject({
+    hostname: databaseHostnameSchema.optional(),
+    port: databasePortSchema.optional(),
+  }),
+  hostname: databaseHostnameSchema,
 })
 const databaseRowsRequestSchema = databaseInputSchema.extend({
   request: databaseRowsInputSchema,
@@ -268,10 +282,26 @@ export const updateManagedDatabaseNetwork = createServerFn({ method: "POST" })
     })
   )
 
-export const saveManagedDatabaseNames = createServerFn({ method: "POST" })
-  .validator(databaseNamesInputSchema)
+/**
+ * Gives a database one more public name, generated when none is given,
+ * beside the names it has once its lanes are held. Its first opens it.
+ */
+export const createDatabaseName = createServerFn({ method: "POST" })
+  .validator(createDatabaseNameInputSchema)
   .handler(async ({ data }) =>
-    runOperationPromise(saveDatabaseNames, data, {
+    runOperationPromise(addDatabaseName, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+/**
+ * Renames one of a database's public names, or moves the port they're all
+ * reached at. Deleting one is `releaseWebHostname`.
+ */
+export const saveDatabaseName = createServerFn({ method: "POST" })
+  .validator(saveDatabaseNameInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(updateDatabaseName, data, {
       user: await requireEligibleResourceUser(),
     })
   )

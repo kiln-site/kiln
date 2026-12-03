@@ -177,7 +177,9 @@ which runs the operation that kind's Network page runs:
   a route: its first opens it at the port given, one left out is generated,
   and its last removed closes it. A database has no primary address. A
   change to one moves the port all its names are reached at, by
-  `database.names.port`, as editing one on its page does. It has no route
+  `database.names.update`, the operation editing one on its page runs,
+  which renames one there too; this API sends no new name, so it renames
+  none. It has no route
   options and never goes through Cloudflare's proxy, and asking for either
   is refused saying so.
 

@@ -32,8 +32,10 @@ import { explainHostnameInUseEffect } from "@/server/domain-resource-access.serv
 import { databaseRpc, requiredRelay } from "@/server/managed-database-access"
 
 // A database's public names are rows of its Domains table, as an App's are:
-// added, renamed and deleted there, each held by it alone, with a record that
-// points at its Relay and never goes through Cloudflare's proxy. One with a
+// added, renamed and deleted there one at a time (`database.names.add`,
+// `database.names.update`, `webHostname.release`), from its Network page and
+// the CLI alike, each held by it alone, with a record that points at its
+// Relay and never goes through Cloudflare's proxy. One with a
 // name is open to the internet at a port, the same for each; one without is
 // closed. Its Relay's Traefik gets a certificate for each name, and its gate
 // holds the port and serves them. The Relay keeps the port and the names it was given,
@@ -170,7 +172,7 @@ const namesOf = (resource: WebHostnameResource) =>
     )
   )
 
-/** What a database's Domains table saves. */
+/** A database's names as one change leaves them. */
 export interface DatabaseNamesChange {
   // Also a name generated under its owner's default vanity domain, or
   // Kiln's, as an App's first address is.
@@ -181,8 +183,8 @@ export interface DatabaseNamesChange {
 }
 
 /**
- * Gives a database these names, as its Domains table saves them, and the
- * port they're reached at. A database with a name is open to the internet
+ * Gives a database these names, and the port they're reached at: the one
+ * handler each change to one of its names saves through. A database with a name is open to the internet
  * and one without is closed: its first name opens it, and deleting its last
  * closes it. Each new name is claimed as a web route's is, and refused the
  * same way; one it no longer lists is let go, its record deleted. Its Relay
@@ -304,36 +306,10 @@ export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
 )
 
 /**
- * Saves the names in a database's Domains table, and the port they're
- * reached at: opening it to the internet, changing it, or closing it.
- */
-export const saveDatabaseNames = operation<
-  DatabasePublicScope & DatabaseNamesChange
->()({
-  name: "database.names.save",
-  doing: "Changing this database's domains",
-  authorize: authorizePublic,
-  locks: ({ input }) => databasePublicLocks(input),
-  run: (args) =>
-    asking(args).pipe(
-      Effect.flatMap((asker) =>
-        saveDatabaseNamesEffect(args.input, args.input, asker)
-      )
-    ),
-  audit: ({ input }) => ({
-    id: input.databaseId,
-    kind: "database",
-    relayId: input.relayId,
-  }),
-  // A failed save can still have changed a name.
-  publish: ({ input }) => publishDatabasePublicChange(input),
-})
-
-/**
  * Adds one name to a database's, or one generated when none is given. Its
  * others are read once its lanes are held, so a change made meanwhile is
- * kept, and saved as its Domains table saves them all. Its first opens it,
- * at the port given.
+ * kept. Its first opens it, at the port given; given a port, every name is
+ * reached at it.
  */
 export const addDatabaseName = operation<
   DatabasePublicScope & { hostname?: string; port?: number }
@@ -371,34 +347,61 @@ export const addDatabaseName = operation<
   publish: ({ input }) => publishDatabasePublicChange(input),
 })
 
+/** A change to one of a database's names: what it names changes. */
+export interface DatabaseNameChange {
+  /** Renames it: the new name is claimed and the old let go together. */
+  hostname?: string
+  /** The port all its names are reached at, as they share one. */
+  port?: number
+}
+
 /**
- * Changes the port a database's names are reached at, as editing one of
- * them on its Domains table does: the same port for each. Its names are
- * read once its lanes are held, so one added meanwhile is kept, and saved
- * as its Domains table saves them all.
+ * Changes one of a database's names, as editing its row on the Domains
+ * table does: renames it, or moves the port all its names are reached at.
+ * Its names are read once its lanes are held, so one added or renamed
+ * meanwhile is kept.
  */
-export const setDatabaseNamesPort = operation<
-  DatabasePublicScope & { hostname: string; port: number }
+export const updateDatabaseName = operation<
+  DatabasePublicScope & { change: DatabaseNameChange; hostname: string }
 >()({
-  name: "database.names.port",
+  name: "database.names.update",
   doing: "Changing this database's domains",
   authorize: authorizePublic,
   locks: ({ input }) => databasePublicLocks(input),
   run: (args) =>
     Effect.gen(function* () {
-      const { hostname, port, ...scope } = args.input
+      const { change, hostname, ...scope } = args.input
+      if (change.hostname === undefined && change.port === undefined) {
+        return yield* InvalidRequestError.make({
+          message: "Name what of the domain changes: its name or its port",
+        })
+      }
       const names = yield* namesOf(databaseResource(scope))
-      if (!names.includes(canonicalHostname(hostname))) {
+      const name = canonicalHostname(hostname)
+      if (!names.includes(name)) {
         return yield* ResourceNotFoundError.make({
           message: `${hostname} isn't one of this database's domains`,
           resource: "domain",
         })
       }
-      return yield* saveDatabaseNamesEffect(
+      const renamed =
+        change.hostname === undefined
+          ? name
+          : canonicalHostname(change.hostname)
+      if (renamed !== name && names.includes(renamed)) {
+        return yield* InvalidRequestError.make({
+          message: `${renamed} is already one of this database's domains`,
+        })
+      }
+      const saved = yield* saveDatabaseNamesEffect(
         scope,
-        { hostnames: names, port },
+        {
+          hostnames: names.map((other) => (other === name ? renamed : other)),
+          ...(change.port === undefined ? {} : { port: change.port }),
+        },
         yield* asking(args)
       )
+      return { hostname: renamed, port: saved.port }
     }),
   audit: ({ input }) => ({
     id: input.databaseId,

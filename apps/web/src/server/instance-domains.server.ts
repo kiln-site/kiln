@@ -41,7 +41,7 @@ import {
 import {
   addDatabaseName,
   databasePublicPortEffect,
-  setDatabaseNamesPort,
+  updateDatabaseName,
 } from "@/server/database-public.server"
 import {
   releaseHostname,
@@ -748,8 +748,9 @@ const databaseDomains: DomainKind = {
       )
       return yield* databaseDomain(target, added)
     }),
-  // As editing its row on the Domains table does: the port all its names
-  // are reached at. Renaming one is the page's alone.
+  // As editing its row on the Domains table does, by the same operation:
+  // the port all its names are reached at. A request here names no new
+  // hostname, so it renames none.
   update: (caller, target, { change, hostname, path }) =>
     Effect.gen(function* () {
       if (path !== undefined) return yield* noRoute(["path"])
@@ -760,16 +761,16 @@ const databaseDomains: DomainKind = {
         return yield* refused("A database's domain changes only its port")
       }
       const saved = yield* runOperation(
-        setDatabaseNamesPort,
+        updateDatabaseName,
         {
+          change: { port: change.port },
           databaseId: target.id,
           hostname,
-          port: change.port,
           relayId: target.relayId,
         },
         caller
       )
-      return yield* databaseDomain(target, { hostname, port: saved.port })
+      return yield* databaseDomain(target, saved)
     }),
   // As deleting its row on the Domains table does; its last closes it.
   remove: (caller, target, at) =>
