@@ -197,6 +197,7 @@ kiln domains list <id>
 kiln domains add <server-id> play.example.com
 kiln domains add <app-id> shop.example.com --port 3000 --primary
 kiln domains add <database-id> --port 5432
+kiln domains update <app-id> shop.example.com --www redirect --proxy
 kiln domains remove <id> <hostname>
 kiln domains primary <id> <hostname>
 kiln ports list <id>
@@ -269,13 +270,18 @@ the same Relay, as the database's Network page does: its containers join at
 once, and one without them yet joins when it next deploys or starts, as the
 command says.
 
-`kiln domains` lists, adds, removes and stars a game server's, an App's or a
-database's domains: a game server's join addresses (with `--port`, web
-routes), an App's web routes, a database's public names. A join address or
-a database's name is generated when the hostname is left out. Removing asks
-nothing; a database's last public name closes it to the internet. Where
-several web routes share a hostname, `--path` names one (`none` for the
-route with no path).
+`kiln domains` lists, adds, changes, removes and stars a game server's, an
+App's or a database's domains: a game server's join addresses (with
+`--port` or `--redirect-to`, web routes), an App's web routes, a database's
+public names. A join address or a database's name is generated when the
+hostname is left out. `list` shows whether each name goes through
+Cloudflare's proxy and a web route's options that differ from a new
+route's. `add` and `update` set a web route's label, `www`, HTTPS redirect,
+path stripping and redirect, and Cloudflare's proxy where Kiln keeps the
+name's DNS record; `update` also moves a web route's port or service, or a
+database's public port. Removing asks nothing; a database's last public
+name closes it to the internet. Where several web routes share a hostname,
+`--path` names one (`none` for the route with no path).
 
 `kiln ports` lists, adds, changes and removes a game server's or an App's
 ports, one at a time (`kiln server ports` and `kiln app ports` with the kind
