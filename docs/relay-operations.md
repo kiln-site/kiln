@@ -608,6 +608,24 @@ reach, its tickets, slots and limits are in
 - **One Relay process.** Lanes are in memory. A Relay restart abandons
   operations still running and records them as interrupted; durable workers
   (backups, provisioning, schedules) recover their own jobs as before.
+- **Changes derived from a read.** A lane orders changes; it can't tell
+  that one was derived from state another has changed since. Hearth's
+  lanes keep its own changes apart until one's answer never comes, when it
+  frees its lane while the Relay may still be making it. A request that
+  sends what it was derived from gets it checked inside the Relay's lane,
+  before anything changes: a game server's ports save
+  (`instance.network.ports.write`) with `expected` is refused
+  (`state_conflict`) unless every allocation, compared in full (ID, kind,
+  name, internal port, protocol and public port), and the game port set
+  aside for its next restart, or its absence, are as the Relay has them.
+  That is everything the caller decided from, so a save the Relay accepts
+  was derived from the ports as they stand. Having accepted it, the Relay
+  answers one that asks for nothing new (the same allocations, no new
+  lease, the same game port set aside) without touching the container,
+  and every answer says whether the save changed anything and whether it
+  made the container again, so the caller reports what happened rather
+  than inferring it. The Network page's save sends `expected: null` and is
+  saved as it is, recreating the container as before.
 - **Unknown outcomes remain possible.** Docker can apply a change and the
   Relay can stop before recording it, or a Relay can stay away past a
   change's deadline. Hearth reports those as unknown instead of guessing.

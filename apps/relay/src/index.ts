@@ -96,7 +96,7 @@ import {
   relayRemoveDatabaseConnectionSchema,
   relayInstancePortLeaseReleaseSchema,
   relayInstancePortLeaseRequestSchema,
-  relayInstancePortInputsSchema,
+  relayInstancePortsWriteSchema,
   relayProxyBrowserMetadataSchema,
   relayProxyReadInputSchema,
   relayCertificateCheckInputSchema,
@@ -4087,32 +4087,53 @@ async function executeControlRequest(
         (await snapshotHub.read()).instances.find(
           (candidate) => candidate.id === instance.id
         ) ?? relayInstanceSchema.parse(instance)
-      const ports = relayInstancePortInputsSchema.parse(payload.ports)
+      // `expected` is what a single port's change read, which the save is
+      // checked against; the Network page's whole-list save sends null.
+      const { expected, ports } = relayInstancePortsWriteSchema.parse(payload)
       const routes = await runRelayEffect(
         "relay.network.ports.routes",
         startup.state.listInstanceRoutes(instance.id)
       )
       return retainingInstance(retainedInstance, async () => {
-        const updated = await lifecycle.updateInstancePorts(
+        const stored = await runRelayEffect(
+          "relay.instance.pendingPrimaryPort.forPorts",
+          startup.state.getPendingPrimaryPort(instance.id)
+        )
+        const saved = await lifecycle.updateInstancePorts(
           instance.id,
           ports,
-          routes
+          routes,
+          {
+            expected,
+            pendingPrimaryPort: stored
+              ? {
+                  id: stored.id,
+                  internalPort: stored.internalPort,
+                  name: stored.name,
+                  protocol: stored.protocol,
+                }
+              : null,
+          }
         )
-        if (updated.pendingPrimaryPort) {
+        // A save that asked for nothing new leaves what's set aside.
+        if (saved.changed && saved.instance.pendingPrimaryPort) {
           await runRelayEffect(
             "relay.instance.pendingPrimaryPort.set",
             startup.state.setPendingPrimaryPort(
               instance.id,
-              updated.pendingPrimaryPort
+              saved.instance.pendingPrimaryPort
             )
           )
-        } else {
+        } else if (saved.changed) {
           await runRelayEffect(
             "relay.instance.pendingPrimaryPort.clear",
             startup.state.deletePendingPrimaryPort(instance.id)
           )
         }
-        return relayInstanceWithStoredName(updated)
+        return {
+          ...saved,
+          instance: await relayInstanceWithStoredName(saved.instance),
+        }
       })
     }
     case "instance.network.routes.read":

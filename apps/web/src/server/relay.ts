@@ -15,10 +15,6 @@ import {
   relayConsoleCommandSchema,
   relayConsoleCompletionInputSchema,
   relayConsoleCompletionSchema,
-  relayInstancePortLeaseReleaseSchema,
-  relayInstancePortLeaseRequestSchema,
-  relayInstancePortLeaseSchema,
-  relayInstancePortInputsSchema,
   relayInstanceResourceSnapshotSchema,
   relayMclogsUploadResultSchema,
   relayIdSchema,
@@ -40,7 +36,6 @@ import { z } from "zod"
 
 import {
   canReadRelayNode,
-  hasPlatformPermission,
   requireFileRootPermission,
   requireRelayPermission,
 } from "@/lib/access-control"
@@ -51,12 +46,17 @@ import {
   recordFileViewed,
   setFilePinned,
 } from "@/lib/file-activity"
-import {
-  instancePortsWritePermission,
-  type AccessPermission,
-} from "@/lib/permissions"
+import type { AccessPermission } from "@/lib/permissions"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { requireEligibleResourceUser } from "@/server/auth"
+import {
+  changeInstancePorts,
+  leaseInstancePort,
+  portLeaseInputSchema,
+  portLeaseReleaseInputSchema,
+  portsInputSchema,
+  releaseInstancePortLease,
+} from "@/server/instance-ports.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
   authorizedRelayEntry,
@@ -74,7 +74,6 @@ import {
 import { AuthenticationError, ExternalServiceError } from "@/effect/errors"
 import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { applyManagedDomainAddressesEffect } from "@/server/addresses.server"
-import { syncInstanceDomainAfterPortUpdateBestEffort } from "@/server/relay-port-update.server"
 import {
   cachedRelayJsonEffect,
   invalidateRelayCache,
@@ -91,7 +90,6 @@ import {
   relayConnectionProxyMode,
   relayConnectionState,
 } from "@/lib/relay-connection"
-import { dnsKey } from "@/lib/dns-operations"
 import { filePinsKey, fileRootKey } from "@/lib/file-lanes"
 import { exclusive, resourceKey, shared } from "@/operations/lanes"
 import {
@@ -173,18 +171,6 @@ const saveFileInputSchema = fileInputSchema.extend(
 const fileMutationInputSchema = z.intersection(
   instanceInputSchema,
   relayFileMutationInputSchema
-)
-
-const portsInputSchema = instanceInputSchema.extend({
-  ports: relayInstancePortInputsSchema,
-})
-
-const portLeaseInputSchema = instanceInputSchema.extend(
-  relayInstancePortLeaseRequestSchema.omit({ overridePortRange: true }).shape
-)
-
-const portLeaseReleaseInputSchema = instanceInputSchema.extend(
-  relayInstancePortLeaseReleaseSchema.shape
 )
 
 const consoleCommandInputSchema = instanceInputSchema.extend(
@@ -333,15 +319,6 @@ export const getRelayConnectionState = createServerFn({
   })
 })
 
-// What a change that provisions a game server's domains also holds, so
-// its DNS step runs inside it.
-const instanceDnsKey = (input: { instanceId: string; relayId: string }) =>
-  dnsKey({
-    relayId: input.relayId,
-    resourceId: input.instanceId,
-    resourceType: "instance",
-  })
-
 export const sendRelayConsoleCommand = createServerFn({ method: "POST" })
   .validator(consoleCommandInputSchema)
   .handler(async ({ data }) => {
@@ -445,18 +422,6 @@ export const getRelayInstanceResources = createServerFn({ method: "GET" })
     }
   })
 
-const changeInstancePorts = resourceOperation({
-  kind: "instance",
-  id: (input: z.infer<typeof portsInputSchema>) => input.instanceId,
-  name: "instance.ports.update",
-  lock: { part: "ports" },
-  // A new public port moves its domains' address.
-  alsoLocks: (input) => [exclusive(instanceDnsKey(input))],
-  doing: "Changing this game server's ports",
-  permission: (input) => instancePortsWritePermission(input.ports),
-  run: updateInstancePortsHandler,
-})
-
 export const updateInstancePorts = createServerFn({ method: "POST" })
   .validator(portsInputSchema)
   .handler(async ({ data }) =>
@@ -465,53 +430,6 @@ export const updateInstancePorts = createServerFn({ method: "POST" })
     })
   )
 
-async function updateInstancePortsHandler(
-  _user: AuthenticatedUser,
-  data: z.infer<typeof portsInputSchema>,
-  subject: string
-) {
-  const value = await relayInstanceRequest(
-    subject,
-    data.relayId,
-    `/v1/instances/${encodeURIComponent(data.instanceId)}/ports`,
-    {
-      body: JSON.stringify({ ports: data.ports }),
-      headers: { "Content-Type": "application/json" },
-      method: "PUT",
-    },
-    240_000
-  )
-  const instance = relayInstanceSchema.parse(value)
-  await syncInstanceDomainAfterPortUpdateBestEffort(
-    instance,
-    data.relayId,
-    data.ports
-  )
-  await runAppEffect(
-    "relay.snapshot.invalidate",
-    invalidateRelayCache(relayCachePolicy.snapshot(data.relayId))
-  )
-  publishRealtimeChange({
-    instance,
-    relayId: data.relayId,
-    type: "instance.upsert",
-  })
-  return { ...projectRelayInstanceOverview(instance), relayId: data.relayId }
-}
-
-const leaseInstancePort = resourceOperation({
-  kind: "instance",
-  id: (input: z.infer<typeof portLeaseInputSchema>) => input.instanceId,
-  name: "instance.port.reserve",
-  lock: "shared",
-  doing: "Changing this game server's ports",
-  permission: (input) =>
-    input.externalPort === undefined
-      ? "instance.network.write"
-      : "instance.network.public-port.write",
-  run: reserveInstancePortHandler,
-})
-
 export const reserveInstancePort = createServerFn({ method: "POST" })
   .validator(portLeaseInputSchema)
   .handler(async ({ data }) =>
@@ -519,57 +437,6 @@ export const reserveInstancePort = createServerFn({ method: "POST" })
       user: await instanceSessionUser(),
     })
   )
-
-async function reserveInstancePortHandler(
-  user: AuthenticatedUser,
-  data: z.infer<typeof portLeaseInputSchema>,
-  subject: string
-) {
-  const relay = await instanceRelay(data.relayId)
-  const response = await relayFetch(
-    relay,
-    `/v1/instances/${encodeURIComponent(data.instanceId)}/ports`,
-    {
-      body: JSON.stringify({
-        externalPort: data.externalPort,
-        leaseId: data.leaseId,
-        overridePortRange: hasPlatformPermission(
-          user,
-          "platform.network.override-public-port-range"
-        ),
-        protocol: data.protocol,
-      }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    },
-    undefined,
-    subject
-  )
-  const value = await response.json()
-  return relayInstancePortLeaseSchema.parse(value)
-}
-
-const releaseInstancePortLease = resourceOperation({
-  kind: "instance",
-  id: (input: z.infer<typeof portLeaseReleaseInputSchema>) => input.instanceId,
-  name: "instance.port.release",
-  lock: "shared",
-  doing: "Changing this game server's ports",
-  permission: () => "instance.network.write",
-  run: async (_user, data, subject) => {
-    await relayInstanceRequest(
-      subject,
-      data.relayId,
-      `/v1/instances/${encodeURIComponent(data.instanceId)}/ports`,
-      {
-        body: JSON.stringify({ leaseId: data.leaseId }),
-        headers: { "Content-Type": "application/json" },
-        method: "DELETE",
-      }
-    )
-    return { released: true as const }
-  },
-})
 
 export const releaseInstancePort = createServerFn({ method: "POST" })
   .validator(portLeaseReleaseInputSchema)

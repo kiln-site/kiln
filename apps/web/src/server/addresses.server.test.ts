@@ -33,6 +33,7 @@ import {
   getResourceWebHostnamesHandler,
   releaseWebHostnameHandler,
 } from "./web-hostname-access.server"
+import { updateInstancePort } from "./instance-ports.server"
 import { saveWebRoutes } from "./web-routes.server"
 
 // How a game server's addresses, an App's address and the hostnames their
@@ -119,6 +120,19 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
           status: mode === "traefik" ? "ready" : "hearth",
           warnings: [],
         },
+      }
+    }
+    // A save of ports that asks for nothing new: its Relay already has
+    // them, and says so.
+    if (operation === "instance.network.ports.write") {
+      return {
+        changed: false,
+        instance: (relays.instances[relay.id] ?? []).find(
+          (instance) =>
+            (instance as { id: string }).id ===
+            (payload as { instanceId?: string }).instanceId
+        ),
+        recreated: false,
       }
     }
     if (operation === "instance.network.routes.write") {
@@ -500,6 +514,66 @@ describeMysql("a game server's address and its web routes", () => {
           assert.deepEqual(yield* claims, {
             "arena.kiln.test": `instance ${serverId} on ${relayOne}`,
           })
+        })
+    )
+  })
+})
+
+describeMysql("a game server's address when its game port moves", () => {
+  layer(TestDatabase)((it) => {
+    // A save can move the game port on the Relay and never answer Hearth,
+    // which then never tells DNS. Naming that public port again finds it
+    // already there, and still has to bring the address in line.
+    it.effect(
+      "follows a public port named again after a save Hearth never heard back from",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const cloudflare = fakeCloudflare()
+          yield* runs(relayOne, gameServer(serverId))
+          yield* addAddress(relayOne, serverId, "arena")
+          assert.include(
+            cloudflare.records(),
+            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test"
+          )
+
+          // The Relay has it at 25566 now; nothing told Hearth's DNS.
+          relays.instances[relayOne] = [
+            gameServer(serverId, {
+              connectAddress: "203.0.113.10:25566",
+              managedByRelay: true,
+              ports: [
+                {
+                  externalPort: 25_566,
+                  id: "primary",
+                  internalPort: 25_565,
+                  kind: "primary",
+                  name: "Default Server",
+                  protocol: "tcp",
+                },
+              ],
+              publicPort: 25_566,
+            }),
+          ]
+
+          const change = yield* Effect.promise(() =>
+            runOperationPromise(
+              updateInstancePort,
+              {
+                externalPort: 25_566,
+                instanceId: serverId,
+                port: "primary",
+                relayId: relayOne,
+              },
+              { user }
+            )
+          )
+
+          assert.isFalse(change.changed)
+          assert.include(
+            cloudflare.records(),
+            "SRV _minecraft._tcp.arena.kiln.test 25566 arena.kiln.test"
+          )
         })
     )
   })
