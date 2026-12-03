@@ -52,6 +52,7 @@ import {
   durableOperation,
   queueDurableOperation,
   startDurableOperation,
+  whileMySqlIsAway,
 } from "@/operations/durable"
 import { exclusive, resourceKey, type Initiator } from "@/operations/lanes"
 import { inLanes } from "@/operations/operation"
@@ -1273,8 +1274,10 @@ function publishDeleted(input: DeletionInput): void {
 
 // Who its Relay is told asked, as a step is sent: whoever its row names
 // by then, as the one who asked for the deletion or to keep the resource.
+// Read again until MySQL answers: a step mustn't end, unsent, for that.
 const asker = (input: DeletionInput) =>
   loadResourceDeletionEffect(input.deletionId).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
     Effect.map((deletion) => (deletion ? askedAs(deletion) : undefined))
   )
 

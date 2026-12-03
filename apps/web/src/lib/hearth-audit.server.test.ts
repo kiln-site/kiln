@@ -35,11 +35,14 @@ describeMysql("Hearth audit", () => {
           subject: `cli/${credentialId}/user-1`,
         })
         yield* started
-        // A durable step sends a change again, under its ID, to a Relay
-        // that never saw it: it is the one change still.
+        // The connection dropped before its Relay had it. A durable step
+        // sends it again under its ID: it is the one change still, by who
+        // it named, and pending again, so how it goes this time is kept.
+        yield* recordRelayChangeFinished({ operationId, outcome: "not_run" })
         yield* started
-        const [pending] = yield* listAuditEvents({ limit: 10 })
+        const [pending, ...others] = yield* listAuditEvents({ limit: 10 })
         assert.strictEqual(pending?.outcome, "pending")
+        assert.lengthOf(others, 0)
 
         yield* recordRelayChangeFinished({
           errorCode: "operation_failed",

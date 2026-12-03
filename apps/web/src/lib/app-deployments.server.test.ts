@@ -579,6 +579,10 @@ describeMysql("App deployments", () => {
             emailVerifiedAt: new Date(0),
             role: "admin",
           })
+          yield* insertUser("manager", {
+            emailVerifiedAt: new Date(0),
+            role: "admin",
+          })
           yield* insertRows("relay_database_connection_import", {
             acknowledged_at: 0,
             configs_cleared_at: 0,
@@ -606,11 +610,36 @@ describeMysql("App deployments", () => {
           })
           yield* until(() => sentTo(kilnsOwn) === 1)
 
-          // Another test's deployment may be sent meanwhile: only these two.
+          // While that one builds, the CLI asks again and someone else's
+          // ask from a page joins it: the deployment that follows is
+          // theirs alone, with nothing of the credential it joined.
+          yield* askAppDeploymentEffect({
+            appId: throughCli,
+            relayId,
+            subject: cli,
+            trigger: "manual",
+            userId: "owner",
+          })
+          yield* askAppDeploymentEffect({
+            appId: throughCli,
+            relayId,
+            subject: "manager",
+            trigger: "manual",
+            userId: "manager",
+          })
+          relay.deployments.set(throughCli, {
+            ...relay.deployments.get(throughCli)!,
+            state: "succeeded",
+          })
+          yield* until(() => sentTo(throughCli) === 2)
+
+          // Another test's deployment may be sent meanwhile: only these.
           const askedAs = (appId: string) =>
-            relay.subjects[relay.sent.indexOf(appId)]
-          assert.strictEqual(askedAs(throughCli), cli)
-          assert.isUndefined(askedAs(kilnsOwn))
+            relay.sent.flatMap((sent, index) =>
+              sent === appId ? [relay.subjects[index]] : []
+            )
+          assert.deepStrictEqual(askedAs(throughCli), [cli, "manager"])
+          assert.deepStrictEqual(askedAs(kilnsOwn), [undefined])
         }).pipe(TestClock.withLive),
       60_000
     )

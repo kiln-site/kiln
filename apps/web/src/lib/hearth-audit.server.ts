@@ -144,7 +144,9 @@ function safeDetails(payload: unknown): Record<string, string> | null {
 /**
  * Records a Relay change as pending, before it's sent. A durable step sends
  * one again under its ID when its Relay never saw it: its record is the one
- * it has.
+ * it has, by whoever it first named, and pending again if all that was
+ * known of it was that it hadn't run or couldn't be told. What its Relay
+ * said of it stays.
  */
 export const recordRelayChangeStarted = Effect.fn(
   "audit.recordRelayChangeStarted"
@@ -171,7 +173,10 @@ export const recordRelayChangeStarted = Effect.fn(
         action, target_kind, target_id, relay_id, operation_id, outcome,
         details)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-     ON DUPLICATE KEY UPDATE id = id`,
+     ON DUPLICATE KEY UPDATE
+       finished_at = IF(outcome IN ('not_run', 'unknown'), NULL, finished_at),
+       error_code = IF(outcome IN ('not_run', 'unknown'), NULL, error_code),
+       outcome = IF(outcome IN ('not_run', 'unknown'), 'pending', outcome)`,
     [
       randomUUID(),
       now,

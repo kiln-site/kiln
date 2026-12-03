@@ -114,11 +114,12 @@ describeMysql("Deleting a game server or database", () => {
           yield* failBackup(yield* nextBackup(volumeId, null))
           yield* until(volumeId, ["failed"])
           yield* atRest
+          // By someone else, from a page.
           yield* cancelResourceDeletionEffect({
             kind: "volume",
             relayId,
             resourceId: volumeId,
-            user: owner,
+            user: stranger,
           })
           yield* until(volumeId, ["cancelled"])
           yield* atRest
@@ -137,7 +138,7 @@ describeMysql("Deleting a game server or database", () => {
             relay.subjects.filter(([operation]) => steps.includes(operation)),
             [
               ["resource.freeze", cli],
-              ["resource.unfreeze", owner.id],
+              ["resource.unfreeze", stranger.id],
               ["resource.freeze", cli],
               ["relay.volumes.delete", cli],
             ]
