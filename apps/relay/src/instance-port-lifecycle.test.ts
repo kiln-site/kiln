@@ -135,7 +135,8 @@ describe("instance port lifecycle", () => {
           name: allocation.name,
           protocol,
         })),
-        []
+        [],
+        asPersonEdited
       )
     await expect(widened("both")).rejects.toThrow(/already in use/u)
   })
@@ -156,7 +157,8 @@ describe("instance port lifecycle", () => {
         ...server.ports.map(sentBack),
         { internalPort: 24_454, name: "Voice chat", protocol: "udp" },
       ],
-      []
+      [],
+      asPersonEdited
     )
     const saved = (await allocations())!
     expect(saved).toHaveLength(2)
@@ -168,7 +170,8 @@ describe("instance port lifecycle", () => {
         saved.map((port) =>
           port.name === "Voice chat" ? { ...port, protocol: "both" } : port
         ),
-        []
+        [],
+        asPersonEdited
       )
       .catch((error: unknown) => error)
     expect(widened).toMatchObject({
@@ -177,6 +180,197 @@ describe("instance port lifecycle", () => {
       message: "Public port 30000/tcp is already in use",
     })
     expect(await allocations()).toEqual(saved)
+  })
+
+  it("refuses a save derived from ports it no longer has, and changes nothing", async () => {
+    const harness = await relayHarness({
+      KILN_RELAY_GAME_PORT_RANGE: "30000-30000",
+    })
+    const read = (await createGame(harness)).ports
+    const allocations = async () =>
+      (await harness.docker.inspectInstances())
+        .find(({ id }) => id === first)
+        ?.ports.map(sentBack)
+
+    // A port added from what was read lands.
+    await harness.lifecycle.updateInstancePorts(
+      first,
+      [
+        ...read.map(sentBack),
+        { internalPort: 24_454, name: "Voice chat", protocol: "udp" },
+      ],
+      [],
+      derivedFrom(read)
+    )
+    const saved = await allocations()
+    expect(saved).toHaveLength(2)
+
+    // Another change derived from the same read would drop it.
+    const stale = await harness.lifecycle
+      .updateInstancePorts(
+        first,
+        read.map((port) => ({ ...sentBack(port), internalPort: 7778 })),
+        [],
+        derivedFrom(read)
+      )
+      .catch((error: unknown) => error)
+    expect(stale).toMatchObject({
+      _tag: "RelayRefusalError",
+      code: "state_conflict",
+    })
+    expect(await allocations()).toEqual(saved)
+  })
+
+  it("refuses a save derived from a public port it has moved since", async () => {
+    const harness = await relayHarness({
+      KILN_RELAY_GAME_PORT_RANGE: "30000-30001",
+    })
+    const created = await createGame(harness)
+    const read = created.ports
+    const game = read[0]!
+    expect(game.externalPort).toBe(30_000)
+    const lease = await Effect.runPromise(
+      harness.lifecycle.reserveInstancePortEffect(first, {
+        externalPort: 30_001,
+        protocol: "tcp",
+      })
+    )
+
+    // The game port moves to 30001, which makes its container again.
+    const moved = await harness.lifecycle.updateInstancePorts(
+      first,
+      [{ ...sentBack(game), externalPort: 30_001, leaseId: lease.id }],
+      [],
+      derivedFrom(read)
+    )
+    expect(moved).toMatchObject({ changed: true, recreated: true })
+    const after = (await harness.docker.inspectInstances()).find(
+      ({ id }) => id === first
+    )!
+    expect(after.ports.map(({ externalPort }) => externalPort)).toEqual([
+      30_001,
+    ])
+    expect(after.containerId).not.toBe(created.containerId)
+
+    // A change derived from before the move, which would ask for 30000
+    // back beside a new internal port, is refused.
+    const stale = await harness.lifecycle
+      .updateInstancePorts(
+        first,
+        [{ ...sentBack(game), internalPort: 7778 }],
+        [],
+        derivedFrom(read)
+      )
+      .catch((error: unknown) => error)
+    expect(stale).toMatchObject({
+      _tag: "RelayRefusalError",
+      code: "state_conflict",
+    })
+    const unchanged = (await harness.docker.inspectInstances()).find(
+      ({ id }) => id === first
+    )!
+    expect(unchanged.ports).toEqual(after.ports)
+    expect(unchanged.containerId).toBe(after.containerId)
+  })
+
+  it("leaves the container as it is for a save that asks for nothing new", async () => {
+    const harness = await relayHarness({
+      KILN_RELAY_GAME_PORT_RANGE: "30000-30000",
+    })
+    const created = await createGame(harness)
+    const before = (await harness.docker.inspectInstances()).find(
+      ({ id }) => id === first
+    )!
+    expect(before.desiredState).toBe("running")
+
+    const saved = await harness.lifecycle.updateInstancePorts(
+      first,
+      created.ports.map(sentBack),
+      [],
+      derivedFrom(created.ports)
+    )
+    expect(saved).toMatchObject({ changed: false, recreated: false })
+    const after = (await harness.docker.inspectInstances()).find(
+      ({ id }) => id === first
+    )!
+    expect(after.containerId).toBe(before.containerId)
+    expect(after.desiredState).toBe("running")
+    expect(after.observedState).toBe(before.observedState)
+    expect(after.ports).toEqual(before.ports)
+  })
+
+  it("refuses a save derived from a game port set aside before another change of it", async () => {
+    const harness = await relayHarness()
+    // Running, and without its game port yet.
+    await harness.seedServer({ id: first, running: true })
+    const container = async () =>
+      (await harness.docker.inspectInstances()).find(({ id }) => id === first)!
+    const before = await container()
+    expect(before.ports).toEqual([])
+    const gamePort = (internalPort: number, protocol: "tcp" | "udp") => ({
+      id: "primary" as const,
+      internalPort,
+      name: "Default Server",
+      protocol,
+    })
+
+    // Set aside for its next restart: the ports change, the container
+    // doesn't.
+    const first7777 = await harness.lifecycle.updateInstancePorts(
+      first,
+      [gamePort(7777, "tcp")],
+      [],
+      {
+        expected: { allocations: [], pendingPrimaryPort: null },
+        pendingPrimaryPort: null,
+      }
+    )
+    expect(first7777).toMatchObject({
+      changed: true,
+      instance: { pendingPrimaryPort: gamePort(7777, "tcp") },
+      recreated: false,
+    })
+
+    // Another save moves it to 7778, and the Relay keeps that.
+    const kept = gamePort(7778, "tcp")
+    await harness.lifecycle.updateInstancePorts(first, [kept], [], {
+      expected: { allocations: [], pendingPrimaryPort: gamePort(7777, "tcp") },
+      pendingPrimaryPort: gamePort(7777, "tcp"),
+    })
+
+    // A change of its protocol derived from 7777 would put 7777 back.
+    const stale = await harness.lifecycle
+      .updateInstancePorts(first, [gamePort(7777, "udp")], [], {
+        expected: {
+          allocations: [],
+          pendingPrimaryPort: gamePort(7777, "tcp"),
+        },
+        pendingPrimaryPort: kept,
+      })
+      .catch((error: unknown) => error)
+    expect(stale).toMatchObject({
+      _tag: "RelayRefusalError",
+      code: "state_conflict",
+    })
+
+    // Derived from 7778 and asking for it again, it changes nothing.
+    const again = await harness.lifecycle.updateInstancePorts(
+      first,
+      [kept],
+      [],
+      {
+        expected: { allocations: [], pendingPrimaryPort: kept },
+        pendingPrimaryPort: kept,
+      }
+    )
+    expect(again).toMatchObject({
+      changed: false,
+      instance: { pendingPrimaryPort: kept },
+      recreated: false,
+    })
+    const after = await container()
+    expect(after.containerId).toBe(before.containerId)
+    expect(after.ports).toEqual([])
   })
 })
 
@@ -215,7 +409,18 @@ const gameRecipe = brickRecipeSchema.parse({
   "game-server": { game: "Test" },
 })
 
-// A port as a save sends it back, and as it says what it was derived from.
+// The Network page's save, of the list a person edited.
+const asPersonEdited = { expected: null, pendingPrimaryPort: null }
+
+// A save derived from these allocations, with no game port set aside.
+const derivedFrom = (
+  allocations: ReadonlyArray<RelayInstancePortAllocation>
+) => ({
+  expected: { allocations: [...allocations], pendingPrimaryPort: null },
+  pendingPrimaryPort: null,
+})
+
+// A port as a save sends it back.
 const sentBack = ({
   id,
   internalPort,

@@ -2307,6 +2307,34 @@ export const relayInstancePortAllocationsSchema = relayInstancePortArraySchema(
   relayInstancePortAllocationSchema
 )
 
+/**
+ * A game server's ports as a save of them was derived from: every
+ * allocation in full, public port included, and the game port set aside
+ * for its next restart, null when there's none. The Relay compares all of
+ * it with what it has, inside the server's lane and before it changes
+ * anything, and refuses the save (`state_conflict`) on any difference, so
+ * a save it accepts was derived from the ports as they stand.
+ */
+export const relayInstancePortsStateSchema = z
+  .object({
+    allocations: z.array(relayInstancePortAllocationSchema).max(16),
+    pendingPrimaryPort: relayInstancePendingPrimaryPortSchema.nullable(),
+  })
+  .strict()
+
+/**
+ * A save of a game server's whole list of ports. `expected` is the state a
+ * list derived inside Hearth's lane was derived from (one port added,
+ * changed or removed), which the Relay checks, and which lets it answer a
+ * list that asks for nothing new without touching the container. The
+ * Network page's save sends null: it saves the list a person edited, not
+ * one derived from a read, and the Relay saves it as it is.
+ */
+export const relayInstancePortsWriteSchema = z.object({
+  expected: relayInstancePortsStateSchema.nullable(),
+  ports: relayInstancePortInputsSchema,
+})
+
 export const relaySavedDatabaseConnectionSchema = z.object({
   databaseId: databaseIdSchema,
   relayId: relayIdSchema,
@@ -2378,6 +2406,19 @@ export const relayInstanceSchema = z.object({
   }),
   resources: relayInstanceResourcesSchema.nullable().default(null),
   provisioning: relayInstanceProvisioningSchema.optional(),
+})
+
+/**
+ * What a save of a game server's ports did: the server as it left it,
+ * whether it changed anything, and whether it made the container again.
+ * A game port set aside for the next restart changes the ports without
+ * making the container again; a save that asked for nothing new does
+ * neither.
+ */
+export const relayInstancePortsWriteResultSchema = z.object({
+  changed: z.boolean(),
+  instance: relayInstanceSchema,
+  recreated: z.boolean(),
 })
 
 export const tunnelBindingSchema = tunnelBindingInputSchema.extend({
@@ -3698,6 +3739,12 @@ export type RelayInstanceResources = z.infer<
 export type RelayInstanceLimits = z.infer<typeof relayInstanceLimitsSchema>
 export type RelayInstancePortInput = z.infer<
   typeof relayInstancePortInputSchema
+>
+export type RelayInstancePortsState = z.infer<
+  typeof relayInstancePortsStateSchema
+>
+export type RelayInstancePortsWriteResult = z.infer<
+  typeof relayInstancePortsWriteResultSchema
 >
 export type RelayInstancePortLease = z.infer<
   typeof relayInstancePortLeaseSchema

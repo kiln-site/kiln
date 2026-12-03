@@ -31,6 +31,8 @@ import type {
   RelayInstancePendingPrimaryPort,
   RelayInstancePortAllocation,
   RelayInstancePortInput,
+  RelayInstancePortsState,
+  RelayInstancePortsWriteResult,
   RelayInstancePortLease,
   RelayInstancePortLeaseRequest,
   RelayInstanceWebRoute,
@@ -2012,11 +2014,24 @@ export class LifecycleDriver {
     )
   }
 
+  /**
+   * Saves a game server's whole list of ports, and says what that did.
+   * `saved.pendingPrimaryPort` is the game port the Relay keeps set aside
+   * for its next restart. Given the state the list was derived from
+   * (`saved.expected`), the save is refused unless every allocation and
+   * that game port are as it says, and one that then asks for nothing new
+   * is answered without touching the container. The caller holds the
+   * server's lane, so nothing changes them between this check and the save.
+   */
   async updateInstancePorts(
     instanceId: string,
     requested: ReadonlyArray<RelayInstancePortInput>,
-    routes: ReadonlyArray<RelayInstanceWebRoute>
-  ): Promise<RelayInstance> {
+    routes: ReadonlyArray<RelayInstanceWebRoute>,
+    saved: {
+      readonly expected: RelayInstancePortsState | null
+      readonly pendingPrimaryPort: RelayInstancePendingPrimaryPort | null
+    }
+  ): Promise<RelayInstancePortsWriteResult> {
     const inspected = await this.#docker.inspectInstances()
     const instance = inspected.find((candidate) => candidate.id === instanceId)
     if (!instance) throw new Error("Instance not found")
@@ -2024,6 +2039,32 @@ export class LifecycleDriver {
       throw new Error(
         "Relay can only configure ports for containers it created"
       )
+    }
+    // As snapshots show it: set aside only while it has no game port.
+    const pendingPrimaryPort = instance.ports.some(
+      (allocation) => allocation.kind === "primary"
+    )
+      ? null
+      : saved.pendingPrimaryPort
+    if (saved.expected) {
+      if (
+        !portsAsExpected(instance.ports, pendingPrimaryPort, saved.expected)
+      ) {
+        throw RelayRefusalError.make({
+          code: "state_conflict",
+          message:
+            "This game server's ports changed after this change read them, so nothing was saved. Read them again and retry.",
+        })
+      }
+      if (asksNothingNew(instance, pendingPrimaryPort, requested)) {
+        return {
+          changed: false,
+          instance: pendingPrimaryPort
+            ? { ...instance, pendingPrimaryPort }
+            : instance,
+          recreated: false,
+        }
+      }
     }
     const existingById = new Map(
       instance.ports.map((allocation) => [allocation.id, allocation])
@@ -2073,13 +2114,17 @@ export class LifecycleDriver {
         })
       }
       return {
-        ...instance,
-        pendingPrimaryPort: {
-          id: "primary",
-          internalPort: primaryInput.internalPort,
-          name: "Default Server",
-          protocol: primaryInput.protocol,
+        changed: true,
+        instance: {
+          ...instance,
+          pendingPrimaryPort: {
+            id: "primary",
+            internalPort: primaryInput.internalPort,
+            name: "Default Server",
+            protocol: primaryInput.protocol,
+          },
         },
+        recreated: false,
       }
     }
 
@@ -2202,7 +2247,7 @@ export class LifecycleDriver {
         await this.reattachTailscaleMember(
           instanceTailscaleMemberId(instance.id)
         )
-        return updated
+        return { changed: true, instance: updated, recreated: true }
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -4970,6 +5015,78 @@ function allocatedPorts(
     ports.push(instance.publicPort)
   }
   return ports
+}
+
+// Whether a game server's ports stand as the state a save was derived from
+// says: the same allocations, each in full, and the same game port set
+// aside for its next restart, or none. Anything else could have changed
+// what the save asks for, so a save is accepted only from the ports as they
+// stand.
+function portsAsExpected(
+  allocations: ReadonlyArray<RelayInstancePortAllocation>,
+  pendingPrimaryPort: RelayInstancePendingPrimaryPort | null,
+  expected: RelayInstancePortsState
+): boolean {
+  const byId = new Map(expected.allocations.map((port) => [port.id, port]))
+  const pending = expected.pendingPrimaryPort
+  return (
+    byId.size === allocations.length &&
+    expected.allocations.length === allocations.length &&
+    allocations.every((allocation) => {
+      const port = byId.get(allocation.id)
+      return (
+        port !== undefined &&
+        port.kind === allocation.kind &&
+        port.name === allocation.name &&
+        port.internalPort === allocation.internalPort &&
+        port.externalPort === allocation.externalPort &&
+        port.protocol === allocation.protocol
+      )
+    }) &&
+    (pending === null || pendingPrimaryPort === null
+      ? pending === pendingPrimaryPort
+      : pending.name === pendingPrimaryPort.name &&
+        pending.internalPort === pendingPrimaryPort.internalPort &&
+        pending.protocol === pendingPrimaryPort.protocol)
+  )
+}
+
+// Whether a list asks for nothing its game server doesn't have: each of
+// its allocations sent back as it is, no new port and no new public port,
+// and a game port it has none of only as the one already set aside while
+// it runs (a stopped one would be given it now).
+function asksNothingNew(
+  instance: RelayInstance,
+  pendingPrimaryPort: RelayInstancePendingPrimaryPort | null,
+  requested: ReadonlyArray<RelayInstancePortInput>
+): boolean {
+  const byId = new Map(instance.ports.map((port) => [port.id, port]))
+  let kept = 0
+  for (const input of requested) {
+    if (input.id === undefined || input.leaseId !== undefined) return false
+    const existing = byId.get(input.id)
+    if (existing) {
+      if (
+        existing.name !== input.name ||
+        existing.internalPort !== input.internalPort ||
+        existing.protocol !== input.protocol
+      ) {
+        return false
+      }
+      kept += 1
+      continue
+    }
+    if (
+      input.id !== "primary" ||
+      pendingPrimaryPort === null ||
+      instance.desiredState !== "running" ||
+      pendingPrimaryPort.internalPort !== input.internalPort ||
+      pendingPrimaryPort.protocol !== input.protocol
+    ) {
+      return false
+    }
+  }
+  return kept === instance.ports.length
 }
 
 function allocatesPort(

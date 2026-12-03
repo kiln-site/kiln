@@ -375,7 +375,7 @@ function relayControlRequest(path: string, init?: RequestInit) {
   if (resource === "ports" && method === "PUT") {
     return {
       operation: "instance.network.ports.write" as const,
-      payload: { instanceId, ports: body.ports },
+      payload: { expected: body.expected, instanceId, ports: body.ports },
     }
   }
   if (resource === "ports" && method === "POST") {
