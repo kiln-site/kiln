@@ -11,15 +11,15 @@ import { runOperationPromise } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
-import { saveWebRoutes } from "./web-routes.server"
+import { addWebRoute } from "./web-routes.server"
 
 const relayId = "1".repeat(12)
 const serverId = "a".repeat(12)
 const siblingId = "b".repeat(12)
 const appId = "c".repeat(12)
 
-// The Relay is the boundary: it keeps the routes it is sent, and says
-// whose it was sent.
+// The Relay is the boundary: it has no routes to read, keeps none, and
+// says whose it was sent.
 const relay = vi.hoisted(() => ({
   saved: [] as Array<{ id: string; kind: string }>,
 }))
@@ -28,22 +28,24 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   relayRpc: async (
     _relay: unknown,
     operation: string,
-    payload: { id: string; kind: string; routes: ReadonlyArray<object> }
+    payload: { id: string; kind: string; routes?: ReadonlyArray<object> }
   ) => {
-    if (operation !== "instance.network.routes.write")
-      throw new Error(`Unexpected Relay request ${operation}`)
-    relay.saved.push({ id: payload.id, kind: payload.kind })
-    return {
+    const state = (routes: ReadonlyArray<object>) => ({
       edgeConnected: true,
       message: "Ready",
       proxyConnected: true,
       requiresRestart: false,
-      routes: payload.routes.map((route, index) => ({
+      routes: routes.map((route, index) => ({
         ...route,
         id: `0000000${index}`,
       })),
       status: "ready",
-    }
+    })
+    if (operation === "instance.network.routes.read") return state([])
+    if (operation !== "instance.network.routes.write")
+      throw new Error(`Unexpected Relay request ${operation}`)
+    relay.saved.push({ id: payload.id, kind: payload.kind })
+    return state(payload.routes ?? [])
   },
 }))
 vi.mock("@/lib/realtime-source.server", () => ({
@@ -95,7 +97,7 @@ const route = {
   www: "none" as const,
 }
 
-// Whether someone's save reached the Relay, for a game server or an App.
+// Whether someone's route reached the Relay, for a game server or an App.
 const saves = (
   userId: string,
   of:
@@ -104,10 +106,10 @@ const saves = (
 ) =>
   Effect.promise(() =>
     runOperationPromise(
-      saveWebRoutes,
+      addWebRoute,
       of.resourceType === "app"
-        ? { ...of, relayId, routes: [{ ...route, service: "web" }] }
-        : { ...of, relayId, routes: [route] },
+        ? { ...of, relayId, route: { ...route, service: "web" } }
+        : { ...of, relayId, route },
       { user: member(userId) }
     ).then(
       () => true,
@@ -115,7 +117,7 @@ const saves = (
     )
   )
 
-describeMysql("Saving an instance's web routes", () => {
+describeMysql("Changing an instance's web routes", () => {
   layer(TestDatabase)((it) => {
     it.effect(
       "takes changing its network, whatever kind it is, and not configuring an App",

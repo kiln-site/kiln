@@ -137,11 +137,11 @@ which runs the operation that kind's Network page runs:
   proxy asked of one being added, is refused saying so.
 - A game server's and an App's web routes are added, changed and removed
   one at a time by `webRoutes.add`, `webRoutes.update` and
-  `webRoutes.remove`, and an App's starred by `webRoutes.primary`. Each
-  reads the routes only once it holds the lane the page's whole-list save
-  (`webRoutes.save`) holds, and saves through the same handler, so a route
-  someone else saved meanwhile is kept, and one an App's Kiln file holds is
-  refused as the page's save refuses it. One added names its hostname and
+  `webRoutes.remove`, and an App's starred by `webRoutes.primary`: the
+  operations the Network page runs. Each reads the routes only once it
+  holds the instance's `#dns` lane, so a route someone else saved
+  meanwhile is kept, and one an App's Kiln file holds is refused. Its rules
+  are the operations', and this API only translates. One added names its hostname and
   its port or a redirect; an App's reaches its one service unless the
   request names one, and a Compose App's must. What else the route dialog
   sets (its label, `www`, `httpsRedirect`, `stripPrefix`, a redirect and
@@ -163,11 +163,11 @@ which runs the operation that kind's Network page runs:
 - Cloudflare's proxy switches only where Kiln keeps the name's record, as
   the dialog's switch does. A name under a domain managed elsewhere, in no
   zone Kiln has, or whose record Cloudflare already had has none, and
-  asking for it by name is refused rather than left as it was: turned on
-  for a route added (`proxyAsked`), either way for a route changed. Only
-  the route's own hostname is held to that: its `www` name takes the
-  switch where Kiln keeps it, as a page's whole save and a Kiln file's
-  routes say it of every name. A name added just now, whose record
+  asking for it is refused rather than left as it was: turned on for a
+  route added (`proxyAsked`), either way for a route changed. Only the
+  route's own hostname is held to that: its `www` name takes the switch
+  where Kiln keeps it. Left out, the route's names follow its hostname
+  where Kiln can, as the page's edit leaves them. A name added just now, whose record
   Cloudflare turns out to have had already, is found only once its DNS is
   reconciled: its route is saved without the proxy, and its answer says
   `proxied: null` with the status `external`.

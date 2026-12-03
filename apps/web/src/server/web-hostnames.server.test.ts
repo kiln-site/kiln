@@ -1,5 +1,4 @@
 import { assert, layer } from "@effect/vitest"
-import type { RelayInstanceWebRouteInput } from "@workspace/contracts"
 import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, afterEach, vi } from "vite-plus/test"
@@ -44,7 +43,11 @@ import {
   releaseKilnRoutesEffect,
   saveKilnRoutesEffect,
 } from "./kiln-file-routes.server"
-import { saveWebRoutes } from "./web-routes.server"
+import {
+  addWebRoute,
+  removeWebRoute,
+  updateWebRoute,
+} from "./web-routes.server"
 
 // Who's signed in, and what they may change, for the network page's read.
 const access = vi.hoisted(() => ({ canManage: true }))
@@ -714,23 +717,21 @@ describeMysql("web route hostnames", () => {
           // the file's: that is only the file's to say.
           yield* Effect.promise(() =>
             runOperationPromise(
-              saveWebRoutes,
+              addWebRoute,
               {
                 ...app,
-                routes: [
-                  {
-                    hostname: "mine.owner.example",
-                    httpsRedirect: true,
-                    kilnFile: true,
-                    name: "",
-                    path: null,
-                    redirect: null,
-                    service: "app",
-                    stripPrefix: true,
-                    targetPort: 3000,
-                    www: "none",
-                  },
-                ],
+                route: {
+                  hostname: "mine.owner.example",
+                  httpsRedirect: true,
+                  kilnFile: true,
+                  name: "",
+                  path: null,
+                  redirect: null,
+                  service: "app",
+                  stripPrefix: true,
+                  targetPort: 3000,
+                  www: "none",
+                },
               },
               { user }
             )
@@ -881,10 +882,11 @@ describeMysql("web route hostnames", () => {
           marked()
           yield* Effect.promise(() =>
             runOperationPromise(
-              saveWebRoutes,
+              updateWebRoute,
               {
                 ...app,
-                routes: mine as Array<RelayInstanceWebRouteInput>,
+                change: { name: "Mine" },
+                route: { hostname: "mine.owner.example" },
               },
               { user }
             )
@@ -915,6 +917,229 @@ describeMysql("web route hostnames", () => {
           relay.reads = false
         })
     )
+    it.effect(
+      "changes one route as its Network page does, asking for the proxy only when it's switched",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          access.canManage = true
+          relay.routes.length = 0
+          relay.reads = true
+          const cloudflare = fakeCloudflare([ownerZone, platformZone])
+          const user = { id: owner.id, role: "user" } as AuthenticatedUser
+          const page = (run: () => Promise<unknown>) =>
+            Effect.promise(() =>
+              run().then(
+                () => null,
+                (error: Error) => error.message
+              )
+            )
+          const routes = () =>
+            (relay.routes.at(-1)?.routes ?? []) as Array<{
+              hostname: string
+              name: string
+              www: string
+            }>
+          const proxied = (hostname: string) =>
+            Effect.map(
+              loadWebHostnameByNameEffect(hostname),
+              (row) => row?.proxied ?? null
+            )
+          // Cloudflare already has a record under one www name, so Kiln
+          // keeps none of its own there; another instance holds a name.
+          cloudflare.seed({
+            content: "elsewhere.example",
+            name: "www.shop.owner.example",
+            type: "CNAME",
+            zoneId: ownerZone.id,
+          })
+          yield* save(owner, ["taken.owner.example"], server)
+
+          // Added with the switch on, for a name Kiln keeps.
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                addWebRoute,
+                {
+                  ...app,
+                  proxied: true,
+                  route: {
+                    hostname: "shop.owner.example",
+                    httpsRedirect: true,
+                    name: "",
+                    path: null,
+                    redirect: null,
+                    service: "app",
+                    stripPrefix: true,
+                    targetPort: 3000,
+                    www: "none",
+                  },
+                },
+                { user }
+              )
+            )
+          )
+          assert.isTrue(yield* proxied("shop.owner.example"))
+          // The page knows it by the ID its Relay gave it.
+          const edit = (change: object) =>
+            page(() =>
+              runOperationPromise(
+                updateWebRoute,
+                { ...app, change, route: { id: "00000000" } },
+                { user }
+              )
+            )
+
+          // Edited with the switch left alone, it serves its www name too:
+          // that name follows it where Kiln can, and the record Cloudflare
+          // had stays as it was.
+          assert.isNull(yield* edit({ www: "serve" }))
+          assert.deepInclude(routes()[0], { www: "serve" })
+          assert.include(
+            cloudflare.records(),
+            "CNAME www.shop.owner.example elsewhere.example"
+          )
+
+          // Renamed, the new name is claimed and the old let go by the same
+          // save, and the new names go through the proxy as it did.
+          assert.isNull(yield* edit({ hostname: "store.owner.example" }))
+          assert.deepStrictEqual(
+            routes().map((route) => route.hostname),
+            ["store.owner.example"]
+          )
+          assert.deepStrictEqual(yield* claimedNames, [
+            "store.owner.example",
+            "taken.owner.example",
+            "www.store.owner.example",
+          ])
+          assert.isTrue(yield* proxied("store.owner.example"))
+          assert.isTrue(yield* proxied("www.store.owner.example"))
+          assert.notProperty(cloudflare.dns(), "shop.owner.example")
+
+          // A name the App holds keeps its switch, whatever route comes to
+          // answer on it: a proxied route moved onto a DNS-only name, with
+          // the switch left alone, leaves that name DNS-only.
+          const add = (hostname: string, switched?: boolean) =>
+            page(() =>
+              runOperationPromise(
+                addWebRoute,
+                {
+                  ...app,
+                  ...(switched === undefined ? {} : { proxied: switched }),
+                  route: {
+                    hostname,
+                    httpsRedirect: true,
+                    name: "",
+                    path: null,
+                    redirect: null,
+                    service: "app",
+                    stripPrefix: true,
+                    targetPort: 3000,
+                    www: "none",
+                  },
+                },
+                { user }
+              )
+            )
+          assert.isNull(yield* add("plain.owner.example"))
+          assert.isNull(yield* add("fast.owner.example", true))
+          assert.isFalse(yield* proxied("plain.owner.example"))
+          assert.isTrue(yield* proxied("fast.owner.example"))
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                updateWebRoute,
+                {
+                  ...app,
+                  change: { hostname: "plain.owner.example", path: "/fast" },
+                  route: { id: "00000002" },
+                },
+                { user }
+              )
+            )
+          )
+          assert.deepStrictEqual(
+            routes().map((route) => route.hostname),
+            [
+              "store.owner.example",
+              "plain.owner.example",
+              "plain.owner.example",
+            ]
+          )
+          assert.isFalse(yield* proxied("plain.owner.example"))
+
+          // A name another instance holds is refused, and nothing changes.
+          const before = routes()
+          assert.include(
+            yield* edit({ hostname: "taken.owner.example" }),
+            "taken.owner.example"
+          )
+          assert.deepStrictEqual(routes(), before)
+
+          // Renamed to a name Kiln keeps no record of with the switch
+          // turned on by hand, it is refused once the name is claimed:
+          // nothing is saved and the name is let go. Left alone, the switch
+          // doesn't stop the same rename.
+          assert.include(
+            yield* edit({ hostname: "shop.elsewhere.example", proxied: true }),
+            "Kiln doesn't manage shop.elsewhere.example"
+          )
+          assert.deepStrictEqual(routes(), before)
+          assert.notInclude(yield* claimedNames, "shop.elsewhere.example")
+          assert.isNull(
+            yield* edit({ hostname: "shop.elsewhere.example", name: "Moved" })
+          )
+          assert.deepInclude(routes()[0], {
+            hostname: "shop.elsewhere.example",
+            name: "Moved",
+          })
+
+          // Removed and put back as Undo does, it is where it was: first,
+          // so an App whose primary address is its first route keeps it.
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                removeWebRoute,
+                { ...app, route: { id: "00000000" } },
+                { user }
+              )
+            )
+          )
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                addWebRoute,
+                {
+                  ...app,
+                  position: 0,
+                  route: {
+                    hostname: "shop.elsewhere.example",
+                    httpsRedirect: true,
+                    name: "Moved",
+                    path: null,
+                    redirect: null,
+                    service: "app",
+                    stripPrefix: true,
+                    targetPort: 3000,
+                    www: "none",
+                  },
+                },
+                { user }
+              )
+            )
+          )
+          assert.deepStrictEqual(
+            routes().map((route) => route.hostname),
+            [
+              "shop.elsewhere.example",
+              "plain.owner.example",
+              "plain.owner.example",
+            ]
+          )
+          relay.reads = false
+        })
+    )
+
     it.effect(
       "opens a database with its first domain, gives its Relay each one after, and closes it with its last",
       () =>

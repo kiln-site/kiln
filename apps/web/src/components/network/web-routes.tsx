@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   primaryWebRoute,
   relayInstanceWebRouteInputSchema,
-  relayInstanceWebRouteInputsSchema,
   webRouteHostnames,
   webRouteUrl,
   wwwCounterpart,
@@ -52,10 +51,11 @@ import {
   resourceWebHostnamesQueryOptions,
   webRoutesQueryOptions,
 } from "@/lib/query-options"
-import { updateWebRoutes } from "@/server/domains"
+import { createWebRoute, deleteWebRoute, saveWebRoute } from "@/server/domains"
 import type {
   ResourceWebHostname,
   ResourceWebHostnames,
+  SaveWebRouteInput,
   WebHostnameCertificate,
 } from "@/server/domains"
 
@@ -72,6 +72,30 @@ const routePrefix = "route:"
 const heldPrefix = "held:"
 /** A redirect that leads somewhere other than one of the instance's routes. */
 const elsewhere = "elsewhere"
+
+/** What an edit changes of a route; the rest stays as it's saved then. */
+type RouteEdit = SaveWebRouteInput["change"]
+
+/**
+ * One change to an instance's routes, as the page asks it: each runs its
+ * own operation, which reads the routes once it holds them.
+ */
+type RouteChange =
+  | {
+      kind: "add"
+      /** Where Undo puts a removed route back; after the rest otherwise. */
+      position?: number
+      proxied?: boolean
+      route: RelayInstanceWebRouteInput
+    }
+  | {
+      change: RouteEdit
+      id: string
+      kind: "update"
+      /** The route as the edit leaves it, for the table while it saves. */
+      route: RelayInstanceWebRouteInput
+    }
+  | { id: string; kind: "remove" }
 
 export function isWebRouteRow(id: string): boolean {
   return id.startsWith(routePrefix)
@@ -213,40 +237,29 @@ export function useWebRoutes(
     enabled,
   })
   const save = useMutation({
-    mutationFn: ({
-      proxy,
-      routes,
-    }: {
-      proxy?: { hostnames: Array<string>; proxied: boolean }
-      routes: Array<RelayInstanceWebRouteInput>
-    }) => {
-      const parsed = relayInstanceWebRouteInputsSchema.safeParse(routes)
-      if (!parsed.success)
-        throw new Error(
-          parsed.error.issues[0]?.message ?? "Those routes can't be saved"
-        )
-      return resourceType === "app"
-        ? updateWebRoutes({
+    mutationFn: (change: RouteChange) => {
+      const of = { relayId, resourceId, resourceType }
+      switch (change.kind) {
+        case "add":
+          return createWebRoute({
             data: {
-              proxy,
-              relayId,
-              resourceId,
-              resourceType,
-              routes: routes.map((route) => ({
-                ...route,
-                service: route.service ?? defaultService,
-              })),
+              ...of,
+              route: change.route,
+              ...(change.position === undefined
+                ? {}
+                : { position: change.position }),
+              ...(change.proxied === undefined
+                ? {}
+                : { proxied: change.proxied }),
             },
           })
-        : updateWebRoutes({
-            data: {
-              proxy,
-              relayId,
-              resourceId,
-              resourceType,
-              routes: routes.map(({ service: _service, ...route }) => route),
-            },
+        case "update":
+          return saveWebRoute({
+            data: { ...of, change: change.change, id: change.id },
           })
+        case "remove":
+          return deleteWebRoute({ data: { ...of, id: change.id } })
+      }
     },
     onSuccess: (next) => {
       queryClient.setQueryData(
@@ -266,13 +279,37 @@ export function useWebRoutes(
 
   const saved = state.data?.routes
   const pendingApply = state.data?.status === "pending_restart"
-  // While a change saves, the table shows what was asked for.
-  const shown = save.isPending ? save.variables.routes : saved
+  // While a change saves, the table shows what was asked for, and the
+  // route it changes is busy.
+  const asked = save.isPending ? save.variables : undefined
+  const shown = React.useMemo(():
+    | ReadonlyArray<RelayInstanceWebRouteInput>
+    | undefined => {
+    if (!saved || !asked) return saved
+    switch (asked.kind) {
+      case "add": {
+        const at = Math.min(asked.position ?? saved.length, saved.length)
+        return [...saved.slice(0, at), asked.route, ...saved.slice(at)]
+      }
+      case "update":
+        return saved.map((route) =>
+          route.id === asked.id ? { ...asked.route, id: route.id } : route
+        )
+      case "remove":
+        return saved.filter((route) => route.id !== asked.id)
+    }
+  }, [asked, saved])
+  const busyId =
+    asked?.kind === "update"
+      ? asked.id
+      : asked?.kind === "add"
+        ? asked.route.id
+        : undefined
   const primaryRoute =
     primary && saved && !state.data?.primaryTunnelName
       ? primaryWebRoute(saved, state.data?.primaryRouteId ?? null)
       : null
-  // Every save replaces the whole list, so one waits for the last.
+  // One change at a time, so the table shows each as it saves.
   const idle = canWrite && saved !== undefined && !save.isPending
   const { checks, rows } = React.useMemo(() => {
     const found = new Map<string, RouteCheck>()
@@ -313,7 +350,7 @@ export function useWebRoutes(
       if (rowCheck) found.set(id, rowCheck)
       list.push({
         address,
-        busy: route.id === undefined,
+        busy: route.id === undefined || route.id === busyId,
         checks: rowCheck !== null,
         destination: route.redirect
           ? `→ ${target ? routeAddress(target) : shownUrl(route.redirect.to)}`
@@ -388,6 +425,7 @@ export function useWebRoutes(
     }
     return { checks: found, rows: list }
   }, [
+    busyId,
     defaultService,
     idle,
     kind,
@@ -411,7 +449,7 @@ export function useWebRoutes(
       ) ?? null,
     [names.data]
   )
-  const { mutate: saveRoutes } = save
+  const { mutate: changeRoutes } = save
   // Undo acts on the routes as they are when it's clicked, not as they were
   // when the toast appeared. Leaving the page takes its Undo away, since
   // the routes can change elsewhere after that.
@@ -427,26 +465,28 @@ export function useWebRoutes(
       toasts.clear()
     }
   }, [])
-  // No question asked: the toast that follows puts it back.
+  // No question asked: the toast that follows puts it back where it was,
+  // added again with its ID, so an App's primary address is the one it was,
+  // named or the first that serves.
   const remove = React.useCallback(
     (rowId: string) => {
       const route = findRoute(rowId)
       if (!saved || !route) return
-      const index = saved.indexOf(route)
+      const position = saved.indexOf(route)
+      const { kilnFile: _mark, ...restored } = route
       const restore = () => {
         const current = latest.current
-        if (!current.saved || current.pending) {
+        if (current.pending) {
           showToast({
             message: "Undo once the current change has saved",
             type: "warning",
           })
           return
         }
-        if (current.saved.some((candidate) => candidate.id === route.id)) return
-        const routes = [...current.saved]
-        routes.splice(Math.min(index, routes.length), 0, route)
-        saveRoutes(
-          { routes },
+        if (current.saved?.some((candidate) => candidate.id === route.id))
+          return
+        changeRoutes(
+          { kind: "add", position, route: restored },
           {
             onError: (cause) =>
               showToast({
@@ -457,8 +497,8 @@ export function useWebRoutes(
           }
         )
       }
-      saveRoutes(
-        { routes: saved.filter((candidate) => candidate !== route) },
+      changeRoutes(
+        { id: route.id, kind: "remove" },
         {
           onError: (cause) =>
             showToast({
@@ -486,7 +526,7 @@ export function useWebRoutes(
         }
       )
     },
-    [findRoute, saveRoutes, saved]
+    [changeRoutes, findRoute, saved]
   )
   return {
     canChange: names.data?.canChange ?? false,
@@ -502,7 +542,7 @@ export function useWebRoutes(
     primaryTunnelName: state.data?.primaryTunnelName ?? null,
     remove,
     rows,
-    save: save.mutateAsync,
+    change: save.mutateAsync,
     saved,
     saving: save.isPending,
   }
@@ -574,7 +614,12 @@ export function DomainPane({
   onCancel: () => void
   onDone: () => void
 }) {
-  const saved = web.saved ?? noRoutes
+  // Its routes as they were when the form opened: what it offers to
+  // redirect to, and what an edit is compared against, don't move under the
+  // person while they fill it in.
+  const [opened, setOpened] = React.useState(web.saved)
+  if (opened === undefined && web.saved !== undefined) setOpened(web.saved)
+  const saved = opened ?? noRoutes
   const others = React.useMemo(
     () => saved.filter((route) => route.id !== editing?.id),
     [editing?.id, saved]
@@ -647,11 +692,19 @@ export function DomainPane({
   const redirect = draft.join
     ? undefined
     : redirectTargets.find(({ id }) => id === draft.redirectId)
+  // How its name goes through Cloudflare's proxy unless it's switched, as
+  // its save leaves it: a name its instance holds stays as it is, and a
+  // new one follows the name the route had through the proxy.
+  const held = web.names?.hostnames.some(
+    (row) => row.hostname === hostname && row.status !== "removing"
+  )
+  const knownProxied = held
+    ? hostnameProxied(hostname, web.names)
+    : editing && hostnameProxied(editing.hostname, web.names) === true
+      ? true
+      : null
   // Kiln keeps no record for a name that's staying as it is, so it has no
   // proxy to switch.
-  const record = web.names?.hostnames.find((row) => row.hostname === hostname)
-  const knownProxied =
-    record && record.status !== "external" ? record.proxied : null
   const unmanaged =
     editing !== null && editing.hostname === hostname && knownProxied === null
   const proxied = draft.proxyChosen ? draft.proxied : (knownProxied ?? false)
@@ -712,23 +765,24 @@ export function DomainPane({
   }
 
   const submitWebsite = async () => {
-    // Saving sends every route, so not before they're all here, nor while
-    // another save is changing them.
-    if (!web.saved) return "Its routes are still loading."
+    // One change at a time, so the table shows each as it saves.
     if (web.saving) return "Another change is still saving."
-    const to = redirect
+    const chosen = redirect
       ? redirect.id === elsewhere
         ? editing?.redirect?.to
         : others
             .filter((route) => route.id === redirect.id)
             .map((route) => webRouteUrl(route))[0]
       : undefined
+    // The place it already led stays written as it was saved.
+    const led = editing?.redirect?.to
+    const to = chosen && led && sameUrl(chosen, led) ? led : chosen
+    // Said before it's sent; the save refuses it all the same.
     if (kind === "app" && typedService && !redirect && !draft.service?.trim())
       return "Enter the service this domain reaches."
     const route = {
       hostname,
       httpsRedirect: redirect ? true : draft.httpsRedirect,
-      id: editing?.id,
       name: draft.name.trim(),
       // A redirect from a path under the domain keeps matching that path.
       path: draft.path.trim() || null,
@@ -743,11 +797,13 @@ export function DomainPane({
       stripPrefix: draft.stripPrefix,
       targetPort: redirect ? null : Number(draft.targetPort) || null,
       www: redirect && draft.www === "serve" ? "redirect" : draft.www,
-      // An App of one service names none; the save fills its own in.
+      // An App of one service names none; the save gives it its own.
       ...(kind === "app" && draft.service?.trim()
         ? { service: draft.service.trim() }
         : {}),
     }
+    // Said in the form's words before it's sent; the save checks the route
+    // as its own.
     const parsed = relayInstanceWebRouteInputSchema.safeParse(route)
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path[0]
@@ -761,22 +817,27 @@ export function DomainPane({
     }
     if (!redirect && parsed.data.targetPort === null)
       return "Enter the port the domain serves."
-    const proxyChoice = unmanaged
-      ? undefined
-      : draft.proxyChosen
-        ? draft.proxied
-        : proxied || undefined
-    await web.save({
-      proxy:
-        proxyChoice === undefined
-          ? undefined
-          : { hostnames: webRouteHostnames(parsed.data), proxied: proxyChoice },
-      routes: editing
-        ? saved.map((candidate) =>
-            candidate.id === editing.id ? parsed.data : candidate
-          )
-        : [...saved, parsed.data],
-    })
+    // Only a switch the person turned is asked for, as they left it: left
+    // alone, the save carries the route's as it is, and never refuses it.
+    // A switch turned while another name was typed says nothing of a name
+    // that has none to turn.
+    const switched = draft.proxyChosen && !unmanaged ? draft.proxied : undefined
+    if (!editing) {
+      await web.change({
+        kind: "add",
+        route: parsed.data,
+        ...(switched === undefined ? {} : { proxied: switched }),
+      })
+      return null
+    }
+    const change = routeEdit(editing, parsed.data, switched)
+    if (Object.keys(change).length > 0)
+      await web.change({
+        change,
+        id: editing.id,
+        kind: "update",
+        route: parsed.data,
+      })
     return null
   }
 
@@ -909,6 +970,60 @@ export function DomainPane({
 }
 
 const noRoutes: ReadonlyArray<RelayInstanceWebRoute> = []
+
+/**
+ * What an edit changes of a route, field by field: the save changes only
+ * those, so what someone else changed meanwhile stays.
+ */
+function routeEdit(
+  before: RelayInstanceWebRoute,
+  after: RelayInstanceWebRouteInput,
+  proxied: boolean | undefined
+): RouteEdit {
+  const changed = <Key extends string, Value>(
+    key: Key,
+    value: Value | undefined,
+    was: unknown
+  ) => (value === undefined || value === was ? {} : { [key]: value })
+  // A redirect it already was changes by what changed of it, as the save
+  // merges it; one it becomes is sent whole.
+  const redirects =
+    after.redirect && before.redirect
+      ? {
+          ...changed("to", after.redirect.to, before.redirect.to),
+          ...changed(
+            "permanent",
+            after.redirect.permanent,
+            before.redirect.permanent
+          ),
+          ...changed(
+            "preservePath",
+            after.redirect.preservePath,
+            before.redirect.preservePath
+          ),
+        }
+      : after.redirect
+  const redirect =
+    redirects === null
+      ? before.redirect === null
+        ? undefined
+        : null
+      : Object.keys(redirects).length === 0
+        ? undefined
+        : redirects
+  return {
+    ...changed("hostname", after.hostname, before.hostname),
+    ...changed("path", after.path, before.path),
+    ...changed("name", after.name, before.name),
+    ...changed("www", after.www, before.www),
+    ...changed("httpsRedirect", after.httpsRedirect, before.httpsRedirect),
+    ...changed("stripPrefix", after.stripPrefix, before.stripPrefix),
+    ...changed("service", after.service, before.service),
+    ...changed("targetPort", after.targetPort ?? undefined, before.targetPort),
+    ...(redirect === undefined ? {} : { redirect }),
+    ...(proxied === undefined ? {} : { proxied }),
+  }
+}
 
 function listed(domains: ReadonlyArray<string>): string {
   return domains.length <= 1

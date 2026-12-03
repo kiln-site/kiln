@@ -767,16 +767,18 @@ function AppRouteDialog({
       address: app.hostname,
       identity: { id: app.id, kind: "app", relayId: app.relayId },
       name: app.name,
-      // An App of one service has nothing to choose between.
+      // An App of one service has nothing to choose between, and its
+      // route names none. A Compose App's are its file's to name, so even
+      // its one is chosen, and named.
       services:
-        services.length > 1
+        services.length > 1 || compose
           ? services.map((name) => ({
               address: appServiceAddress(app, name),
               name,
             }))
           : [],
     }),
-    [app, services]
+    [app, compose, services]
   )
   // What each service publishes, and what it only says it listens on that
   // could be a website's.

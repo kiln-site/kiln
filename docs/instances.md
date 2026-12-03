@@ -56,7 +56,7 @@ Every kind gets these from the platform.
 | Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                             |
 | Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                       |
 | Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list, one Port form, and one operation per port change by ID, which both pages and the CLI run, one port at a time |
-| Networking  | One page for every kind                         | Done: one Routes table, one Add Route dialog and one rail of networks for game servers, Apps and databases. Each kind still saves its routes its own way |
+| Networking  | One page for every kind                         | Done: one Routes table, one Add Route dialog and one rail of networks for game servers, Apps and databases. A game server's and an App's ports and web routes change one at a time, by the operations the CLI runs; a database's public names are still saved as one list by its page |
 | Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                           |
 | Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                              |
 | Move        | Move and duplicate every kind but a tunnel      | Done for game servers, databases, Apps and volumes: one operation, dialog, toast and notification ([Moving and duplicating](resource-migrations.md))     |
@@ -691,7 +691,8 @@ from a tag or an image name today.
     sent with it, with a new or existing database) and a database are
     created from it, from the Bricks it lists, and an App from its
     repository's Kiln file too; an instance's domains are listed, added,
-    removed and starred one at a time, and any instance's ports
+    changed, removed and starred one at a time, by the operations its
+    Network page runs, and any instance's ports
     (`kiln ports`, for a game server or an App) listed, added, changed and
     removed one at a time, the only way an App's ports change from the
     CLI; a database is connected to and disconnected from a game server, an

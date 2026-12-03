@@ -88,8 +88,9 @@ const routesOf = Effect.fn("KilnFile.routes.read")(function* (
   return relayInstanceWebRouteStateSchema.parse(state).routes
 })
 
-// Saved by what saves a person's: the same operation, hostname claims and
-// DNS records.
+// Saved whole, by the one operation that saves an instance's routes that
+// way: with the hostname claims and DNS records a person's one route at a
+// time is saved with.
 const save = (
   caller: PersonCaller,
   app: App,
@@ -101,7 +102,6 @@ const save = (
     return runOperationPromise(
       saveWebRoutes,
       {
-        byKilnFile: true,
         proxy,
         relayId: app.relayId,
         resourceId: app.id,
@@ -343,10 +343,10 @@ export const releaseKilnRoutesEffect = Effect.fn("KilnFile.routes.release")(
 )
 
 /**
- * An App's web routes as someone saves them by hand, each marked the
- * file's that is. Refuses a save that changes or takes away one its Kiln
- * file set, or switches Cloudflare's proxy for one's name: the file would
- * put it back when it next deploys.
+ * An App's web routes as someone saves them by hand, one route added,
+ * changed or removed, each marked the file's that is. Refuses a save that
+ * changes or takes away one its Kiln file set, or switches Cloudflare's
+ * proxy for one's name: the file would put it back when it next deploys.
  */
 export const withKilnRoutesEffect = Effect.fn("KilnFile.routes.byHand")(
   function* (
