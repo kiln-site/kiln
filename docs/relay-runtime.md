@@ -456,12 +456,16 @@ sides of one session can be lined up.
 
 A session the Relay dialed through Cloudflare also carries the request it
 went through: `kiln.relay.control.cf_ray`, from the `cf-ray` header of its
-upgrade, and `kiln.relay.control.cf_colo`, the data centre at the ray's end.
-Hearth reads it from the request and the Relay from Hearth's answer, so both
-name the same one. Hearth's logs of such a session also carry
+upgrade, and `kiln.relay.control.cf_colo`, the Cloudflare data centre at the
+ray's end. Hearth reads them from the request and the Relay from Hearth's
+answer, each on its own; they usually match, but the session ID is what lines
+the two sides up. A ray isn't guaranteed unique, so search by time as well. The
+colo is where Cloudflare took the connection, which isn't necessarily what
+closed it. Hearth's logs of such a session also carry
 `network.peer.address`, the address its socket is connected to, and
-`client.address`, the one it takes from `X-Forwarded-For`. Each is null when
-there's none, as on a connection Hearth opened.
+`client.address`, the first `X-Forwarded-For` address, which whoever is in
+front of Hearth sets and Hearth doesn't verify. Each is null when there's
+none, as on a connection Hearth opened.
 
 | Log                                                               | From   | Says                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
