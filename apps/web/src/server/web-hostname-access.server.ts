@@ -322,12 +322,13 @@ export async function saveClaimingWebRouteHostnames<T>(
   resource: WebHostnameResource,
   hostnames: ReadonlyArray<string>,
   save: () => Promise<T>,
-  proxy: ReadonlyArray<WebHostnameProxyChange> = []
+  proxy: ReadonlyArray<WebHostnameProxyChange> = [],
+  proxyKeptOnly = false
 ): Promise<T> {
   return runAppEffect(
     "webHostnames.claimAndSave",
     saveWebRouteHostnamesEffect(
-      { actor: domainActor(user), hostnames, proxy, resource },
+      { actor: domainActor(user), hostnames, proxy, proxyKeptOnly, resource },
       promiseEffect(save)
     ).pipe(
       // The save's own failure passes through as it was thrown.

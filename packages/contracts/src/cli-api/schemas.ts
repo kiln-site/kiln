@@ -15,6 +15,11 @@ import {
   MINIMUM_CPU_LIMIT_MILLIS,
   MINIMUM_MEMORY_LIMIT_BYTES,
 } from "../resource-limits.js"
+import {
+  WEB_ROUTE_NAME_MAX_LENGTH,
+  WEB_ROUTE_REDIRECT_MAX_LENGTH,
+  WEB_ROUTE_WWW_MODES,
+} from "../web-routes.js"
 
 // What the CLI API answers. Each is defined for the CLI: small, stable, and
 // safe to show, so a field that isn't here can't leak through it. No
@@ -1075,6 +1080,31 @@ export const CliBackupDeleted = Schema.Struct({
 // An instance's domains: a game server's join addresses and web routes, an
 // App's web routes and its own address, a database's public names.
 
+/** Whether a web route's hostname's www counterpart redirects or serves. */
+export const CliDomainWww = Schema.Literals(WEB_ROUTE_WWW_MODES)
+
+/** The label a web route is shown with beside its hostname. */
+export const CliDomainLabel = Schema.String.check(
+  Schema.isMaxLength(WEB_ROUTE_NAME_MAX_LENGTH)
+)
+
+/**
+ * The URL a web route sends its visitors to instead of a port. Bounded
+ * here; Hearth checks it as a route's redirect is saved.
+ */
+export const CliDomainRedirectTo = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(WEB_ROUTE_REDIRECT_MAX_LENGTH)
+)
+
+export const CliDomainRedirect = Schema.Struct({
+  to: Schema.String,
+  // 301 rather than 302.
+  permanent: Schema.Boolean,
+  // The request's path and query follow the destination's.
+  preservePath: Schema.Boolean,
+})
+
 export const CliDomain = Schema.Struct({
   hostname: Schema.String,
   // A game server's join address, a web route, or a database's public name.
@@ -1091,6 +1121,19 @@ export const CliDomain = Schema.Struct({
   path: Schema.NullOr(Schema.String),
   // Why its DNS last failed.
   error: Schema.NullOr(Schema.String),
+  // Whether its record goes through Cloudflare's proxy (false: DNS only);
+  // null where Kiln keeps no record of its own for it.
+  proxied: Schema.NullOr(Schema.Boolean),
+  // A web route's label, empty when it has none. This and the rest are
+  // null for anything but a web route.
+  name: Schema.NullOr(Schema.String),
+  www: Schema.NullOr(CliDomainWww),
+  // Whether plain HTTP redirects to HTTPS, rather than being served too.
+  httpsRedirect: Schema.NullOr(Schema.Boolean),
+  // Whether its path is taken off before the request reaches the port.
+  stripPrefix: Schema.NullOr(Schema.Boolean),
+  // Where it sends its visitors instead of a port.
+  redirect: Schema.NullOr(CliDomainRedirect),
 })
 
 export const CliDomains = Schema.Struct({ domains: Schema.Array(CliDomain) })
@@ -1114,22 +1157,68 @@ export const CliDomainPath = Schema.String.check(
   Schema.isMaxLength(256)
 )
 
+const CliDomainPort = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 65_535 })
+)
+
+const CliDomainService = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u)
+)
+
+// What a web route takes beside where it answers and what it reaches, and
+// whether its name goes through Cloudflare's proxy. Each left out is what
+// a new route has, or what it had.
+const routeOptions = {
+  name: Schema.optionalKey(CliDomainLabel),
+  www: Schema.optionalKey(CliDomainWww),
+  httpsRedirect: Schema.optionalKey(Schema.Boolean),
+  stripPrefix: Schema.optionalKey(Schema.Boolean),
+  proxied: Schema.optionalKey(Schema.Boolean),
+}
+
 /**
- * A domain to add. A game server's is a join address, or with a port a web
- * route; an App's a web route, to its one service unless one is named; a
- * database's a public name, whose first opens it at the port given. A
- * hostname left out is generated, for a join address or a database's name.
+ * A domain to add. A game server's is a join address, or with a port or a
+ * redirect a web route; an App's a web route, to its one service unless
+ * one is named; a database's a public name, whose first opens it at the
+ * port given. A hostname left out is generated, for a join address or a
+ * database's name. A route's options left out are a new route's, and its
+ * name's proxy stays as it is.
  */
 export const CliDomainRequest = Schema.Struct({
   hostname: Schema.optionalKey(CliDomainHostname),
-  port: Schema.optionalKey(
-    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
-  ),
-  service: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u))
-  ),
+  port: Schema.optionalKey(CliDomainPort),
+  service: Schema.optionalKey(CliDomainService),
   path: Schema.optionalKey(CliDomainPath),
   primary: Schema.optionalKey(Schema.Boolean),
+  ...routeOptions,
+  // A redirect has no port; kept permanent and with its path unless asked.
+  redirect: Schema.optionalKey(
+    Schema.Struct({
+      to: CliDomainRedirectTo,
+      permanent: Schema.optionalKey(Schema.Boolean),
+      preservePath: Schema.optionalKey(Schema.Boolean),
+    })
+  ),
+})
+
+/**
+ * A change to one domain: what it names changes, and the rest stays. A
+ * redirect given is merged into the one it has (a route that has none
+ * needs `to`) and takes its port away; null makes it serve a port again.
+ */
+export const CliDomainUpdateRequest = Schema.Struct({
+  port: Schema.optionalKey(CliDomainPort),
+  service: Schema.optionalKey(CliDomainService),
+  ...routeOptions,
+  redirect: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        to: Schema.optionalKey(CliDomainRedirectTo),
+        permanent: Schema.optionalKey(Schema.Boolean),
+        preservePath: Schema.optionalKey(Schema.Boolean),
+      })
+    )
+  ),
 })
 
 export const CliDomainRemoved = Schema.Struct({

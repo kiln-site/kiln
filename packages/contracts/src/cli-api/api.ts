@@ -49,6 +49,7 @@ import {
   CliDomainPath,
   CliDomainRemoved,
   CliDomainRequest,
+  CliDomainUpdateRequest,
   CliDomains,
   CliDownloadRequest,
   CliFile,
@@ -356,7 +357,7 @@ export class CliActivityApi extends HttpApiGroup.make("activity").add(
 
 /**
  * An instance's domains, by its ID: a game server's, an App's or a
- * database's. One to remove or star is named by its hostname, and by its
+ * database's. One to change, remove or star is named by its hostname, and by its
  * path, or `none` for the one with no path, where several web routes
  * answer on it.
  */
@@ -368,6 +369,12 @@ export class CliDomainsApi extends HttpApiGroup.make("domains").add(
   HttpApiEndpoint.post("add", "/instances/:id/domains", {
     params: instance,
     payload: CliDomainRequest,
+    success: CliDomain,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("update", "/instances/:id/domains/:hostname", {
+    params: { ...instance, hostname: CliDomainHostname },
+    query: { path: Schema.optionalKey(CliDomainPath) },
+    payload: CliDomainUpdateRequest,
     success: CliDomain,
   }).middleware(CliChanges),
   HttpApiEndpoint.delete("remove", "/instances/:id/domains/:hostname", {

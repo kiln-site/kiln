@@ -125,6 +125,23 @@ export function webHostnameProxied(
   return row.proxied
 }
 
+/**
+ * Whether the record Kiln keeps for a hostname goes through Cloudflare's
+ * proxy, as its row on a Network page says; null where Kiln keeps none of
+ * its own: a name managed elsewhere, or one whose record Cloudflare already
+ * had. Only where it isn't null is there a proxy to switch.
+ */
+export function keptRecordProxied(
+  row: Pick<
+    Address,
+    "connectionId" | "existingRecord" | "game" | "proxied" | "status"
+  >
+): boolean | null {
+  return row.connectionId === null || row.status === "external"
+    ? null
+    : webHostnameProxied(row)
+}
+
 interface AddressRow extends RowDataPacket {
   created_at: number
   existing_record_content: string | null

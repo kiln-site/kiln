@@ -370,3 +370,40 @@ export const addDatabaseName = operation<
   }),
   publish: ({ input }) => publishDatabasePublicChange(input),
 })
+
+/**
+ * Changes the port a database's names are reached at, as editing one of
+ * them on its Domains table does: the same port for each. Its names are
+ * read once its lanes are held, so one added meanwhile is kept, and saved
+ * as its Domains table saves them all.
+ */
+export const setDatabaseNamesPort = operation<
+  DatabasePublicScope & { hostname: string; port: number }
+>()({
+  name: "database.names.port",
+  doing: "Changing this database's domains",
+  authorize: authorizePublic,
+  locks: ({ input }) => databasePublicLocks(input),
+  run: (args) =>
+    Effect.gen(function* () {
+      const { hostname, port, ...scope } = args.input
+      const names = yield* namesOf(databaseResource(scope))
+      if (!names.includes(canonicalHostname(hostname))) {
+        return yield* ResourceNotFoundError.make({
+          message: `${hostname} isn't one of this database's domains`,
+          resource: "domain",
+        })
+      }
+      return yield* saveDatabaseNamesEffect(
+        scope,
+        { hostnames: names, port },
+        yield* asking(args)
+      )
+    }),
+  audit: ({ input }) => ({
+    id: input.databaseId,
+    kind: "database",
+    relayId: input.relayId,
+  }),
+  publish: ({ input }) => publishDatabasePublicChange(input),
+})

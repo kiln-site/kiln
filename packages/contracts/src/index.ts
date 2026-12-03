@@ -38,6 +38,9 @@ import {
 } from "./resource-limits.js"
 import { relayInstanceStateReasonSchema } from "./instance-state-reason.js"
 import {
+  WEB_ROUTE_NAME_MAX_LENGTH,
+  WEB_ROUTE_REDIRECT_MAX_LENGTH,
+  WEB_ROUTE_WWW_MODES,
   webRouteEndpoints,
   webRouteHostnames,
   wwwCounterpart,
@@ -1787,11 +1790,14 @@ export const relayInstanceWebRouteIdSchema = z.union([
 ])
 
 // A label shown beside the hostname. Empty when the route has none.
-export const relayInstanceWebRouteNameSchema = z.string().trim().max(32)
+export const relayInstanceWebRouteNameSchema = z
+  .string()
+  .trim()
+  .max(WEB_ROUTE_NAME_MAX_LENGTH)
 
 // Whether the hostname's www counterpart (www.example.com for example.com,
 // or example.com for www.example.com) redirects to it or serves the same.
-export const relayWebRouteWwwSchema = z.enum(["none", "redirect", "serve"])
+export const relayWebRouteWwwSchema = z.enum(WEB_ROUTE_WWW_MODES)
 
 // A route that sends its visitors to another URL instead of a port.
 export const relayWebRouteRedirectSchema = z
@@ -1804,7 +1810,7 @@ export const relayWebRouteRedirectSchema = z
         normalize: true,
         protocol: /^https?$/u,
       })
-      .max(2_048),
+      .max(WEB_ROUTE_REDIRECT_MAX_LENGTH),
   })
   .strict()
 

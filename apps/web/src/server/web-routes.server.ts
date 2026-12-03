@@ -1,19 +1,25 @@
 import {
   APP_SERVICE,
   NO_ROUTE_PATH,
+  relayInstanceWebRouteInputSchema,
   relayInstanceWebRouteStateSchema,
   relayWebRouteInputsSchemaFor,
   webRouteHostnames,
   webRouteService,
   type AppBrickWeb,
   type RelayInstanceWebRouteInput,
+  type WebRouteWww,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { loadTunnelNameEffect, tunnelNameOf } from "@/effect/tunnel-names"
 import { runAppEffect } from "@/effect/runtime"
-import type { WebHostnameResource } from "@/effect/addresses"
+import {
+  keptRecordProxied,
+  listResourceWebHostnamesEffect,
+  type WebHostnameResource,
+} from "@/effect/addresses"
 import {
   loadPrimaryAddressEffect,
   setPrimaryAddressEffect,
@@ -248,12 +254,21 @@ export const addWebRoute = operation<
   WebRoutesResource & {
     /** Makes it its App's primary address, as its star does. */
     primary?: boolean
+    /**
+     * Puts its names through Cloudflare's proxy, or not, as the dialog's
+     * switch does; left out, they stay as they are.
+     */
+    proxied?: boolean
     route: RelayInstanceWebRouteInput
   }
 >()({
   ...changingRoutes,
   name: "webRoutes.add",
-  run: ({ context: user, input: { primary, route, ...resource }, subject }) =>
+  run: ({
+    context: user,
+    input: { primary, proxied, route, ...resource },
+    subject,
+  }) =>
     promiseEffect(async () => {
       const app = { appId: resource.resourceId, relayId: resource.relayId }
       // Refused before it's saved: a route that can't be the primary asked
@@ -275,7 +290,11 @@ export const addWebRoute = operation<
       const { routes } = await routesOn(relay, resource, subject)
       const state = await saveWebRoutesHandler(
         user,
-        { ...resource, routes: changedRoutes(resource, [...routes, route]) },
+        {
+          ...resource,
+          ...proxyOf(route, proxied),
+          routes: changedRoutes(resource, [...routes, route]),
+        },
         subject
       )
       return primary
@@ -305,6 +324,123 @@ export const removeWebRoute = operation<
           routes: changedRoutes(
             resource,
             routes.filter((route) => route.id !== gone.id)
+          ),
+        },
+        subject
+      )
+    }),
+})
+
+// The dialog's switch for a route's names, its www name too, when asked.
+const proxyOf = (
+  route: RelayInstanceWebRouteInput,
+  proxied: boolean | undefined
+) =>
+  proxied === undefined
+    ? {}
+    : { proxy: { hostnames: webRouteHostnames(route), proxied } }
+
+/**
+ * A change to one web route, as the route dialog's edit makes it: what it
+ * names changes, and the rest stays as the route is saved.
+ */
+export interface WebRouteChange {
+  targetPort?: number | undefined
+  service?: string | undefined
+  name?: string | undefined
+  www?: WebRouteWww | undefined
+  httpsRedirect?: boolean | undefined
+  stripPrefix?: boolean | undefined
+  /**
+   * Merged into the redirect it has, so one it hasn't needs `to`, and it
+   * then has no port. Null makes it serve a port again.
+   */
+  redirect?:
+    | {
+        to?: string | undefined
+        permanent?: boolean | undefined
+        preservePath?: boolean | undefined
+      }
+    | null
+    | undefined
+  /** Puts its names through Cloudflare's proxy, or takes them out. */
+  proxied?: boolean | undefined
+}
+
+// The route as the change leaves it, checked when it's saved with the rest.
+function changedRoute(
+  route: RelayInstanceWebRouteInput,
+  change: WebRouteChange
+): RelayInstanceWebRouteInput {
+  const { proxied: _proxied, redirect: asked, targetPort, ...options } = change
+  const redirect =
+    asked === undefined
+      ? route.redirect
+      : asked === null
+        ? null
+        : { ...route.redirect, ...definedOf(asked) }
+  if (redirect && redirect.to === undefined) {
+    throw InvalidRequestError.make({
+      message: "Give the URL it redirects to",
+    })
+  }
+  const parsed = relayInstanceWebRouteInputSchema.safeParse({
+    ...route,
+    ...definedOf(options),
+    redirect,
+    // A redirect sends its visitors elsewhere, so it serves no port.
+    targetPort: targetPort ?? (asked ? null : route.targetPort),
+  })
+  if (!parsed.success) {
+    throw InvalidRequestError.make({
+      message: parsed.error.issues[0]?.message ?? "That route can't be saved",
+    })
+  }
+  return parsed.data
+}
+
+const definedOf = <A extends object>(value: A) =>
+  Object.fromEntries(
+    Object.entries(value).filter(([, field]) => field !== undefined)
+  ) as { [K in keyof A]?: Exclude<A[K], undefined> }
+
+/**
+ * Changes the one web route answering where it's asked, read once its DNS
+ * is held, so a change made meanwhile is kept, and saves it with the rest
+ * as the whole list is. Its names' proxy switches only where Kiln keeps
+ * their record, as the dialog's switch does for a route it edits.
+ */
+export const updateWebRoute = operation<
+  WebRoutesResource & { at: WebRouteAt; change: WebRouteChange }
+>()({
+  ...changingRoutes,
+  name: "webRoutes.update",
+  run: ({ context: user, input: { at, change, ...resource }, subject }) =>
+    promiseEffect(async () => {
+      const relay = await activeRelay(resource.relayId)
+      const { routes } = await routesOn(relay, resource, subject)
+      const route = findWebRoute(routes, at)
+      if (change.proxied !== undefined) {
+        const names = await runAppEffect(
+          "webHostnames.resource",
+          listResourceWebHostnamesEffect(resource)
+        )
+        const row = names.find((name) => name.hostname === route.hostname)
+        if (!row || keptRecordProxied(row) === null) {
+          throw InvalidRequestError.make({
+            message: `Kiln doesn't manage ${route.hostname}'s DNS record, so it has no Cloudflare proxy to switch`,
+          })
+        }
+      }
+      const next = { ...changedRoute(route, change), id: route.id }
+      return saveWebRoutesHandler(
+        user,
+        {
+          ...resource,
+          ...proxyOf(next, change.proxied),
+          routes: changedRoutes(
+            resource,
+            routes.map((other) => (other.id === route.id ? next : other))
           ),
         },
         subject
@@ -351,7 +487,10 @@ async function saveWebRoutesHandler(
           subject
         )
       ),
-    proxy
+    proxy,
+    // A Kiln file's routes switch the proxy where Kiln can; a person's
+    // switch is refused where it can't.
+    !byKilnFile
   )
   publishRealtimeChange({
     audience: { kind: "relays", relayIds: [relay.id] },
@@ -543,18 +682,14 @@ async function serveNewAppHandler(
     user,
     {
       ...resource,
+      // Otherwise as a new route is, which the route's schema says.
       routes: [
-        {
+        relayInstanceWebRouteInputSchema.parse({
           hostname,
-          httpsRedirect: true,
-          name: "",
           path: null,
-          redirect: null,
           service: input.web.service ?? APP_SERVICE,
-          stripPrefix: true,
           targetPort: input.web.port,
-          www: "none",
-        },
+        }),
       ],
     },
     subject
