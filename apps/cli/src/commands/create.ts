@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto"
 
 import {
+  type CliCreatedApp,
   CliGitHubRepository,
   CliSourceId,
   isInstanceId,
   MAXIMUM_APP_FILE_LENGTH,
 } from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
-import { Command, Flag } from "effect/cli"
+import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { usageError } from "../errors.js"
@@ -39,15 +40,35 @@ const textFlag = (name: string, description: string) =>
 const isRepository = Schema.is(CliGitHubRepository)
 const isSourceId = Schema.is(CliSourceId)
 
-// What only a repository source takes, by the flag that sets it.
-const repositoryFlags = ["source", "branch", "path", "no-auto-deploy"] as const
+// An App that was made, whatever it was made from.
+const created = (app: typeof CliCreatedApp.Type) =>
+  answer(
+    app,
+    (made) =>
+      lines([
+        `Created ${made.name} (${made.id}).`,
+        ...(made.databaseId
+          ? [`Connected to database ${made.databaseId}.`]
+          : []),
+      ]),
+    undefined,
+    // Made either way: what didn't happen after is a warning.
+    (made) =>
+      lines(
+        [made.sourceError, made.routeError, made.deployError]
+          .filter((error) => error !== null)
+          .map((error) => `Warning: ${error}`)
+      )
+  )
 
-/** `kiln apps create <relay-id> <brick> --name <name> [...]`. */
+/** `kiln apps create <relay-id> [brick] --name <name> [...]`. */
 export const createApp = Command.make(
   "create",
   {
     relayId,
-    brick: brickArgument(),
+    brick: brickArgument(
+      "A Brick's ID, as `kiln bricks list` shows it, or its HTTPS address; left out with --kiln-file"
+    ).pipe(Argument.optional),
     name: instanceName,
     variable: variableFlag,
     repo: Flag.String("repo").pipe(
@@ -83,6 +104,12 @@ export const createApp = Command.make(
       Flag.withoutNegation,
       Flag.withDefault(false)
     ),
+    kilnFile: Flag.Literals("kiln-file", ["follow", "init"]).pipe(
+      Flag.withDescription(
+        "With --repo and no Brick, make it from the repository's Kiln file: follow reads the file again at every deployment, init only sets the App up"
+      ),
+      Flag.optional
+    ),
     file: Flag.String("file").pipe(
       Flag.withDescription(
         "A local Compose file or Dockerfile for the Brick to run, or - for standard input"
@@ -112,18 +139,67 @@ export const createApp = Command.make(
           "Pass --repo or --file, not both: the Brick runs one file."
         )
       }
-      const repositoryOnly = repositoryFlags.filter((flag) =>
-        flag === "no-auto-deploy"
-          ? input.noAutoDeploy
-          : Option.isSome(input[flag])
-      )
+      // What only a repository source takes, by the flag that sets it.
+      const repositoryOnly = [
+        ...(Option.isSome(input.source) ? ["--source"] : []),
+        ...(Option.isSome(input.branch) ? ["--branch"] : []),
+        ...(Option.isSome(input.path) ? ["--path"] : []),
+        ...(input.noAutoDeploy ? ["--no-auto-deploy"] : []),
+        ...(Option.isSome(input.kilnFile) ? ["--kiln-file"] : []),
+      ]
       if (Option.isNone(input.repo) && repositoryOnly.length > 0) {
         return yield* usageError(
-          `${repositoryOnly.map((flag) => `--${flag}`).join(", ")} ${repositoryOnly.length === 1 ? "needs" : "need"} --repo.`
+          `${repositoryOnly.join(", ")} ${repositoryOnly.length === 1 ? "needs" : "need"} --repo.`
         )
       }
       if (Option.isSome(input.database) && Option.isSome(input.newDatabase)) {
         return yield* usageError("Pass --database or --new-database, not both.")
+      }
+      if (Option.isSome(input.kilnFile) && Option.isSome(input.repo)) {
+        // The file says what a Brick and these would.
+        const unread = [
+          ...(Option.isSome(input.brick) ? ["the Brick"] : []),
+          ...(Object.keys(input.variable).length > 0 ? ["--variable"] : []),
+          ...(Option.isSome(input.path) ? ["--path"] : []),
+          ...(Option.isSome(input.database) ? ["--database"] : []),
+          ...(Option.isSome(input.newDatabase) ? ["--new-database"] : []),
+        ]
+        if (unread.length > 0) {
+          return yield* usageError(
+            `Leave out ${unread.join(", ")} with --kiln-file: the Kiln file says what the App builds and sets.`
+          )
+        }
+        const { api } = yield* Hearth
+        return created(
+          yield* api.apps
+            .createFromKilnFile({
+              payload: {
+                relayId: input.relayId,
+                name: input.name,
+                repository: input.repo.value,
+                mode: input.kilnFile.value,
+                ...Option.match(input.source, {
+                  onNone: () => ({}),
+                  onSome: (id) => ({ source: id }),
+                }),
+                ...Option.match(input.branch, {
+                  onNone: () => ({}),
+                  onSome: (branch) => ({ branch }),
+                }),
+                ...(input.noAutoDeploy ? { autoDeploy: false } : {}),
+                // Made once for this command: a request sent again
+                // reserves the same ID and is refused, rather than making
+                // a second App.
+                idempotencyKey: randomUUID(),
+              },
+            })
+            .pipe(Effect.provideService(RequestTimeout, longRequest))
+        )
+      }
+      if (Option.isNone(input.brick)) {
+        return yield* usageError(
+          "Name the Brick to create it from, or pass --repo and --kiln-file to make it from a repository's Kiln file."
+        )
       }
       const source = Option.isSome(input.repo)
         ? {
@@ -162,47 +238,30 @@ export const createApp = Command.make(
           ? { brick: input.newDatabase.value }
           : undefined
       const { api } = yield* Hearth
-      const created = yield* api.apps
-        .create({
-          payload: {
-            relayId: input.relayId,
-            brick: input.brick,
-            name: input.name,
-            ...(Object.keys(input.variable).length > 0
-              ? { variables: input.variable }
-              : {}),
-            ...(database ? { database } : {}),
-            ...(source ? { source } : {}),
-            // Made once for this command: a request sent again reserves
-            // the same ID and is refused, rather than making a second App.
-            idempotencyKey: randomUUID(),
-          },
-        })
-        .pipe(Effect.provideService(RequestTimeout, longRequest))
-      // Made either way: what didn't happen after is a warning.
-      return answer(
-        created,
-        (app) =>
-          lines([
-            `Created ${app.name} (${app.id}).`,
-            ...(app.databaseId
-              ? [`Connected to database ${app.databaseId}.`]
-              : []),
-          ]),
-        undefined,
-        (app) =>
-          lines(
-            [app.sourceError, app.deployError]
-              .filter((error) => error !== null)
-              .map((error) => `Warning: ${error}`)
-          )
+      return created(
+        yield* api.apps
+          .create({
+            payload: {
+              relayId: input.relayId,
+              brick: input.brick.value,
+              name: input.name,
+              ...(Object.keys(input.variable).length > 0
+                ? { variables: input.variable }
+                : {}),
+              ...(database ? { database } : {}),
+              ...(source ? { source } : {}),
+              // As above: sent again, it is refused, not made twice.
+              idempotencyKey: randomUUID(),
+            },
+          })
+          .pipe(Effect.provideService(RequestTimeout, longRequest))
       )
     })
   )
 ).pipe(
   Command.withShortDescription("Create an App on a Relay from a Brick"),
   Command.withDescription(
-    "Create an App on a Relay from a Brick. The Brick decides what it runs, and --variable sets its inputs: `kiln bricks list --kind app` shows each Brick's. A Brick that builds a file takes it from a repository with --repo, or from a local file with --file. Its first deployment is asked for once it is made."
+    "Create an App on a Relay from a Brick. The Brick decides what it runs, and --variable sets its inputs: `kiln bricks list --kind app` shows each Brick's. A Brick that builds a file takes it from a repository with --repo, or from a local file with --file. A repository with a Kiln file (kiln.yaml) needs no Brick: --repo with --kiln-file makes the App the file describes. Its first deployment is asked for once it is made."
   ),
   Command.withExamples([
     {
@@ -224,6 +283,11 @@ export const createApp = Command.make(
       command:
         "kiln apps create <relay-id> docker-image --name app --variable image=ghcr.io/owner/app --new-database postgres",
       description: "With a new database, named after it",
+    },
+    {
+      command:
+        "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow",
+      description: "From the Kiln file in a repository, following it",
     },
   ])
 )

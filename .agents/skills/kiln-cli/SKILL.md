@@ -421,11 +421,32 @@ after it, from one of Kiln's database Bricks; `--database` connects it to
 one on its Relay. The App's first deployment is asked for once it's made;
 `kiln info <id>` follows how it went.
 
+A repository with a Kiln file (`kiln.yaml`, `kiln.yml` or `kiln.json` at
+its top) needs no Brick: the file says what the App builds and every
+setting it sets.
+
+```sh
+kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
+kiln apps create <relay-id> --name site --repo owner/site --kiln-file init \
+  --branch main --no-auto-deploy
+```
+
+`--kiln-file follow` reads the file again at every commit the App deploys,
+and what it sets stays the file's; `init` reads it once to set the App up,
+and every setting is its owner's from then on. It takes `--repo`, and
+`--source`, `--branch` and `--no-auto-deploy` as any repository does. The
+Brick, `--variable`, `--path`, `--file`, `--database` and `--new-database`
+are refused with it (exit 2). A repository with no Kiln file, or one Kiln
+can't use, is refused with the file's problem and nothing is made. It
+needs `app.create` and `app.manage` on the Relay, and what each thing the
+file sets takes by hand.
+
 The App is made even when what comes after fails: when its repository
-can't be saved as its source or its first deployment can't be asked for,
-the command still exits 0 and prints the created line, with each problem
-as a `Warning:` line on stderr. With `--json` the answer carries them as
-`sourceError` and `deployError` (null when fine) and stderr stays empty.
+can't be saved as its source, its first deployment can't be asked for, or
+the routes its Kiln file says can't be saved, the command still exits 0
+and prints the created line, with each problem as a `Warning:` line on
+stderr. With `--json` the answer carries them as `sourceError`,
+`deployError` and `routeError` (null when fine) and stderr stays empty.
 Read them, then fix the App from its page in Hearth. Each command sends
 Hearth one key, so a request sent again is refused because the name is
 taken, never made twice. Creating an App needs a full-access credential

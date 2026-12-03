@@ -81,6 +81,8 @@ import {
   installableBrickSource,
   installableBricksFor,
 } from "@/server/installable-bricks.server"
+import { createKilnFileAppInputSchema } from "@/server/kiln-file"
+import { createAppFromKilnFile } from "@/server/kiln-file-install.server"
 import {
   locateReadableInstance,
   readInstanceInfo,
@@ -745,6 +747,48 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           deployError: failureFor(
             created.deployFailure,
             "Its first deployment could not be asked for."
+          ),
+          routeError: null,
+          sourceError: failureFor(
+            created.sourceFailure,
+            "Its source could not be saved."
+          ),
+        }
+      }).pipe(refusals)
+    )
+    // Its Kiln file says what a Brick and its answers would: read as the
+    // caller, it makes the App, and its source is saved as any App's is.
+    .handle("createFromKilnFile", ({ payload }) =>
+      Effect.gen(function* () {
+        const input = yield* validated(createKilnFileAppInputSchema, {
+          ...(payload.autoDeploy === undefined
+            ? {}
+            : { autoDeploy: payload.autoDeploy }),
+          ...(payload.branch === undefined ? {} : { branch: payload.branch }),
+          ...(payload.source === undefined
+            ? {}
+            : { connectionId: payload.source }),
+          idempotencyKey: payload.idempotencyKey,
+          mode: payload.mode,
+          name: payload.name,
+          relayId: payload.relayId,
+          repository: payload.repository,
+        })
+        const who = yield* caller
+        const created = yield* promiseEffect(() =>
+          createAppFromKilnFile(who, input)
+        )
+        return {
+          id: created.id,
+          name: input.name,
+          relayId: created.relayId,
+          state: created.observedState,
+          databaseId: null,
+          // Asked for as its source is saved.
+          deployError: null,
+          routeError: failureFor(
+            created.routeFailure,
+            "Its routes could not be saved."
           ),
           sourceError: failureFor(
             created.sourceFailure,

@@ -206,35 +206,64 @@ function memoryBytes(memory: string): number {
 function limitOf(
   limit: z.infer<typeof limitSchema>,
   at: string
-): KilnLimit | string {
+): KilnLimit | KilnFileProblem {
+  const refused = (problem: string, written: string | number) => ({
+    diagnostic: `${at}${problem} (${written})`,
+    problem: `${at}${problem}`,
+  })
   const read: KilnLimit = {}
   if (limit.memory !== undefined) {
     const bytes = memoryBytes(limit.memory)
     if (!(bytes >= MINIMUM_MEMORY_LIMIT_BYTES)) {
-      return `${at}memory is below what a container needs (${limit.memory})`
+      return refused("memory is below what a container needs", limit.memory)
     }
     // More than a number holds exactly is no amount of memory.
     if (!Number.isSafeInteger(bytes)) {
-      return `${at}memory is more than a container can be given (${limit.memory})`
+      return refused(
+        "memory is more than a container can be given",
+        limit.memory
+      )
     }
     read.memoryBytes = bytes
   }
   if (limit.cpu !== undefined) {
     const millis = Math.round(limit.cpu * CPU_LIMIT_MILLIS_PER_CORE)
     if (millis < MINIMUM_CPU_LIMIT_MILLIS) {
-      return `${at}cpu is below what a container needs (${limit.cpu})`
+      return refused("cpu is below what a container needs", limit.cpu)
     }
     read.cpuMillis = millis
   }
   return read
 }
 
-// A zod problem as one line, with where it is in the file.
-function problemOf(error: z.ZodError, under: ReadonlyArray<PropertyKey> = []) {
+/**
+ * What is wrong with a Kiln file. `problem` says where, and why in words
+ * that quote nothing the file holds. `diagnostic` is there when the whole
+ * account does quote it, a limit or a hostname as it is written: it is for
+ * whoever is shown the file's problem on a page.
+ */
+export interface KilnFileProblem {
+  problem: string
+  diagnostic?: string
+}
+
+// A zod problem as one line, with where it is in the file. A rule written
+// for this format can quote what it refuses; zod's own say only what they
+// expected.
+function problemOf(
+  error: z.ZodError,
+  under: ReadonlyArray<PropertyKey> = []
+): KilnFileProblem {
   const issue = error.issues[0]
-  if (!issue) return "It isn't a Kiln file"
+  if (!issue) return { problem: "It isn't a Kiln file" }
   const path = [...under, ...issue.path].map(String).join(".")
-  return path === "" ? issue.message : `${path}: ${issue.message}`
+  const at = path === "" ? "" : `${path}: `
+  return issue.code === "custom"
+    ? {
+        diagnostic: `${at}${issue.message}`,
+        problem: `${at}It can't be used as it is written`,
+      }
+    : { problem: `${at}${issue.message}` }
 }
 
 // A volume's ID only while a mount is checked: which volume a name is, is
@@ -247,9 +276,9 @@ const SOME_VOLUME = "0".repeat(40)
  */
 export function readKilnFile(
   document: unknown
-): { file: KilnFile } | { problem: string } {
+): { file: KilnFile } | KilnFileProblem {
   const read = fileSchema.safeParse(document)
-  if (!read.success) return { problem: problemOf(read.error) }
+  if (!read.success) return problemOf(read.error)
   const { build } = read.data
   const compose = build.type === "compose"
   // A Compose file says how each of its services starts, is checked and is
@@ -262,13 +291,12 @@ export function readKilnFile(
   const command = appConfigSchema.shape.command.safeParse(
     read.data.command ?? ""
   )
-  if (!command.success)
-    return { problem: problemOf(command.error, ["command"]) }
+  if (!command.success) return problemOf(command.error, ["command"])
   const healthcheck = appConfigSchema.shape.healthcheck.safeParse(
     read.data.healthcheck
   )
   if (!healthcheck.success) {
-    return { problem: problemOf(healthcheck.error, ["healthcheck"]) }
+    return problemOf(healthcheck.error, ["healthcheck"])
   }
   const environment: Record<string, string> = {}
   for (const [name, value] of Object.entries(read.data.environment ?? {})) {
@@ -289,7 +317,7 @@ export function readKilnFile(
           : port
       )
     )
-  if (!ports.success) return { problem: problemOf(ports.error, ["ports"]) }
+  if (!ports.success) return problemOf(ports.error, ["ports"])
   const published = new Set<string>()
   for (const port of ports.data) {
     const key = `${port.containerPort}/${port.protocol}`
@@ -337,7 +365,7 @@ export function readKilnFile(
       target: mount.path,
     }))
   )
-  if (!mounted.success) return { problem: problemOf(mounted.error, ["mounts"]) }
+  if (!mounted.success) return problemOf(mounted.error, ["mounts"])
   const limits: Record<string, KilnLimit> = {}
   const { services, ...own } = read.data.limits ?? {}
   if (compose) {
@@ -361,7 +389,7 @@ export function readKilnFile(
         }
       }
       const set = limitOf(limit, `limits.services.${name}: `)
-      if (typeof set === "string") return { problem: set }
+      if ("problem" in set) return set
       if (Object.keys(set).length > 0) limits[name] = set
     }
   } else {
@@ -369,7 +397,7 @@ export function readKilnFile(
       return { problem: "limits.services: Only a Compose project has services" }
     }
     const set = limitOf(own, "limits: ")
-    if (typeof set === "string") return { problem: set }
+    if ("problem" in set) return set
     if (Object.keys(set).length > 0) limits[""] = set
   }
   // Each route as the Add Route dialog saves one, by its fields and under
@@ -397,7 +425,7 @@ export function readKilnFile(
     const { primary, proxied, ...rest } = route as Record<string, unknown>
     const said = routeBesideSchema.safeParse({ primary, proxied })
     if (!said.success) {
-      return { problem: problemOf(said.error, ["routes", index]) }
+      return problemOf(said.error, ["routes", index])
     }
     beside.push({
       primary: said.data.primary ?? false,
@@ -412,7 +440,7 @@ export function readKilnFile(
     })
   }
   const parsed = relayWebRouteInputsSchemaFor("app").safeParse(relayed)
-  if (!parsed.success) return { problem: problemOf(parsed.error, ["routes"]) }
+  if (!parsed.success) return problemOf(parsed.error, ["routes"])
   const routes: Array<KilnRoute> = parsed.data.map((route, index) => ({
     ...route,
     ...beside[index]!,
@@ -434,7 +462,9 @@ export function readKilnFile(
     for (const hostname of webRouteHostnames(route)) {
       if ((through.get(hostname) ?? route.proxied) !== route.proxied) {
         return {
-          problem: `routes: ${hostname} is proxied by one route and not by another. Say the same for each.`,
+          diagnostic: `routes: ${hostname} is proxied by one route and not by another. Say the same for each.`,
+          problem:
+            "routes: A name is proxied by one route and not by another. Say the same for each.",
         }
       }
       through.set(hostname, route.proxied)

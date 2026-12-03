@@ -504,6 +504,7 @@ const githubFileBytes = Effect.fnUntraced(function* (
   if (file.size > maxBytes || file.encoding !== "base64") {
     return yield* ExternalServiceError.make({
       message: `${path} is too large to show`,
+      refusal: "too_large",
       service: "GitHub",
     })
   }
@@ -626,7 +627,7 @@ function githubRequest<S extends Schema.Constraint>(
         )
       )
       return yield* ExternalServiceError.make({
-        message: githubStatusMessage(
+        ...githubStatusFailure(
           response.status,
           body._tag === "Some" ? body.value.message : null
         ),
@@ -655,13 +656,36 @@ function githubRequest<S extends Schema.Constraint>(
   )
 }
 
-function githubStatusMessage(status: number, message: string | null) {
-  if (status === 401) return "GitHub rejected Kiln's app credentials"
-  if (status === 403 || status === 429)
-    return message?.toLowerCase().includes("rate limit")
-      ? "GitHub's rate limit was reached; try again in a few minutes"
-      : "The GitHub App doesn't have access to this"
-  if (status === 404)
-    return "GitHub couldn't find it, or the app can't access it"
-  return message ? `GitHub: ${message}` : `GitHub returned HTTP ${status}`
+// What a refused request comes to. A refusal Hearth has its own words for
+// is marked as one; anything else carries GitHub's message, which stays on
+// Hearth's pages.
+function githubStatusFailure(
+  status: number,
+  message: string | null
+): Pick<ExternalServiceError, "message" | "refusal"> {
+  if (status === 401) {
+    return { message: "GitHub rejected Kiln's app credentials" }
+  }
+  // A 429 is a rate limit whatever it says; a 403 is one when it says so.
+  if (status === 403 || status === 429) {
+    return status === 429 || message?.toLowerCase().includes("rate limit")
+      ? {
+          message:
+            "GitHub's rate limit was reached; try again in a few minutes",
+          refusal: "rate_limited",
+        }
+      : {
+          message: "The GitHub App doesn't have access to this",
+          refusal: "forbidden",
+        }
+  }
+  if (status === 404) {
+    return {
+      message: "GitHub couldn't find it, or the app can't access it",
+      refusal: "not_found",
+    }
+  }
+  return {
+    message: message ? `GitHub: ${message}` : `GitHub returned HTTP ${status}`,
+  }
 }

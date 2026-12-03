@@ -34,22 +34,38 @@ export const getRepositoryKilnFile = createServerFn({ method: "GET" })
     return previewKilnFile(user, data)
   })
 
+/**
+ * An App made from a repository's Kiln file, as a page or the CLI asks for
+ * one: read through the person's one usable source, at the repository's
+ * default branch, unless each is named.
+ */
+export const createKilnFileAppInputSchema = z.strictObject({
+  autoDeploy: z.boolean().optional(),
+  branch: githubBranchNameSchema.optional(),
+  connectionId: z.uuid().optional(),
+  idempotencyKey: z.uuid(),
+  mode: z.enum(["follow", "init"]),
+  name: appNameSchema,
+  relayId: relayIdSchema,
+  repository: githubRepositoryNameSchema,
+})
+
 /** Creates an App from a repository's Kiln file, to initialize or follow. */
 export const createKilnFileApp = createServerFn({ method: "POST" })
-  .validator(
-    repositoryInputSchema.extend({
-      autoDeploy: z.boolean(),
-      idempotencyKey: z.uuid(),
-      mode: z.enum(["follow", "init"]),
-      name: appNameSchema,
-      relayId: relayIdSchema,
-    })
-  )
+  .validator(createKilnFileAppInputSchema)
   .handler(async ({ data }) => {
     const user = await requireEligibleResourceUser()
-    const { createAppFromKilnFile } =
-      await import("@/server/kiln-file-install.server")
-    return createAppFromKilnFile({ user }, data)
+    const [{ createAppFromKilnFile }, { failureMessage }] = await Promise.all([
+      import("@/server/kiln-file-install.server"),
+      import("@/server/app-create.server"),
+    ])
+    const { routeFailure, sourceFailure, ...created } =
+      await createAppFromKilnFile({ user }, data)
+    return {
+      ...created,
+      routeError: failureMessage(routeFailure),
+      sourceError: failureMessage(sourceFailure),
+    }
   })
 
 /** Has an App that deploys from a repository follow the Kiln file there. */

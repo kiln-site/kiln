@@ -179,6 +179,7 @@ kiln sources repos <source-id>
 kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
+kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
 kiln app auto-deploy <app-id> off
 kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln domains list <id>
@@ -219,10 +220,13 @@ can create from and the variables each takes, which `--variable` sets. An
 App whose Brick builds a file takes it from a GitHub repository with
 `--repo` (read through one of your sources, `kiln sources list`) or from a
 local file with `--file` (`-` for standard input), not both. `--new-database
-<brick>` makes a database for it, and `--database <id>` connects one. An App
-whose source couldn't be saved or whose first deployment couldn't be asked
-for is still made: the command exits 0 and warns on stderr, and `--json`
-answers `sourceError` and `deployError`.
+<brick>` makes a database for it, and `--database <id>` connects one. A
+repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
+`--repo` with `--kiln-file follow` or `--kiln-file init` makes the App the
+file describes. An App whose source couldn't be saved, whose first
+deployment couldn't be asked for, or whose Kiln file's routes couldn't be
+saved is still made: the command exits 0 and warns on stderr, and `--json`
+answers `sourceError`, `deployError` and `routeError`.
 
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`

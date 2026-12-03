@@ -140,6 +140,9 @@ Whoever adds an App from a repository with a Kiln file chooses, in Hearth:
 - **Follow.** Every commit the App deploys is read again, before anything
   is sent to its Relay, and what the file says is the App's.
 
+The CLI asks the same of whoever creates the App with it, as
+`--kiln-file follow` or `--kiln-file init`.
+
 The choice is Hearth's and never the file's, so a repository can't make
 itself followed. An App that deploys from a repository can start following
 the file there later, and one that follows can stop: it stays as it is, and

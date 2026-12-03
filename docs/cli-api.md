@@ -199,6 +199,28 @@ takes both:
   works a Brick's answers out reads text given to an input that holds a
   number or a boolean as one (`brickAnswers`), for every way of asking, so
   the CLI knows no Brick's inputs and a page's form sends the same values.
+- Creating an App from a repository's Kiln file (`POST /apps/kiln-file`)
+  runs what the dialog's Follow and Initialize run (`createAppFromKilnFile`),
+  with the same key, and the same defaults for the source and the branch.
+  The file is read, as the caller, before anything is made: a repository
+  without one, or with one Kiln can't use, is refused with the file's
+  problem. Routes the file says that couldn't be saved are answered as
+  `routeError`, beside `sourceError`.
+- A Kiln file's problem is answered in Hearth's words alone, which quote
+  nothing the file holds. What its parser says of a file it can't read
+  quotes the file, a setting it refuses is said with the value written,
+  and what GitHub or a Relay says is theirs: a page shows them to whoever
+  is fixing the file, and the CLI is told where the problem is and why
+  (`KilnFileError`'s `summary`). A `KilnFileError` without one says
+  nothing else.
+- GitHub's refusal of a repository or a branch the caller named is
+  answered only where Hearth has its own words for it (an
+  `ExternalServiceError` marked with its `refusal`): `CliNotFound` when
+  GitHub can't find it or the GitHub App can't see it, `CliConflict` when
+  the App has no access or a file is too large to read, `CliRateLimited`
+  when its rate limit was reached (any 429).
+  Any other failure of GitHub's, whose message is GitHub's own, and every
+  other service's, stays unexpected.
 - Whether each push to an App's branch deploys is one change
   (`PATCH /instances/{id}/source`, `app.source.autoDeploy`), made under
   the lane a save of its source holds. Nothing else of the source is
@@ -210,9 +232,8 @@ takes both:
   saved repository is kept only for that dialog. One whose GitHub source
   was removed from Kiln can have its pushes turned off, and not on. An App's `info` answers the repository,
   the branch and whether pushes deploy.
-- Not offered from the CLI: creating an App from a repository's Kiln
-  file, installing a group Brick, changing the rest of an App's source or
-  its settings once it is made, and creating a tunnel.
+- Not offered from the CLI: installing a group Brick, changing the rest of
+  an App's source or its settings once it is made, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
