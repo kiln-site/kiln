@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, ports, Compose file or Dockerfile, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, ports, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -475,9 +475,9 @@ kiln app auto-deploy <app-id> off
 kiln app auto-deploy <app-id> on
 ```
 
-`kiln app info <app-id>` shows which it is, with the repository and branch.
-The rest of its source stays as it is; its repository, branch and build
-file are changed on its page in Hearth. It is refused for an App that doesn't
+`kiln app info <app-id>` shows which it is, with the repository, branch
+and the file it builds. The rest of its source stays as it is
+(`kiln app source` changes it). It is refused for an App that doesn't
 deploy from a repository, and takes what saving its source in Hearth does:
 `app.manage`, and a GitHub source the caller may use. It needs neither
 GitHub nor the App's Relay to be reachable.
@@ -486,9 +486,9 @@ GitHub nor the App's Relay to be reachable.
 
 Each command makes the change the App's pages make, needs a full-access
 credential, and takes `--json`. What an App's Brick or Kiln file sets is
-refused (exit 1, `conflict`), saying where to change it. Nothing is
-deployed: the change takes effect when the App next deploys, and the
-command says to run `kiln deploy <app-id>`.
+refused (exit 1, `conflict`), saying where to change it. Except for
+following a Kiln file, nothing is deployed: the change takes effect when
+the App next deploys, and the command says to run `kiln deploy <app-id>`.
 
 ### Environment
 
@@ -568,6 +568,47 @@ environment or the files it mounts.
   for when it runs a single container, and says they aren't used now;
   `--json` answers `containerSettingsApply: false`.
 - `app.manage`, as the page's Source dialog, editors and Network page.
+
+### Source
+
+```sh
+kiln app source <app-id> --repo owner/site --branch main --deploy
+kiln app source <app-id> --repo owner/stack --build compose --path deploy/compose.yaml
+```
+
+Makes a GitHub repository what the App deploys from, in place of an image
+or file of its own (which stay saved). What is left out stays as the App's
+source has it now: the GitHub source it reads through (else your one usable
+source; `--source` names one), the file it builds (`--build dockerfile`
+or `compose`, else a Dockerfile) and where (`--path`, else `Dockerfile` or
+`compose.yaml` at the top), its branch while the repository is the same
+(else its default branch), and deploy on push (`--no-auto-deploy` turns it
+off). `--deploy` deploys the branch's head once saved. A `--branch` with
+`..`, or a `--path` that isn't a file inside the repository (a leading
+`/`, `\`, an empty, `.` or `..` segment) is a usage error, and Hearth
+refuses the same before saving anything. An App that follows
+a Brick is refused; one that follows a Kiln file keeps the file it builds.
+It needs `app.manage`, a GitHub source the caller may use, the App's Relay
+connected, and `instance.deploy` with `--deploy`.
+
+### Kiln file
+
+```sh
+kiln app kiln-file follow <app-id>
+kiln app kiln-file unfollow <app-id>
+```
+
+`follow` has an App that deploys from a repository follow the Kiln file
+there, and asks for the deployment that reads it: what the file sets is
+then changed in the repository, and refused here. Only the App's owner or
+an administrator can, since the file acts as them. The App follows even
+when the deployment couldn't be asked for: the command exits 0 with a
+`Warning:` on stderr, and `--json` answers `deployError`. `unfollow` stops
+it; the App stays as it is, and every setting is its own again. On an App
+that follows none it says so and changes nothing (exit 0); `--json`
+answers `changed: false` (`true` when it changed). Both need
+`app.manage`. A GitHub source that was removed, or that GitHub won't let
+read the repository, is refused (exit 1, `conflict`).
 
 ## Create a database
 

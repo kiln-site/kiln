@@ -181,6 +181,7 @@ function describe(info: CliInstanceInfo): string {
         ...(info.source
           ? [
               `Source: ${info.source.repository}, branch ${info.source.branch}`,
+              `Builds: ${info.source.build === "compose" ? "Compose file" : "Dockerfile"} ${info.source.path}`,
               `Deploy on push: ${info.source.autoDeploy ? "on" : "off"}`,
             ]
           : []),

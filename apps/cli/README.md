@@ -191,6 +191,8 @@ kiln app env list <app-id>
 kiln app env set <app-id> --file - < secrets.env
 kiln app env unset <app-id> OLD_FLAG
 kiln app config <app-id> --image nginx:1.27-alpine --publish 8080:80
+kiln app source <app-id> --repo owner/site --branch main --deploy
+kiln app kiln-file follow <app-id>
 kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln database connections <database-id>
 kiln database connect <database-id> <app-id>
@@ -252,8 +254,10 @@ removed, found already that value or not set, and a change that changes
 nothing saves nothing. `kiln app config` shows or changes what an App runs
 (`--image`, `--compose`, `--dockerfile`), its start command, health check
 and published ports, saying when an App that runs a Compose file doesn't
-use the last three. Each waits for the App's next deployment (`kiln deploy
-<id>`).
+use the last three. `kiln app source` makes a GitHub repository its
+source, and `kiln app kiln-file follow|unfollow` has it follow the Kiln
+file there or stop. Each waits for the App's next deployment (`kiln deploy
+<id>`), except following a Kiln file, which deploys.
 
 `kiln database connections <id>` lists the game servers, Apps and other
 databases a database is connected to, among those you may see, and whether

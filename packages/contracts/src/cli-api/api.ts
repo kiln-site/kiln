@@ -15,8 +15,11 @@ import {
   CliAppEnvironment,
   CliAppEnvironmentChanged,
   CliAppEnvironmentRequest,
+  CliAppKilnFile,
   CliAppSource,
   CliAppSourceRequest,
+  CliAppSourceSave,
+  CliAppSourceSaved,
   CliBackupDeleteRequest,
   CliBackupDeleted,
   CliBackupDownload,
@@ -208,6 +211,12 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
     payload: CliAppSourceRequest,
     success: CliAppSource,
   }).middleware(CliChanges),
+  // A repository made its source, in place of what it deploys from now.
+  HttpApiEndpoint.put("saveSource", "/instances/:id/source", {
+    params: instance,
+    payload: CliAppSourceSave,
+    success: CliAppSourceSaved,
+  }).middleware(CliChanges),
   HttpApiEndpoint.get("config", "/instances/:id/config", {
     params: instance,
     success: CliAppConfig,
@@ -226,6 +235,15 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
     params: instance,
     payload: CliAppEnvironmentRequest,
     success: CliAppEnvironmentChanged,
+  }).middleware(CliChanges),
+  // Following the Kiln file in the repository it deploys from, and not.
+  HttpApiEndpoint.post("followKilnFile", "/instances/:id/kiln-file", {
+    params: instance,
+    success: CliAppKilnFile,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("unfollowKilnFile", "/instances/:id/kiln-file", {
+    params: instance,
+    success: CliAppKilnFile,
   }).middleware(CliChanges)
 ) {}
 

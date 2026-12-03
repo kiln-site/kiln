@@ -104,6 +104,8 @@ const relay = vi.hoisted(() => ({
   >(),
   // What the database is connected to, as its Relay keeps it.
   members: new Map<string, { id: string; kind: string }>(),
+  // An App's web routes, as its Relay keeps them.
+  routes: [] as Array<Record<string, unknown>>,
 }))
 const pushed = () => ({
   ...snapshot,
@@ -401,6 +403,7 @@ const seed = Effect.gen(function* () {
   relay.servers.set(serverId, { ...server })
   relay.jobs.clear()
   relay.members.clear()
+  relay.routes = []
   relay.rpc.mockImplementation(
     async (_relay, operation: string, payload: Record<string, unknown>) => {
       // Changes take their turn, as a Relay's do.
@@ -592,6 +595,15 @@ const seed = Effect.gen(function* () {
               observedState: "running",
               database: connectedDatabase(),
             }))
+        // An App's web routes: one still marked from a Kiln file it
+        // followed before, which following one again takes off.
+        case "instance.network.routes.read":
+          return routeState()
+        case "instance.network.routes.write":
+          relay.routes = (payload.routes as Array<Record<string, unknown>>).map(
+            (route, index) => ({ ...route, id: route.id ?? `0000000${index}` })
+          )
+          return routeState()
         case "tunnel.list":
         case "app.list":
           return []
@@ -600,6 +612,16 @@ const seed = Effect.gen(function* () {
     }
   )
   return { credentialId, tokens }
+})
+
+// An App's web routes as its Relay answers.
+const routeState = () => ({
+  edgeConnected: true,
+  message: "Ready",
+  proxyConnected: true,
+  requiresRestart: false,
+  routes: relay.routes,
+  status: "ready",
 })
 
 // The database as its Relay answers, with what it is connected to.
@@ -1560,6 +1582,180 @@ describeMysql("what the CLI API lets a caller change", () => {
             assert.include(refused.body?.message, "kiln.yaml")
           }
           assert.deepStrictEqual(yield* savedOf(filed), before)
+        })
+    )
+
+    it.effect(
+      "saves an App's source as the CLI, refusing a branch or path its page refuses",
+      () =>
+        Effect.gen(function* () {
+          const { credentialId, tokens } = yield* seed
+          const appId = "c".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: { sourceType: "image", image: "nginx:alpine" },
+            name: "Site",
+            relayId,
+          })
+          yield* insertGitHubConnection
+          const save = (body: Record<string, unknown>) =>
+            askCliApi(`/instances/${appId}/source`, {
+              body: {
+                repository: "octo/site",
+                source: connectionId,
+                deploy: false,
+                ...body,
+              },
+              method: "PUT",
+              token: tokens.admin,
+            })
+          // Each would be saved, and never deploy.
+          for (const body of [
+            { path: "deploy//Dockerfile" },
+            { path: "../Dockerfile" },
+            { branch: "main..other" },
+          ]) {
+            const refused = yield* save(body)
+            assert.strictEqual(refused.status, 400, refused.text)
+            assert.strictEqual(refused.body?._tag, "CliInvalid")
+          }
+          assert.lengthOf(yield* selectRows("app_github_source"), 0)
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.config.sourceType,
+            "image"
+          )
+          assert.deepStrictEqual(changes(), [])
+
+          const saved = yield* save({
+            branch: "main",
+            build: "compose",
+            path: "deploy/compose.yaml",
+          })
+          assert.strictEqual(saved.status, 200, saved.text)
+          assert.deepInclude(
+            (yield* selectRows<{ branch: string; path: string }>(
+              "app_github_source"
+            ))[0],
+            { branch: "main", path: "deploy/compose.yaml" }
+          )
+          // Its Relay was told, and the audit records, the CLI saved it.
+          const subject = `cli/${credentialId}/admin`
+          assert.isNotEmpty(asked("app.volumes.write"))
+          for (const request of asked("app.volumes.write")) {
+            assert.strictEqual(request.subject, subject)
+          }
+          assert.deepStrictEqual(
+            yield* auditedAs("app.source.save", appId, 1),
+            [{ actor_credential_id: credentialId, actor_kind: "cli" }]
+          )
+        })
+    )
+
+    // Following a Kiln file acts as the App's owner from then on, so only
+    // they or an administrator may; leaving it needs only to configure it.
+    it.effect(
+      "follows and leaves an App's Kiln file as the CLI, for its owner or an administrator",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const appId = "c".repeat(12)
+          yield* insertGitHubConnection
+          yield* githubApp(appId, "owner")
+          // Neither may deploy it, so following it queues no deployment.
+          for (const id of ["owner", "manager"]) {
+            yield* insertUser(id, verified)
+            yield* grant(id, { id: relayId, type: "relay" }, [
+              "app.read",
+              "app.manage",
+              "instance.network.write",
+            ])
+          }
+          const owner = yield* insertCliCredential("owner")
+          const manager = yield* insertCliCredential("manager")
+          const path = `/instances/${appId}/kiln-file`
+          const follows = () =>
+            loadAppConfigEffect(relayId, appId).pipe(
+              Effect.map((app) => app?.kilnFile !== null)
+            )
+
+          const refused = yield* askCliApi(path, {
+            method: "POST",
+            token: manager.token,
+          })
+          assert.strictEqual(refused.status, 409, refused.text)
+          assert.strictEqual(refused.body?._tag, "CliConflict")
+          assert.isFalse(yield* follows())
+
+          // A route marked by a file it followed before is its owner's
+          // again, saved as whoever asked to follow.
+          relay.routes = [
+            {
+              hostname: "site.example.test",
+              httpsRedirect: true,
+              id: "00000000",
+              kilnFile: true,
+              name: "",
+              path: null,
+              redirect: null,
+              service: "app",
+              stripPrefix: true,
+              targetPort: 80,
+              www: "none",
+            },
+          ]
+          const followed = yield* askCliApi(path, {
+            method: "POST",
+            token: owner.token,
+          })
+          assert.strictEqual(followed.status, 200, followed.text)
+          assert.deepInclude(followed.body, { following: true, changed: true })
+          assert.isTrue(yield* follows())
+          const subject = `cli/${owner.id}/owner`
+          const told = [
+            ...asked("instance.network.routes.read"),
+            ...asked("instance.network.routes.write"),
+            ...asked("app.volumes.write"),
+          ]
+          assert.isNotEmpty(asked("instance.network.routes.write"))
+          for (const request of told) {
+            assert.strictEqual(request.subject, subject)
+          }
+          assert.notProperty(relay.routes[0] ?? {}, "kilnFile")
+          assert.deepStrictEqual(
+            yield* auditedAs("app.kilnFile.follow", appId, 1),
+            [{ actor_credential_id: owner.id, actor_kind: "cli" }]
+          )
+
+          // Leaving it needs only to configure it.
+          const left = yield* askCliApi(path, {
+            method: "DELETE",
+            token: manager.token,
+          })
+          assert.strictEqual(left.status, 200, left.text)
+          assert.deepInclude(left.body, { following: false, changed: true })
+          assert.isFalse(yield* follows())
+          assert.deepStrictEqual(
+            yield* auditedAs("app.kilnFile.unfollow", appId, 1),
+            [{ actor_credential_id: manager.id, actor_kind: "cli" }]
+          )
+          // An App that follows none is left as it is, and nothing is
+          // asked or recorded.
+          const asks = changes().length
+          const again = yield* askCliApi(path, {
+            method: "DELETE",
+            token: manager.token,
+          })
+          assert.strictEqual(again.status, 200, again.text)
+          assert.deepInclude(again.body, { following: false, changed: false })
+          assert.strictEqual(changes().length, asks)
+          // Recorded before the one above was: still one.
+          yield* askCliApi(path, { method: "POST", token: owner.token })
+          assert.lengthOf(yield* auditedAs("app.kilnFile.follow", appId, 2), 2)
+          assert.lengthOf(
+            yield* auditedAs("app.kilnFile.unfollow", appId, 1),
+            1
+          )
         })
     )
 
