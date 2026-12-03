@@ -34,7 +34,10 @@ import {
   addressNewApp,
   provisionConfiguredApp,
 } from "@/server/app-create.server"
-import { connectionToken } from "@/server/github-sync.server"
+import {
+  connectionToken,
+  onlyUsableConnection,
+} from "@/server/github-sync.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { errorText, usable } from "@/server/kiln-file.server"
 import { requiredRelay } from "@/server/managed-database-access"
@@ -140,8 +143,10 @@ export async function previewKilnFile(
 
 export interface CreateKilnAppInput {
   autoDeploy: boolean
-  branch: string
-  connectionId: string
+  /** The repository's default branch when left out. */
+  branch?: string
+  /** The person's one usable GitHub connection when left out. */
+  connectionId?: string
   // The same for every try of one create, so a retry gets the same ID.
   idempotencyKey: string
   mode: KilnFileMode
@@ -279,7 +284,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
       // Its routes, while the App is held whole and before it has a
       // source, so its first deployment finds them there. An App is made
       // either way, and says what it couldn't be given.
-      const routeError =
+      const routeFailure: unknown =
         input.routes.length > 0
           ? await recoverPromise(
               () =>
@@ -302,10 +307,15 @@ const createKilnApp = operation<PreparedKilnApp>()({
                     Effect.as(null)
                   )
                 ),
-              errorText
+              (cause) => cause
             )
           : null
-      return { id: made.id, relayId: relay.id, routeError }
+      return {
+        id: made.id,
+        observedState: made.observedState,
+        relayId: relay.id,
+        routeFailure,
+      }
     }),
   audit: ({ input }) => ({
     id: input.id,
@@ -321,6 +331,9 @@ const createKilnApp = operation<PreparedKilnApp>()({
  * (`saveGitHubSource`). Initialized, the file is read now and never again:
  * every setting is its owner's to change in Hearth. Followed, every commit
  * the App deploys is read, and what the file sets is the file's.
+ *
+ * The App is made whether or not its routes or its source could be saved:
+ * each says why it wasn't (`routeFailure`, `sourceFailure`).
  */
 export function createAppFromKilnFile(
   caller: PersonCaller,
@@ -333,15 +346,18 @@ export function createAppFromKilnFile(
 
 async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   const { user } = caller
-  const token = await connectionToken(user, data.connectionId)
-  const { commit, file, files, path, repository } = await runAppEffect(
+  // Settled before anything is read or made, as any App's source is.
+  const connectionId = data.connectionId ?? (await onlyUsableConnection(user))
+  const token = await connectionToken(user, connectionId)
+  const { branch, commit, file, files, path, repository } = await runAppEffect(
     "kilnFile.install.read",
     Effect.gen(function* () {
       const found = yield* getGitHubRepositoryEffect(token, data.repository)
+      const named = data.branch ?? found.default_branch
       const head = yield* getGitHubBranchHeadEffect(
         token,
         found.full_name,
-        data.branch
+        named
       )
       const read = yield* readRepositoryKilnFileEffect(
         token,
@@ -350,6 +366,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       )
       const usableFile = yield* usable(read, found.full_name)
       return {
+        branch: named,
         commit: head.sha,
         file: usableFile,
         files: yield* readKilnMountedFilesEffect(
@@ -399,16 +416,16 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   // App is made either way: a source that couldn't be saved is said, and
   // is set on the App's page.
   const { saveGitHubSource } = await import("@/server/app-deployments.server")
-  const sourceError = await recoverPromise(
+  const sourceFailure: unknown = await recoverPromise(
     () =>
       runOperationPromise(
         saveGitHubSource,
         {
           appId: created.id,
           autoDeploy: data.autoDeploy,
-          branch: data.branch,
+          branch,
           build: file.build.type,
-          connectionId: data.connectionId,
+          connectionId,
           deploy: true,
           path: file.build.path,
           relayId: created.relayId,
@@ -416,7 +433,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
         },
         caller
       ).then(() => null),
-    errorText
+    (cause) => cause
   )
-  return { ...created, sourceError }
+  return { ...created, sourceFailure }
 }

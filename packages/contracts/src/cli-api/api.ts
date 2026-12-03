@@ -26,6 +26,7 @@ import {
   CliConsoleSent,
   CliCreateAppRequest,
   CliCreateDatabaseRequest,
+  CliCreateKilnFileAppRequest,
   CliCreateServerRequest,
   CliCreatedApp,
   CliCreatedDatabase,
@@ -184,6 +185,10 @@ export class CliSourcesApi extends HttpApiGroup.make("sources").add(
 export class CliAppsApi extends HttpApiGroup.make("apps").add(
   HttpApiEndpoint.post("create", "/apps", {
     payload: CliCreateAppRequest,
+    success: CliCreatedApp,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("createFromKilnFile", "/apps/kiln-file", {
+    payload: CliCreateKilnFileAppRequest,
     success: CliCreatedApp,
   }).middleware(CliChanges),
   // Its source as it is saved, with what the request changes of it.

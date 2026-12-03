@@ -15,6 +15,7 @@ import { HttpApiError } from "effect/http-api"
 
 import {
   CliAccessError,
+  ExternalServiceError,
   RelayResponseError,
   RelayUnavailableError,
 } from "@/effect/errors"
@@ -127,6 +128,16 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "This can't be done now."),
         retryable: false,
       })
+    // What GitHub says of a repository, a branch or a file the caller
+    // named, in the words Hearth writes for it. Any other service's answer
+    // stays Hearth's to report.
+    case "ExternalServiceError":
+      return cause instanceof ExternalServiceError && cause.service === "GitHub"
+        ? new CliConflict({
+            message: messageOf(cause, "GitHub couldn't be read."),
+            retryable: false,
+          })
+        : null
     default:
       return null
   }

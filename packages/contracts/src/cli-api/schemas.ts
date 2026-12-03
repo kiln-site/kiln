@@ -628,6 +628,11 @@ export const CliRepositories = Schema.Struct({
   ),
 })
 
+const CliBranch = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(255)
+)
+
 /** The most characters an App's file sent whole holds. */
 export const MAXIMUM_APP_FILE_LENGTH = 400_000
 
@@ -661,9 +666,7 @@ export const CliCreateAppRequest = Schema.Struct({
         // Left out, the caller's one usable source.
         source: Schema.optionalKey(CliSourceId),
         // Left out, the repository's default branch.
-        branch: Schema.optionalKey(
-          Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255))
-        ),
+        branch: Schema.optionalKey(CliBranch),
         // Left out, where the Brick says its file is.
         path: Schema.optionalKey(
           Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_024))
@@ -684,8 +687,29 @@ export const CliCreateAppRequest = Schema.Struct({
 })
 
 /**
- * Made, whether or not its source could be saved or its first deployment
- * asked for: each says why it wasn't.
+ * An App from the Kiln file at the top of a repository, which says what it
+ * builds and every setting it sets, so it takes no Brick. The file sets the
+ * App up once (`init`), or every commit the App deploys is read again and
+ * what the file says stays the App's (`follow`).
+ */
+export const CliCreateKilnFileAppRequest = Schema.Struct({
+  relayId: InstanceId,
+  name: CliInstanceName,
+  repository: CliGitHubRepository,
+  mode: Schema.Literals(["follow", "init"]),
+  // Left out, the caller's one usable source.
+  source: Schema.optionalKey(CliSourceId),
+  // Left out, the repository's default branch.
+  branch: Schema.optionalKey(CliBranch),
+  // Deploys every push to its branch unless false.
+  autoDeploy: Schema.optionalKey(Schema.Boolean),
+  idempotencyKey: CliIdempotencyKey,
+})
+
+/**
+ * Made, whether or not its source could be saved, its first deployment
+ * asked for, or the routes its Kiln file says saved: each says why it
+ * wasn't.
  */
 export const CliCreatedApp = Schema.Struct({
   id: InstanceId,
@@ -694,6 +718,7 @@ export const CliCreatedApp = Schema.Struct({
   state: State,
   databaseId: Schema.NullOr(InstanceId),
   deployError: Schema.NullOr(Schema.String),
+  routeError: Schema.NullOr(Schema.String),
   sourceError: Schema.NullOr(Schema.String),
 })
 
