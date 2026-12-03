@@ -14,7 +14,8 @@ const stages = {
   },
   tests() {
     // Exclude the root test script, which would run every package again.
-    vp("run", "--filter", "!web", "--filter", "!kiln", "test")
+    // Hearth's part here is its tests that need no database.
+    vp("run", "--filter", "!kiln", "test")
     vp("test", "run")
   },
   hearth() {
@@ -34,7 +35,18 @@ const stages = {
       ])
       return
     }
-    vp("run", "--filter", "web", "test", ...arguments_)
+    // Alone, the real-MySQL suites; given test paths or options, what they
+    // name, whichever kind of test that is.
+    run(
+      process.execPath,
+      [
+        vitePlus(),
+        "test",
+        "run",
+        ...(arguments_.length > 0 ? arguments_ : ["--project", "mysql"]),
+      ],
+      resolve(root, "apps/web")
+    )
   },
   async build() {
     const directory = resolve(root, "artifacts/verify")
@@ -63,7 +75,8 @@ if (stage === "--help" || stage === "-h") {
   console.log(`Usage: pnpm verify [all|static|tests|hearth|build]
 
 Runs the same four stages as the Code checks workflow, stopping on failure.
-Hearth tests require the running dev stack, or KILN_TEST_MYSQL=1 with DB_*.
+tests runs every test that needs no database, hearth those on real MySQL.
+hearth requires the running dev stack, or KILN_TEST_MYSQL=1 with DB_*.
 Use pnpm verify hearth <test paths/options> for targeted Hearth tests.
 Build output is also saved in artifacts/verify/build.log.`)
 } else if (
@@ -88,8 +101,8 @@ function vp(...args) {
   run(process.execPath, [vitePlus(), ...args])
 }
 
-function run(executable, args) {
-  checkResult(spawnSync(executable, args, { cwd: root, stdio: "inherit" }))
+function run(executable, args, cwd = root) {
+  checkResult(spawnSync(executable, args, { cwd, stdio: "inherit" }))
 }
 
 function checkResult(result) {

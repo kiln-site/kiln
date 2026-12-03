@@ -26,14 +26,15 @@ jobs:
           - name: Tests
             stage: tests
             env: {}
-          - name: Hearth tests
-            # Runs alone so its import-heavy suite gets the whole runner.
-            mysql: mysql:8.4
-            mysql-admin: mysqladmin
-            # Nothing here is kept, so MySQL needn't log changes to redo
-            # them: schema builds run about a sixth faster without.
-            mysql-setup: mysql -proot -e "ALTER INSTANCE DISABLE INNODB REDO_LOG"
+          # Hearth's suites on real MySQL, shared between four jobs by how
+          # long their files take (apps/web/scripts/test-shards.ts). Each
+          # gets a whole runner for its import-heavy share. The first also
+          # keeps MySQL's files for later runs.
+          - name: Hearth tests (1/4)
+            database: mysql
+            keeps-mysql: true
             stage: hearth
+            arguments: --project mysql --shard=1/4
             env: &hearth-env
               KILN_TEST_MYSQL: "1"
               DB_HOST: 127.0.0.1
@@ -41,35 +42,129 @@ jobs:
               DB_NAME: kiln_test
               DB_USERNAME: root
               DB_PASSWORD: root
-          - name: Hearth tests (MariaDB)
-            # Some installations run Hearth on MariaDB, which rejects MySQL's
-            # newer syntax and reports JSON columns differently.
-            mysql: mariadb:11.8
-            mysql-admin: mariadb-admin
+          - name: Hearth tests (2/4)
+            database: mysql
             stage: hearth
+            arguments: --project mysql --shard=2/4
+            env: *hearth-env
+          - name: Hearth tests (3/4)
+            database: mysql
+            stage: hearth
+            arguments: --project mysql --shard=3/4
+            env: *hearth-env
+          - name: Hearth tests (4/4)
+            database: mysql
+            stage: hearth
+            arguments: --project mysql --shard=4/4
+            env: *hearth-env
+          # Some installations run Hearth on MariaDB, which rejects MySQL's
+          # newer syntax, reports JSON columns differently and ends
+          # transactions MySQL lets through. A pull request runs the suites
+          # of Hearth's data layer there, its migrations and queries; every
+          # suite runs there once it is on main.
+          - name: Hearth tests (MariaDB)
+            database: mariadb
+            stage: hearth
+            arguments: >-
+              --project mysql
+              ${{ github.event_name == 'pull_request' && 'src/effect/' || '' }}
             env: *hearth-env
           - name: Build
             stage: build
             env: {}
+    env:
+      # The databases back the real-MySQL suites
+      # (apps/web/src/test/database.ts). Their data is disposable, so it
+      # lives in memory without binlogs, flushes, saved table statistics or
+      # instrumentation.
+      DATABASE_FLAGS: >-
+        --skip-log-bin --innodb-flush-log-at-trx-commit=0
+        --innodb-doublewrite=0 --innodb-stats-persistent=0
+        --performance-schema=OFF
     steps:
-      # Backs the real-MySQL suites (apps/web/src/test/database.ts). Pulled
-      # and booted in the background while the job sets up. The data is
-      # disposable, so it lives in memory without binlogs, flushes, saved
-      # table statistics or instrumentation.
+      # MySQL's image is 800 MB, most of it MySQL Shell, and takes 10 to 30
+      # seconds to pull. Its files without the Shell are kept from week to
+      # week instead, and are ready in a few seconds. Main makes each week's
+      # from the image again; a pull request takes the newest there is.
+      - name: Name the week
+        id: week
+        if: matrix.database == 'mysql'
+        run: echo "week=$(date --utc +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore MySQL
+        id: mysql
+        if: matrix.database == 'mysql'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/mysql.tar
+          key: mysql-8.4-${{ steps.week.outputs.week }}
+          restore-keys: mysql-8.4-
+
+      # Booted in the background while the job sets up. The image's own
+      # entrypoint starts MySQL twice to set it up, which takes as long
+      # again; this starts it once, with its accounts and database made as
+      # it starts. Nothing here is kept, so MySQL needn't log changes to
+      # redo them either: schema builds run about a sixth faster without.
       - name: Start MySQL
-        if: matrix.mysql
+        id: start
+        if: matrix.database == 'mysql'
+        env:
+          KEPT: >-
+            ${{ steps.mysql.outputs.cache-matched-key != '' &&
+            (steps.mysql.outputs.cache-hit == 'true' ||
+            github.ref != 'refs/heads/main') }}
         run: |
-          docker run --detach --name mysql --tmpfs /var/lib/mysql \
+          echo "kept=$KEPT" >> "$GITHUB_OUTPUT"
+          (
+            image=mysql:8.4
+            if [ "$KEPT" = true ]; then
+              docker import ~/mysql.tar mysql:kept
+              image=mysql:kept
+            fi
+            docker run --detach --name database --tmpfs /var/lib/mysql \
+              --publish 127.0.0.1:3306:3306 --entrypoint bash "$image" -ec '
+                printf "%s;\n" \
+                  "ALTER USER root@localhost IDENTIFIED BY \"root\"" \
+                  "CREATE USER root@\"%\" IDENTIFIED BY \"root\"" \
+                  "GRANT ALL ON *.* TO root@\"%\" WITH GRANT OPTION" \
+                  "CREATE DATABASE kiln_test" \
+                  "ALTER INSTANCE DISABLE INNODB REDO_LOG" > /tmp/init.sql
+                mysqld --initialize-insecure --user=mysql "$@"
+                exec mysqld --user=mysql --init-file=/tmp/init.sql "$@"
+              ' mysqld $DATABASE_FLAGS
+          ) > "$RUNNER_TEMP/database.log" 2>&1 &
+
+      - name: Start MariaDB
+        if: matrix.database == 'mariadb'
+        run: |
+          docker run --detach --name database --tmpfs /var/lib/mysql \
             --publish 127.0.0.1:3306:3306 \
-            --env MYSQL_ROOT_PASSWORD=root --env MYSQL_DATABASE=kiln_test \
-            ${{ matrix.mysql }} --skip-log-bin --innodb-flush-log-at-trx-commit=0 \
-            --innodb-doublewrite=0 --innodb-stats-persistent=0 \
-            --performance-schema=OFF > "$RUNNER_TEMP/mysql.log" 2>&1 &
+            --env MARIADB_ROOT_PASSWORD=root --env MARIADB_DATABASE=kiln_test \
+            mariadb:11.8 $DATABASE_FLAGS > "$RUNNER_TEMP/database.log" 2>&1 &
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Vite+
+      # The installed packages and the Node.js that runs them, kept whole.
+      # Restoring them takes about a third as long as setting up Vite+ and
+      # installing from pnpm's store, and the checks need nothing else.
+      - name: Restore dependencies
+        id: dependencies
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &installed |
+            ~/node
+            node_modules
+            apps/*/node_modules
+            packages/*/node_modules
+          key: dependencies-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches/**', '.npmrc', '.node-version') }}
+
+      - name: Use the restored Node.js
+        if: steps.dependencies.outputs.cache-hit == 'true'
+        run: echo "$HOME/node" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        if: steps.dependencies.outputs.cache-hit != 'true'
         uses: voidzero-dev/setup-vp@3754dd7dbdb32bd8f6d28b6043de13ad3a75f21f # v1.21.1
         with:
           cache: true
@@ -78,17 +173,41 @@ jobs:
             - cwd: .
               args: ["--frozen-lockfile"]
 
-      - name: Wait for MySQL
-        if: matrix.mysql
-        run: |
-          timeout 120 sh -c 'until docker exec mysql \
-            ${{ matrix.mysql-admin }} ping -h 127.0.0.1 -proot --silent; do sleep 1; done' ||
-            { cat "$RUNNER_TEMP/mysql.log"; docker logs mysql; exit 1; }
+      # One job keeps them, before any check writes its own files there.
+      - name: Copy Node.js to keep
+        if: steps.dependencies.outputs.cache-hit != 'true' && matrix.stage == 'static'
+        run: mkdir ~/node && cp "$(node --print process.execPath)" ~/node/node
 
-      - name: Set up MySQL
-        if: matrix.mysql-setup
-        run: docker exec mysql ${{ matrix.mysql-setup }}
+      - name: Keep dependencies
+        if: steps.dependencies.outputs.cache-hit != 'true' && matrix.stage == 'static'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *installed
+          key: ${{ steps.dependencies.outputs.cache-primary-key }}
+
+      - name: Wait for the database
+        if: matrix.database
+        run: |
+          timeout 120 sh -c 'until docker exec database \
+            ${{ matrix.database == 'mysql' && 'mysqladmin' || 'mariadb-admin' }} \
+            ping -h 127.0.0.1 -proot --silent; do sleep 0.2; done' ||
+            { cat "$RUNNER_TEMP/database.log"; docker logs database; exit 1; }
 
       - name: Run ${{ matrix.name }}
         env: ${{ matrix.env }}
-        run: pnpm verify ${{ matrix.stage }}
+        run: node scripts/verify.mjs ${{ matrix.stage }} ${{ matrix.arguments }}
+
+      # One job keeps MySQL's files when it had to pull the image.
+      - name: Take MySQL's files
+        if: matrix.keeps-mysql && steps.start.outputs.kept != 'true'
+        run: |
+          docker create --name mysql-files mysql:8.4
+          docker export mysql-files |
+            tar --delete --file - usr/lib/mysqlsh usr/bin/mysqlsh > ~/mysql.tar
+
+      - name: Keep MySQL
+        if: matrix.keeps-mysql && steps.start.outputs.kept != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/mysql.tar
+          key: ${{ steps.mysql.outputs.cache-primary-key }}

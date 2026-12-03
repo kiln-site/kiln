@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { globSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 import { Effect, Result } from "effect"
@@ -15,6 +15,7 @@ import viteReact from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
 import { emailTheme } from "./scripts/email-theme"
+import { EvenShards } from "./scripts/test-shards"
 
 const repositoryRoot = resolve(import.meta.dirname, "../..")
 const release = JSON.parse(
@@ -44,7 +45,24 @@ const telemetryEnvironment = [
   "OTEL_TRACES_SAMPLER_ARG",
 ]
 
+const testFiles = [
+  "src/**/*.test.ts",
+  "src/**/*.test.tsx",
+  "scripts/**/*.test.mjs",
+  "keyring.test.mjs",
+]
+// The test files with a real-MySQL suite, found by what they call, so a new
+// suite lands in the right project unasked.
+const mysqlTests = () =>
+  globSync(testFiles, { cwd: import.meta.dirname }).filter((file) =>
+    readFileSync(resolve(import.meta.dirname, file), "utf8").includes(
+      "describeMysql("
+    )
+  )
+
 const config = defineConfig(({ command, mode }) => {
+  // Only tests need them, and finding them reads every test file.
+  const mysqlTestFiles = mode === "test" ? mysqlTests() : []
   const sourceCommit = resolveBuildCommit()
   const buildCommit = command === "serve" ? "" : sourceCommit
   const reactScanEnabled =
@@ -70,14 +88,11 @@ const config = defineConfig(({ command, mode }) => {
             ],
           },
         },
-        // Tests read the workspace packages' source, so nothing is built
-        // for them first.
+        // The tests that need no database; `pnpm verify hearth` runs those
+        // on real MySQL. Tests read the workspace packages' source, so
+        // nothing is built for them first.
         test: {
-          command: "vp test run",
-          cache: {
-            // Opt-in real-MySQL suites, see src/test/database.ts.
-            env: ["KILN_TEST_MYSQL", "DB_*"],
-          },
+          command: "vp test run --project unit",
         },
         typecheck: {
           command: "node ../../scripts/typecheck.mjs",
@@ -146,12 +161,17 @@ const config = defineConfig(({ command, mode }) => {
       viteReact(),
     ]),
     test: {
-      include: [
-        "src/**/*.test.ts",
-        "src/**/*.test.tsx",
-        "scripts/**/*.test.mjs",
-        "keyring.test.mjs",
+      // Two projects, so CI can run each where it fits: `mysql` holds the
+      // files with a real-MySQL suite (src/test/database.ts), `unit` the
+      // rest, which need no database. Together they are every test.
+      projects: [
+        {
+          extends: true,
+          test: { name: "unit", include: testFiles, exclude: mysqlTestFiles },
+        },
+        { extends: true, test: { name: "mysql", include: mysqlTestFiles } },
       ],
+      sequence: { sequencer: EvenShards },
       setupFiles: ["src/test/setup.ts"],
       // Worker threads start faster than forked processes.
       pool: "threads",

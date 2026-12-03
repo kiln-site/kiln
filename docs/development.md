@@ -61,7 +61,7 @@ to be unique across running stacks.
 | `pnpm dev:docker:refresh` | Restart Relay and Hearth                         |
 | `pnpm dev:docker:down`    | Stop, preserving data                            |
 | `pnpm dev:docker:destroy` | Delete a worktree's stack and everything it owns |
-| `pnpm dev:docker:test`    | Run web tests on the box's MySQL                 |
+| `pnpm dev:docker:test`    | Run Hearth's MySQL suites on the box's MySQL     |
 | `pnpm dev:docker:shared`  | Manage the box's shared MySQL and Valkey         |
 | `pnpm dev:docker:s3`      | Manage the tailnet's S3 endpoint                 |
 
@@ -209,24 +209,28 @@ silently skips database tests. Tests run as the stack's own user, in databases
 only it can reach, so stacks' runs can't touch each other's data. Two full runs
 at once can still time out on a small box, for lack of CPU.
 
-| Command              | Checks                                                |
-| -------------------- | ----------------------------------------------------- |
-| `pnpm verify static` | All package typechecks and `vp check`                 |
-| `pnpm verify tests`  | Non-Hearth package tests and repository tooling tests |
-| `pnpm verify hearth` | Hearth tests, including the real-MySQL suites         |
-| `pnpm verify build`  | All package builds and the generated route tree diff  |
+| Command              | Checks                                               |
+| -------------------- | ---------------------------------------------------- |
+| `pnpm verify static` | All package typechecks and `vp check`                |
+| `pnpm verify tests`  | Every test that needs no database, Hearth's included |
+| `pnpm verify hearth` | Hearth's real-MySQL suites                           |
+| `pnpm verify build`  | All package builds and the generated route tree diff |
 
 Use individual stages and targeted tests while iterating. For example,
 `pnpm dev:docker:test src/server/auth-coverage.test.ts` and
 `pnpm verify hearth src/server/auth-coverage.test.ts` both use the shared
-Hearth stage. Validate user-visible changes in the browser.
+Hearth stage, which runs whichever tests it is given. A Hearth test file with
+a `describeMysql` suite is one of the real-MySQL suites; any other needs no
+database. Validate user-visible changes in the browser.
 
 To use a disposable MySQL outside the dev stack, set `KILN_TEST_MYSQL=1`
 and `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, and `DB_PASSWORD`.
 `DB_NAME` must end in `_test`; the test runner creates per-worker databases.
-CI supplies these variables for its MySQL container, and runs the same suite
-on MariaDB, which some installations use for Hearth. Point these variables at a
-`mariadb:11.8` container to check a query there.
+CI supplies these variables for its MySQL container, and shares the suites
+between four jobs. Some installations run Hearth on MariaDB, so CI runs the
+suites there too: those under `src/effect`, Hearth's migrations and queries,
+for a pull request, and all of them once it is on `main`. Point these
+variables at a `mariadb:11.8` container to check a query there.
 
 The build stage writes to `artifacts/verify/build.log`, then prints the log
 and returns the build's exit status. This avoids Vite+ output-forwarding
