@@ -2,6 +2,7 @@ import {
   brickRecipeSchema,
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
   relayCreateInstanceSchema,
+  type RelayInstancePortAllocation,
   type RelayInstancePortProtocol,
 } from "@workspace/contracts"
 import { Effect, Exit } from "effect"
@@ -138,4 +139,86 @@ describe("instance port lifecycle", () => {
       )
     await expect(widened("both")).rejects.toThrow(/already in use/u)
   })
+
+  it("refuses a public port its own other port holds, in words for whoever asked", async () => {
+    const harness = await relayHarness({
+      KILN_RELAY_GAME_PORT_RANGE: "30000-30000",
+    })
+    const server = await createGame(harness)
+    const allocations = async () =>
+      (await harness.docker.inspectInstances())
+        .find(({ id }) => id === first)
+        ?.ports.map(sentBack)
+    // 30000 is free on UDP beside its game port's 30000/tcp.
+    await harness.lifecycle.updateInstancePorts(
+      first,
+      [
+        ...server.ports.map(sentBack),
+        { internalPort: 24_454, name: "Voice chat", protocol: "udp" },
+      ],
+      []
+    )
+    const saved = (await allocations())!
+    expect(saved).toHaveLength(2)
+
+    // Widened onto TCP, where its game port holds 30000.
+    const widened = await harness.lifecycle
+      .updateInstancePorts(
+        first,
+        saved.map((port) =>
+          port.name === "Voice chat" ? { ...port, protocol: "both" } : port
+        ),
+        []
+      )
+      .catch((error: unknown) => error)
+    expect(widened).toMatchObject({
+      _tag: "RelayRefusalError",
+      code: "invalid_input",
+      message: "Public port 30000/tcp is already in use",
+    })
+    expect(await allocations()).toEqual(saved)
+  })
 })
+
+// A running game server, its one port 7777/tcp.
+const createGame = (harness: Awaited<ReturnType<typeof relayHarness>>) =>
+  harness.lifecycle.createInstanceWithId(
+    first,
+    relayCreateInstanceSchema.parse({
+      diskLimitBytes: MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
+      name: "Game",
+      recipe: "https://bricks.test/game.yml",
+      recipeDefinition: gameRecipe,
+      start: true,
+      variables: {},
+    })
+  )
+
+const gameRecipe = brickRecipeSchema.parse({
+  format: "kiln.brick/v2",
+  kind: "game-server",
+  metadata: {
+    author: "Kiln",
+    id: "game",
+    name: "Game",
+    summary: "Test recipe",
+  },
+  deploy: {
+    type: "image",
+    image: "example.test/game:latest",
+    runtime: "Game",
+    memory: "512M",
+    pids: 128,
+    volumes: ["/server"],
+    ports: [{ name: "game", port: 7777, protocol: "tcp" }],
+  },
+  "game-server": { game: "Test" },
+})
+
+// A port as a save sends it back, and as it says what it was derived from.
+const sentBack = ({
+  id,
+  internalPort,
+  name,
+  protocol,
+}: RelayInstancePortAllocation) => ({ id, internalPort, name, protocol })
