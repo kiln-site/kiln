@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, ports, Compose file or Dockerfile, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -477,10 +477,97 @@ kiln app auto-deploy <app-id> on
 
 `kiln app info <app-id>` shows which it is, with the repository and branch.
 The rest of its source stays as it is; its repository, branch and build
-file are changed on its page in Hearth. It is refused for an App that
-doesn't deploy from a repository, and takes what saving its source in
-Hearth does: `app.manage`, and a GitHub source the caller may use. It
-needs neither GitHub nor the App's Relay to be reachable.
+file are changed on its page in Hearth. It is refused for an App that doesn't
+deploy from a repository, and takes what saving its source in Hearth does:
+`app.manage`, and a GitHub source the caller may use. It needs neither
+GitHub nor the App's Relay to be reachable.
+
+## Change an App's settings
+
+Each command makes the change the App's pages make, needs a full-access
+credential, and takes `--json`. What an App's Brick or Kiln file sets is
+refused (exit 1, `conflict`), saying where to change it. Nothing is
+deployed: the change takes effect when the App next deploys, and the
+command says to run `kiln deploy <app-id>`.
+
+### Environment
+
+Variables are changed one at a time and read by name; the CLI never prints
+or sends back a value.
+
+```sh
+kiln app env list <app-id>
+kiln app env set <app-id> NODE_ENV=production LOG_LEVEL=info
+kiln app env set <app-id> --file - < secrets.env
+kiln app env set <app-id> --file .env.production
+kiln app env unset <app-id> LOG_LEVEL OLD_FLAG
+```
+
+- `list` prints each variable's name and whether the App's Kiln file set
+  it. Only someone with `app.manage` on its Relay sees the names; anyone
+  else is refused (exit 4, `forbidden`).
+- `set` takes `KEY=VALUE`, the value being everything after the first `=`
+  exactly as the shell passed it (so it may hold `=`, `#` and quotes).
+  `--file` reads `KEY=VALUE` lines as an env file: comments and blank lines
+  are skipped, quotes around a value come off, a later line wins, and the
+  command line wins over the file. A value on the command line lands in
+  shell history; for secrets pass `--file -` and give the lines on standard
+  input.
+- Only the lines of the variables that change are touched. A variable set
+  to a new value takes the place of the line that set it (keeping a CRLF
+  ending), or is added after the last line that isn't blank; every other
+  line, comment, blank line and order is kept, and a variable someone else
+  saved meanwhile survives. `unset` removes every line that sets a name.
+- Each says what it did by name: `Set A.`, `B was already that value.`,
+  `Removed OTHER. NOPE wasn't set.` A change that changes nothing prints
+  `Nothing changed.`, and nothing is saved, sent to the Relay or audited.
+  `--json` answers the names (`variables`) with `set`, `unchanged`,
+  `removed` and `notSet`, each a list of names.
+- An empty name, a name that isn't letters, digits and underscores (not
+  starting with a digit), a name the Relay keeps for Docker (`PATH`,
+  `HOME`, `DOCKER_*`, `COMPOSE_*`, `BUILDKIT_*`, `BUILDX_*`), a value with
+  a line break of any kind (including a lone carriage return, U+2028 or
+  U+2029) or a NUL, a file line that isn't `KEY=VALUE`, a comment or blank,
+  or `set` with nothing to set are usage errors (exit 2) before anything
+  is sent. None quotes what was given: a bad assignment, name or file line
+  is named by its place, as the 2nd variable to set, the 1st name or line
+  3 of the file.
+- `app.manage`, as the page's environment editor.
+
+### What it runs
+
+```sh
+kiln app config <app-id>
+kiln app config <app-id> --image nginx:1.27-alpine --publish 8080:80
+kiln app config <app-id> --compose ./compose.yaml
+kiln app config <app-id> --dockerfile - < Dockerfile
+kiln app config <app-id> --command "node server.js" --health-check "wget -qO- localhost:3000/health"
+kiln app config <app-id> --no-command --no-health-check --no-publish
+```
+
+With no flags it shows what the App runs (an image, a Compose file, a
+Dockerfile or a repository), its image, start command, health check and
+published ports, how many characters its saved Compose file and Dockerfile
+hold (never their text), and the Brick or Kiln file it follows. Never its
+environment or the files it mounts.
+
+- `--image`, `--compose <file|->` and `--dockerfile <file|->` each make
+  the App run that, keeping the others saved; one at a time. A file is at
+  most 400,000 characters (a Dockerfile 200,000).
+- `--command` replaces the image's start command, `--no-command` goes back
+  to it; `--health-check` runs a command in the container until it
+  succeeds, `--no-health-check` goes back to the image's own. Both apply to
+  a single container (an image or a Dockerfile); a Compose file says its
+  own.
+- `--publish host:container[/udp]`, repeatable, replaces the ports it
+  publishes on its Relay; `--no-publish` publishes none. A host port is
+  published once per protocol; listing one twice is refused (exit 1,
+  `invalid_request`). A Compose App publishes what its file says instead.
+- An App that runs a Compose file (saved, or `--build compose` from a
+  repository) keeps a start command, health check and ports it is given,
+  for when it runs a single container, and says they aren't used now;
+  `--json` answers `containerSettingsApply: false`.
+- `app.manage`, as the page's Source dialog, editors and Network page.
 
 ## Create a database
 

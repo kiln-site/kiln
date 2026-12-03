@@ -1,11 +1,28 @@
-import { Effect } from "effect"
-import { Argument, Command } from "effect/cli"
+import {
+  type CliAppConfig,
+  CliAppVariableName,
+  MAXIMUM_APP_DOCKERFILE_LENGTH,
+  MAXIMUM_APP_FILE_LENGTH,
+  appEnvironmentHolds,
+  appEnvironmentReserved,
+  appEnvironmentUnreadLine,
+  appEnvironmentVariables,
+} from "@workspace/contracts"
+import { Effect, Option, Schema } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 
-import { asking, Hearth } from "../api.js"
-import { answer, line } from "../output.js"
+import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import { usageError } from "../errors.js"
+import { readText } from "../inputs.js"
+import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 
-// What only an App has: the repository it deploys from.
+// What only an App has: its environment, what it runs and how, and the
+// repository it deploys from. Each change is the one its pages make, and
+// what waits for its next deployment says so.
+
+const deployHint = (id: string) =>
+  `It takes effect when the App next deploys: kiln deploy ${id}`
 
 /** `kiln app auto-deploy <id> <on|off>`. */
 export const autoDeploy = Command.make(
@@ -37,4 +54,530 @@ export const autoDeploy = Command.make(
   Command.withDescription(
     "Turn deploying each push to an App's branch on or off. `kiln app info` shows which it is. The rest of its source stays as it is."
   )
+)
+
+// Environment.
+
+// The most an environment holds, in characters, and so in bytes at most
+// three times that.
+const MAXIMUM_ENVIRONMENT_LENGTH = 65_536
+const environmentTooLarge = `An App's environment is at most ${MAXIMUM_ENVIRONMENT_LENGTH.toLocaleString("en-US")} characters.`
+
+const isVariableName = Schema.is(CliAppVariableName)
+const nameRule =
+  "letters, digits and underscores, not starting with a digit, such as DATABASE_URL"
+
+// Checked by the command, which says which one is wrong without quoting
+// it: a value typed where a name goes may be a secret.
+const variableNames = Argument.String("name").pipe(
+  Argument.withDescription("A variable's name"),
+  Argument.atLeast(1)
+)
+
+const ordinal = (position: number) => {
+  const tens = position % 100
+  const suffix =
+    tens >= 11 && tens <= 13
+      ? "th"
+      : (({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[
+          position % 10
+        ] ?? "th")
+  return `${position}${suffix}`
+}
+
+// A name the Relay keeps for itself, which it would never set.
+const reservedName = (name: string) =>
+  usageError(
+    `${name} is a name the Relay keeps for itself, and sets for no App. Choose another name.`
+  )
+
+const joined = (names: ReadonlyArray<string>) =>
+  names.length <= 1
+    ? (names[0] ?? "")
+    : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+
+const envList = Command.make(
+  "list",
+  { id: instanceId },
+  asking(({ id }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const environment = yield* api.apps.environment({ params: { id } })
+      return answer(environment, ({ variables }) =>
+        tableOr(
+          "No variables.",
+          ["NAME", "SET BY"],
+          variables.map(({ kilnFile, name }) => [
+            name,
+            kilnFile ? "Kiln file" : "",
+          ])
+        )
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("List the names of an App's variables"),
+  Command.withDescription(
+    "List the names of the variables an App's environment sets, and which its Kiln file set. Values are never shown, here or anywhere else in the CLI. Only someone who can configure the App sees the names."
+  )
+)
+
+// `KEY=VALUE`: the value is everything after the first `=`, as the shell
+// gave it, so it may hold `=`, `#` and quotes. Refused before any request
+// as a usage error that says which one it is and never quotes it: text
+// before an `=`, or without one, may be a secret given in the wrong place.
+const assignmentOf = (assignment: string, index: number) =>
+  Effect.gen(function* () {
+    const separator = assignment.indexOf("=")
+    const name = separator === -1 ? "" : assignment.slice(0, separator)
+    if (!isVariableName(name)) {
+      return yield* usageError(
+        `The ${ordinal(index + 1)} variable to set isn't KEY=VALUE, with KEY ${nameRule}.`
+      )
+    }
+    return { name, value: assignment.slice(separator + 1) }
+  })
+
+// What a file says, read as an env file and as the App's environment is:
+// quotes around a value are taken off, comments and blank lines set
+// nothing, and a later line wins.
+const fileVariables = (source: string) =>
+  Effect.gen(function* () {
+    const text = yield* readText(
+      source,
+      MAXIMUM_ENVIRONMENT_LENGTH * 3,
+      environmentTooLarge
+    )
+    const where = source === "-" ? "standard input" : source
+    const unread = appEnvironmentUnreadLine(text)
+    if (unread !== null) {
+      return yield* usageError(
+        `Line ${unread} of ${where} isn't KEY=VALUE, a comment or blank.`
+      )
+    }
+    return [...appEnvironmentVariables(text)].map(([name, value]) => ({
+      name,
+      value,
+    }))
+  })
+
+const envSet = Command.make(
+  "set",
+  {
+    id: instanceId,
+    assignment: Argument.String("KEY=VALUE").pipe(
+      Argument.withDescription(
+        "A variable to set and its value; everything after the first = is the value, as the shell passes it"
+      ),
+      Argument.variadic()
+    ),
+    file: Flag.String("file").pipe(
+      Flag.withDescription(
+        "Read KEY=VALUE lines from a file, or - for standard input, which keeps values out of shell history"
+      ),
+      Flag.optional
+    ),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      const read = Option.isSome(input.file)
+        ? yield* fileVariables(input.file.value)
+        : []
+      const given = yield* Effect.forEach(input.assignment, (assignment, at) =>
+        assignmentOf(assignment, at)
+      )
+      // A later one wins, the command line's over the file's.
+      const set = new Map<string, string>()
+      for (const { name, value } of [...read, ...given]) {
+        set.delete(name)
+        set.set(name, value)
+      }
+      if (set.size === 0) {
+        return yield* usageError(
+          "Name a variable to set as KEY=VALUE, or pass --file."
+        )
+      }
+      const reserved = [...set.keys()].find(appEnvironmentReserved)
+      if (reserved !== undefined) return yield* reservedName(reserved)
+      const unheld = [...set].find(([, value]) => !appEnvironmentHolds(value))
+      if (unheld) {
+        return yield* usageError(
+          `The value of ${unheld[0]} has a line break or a NUL, which an environment can't hold.`
+        )
+      }
+      const { api } = yield* Hearth
+      const changed = yield* api.apps.changeEnvironment({
+        params: { id: input.id },
+        payload: {
+          set: [...set].map(([name, value]) => ({ name, value })),
+          unset: [],
+        },
+      })
+      return answer(changed, ({ set: written, unchanged }) =>
+        lines([
+          ...(written.length > 0 ? [`Set ${joined(written)}.`] : []),
+          ...(unchanged.length === 1
+            ? [`${unchanged[0]} was already that value.`]
+            : unchanged.length > 1
+              ? [`${joined(unchanged)} were already those values.`]
+              : []),
+          written.length > 0 ? deployHint(input.id) : "Nothing changed.",
+        ])
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Set variables of an App's environment"),
+  Command.withDescription(
+    "Set variables of an App's environment, each by its name. Every other line of it stays as it is, and a variable someone else saved meanwhile is kept. A value on the command line lands in your shell's history: pass --file - and give the lines on standard input to keep it out. Values are never printed back. It takes effect when the App next deploys."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln app env set <id> NODE_ENV=production LOG_LEVEL=info",
+      description: "Set two variables",
+    },
+    {
+      command: "kiln app env set <id> --file - < secrets.env",
+      description: "Set the variables in a file, read from standard input",
+    },
+  ])
+)
+
+const envUnset = Command.make(
+  "unset",
+  { id: instanceId, names: variableNames },
+  asking(({ id, names }) =>
+    Effect.gen(function* () {
+      const wrong = names.findIndex((name) => !isVariableName(name))
+      if (wrong !== -1) {
+        return yield* usageError(
+          `The ${ordinal(wrong + 1)} name isn't a variable's name: ${nameRule}.`
+        )
+      }
+      const { api } = yield* Hearth
+      const changed = yield* api.apps.changeEnvironment({
+        params: { id },
+        payload: { set: [], unset: names },
+      })
+      return answer(changed, ({ notSet, removed }) =>
+        lines([
+          ...(removed.length > 0 ? [`Removed ${joined(removed)}.`] : []),
+          ...(notSet.length === 1
+            ? [`${notSet[0]} wasn't set.`]
+            : notSet.length > 1
+              ? [`${joined(notSet)} weren't set.`]
+              : []),
+          removed.length > 0 ? deployHint(id) : "Nothing changed.",
+        ])
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Remove variables from an App's environment"),
+  Command.withDescription(
+    "Remove variables from an App's environment, by name. Every other line of it stays as it is; a name it doesn't set changes nothing. It takes effect when the App next deploys."
+  )
+)
+
+/** `kiln app env list|set|unset <id>`. */
+export const env = Command.make("env").pipe(
+  Command.withDescription(
+    "An App's environment, by variable: names are listed, values are set and never shown"
+  ),
+  Command.withSubcommands([envList, envSet, envUnset])
+)
+
+// Configuration.
+
+const tooLarge = (what: string, most: number) =>
+  `${what} sent from here is at most ${most.toLocaleString("en-US")} characters. Deploy a larger one from a repository: kiln app source.`
+
+const portExpectation =
+  "host:container, with /tcp or /udp after it when it isn't TCP, such as 8080:80 or 27015:27015/udp"
+
+type Port = CliAppConfig["ports"][number]
+
+// `8080:80`, `8080:80/udp`: as Docker's -p writes one, without an address.
+class PortRefused extends Error {}
+function parsePorts(values: ReadonlyArray<string>): Array<Port> {
+  return values.map((value) => {
+    const match = /^(\d{1,5}):(\d{1,5})(?:\/(tcp|udp))?$/iu.exec(value.trim())
+    const hostPort = Number(match?.[1])
+    const containerPort = Number(match?.[2])
+    if (
+      !match ||
+      hostPort < 1 ||
+      hostPort > 65_535 ||
+      containerPort < 1 ||
+      containerPort > 65_535
+    ) {
+      throw new PortRefused(portExpectation)
+    }
+    return {
+      hostPort,
+      containerPort,
+      protocol: (match[3]?.toLowerCase() ?? "tcp") as Port["protocol"],
+    }
+  })
+}
+
+const sourceTypes: Record<CliAppConfig["sourceType"], string> = {
+  compose: "a Compose file",
+  dockerfile: "a Dockerfile",
+  github: "a repository",
+  image: "an image",
+}
+
+const characters = (length: number | null) =>
+  length === null
+    ? "none saved"
+    : `${length.toLocaleString("en-US")} characters`
+
+// What it follows, and what of it the file sets.
+function kilnFileLine(kilnFile: NonNullable<CliAppConfig["kilnFile"]>): string {
+  const sets = [
+    ...(kilnFile.command ? ["start command"] : []),
+    ...(kilnFile.healthCheck ? ["health check"] : []),
+    ...kilnFile.ports.map((port) => `port ${port}`),
+  ]
+  return `Kiln file: follows ${kilnFile.path}${
+    sets.length > 0 ? `, which sets its ${sets.join(", ")}` : ""
+  }`
+}
+
+const configLines = (config: CliAppConfig) => [
+  `Runs: ${sourceTypes[config.sourceType]}`,
+  `Image: ${config.image || "-"}`,
+  `Start command: ${config.command || "the image's own"}`,
+  `Health check: ${config.healthCheck ?? "the image's own, if any"}`,
+  `Ports: ${
+    config.ports.length === 0
+      ? "none"
+      : config.ports
+          .map(
+            ({ containerPort, hostPort, protocol }) =>
+              `${hostPort}:${containerPort}${protocol === "udp" ? "/udp" : ""}`
+          )
+          .join(", ")
+  }`,
+  `Compose file: ${characters(config.composeLength)}`,
+  `Dockerfile: ${characters(config.dockerfileLength)}`,
+  ...(config.brick ? [`Brick: ${config.brick.name}`] : []),
+  ...(config.kilnFile ? [kilnFileLine(config.kilnFile)] : []),
+  ...(config.containerSettingsApply ? [] : [composeNote]),
+]
+
+// What a Compose file runs says its own; these wait for a single container.
+const composeNote =
+  "It runs a Compose file, whose services say their own start command, health check and ports: these are kept for when it runs a single container."
+
+const fileFlag = (name: string, noun: string) =>
+  Flag.String(name).pipe(
+    Flag.withDescription(
+      `Run this local ${noun}, or - for standard input, replacing the one saved`
+    ),
+    Flag.optional
+  )
+
+const switchFlag = (name: string, description: string) =>
+  Flag.Boolean(name).pipe(
+    Flag.withDescription(description),
+    Flag.withoutNegation,
+    Flag.withDefault(false)
+  )
+
+/** `kiln app config <id> [changes]`: shown, or changed and shown. */
+export const config = Command.make(
+  "config",
+  {
+    id: instanceId,
+    image: Flag.String("image").pipe(
+      Flag.withDescription(
+        "Run this image, such as nginx:alpine or ghcr.io/owner/app:1.2"
+      ),
+      Flag.map((value) => value.trim()),
+      Flag.optional
+    ),
+    compose: fileFlag("compose", "Compose file"),
+    dockerfile: fileFlag("dockerfile", "Dockerfile"),
+    command: Flag.String("command").pipe(
+      Flag.withDescription(
+        "Start its container with this command, in place of the image's own"
+      ),
+      Flag.optional
+    ),
+    noCommand: switchFlag(
+      "no-command",
+      "Start it with the image's own command"
+    ),
+    healthCheck: Flag.String("health-check").pipe(
+      Flag.withDescription(
+        "Check its container with this command, run in it, which succeeds once it is ready"
+      ),
+      Flag.optional
+    ),
+    noHealthCheck: switchFlag(
+      "no-health-check",
+      "Check it with the image's own health check, if it has one"
+    ),
+    publish: Flag.String("publish").pipe(
+      Flag.withDescription(
+        "Publish a port on its Relay, host:container[/udp], repeatable; replaces the ports it publishes"
+      ),
+      Flag.atLeast(0),
+      Flag.mapTryCatch(parsePorts, (error) =>
+        error instanceof PortRefused ? error.message : portExpectation
+      )
+    ),
+    noPublish: switchFlag("no-publish", "Publish no ports on its Relay"),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      const runs = [
+        ...(Option.isSome(input.image) ? ["--image"] : []),
+        ...(Option.isSome(input.compose) ? ["--compose"] : []),
+        ...(Option.isSome(input.dockerfile) ? ["--dockerfile"] : []),
+      ]
+      if (runs.length > 1) {
+        return yield* usageError(
+          `Pass one of ${runs.join(", ")}: an App runs one of them.`
+        )
+      }
+      for (const [given, clears, flag, other] of [
+        [
+          Option.isSome(input.command),
+          input.noCommand,
+          "--command",
+          "--no-command",
+        ],
+        [
+          Option.isSome(input.healthCheck),
+          input.noHealthCheck,
+          "--health-check",
+          "--no-health-check",
+        ],
+        [
+          input.publish.length > 0,
+          input.noPublish,
+          "--publish",
+          "--no-publish",
+        ],
+      ] as const) {
+        if (given && clears) {
+          return yield* usageError(`Pass ${flag} or ${other}, not both.`)
+        }
+      }
+      if (Option.isSome(input.image) && input.image.value === "") {
+        return yield* usageError(
+          "--image needs an image, such as nginx:alpine."
+        )
+      }
+      if (
+        Option.isSome(input.healthCheck) &&
+        input.healthCheck.value.trim() === ""
+      ) {
+        return yield* usageError(
+          "--health-check needs a command; pass --no-health-check for the image's own."
+        )
+      }
+      const file = Option.isSome(input.compose)
+        ? input.compose.value
+        : Option.isSome(input.dockerfile)
+          ? input.dockerfile.value
+          : null
+      // Each as long as the App's configuration holds one. UTF-8 spends at
+      // most three bytes on each UTF-16 unit a string's length counts, so a
+      // file of more bytes than that can't fit and isn't read further.
+      const most = Option.isSome(input.compose)
+        ? MAXIMUM_APP_FILE_LENGTH
+        : MAXIMUM_APP_DOCKERFILE_LENGTH
+      const fileTooLarge = tooLarge(
+        Option.isSome(input.compose) ? "A Compose file" : "A Dockerfile",
+        most
+      )
+      const content =
+        file === null
+          ? null
+          : yield* readText(file, most * 3, fileTooLarge).pipe(
+              Effect.filterOrFail(
+                (text) => text.length <= most,
+                () => usageError(fileTooLarge)
+              ),
+              Effect.filterOrFail(
+                (text) => text.trim() !== "",
+                () =>
+                  usageError(
+                    `${file === "-" ? "Standard input" : file} is empty.`
+                  )
+              )
+            )
+      const payload = {
+        ...(Option.isSome(input.image)
+          ? { runs: { image: input.image.value } }
+          : content !== null && Option.isSome(input.compose)
+            ? { runs: { compose: content } }
+            : content !== null
+              ? { runs: { dockerfile: content } }
+              : {}),
+        ...(Option.isSome(input.command)
+          ? { command: input.command.value.trim() }
+          : input.noCommand
+            ? { command: "" }
+            : {}),
+        ...(Option.isSome(input.healthCheck)
+          ? { healthCheck: input.healthCheck.value.trim() }
+          : input.noHealthCheck
+            ? { healthCheck: null }
+            : {}),
+        ...(input.publish.length > 0
+          ? { ports: input.publish }
+          : input.noPublish
+            ? { ports: [] }
+            : {}),
+      }
+      const { api } = yield* Hearth
+      if (Object.keys(payload).length === 0) {
+        const saved = yield* api.apps.config({ params: { id: input.id } })
+        return answer(saved, (shown) => lines(configLines(shown)))
+      }
+      const changed = yield* api.apps
+        .configure({ params: { id: input.id }, payload })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      // Nothing to deploy for when all it changed is what a Compose App
+      // doesn't use, which the note under its configuration says.
+      const unused = !changed.containerSettingsApply && !("runs" in payload)
+      return answer(changed, (shown) =>
+        lines([
+          "Saved.",
+          ...configLines(shown),
+          // Ports too: they are published as it deploys.
+          ...(unused ? [] : [deployHint(input.id)]),
+        ])
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Show or change what an App runs and how"),
+  Command.withDescription(
+    "Show what an App runs and how, or change it. With no flags it shows its configuration: what it deploys, its image, start command, health check and published ports, and how long its saved Compose file and Dockerfile are; never its environment (`kiln app env`) or the files it mounts. --image, --compose and --dockerfile each make it run that, keeping the others saved. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln app config <id>",
+      description: "Show its configuration",
+    },
+    {
+      command:
+        "kiln app config <id> --image nginx:1.27-alpine --publish 8080:80",
+      description: "Run another image, published on port 8080",
+    },
+    {
+      command: "kiln app config <id> --compose ./compose.yaml",
+      description: "Run a local Compose file",
+    },
+    {
+      command: "kiln app config <id> --no-command --no-health-check",
+      description: "Go back to the image's own command and health check",
+    },
+  ])
 )

@@ -187,6 +187,10 @@ kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
 kiln app auto-deploy <app-id> off
+kiln app env list <app-id>
+kiln app env set <app-id> --file - < secrets.env
+kiln app env unset <app-id> OLD_FLAG
+kiln app config <app-id> --image nginx:1.27-alpine --publish 8080:80
 kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln database connections <database-id>
 kiln database connect <database-id> <app-id>
@@ -240,7 +244,16 @@ answers `sourceError`, `deployError` and `routeError`.
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`
 turns deploying each push to an App's branch on or off, and `kiln app info`
-shows which it is.
+shows which it is. `kiln app env list|set|unset` changes an App's
+environment one variable at a time and lists the names, never a value; a
+value given on the command line lands in shell history, so `--file -`
+reads `KEY=VALUE` lines from standard input. Each says which names it set,
+removed, found already that value or not set, and a change that changes
+nothing saves nothing. `kiln app config` shows or changes what an App runs
+(`--image`, `--compose`, `--dockerfile`), its start command, health check
+and published ports, saying when an App that runs a Compose file doesn't
+use the last three. Each waits for the App's next deployment (`kiln deploy
+<id>`).
 
 `kiln database connections <id>` lists the game servers, Apps and other
 databases a database is connected to, among those you may see, and whether

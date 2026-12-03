@@ -3,7 +3,7 @@ import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 
 import { accountCommands } from "./commands/account.js"
 import { activity } from "./commands/activity.js"
-import { autoDeploy } from "./commands/apps.js"
+import { autoDeploy, config, env } from "./commands/apps.js"
 import { backup, backups } from "./commands/backups.js"
 import { bricks, sources } from "./commands/bricks.js"
 import { createApp, createDatabase } from "./commands/create.js"
@@ -49,7 +49,7 @@ const verbs = (kind: InstanceKind) => [
   logs(kind),
   // A game server's own, an App's and a database's.
   ...(kind === "server" ? [consoleCommand(kind), brick, startup, ports] : []),
-  ...(kind === "app" ? [autoDeploy] : []),
+  ...(kind === "app" ? [env, config, autoDeploy] : []),
   ...(kind === "database" ? [connections, connect, disconnect] : []),
 ]
 

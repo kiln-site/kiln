@@ -690,8 +690,11 @@ from a tag or an image name today.
     removed and starred one at a time, and a game server's ports listed,
     added, changed and removed one at a time; a database is connected to
     and disconnected from a game server, an App or another database on its
-    Relay; and an App's deploying of each push is turned on or off. Not
-    offered from the CLI yet: installing a group Brick, changing the rest
-    of an App's source or its settings once it is made, creating a tunnel,
-    renaming an address, SFTP for anything but a game server, a database's
+    Relay; an App's deploying of each push is turned on or off; and an
+    App's environment (by variable, names read and values never), what it
+    runs, its start command, health check and ports are changed. Not
+    offered from the CLI yet: installing a group Brick, an App's mounts,
+    detaching an App from its Brick, changing the rest of an App's source
+    or whether it follows its Kiln file, creating a tunnel, renaming an
+    address, SFTP for anything but a game server, a database's
     credentials, and its dump export and import.

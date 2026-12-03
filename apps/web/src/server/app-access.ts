@@ -79,11 +79,29 @@ export async function authorizedAppFor(
 // What an edit may change. Limits change through their own update, which
 // applies them to running containers, and databases through the network,
 // which the Relay keeps; everything else waits for the next deployment.
-// Mounts have no default, so an edit that leaves them out keeps them.
+// Mounts have no default, so an edit that leaves them out keeps them. A
+// host port is published once for each protocol: a second couldn't deploy.
 export const appConfigPatchSchema = appConfigSchema
   .omit({ serviceLimits: true })
   .partial()
-  .extend({ mounts: appMountsSchema.optional() })
+  .extend({
+    mounts: appMountsSchema.optional(),
+    ports: appConfigSchema.shape.ports
+      .superRefine((ports, context) => {
+        const seen = new Set<string>()
+        for (const { hostPort, protocol } of ports) {
+          const key = `${hostPort}/${protocol}`
+          if (seen.has(key)) {
+            context.addIssue({
+              code: "custom",
+              message: `${key} is published more than once`,
+            })
+          }
+          seen.add(key)
+        }
+      })
+      .optional(),
+  })
 
 // The app's configuration. Its environment and the files it mounts carry
 // secrets, so only people who can change the app see them.

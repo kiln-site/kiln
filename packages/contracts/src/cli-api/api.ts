@@ -10,6 +10,11 @@ import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
 import {
   CliActivity,
+  CliAppConfig,
+  CliAppConfigRequest,
+  CliAppEnvironment,
+  CliAppEnvironmentChanged,
+  CliAppEnvironmentRequest,
   CliAppSource,
   CliAppSourceRequest,
   CliBackupDeleteRequest,
@@ -202,6 +207,25 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
     params: instance,
     payload: CliAppSourceRequest,
     success: CliAppSource,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.get("config", "/instances/:id/config", {
+    params: instance,
+    success: CliAppConfig,
+  }),
+  HttpApiEndpoint.patch("configure", "/instances/:id/config", {
+    params: instance,
+    payload: CliAppConfigRequest,
+    success: CliAppConfig,
+  }).middleware(CliChanges),
+  // Its variables' names, never their values.
+  HttpApiEndpoint.get("environment", "/instances/:id/environment", {
+    params: instance,
+    success: CliAppEnvironment,
+  }),
+  HttpApiEndpoint.patch("changeEnvironment", "/instances/:id/environment", {
+    params: instance,
+    payload: CliAppEnvironmentRequest,
+    success: CliAppEnvironmentChanged,
   }).middleware(CliChanges)
 ) {}
 
