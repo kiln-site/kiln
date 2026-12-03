@@ -107,9 +107,10 @@ too little to apply the file; one waiting when the App stops following
 deploys as usual, holding more than it needs.
 
 - A route in the file is a web route by the fields the Add Route dialog
-  has, checked by the schema a save from that dialog is
-  (`relayWebRouteInputsSchemaFor`) and saved by the same operation
-  (`webRoutes.save`). Nothing about a route is the file's own to decide.
+  has, checked by the schema every save of an App's routes is
+  (`relayWebRouteInputsSchemaFor`). The file's routes are saved whole, by
+  `webRoutes.save`, through the handler a person's one route at a time is
+  saved by. Nothing about a route is the file's own to decide.
 - A route the file set says so itself (`kilnFile`), kept with the route on
   its Relay, and Hearth keeps no list of them. A deployment reads the App's
   routes, leaves those without the mark, and puts what the file says now in
@@ -126,8 +127,10 @@ deploys as usual, holding more than it needs.
   no route. One that succeeds stands whatever fails after it: the routes it
   added are marked, so the next deployment, of that commit or a newer, takes
   away those the file no longer says, and never one its owner added.
-- A save by hand never sets the mark, and is refused when it changes or
-  takes away a route that has it: the whole route is the file's.
+- A change by hand (`webRoutes.add`, `.update` or `.remove`, from the
+  Network page or the CLI) never sets the mark, and is refused when it
+  changes or takes away a route that has it: the whole route is the
+  file's.
 - A route's Cloudflare switch and the App's primary address are kept by
   Hearth, beside the route. The file's go the way the dialog's switch and
   the Network page's star do: the switch with the save

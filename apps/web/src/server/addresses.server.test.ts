@@ -35,7 +35,11 @@ import {
   releaseWebHostnameHandler,
 } from "./web-hostname-access.server"
 import { updateInstancePort } from "./instance-verbs.server"
-import { saveWebRoutes } from "./web-routes.server"
+import {
+  addWebRoute,
+  removeWebRoute,
+  updateWebRoute,
+} from "./web-routes.server"
 
 // How a game server's addresses, an App's address and the hostnames their
 // web routes answer on behave together, as Cloudflare and the pages that
@@ -72,6 +76,8 @@ const relays = vi.hoisted(() => {
   const state = {
     connected: new Set<string>(),
     instances: {} as Record<string, Array<unknown>>,
+    // Each instance's web routes, as it was last sent them.
+    routes: {} as Record<string, Array<object>>,
     // Relays with no web proxy, which serve no websites.
     withoutProxy: new Set<string>(),
     snapshot: (relayId: string) => ({
@@ -99,7 +105,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   relayRpc: async (
     relay: { id: string },
     operation: string,
-    payload: { routes?: Array<object> }
+    payload: { id?: string; routes?: Array<object> }
   ) => {
     if (operation === "relay.snapshot") return relays.snapshot(relay.id)
     if (operation === "relay.certificates.release") {
@@ -136,18 +142,24 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         recreated: false,
       }
     }
+    const routesState = (routes: Array<object>) => ({
+      edgeConnected: true,
+      message: "Ready",
+      proxyConnected: true,
+      requiresRestart: false,
+      routes,
+      status: "ready",
+    })
+    if (operation === "instance.network.routes.read") {
+      return routesState(relays.routes[String(payload.id)] ?? [])
+    }
     if (operation === "instance.network.routes.write") {
-      return {
-        edgeConnected: true,
-        message: "Ready",
-        proxyConnected: true,
-        requiresRestart: false,
-        routes: (payload.routes ?? []).map((route, index) => ({
-          ...route,
-          id: `0000000${index}`,
-        })),
-        status: "ready",
-      }
+      const routes = (payload.routes ?? []).map((route, index) => ({
+        ...route,
+        id: `0000000${index}`,
+      }))
+      relays.routes[String(payload.id)] = routes
+      return routesState(routes)
     }
     throw new Error(`Unexpected Relay request ${operation}`)
   },
@@ -299,6 +311,7 @@ const app = {
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   relays.instances = {}
+  relays.routes = {}
   relays.connected.clear()
   relays.withoutProxy.clear()
   yield* insertRelay(relayOne)
@@ -388,39 +401,51 @@ const route = {
   www: "none" as const,
 }
 
-// Saving an instance's web routes, one for each hostname, as its Network
-// page does: a rejected save says why.
-const saveRoutes = (
-  resource: WebHostnameResource,
-  hostnames: ReadonlyArray<string>,
-  proxied?: ReadonlyArray<string>
-) =>
+// Adds an instance a web route on each hostname, and removes one, as its
+// Network page does: a rejected change says why.
+const changed = (run: () => Promise<unknown>) =>
   Effect.promise(() =>
-    runOperationPromise(
-      saveWebRoutes,
-      {
-        ...(resource.resourceType === "app"
-          ? {
-              ...resource,
-              resourceType: "app" as const,
-              routes: hostnames.map((hostname) => ({
-                ...route,
-                hostname,
-                service: "web",
-              })),
-            }
-          : {
-              ...resource,
-              resourceType: "instance" as const,
-              routes: hostnames.map((hostname) => ({ ...route, hostname })),
-            }),
-        ...(proxied ? { proxy: { hostnames: proxied, proxied: true } } : {}),
-      },
-      { user }
-    ).then(
+    run().then(
       () => null,
       (error: unknown) =>
         error instanceof Error ? error.message : String(error)
+    )
+  )
+
+const routesOf = (resource: WebHostnameResource) => ({
+  relayId: resource.relayId,
+  resourceId: resource.resourceId,
+  resourceType:
+    resource.resourceType === "app" ? ("app" as const) : ("instance" as const),
+})
+
+const addRoutes = (
+  resource: WebHostnameResource,
+  hostnames: ReadonlyArray<string>
+) =>
+  changed(async () => {
+    for (const hostname of hostnames) {
+      await runOperationPromise(
+        addWebRoute,
+        {
+          ...routesOf(resource),
+          route: {
+            ...route,
+            hostname,
+            ...(resource.resourceType === "app" ? { service: "web" } : {}),
+          },
+        },
+        { user }
+      )
+    }
+  })
+
+const removeRoute = (resource: WebHostnameResource, hostname: string) =>
+  changed(() =>
+    runOperationPromise(
+      removeWebRoute,
+      { ...routesOf(resource), route: { hostname } },
+      { user }
     )
   )
 
@@ -488,7 +513,7 @@ describeMysql("a game server's address and its web routes", () => {
       const cloudflare = fakeCloudflare()
       yield* runs(relayOne, gameServer(serverId))
       yield* addAddress(relayOne, serverId, "arena")
-      assert.isNull(yield* saveRoutes(server, ["arena.kiln.test"]))
+      assert.isNull(yield* addRoutes(server, ["arena.kiln.test"]))
       return cloudflare
     })
 
@@ -516,6 +541,35 @@ describeMysql("a game server's address and its web routes", () => {
             "arena.kiln.test": `instance ${serverId} on ${relayOne}`,
           })
         })
+    )
+
+    // Its Network page edits the route on the name players join at, the
+    // switch left alone: it saves, and the name's records stay as they
+    // were, never through Cloudflare's proxy.
+    it.effect("changes the route on the address without proxying it", () =>
+      Effect.gen(function* () {
+        const cloudflare = yield* routedAddress
+        const records = cloudflare.records()
+
+        assert.isNull(
+          yield* changed(() =>
+            runOperationPromise(
+              updateWebRoute,
+              {
+                ...routesOf(server),
+                change: { name: "Map", targetPort: 8081 },
+                route: { hostname: "arena.kiln.test" },
+              },
+              { user }
+            )
+          )
+        )
+        assert.deepInclude(relays.routes[serverId]?.[0], {
+          name: "Map",
+          targetPort: 8081,
+        })
+        assert.deepEqual(cloudflare.records(), records)
+      })
     )
   })
 })
@@ -592,7 +646,7 @@ describeMysql("a game server's names when it or its Relay goes", () => {
       yield* runs(relayOne, gameServer(serverId))
       yield* addAddress(relayOne, serverId, "arena")
       assert.isNull(
-        yield* saveRoutes(server, ["arena.kiln.test", "map.kiln.test"])
+        yield* addRoutes(server, ["arena.kiln.test", "map.kiln.test"])
       )
       assert.deepEqual(cloudflare.records(), [
         "A arena.kiln.test 203.0.113.10",
@@ -737,7 +791,7 @@ describeMysql("an App's address", () => {
           })
 
           // A route answers on it.
-          assert.isNull(yield* saveRoutes(app, [address.hostname]))
+          assert.isNull(yield* addRoutes(app, [address.hostname]))
           assert.isFalse((yield* routeHostnames(app))[0]?.canRelease)
           assert.include(
             yield* refused(() => releaseWebHostnameHandler({ id: address.id })),
@@ -746,7 +800,7 @@ describeMysql("an App's address", () => {
           assert.deepEqual(cloudflare.records(), pointed)
 
           // The route goes, and the address stays the App's.
-          assert.isNull(yield* saveRoutes(app, []))
+          assert.isNull(yield* removeRoute(app, address.hostname))
           assert.deepEqual(cloudflare.records(), pointed)
           assert.isTrue((yield* routeHostnames(app))[0]?.canRelease)
 

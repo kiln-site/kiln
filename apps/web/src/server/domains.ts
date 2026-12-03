@@ -5,8 +5,11 @@ import {
   instanceIdSchema,
   relayIdSchema,
   relayInstanceWebRouteIdSchema,
+  relayInstanceWebRouteInputSchema,
+  relayInstanceWebRouteNameSchema,
   relaySubject,
-  relayWebRouteInputsSchemaFor,
+  relayWebRouteRedirectSchema,
+  relayWebRouteWwwSchema,
 } from "@workspace/contracts"
 import { z } from "zod"
 
@@ -14,7 +17,6 @@ import {
   domainBlacklistPatternsSchema,
   domainNameSchema,
   vanityLabelSchema,
-  webRouteProxySchema,
 } from "@/lib/domain-schemas"
 import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -43,9 +45,11 @@ import {
   releaseWebHostnameHandler,
 } from "@/server/web-hostname-access.server"
 import {
+  addWebRoute,
   getWebRoutesHandler,
-  saveWebRoutes,
+  removeWebRoute,
   setPrimaryWebRoute,
+  updateWebRoute,
 } from "@/server/web-routes.server"
 
 const apiTokenSchema = z.string().trim().min(20).max(512)
@@ -119,24 +123,53 @@ const resourceWebHostnamesInputSchema = z.discriminatedUnion("resourceType", [
   }),
 ])
 
-// An instance's web routes as they are saved: a game server's, or an
-// App's, which each name the service they reach.
-const saveWebRoutesInputSchema = z.discriminatedUnion("resourceType", [
-  z.object({
-    proxy: webRouteProxySchema.optional(),
-    relayId: relayIdSchema,
-    resourceId: instanceIdSchema,
-    resourceType: z.literal("instance"),
-    routes: relayWebRouteInputsSchemaFor("instance"),
-  }),
-  z.object({
-    proxy: webRouteProxySchema.optional(),
-    relayId: relayIdSchema,
-    resourceId: appIdSchema,
-    resourceType: z.literal("app"),
-    routes: relayWebRouteInputsSchemaFor("app"),
-  }),
-])
+// A game server or an App, whose web routes change one at a time.
+const webRoutesResourceSchema = z.object({
+  relayId: relayIdSchema,
+  resourceId: instanceIdSchema,
+  resourceType: z.enum(["app", "instance"]),
+})
+
+// A route as the Domain form makes one. Which routes are a Kiln file's is
+// only the file's to say, never a request's.
+const createWebRouteInputSchema = webRoutesResourceSchema.extend({
+  /** The dialog's switch, when the person switched it. */
+  proxied: z.boolean().optional(),
+  route: relayInstanceWebRouteInputSchema.omit({ kilnFile: true }),
+})
+
+const routeShape = relayInstanceWebRouteInputSchema.shape
+
+// What an edit changes of one route: the rest stays as the route is saved.
+const saveWebRouteInputSchema = webRoutesResourceSchema.extend({
+  change: z
+    .object({
+      hostname: routeShape.hostname.optional(),
+      httpsRedirect: z.boolean().optional(),
+      name: relayInstanceWebRouteNameSchema.optional(),
+      path: routeShape.path.optional(),
+      proxied: z.boolean().optional(),
+      redirect: z
+        .object({
+          permanent: z.boolean().optional(),
+          preservePath: z.boolean().optional(),
+          to: relayWebRouteRedirectSchema.shape.to.optional(),
+        })
+        .strict()
+        .nullable()
+        .optional(),
+      service: routeShape.service,
+      stripPrefix: z.boolean().optional(),
+      targetPort: routeShape.targetPort.unwrap().optional(),
+      www: relayWebRouteWwwSchema.optional(),
+    })
+    .strict(),
+  id: relayInstanceWebRouteIdSchema,
+})
+
+const deleteWebRouteInputSchema = webRoutesResourceSchema.extend({
+  id: relayInstanceWebRouteIdSchema,
+})
 
 const releaseWebHostnameInputSchema = z.object({ id: domainIdSchema })
 
@@ -175,6 +208,8 @@ export type RemoveInstanceDomainInput = z.infer<
 export type ResourceWebHostnamesInput = z.infer<
   typeof resourceWebHostnamesInputSchema
 >
+export type CreateWebRouteInput = z.infer<typeof createWebRouteInputSchema>
+export type SaveWebRouteInput = z.infer<typeof saveWebRouteInputSchema>
 export type ReleaseWebHostnameInput = z.infer<
   typeof releaseWebHostnameInputSchema
 >
@@ -415,12 +450,38 @@ export const getWebRoutes = createServerFn({ method: "GET" })
     )
   })
 
-export const updateWebRoutes = createServerFn({ method: "POST" })
-  .validator(saveWebRoutesInputSchema)
+/**
+ * Adds one web route to a game server or an App, beside the routes it has
+ * once its DNS is held. Answers with its routes and primary address.
+ */
+export const createWebRoute = createServerFn({ method: "POST" })
+  .validator(createWebRouteInputSchema)
   .handler(async ({ data }) =>
-    runOperationPromise(saveWebRoutes, data, {
+    runOperationPromise(addWebRoute, data, {
       user: await requireEligibleResourceUser(),
     })
+  )
+
+/** Changes one web route, by its ID, as its edit asks. */
+export const saveWebRoute = createServerFn({ method: "POST" })
+  .validator(saveWebRouteInputSchema)
+  .handler(async ({ data: { id, ...change } }) =>
+    runOperationPromise(
+      updateWebRoute,
+      { ...change, route: { id } },
+      { user: await requireEligibleResourceUser() }
+    )
+  )
+
+/** Removes one web route, by its ID. */
+export const deleteWebRoute = createServerFn({ method: "POST" })
+  .validator(deleteWebRouteInputSchema)
+  .handler(async ({ data: { id, ...resource } }) =>
+    runOperationPromise(
+      removeWebRoute,
+      { ...resource, route: { id } },
+      { user: await requireEligibleResourceUser() }
+    )
   )
 
 /** Makes one of an App's web routes its primary address. */

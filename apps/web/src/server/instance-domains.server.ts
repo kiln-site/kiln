@@ -49,7 +49,6 @@ import {
 } from "@/server/web-hostname-access.server"
 import {
   addWebRoute,
-  appRouteService,
   findWebRoute,
   getWebRoutesHandler,
   removeWebRoute,
@@ -344,32 +343,19 @@ const primaryRouteId = (state: {
     : (primaryWebRoute(state.routes, state.primaryRouteId)?.id ?? null)
 
 // A web route as the Add Route dialog makes one, to a port or a redirect:
-// what it isn't given is what the route's schema gives a new one.
-const webRoute = Effect.fnUntraced(function* (
-  target: DomainTarget & { kind: "app" | "server" },
-  input: AddDomainInput
-) {
+// what it isn't given is what the route's schema gives a new one, and
+// what else a route needs is `webRoutes.add`'s to say.
+const webRoute = Effect.fnUntraced(function* (input: AddDomainInput) {
   if (input.hostname === undefined) {
     return yield* refused("Name the domain a web route answers on")
   }
-  if (input.port === undefined && input.redirect === undefined) {
-    return yield* refused("Give the port a web route serves")
-  }
-  if (target.kind === "server" && input.service !== undefined) {
-    return yield* refused("A game server's web route reaches no service")
-  }
-  const service =
-    target.kind === "server" || input.redirect !== undefined
-      ? input.service
-      : (input.service ?? (yield* defaultService(target)))
-  // A field left out takes the schema's default for a new route.
   return yield* parse(relayInstanceWebRouteInputSchema, {
     hostname: input.hostname,
     httpsRedirect: input.httpsRedirect,
     name: input.name,
     path: input.path ?? null,
     redirect: input.redirect,
-    service,
+    service: input.service,
     stripPrefix: input.stripPrefix,
     targetPort: input.port ?? null,
     www: input.www,
@@ -391,12 +377,6 @@ const routeOnly = (input: {
   readonly [Field in (typeof routeOnlyFields)[number]]?: unknown
 }) => routeOnlyFields.filter((field) => input[field] !== undefined)
 
-// The service an App's route reaches when none is named.
-const defaultService = (target: DomainTarget) =>
-  promiseEffect(() =>
-    appRouteService({ appId: target.id, relayId: target.relayId })
-  )
-
 // The route answering there, refused as `findWebRoute` refuses.
 const routeAt = <Route extends { hostname: string; path: string | null }>(
   routes: ReadonlyArray<Route>,
@@ -410,7 +390,7 @@ const addRoute = Effect.fnUntraced(function* (
   target: DomainTarget & { kind: "app" | "server" },
   input: AddDomainInput
 ) {
-  const route = yield* webRoute(target, input)
+  const route = yield* webRoute(input)
   const resource = routesResource(target)
   const state = yield* runOperation(
     addWebRoute,
@@ -437,9 +417,6 @@ const updateRoute = Effect.fnUntraced(function* (
   target: DomainTarget & { kind: "app" | "server" },
   { change, ...at }: DomainUpdate
 ) {
-  if (target.kind === "server" && change.service !== undefined) {
-    return yield* refused("A game server's web route reaches no service")
-  }
   const { port, ...rest } = change
   const routeChange: WebRouteChange = {
     ...rest,
@@ -448,7 +425,7 @@ const updateRoute = Effect.fnUntraced(function* (
   const resource = routesResource(target)
   const state = yield* runOperation(
     updateWebRoute,
-    { ...resource, at, change: routeChange },
+    { ...resource, change: routeChange, route: at },
     caller
   )
   const saved = yield* routeAt(state.routes, at)
@@ -464,9 +441,11 @@ const removeRoute = (
   target: DomainTarget & { kind: "app" | "server" },
   at: WebRouteAt
 ) =>
-  runOperation(removeWebRoute, { ...routesResource(target), at }, caller).pipe(
-    Effect.asVoid
-  )
+  runOperation(
+    removeWebRoute,
+    { ...routesResource(target), route: at },
+    caller
+  ).pipe(Effect.asVoid)
 
 // A game server's join address at a hostname: its row, if it has one.
 const joinAt = (target: DomainTarget, hostname: string) =>

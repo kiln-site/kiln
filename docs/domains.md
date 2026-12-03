@@ -58,13 +58,25 @@ See [Instances](instances.md#one-primary-address).
 
 ## Web route hostnames
 
-A game server's and an App's web routes are the same thing, read and saved
-the same way: one request to the Relay that keeps them, saved by one handler
-in Hearth, whose operations (`webRoutes.save` for the page's whole list,
-`webRoutes.add`, `webRoutes.update` and `webRoutes.remove` for one route at
-a time) take
-`instance.network.write` of whoever saves them, whatever kind of instance
-they belong to.
+A game server's and an App's web routes are the same thing, read and
+changed the same way: one request to the Relay that keeps them, and in
+Hearth one route at a time, by `webRoutes.add`, `webRoutes.update` and
+`webRoutes.remove`, from a Network page and the CLI alike. Each reads the
+routes only once it holds the instance's `#dns` lane, so a change made
+meanwhile, in another tab or from the CLI, is kept, and saves them through
+one handler. A page names a route by its ID, the CLI by where it answers.
+An edit changes only what it names, its hostname and path included: a
+renamed route's new name is claimed and its old let go by the same save.
+The rules a route is held to, such as the service an App's reaches when it
+names none and a Compose App's naming its own, are the operations', so
+both callers get them. Only an App's Kiln file saves the whole list
+(`webRoutes.save`), beside its owner's routes. They take
+`instance.network.write` of whoever changes them, whatever kind of
+instance they belong to.
+
+Removing a route on the page offers Undo, which adds it back with its ID:
+an App's primary address that named it names it again, and it goes after
+the routes the instance has by then.
 
 Saving a game server's or app's web routes brings its DNS records in line,
 for every hostname a route answers on, its `www` counterpart included:
@@ -151,14 +163,18 @@ then the address Hearth reaches the Relay at.
 Each web route hostname Kiln keeps a record for is DNS-only or proxied
 (Cloudflare's orange cloud). The route dialog's **Proxy through Cloudflare**
 switch sets it for the route's hostname and its `www` counterpart, and the
-save marks a record that changes for the next sync, like a new one. A
-name Kiln keeps no record for (one managed elsewhere, in no connected zone,
-or whose record Cloudflare already had) has no proxy to switch: the dialog
-turns the switch off for a route on one, and a save takes the switch only
-for the names Kiln keeps, as a Kiln file's routes do. Asked for by name,
-as the CLI asks it of one route, it is refused for such a name. Kiln
-keeps the records it manages that way, so Sync turns back a change made in
-Cloudflare's dashboard. The Domains page and each web route show it; an
+save marks a record that changes for the next sync, like a new one. The
+dialog sends the switch only when the person turns it. A change that
+leaves it alone has the route's names follow the name it answered on: a
+`www` name it starts serving, or a name it's renamed to, goes through the
+proxy where that one did, wherever Kiln keeps the name's record. A name
+Kiln keeps no record for (one managed elsewhere, in no connected zone, or
+whose record Cloudflare already had) has no proxy to switch: the dialog
+turns the switch off for a route on one, and turning it on for one, from
+the dialog or the CLI, is refused saying why. A change that leaves the
+switch alone is never refused over it. A Kiln file says it of each name,
+and only a name Kiln keeps takes it. Kiln keeps the records it manages
+that way, so Sync turns back a change made in Cloudflare's dashboard. The Domains page and each web route show it; an
 existing record shows how Cloudflare had it when Kiln last looked. A game
 server's own address can't be proxied, so a route on it refuses the switch.
 

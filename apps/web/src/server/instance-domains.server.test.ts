@@ -1,5 +1,4 @@
 import { assert, layer } from "@effect/vitest"
-import type { RelayInstanceWebRouteInput } from "@workspace/contracts"
 import { Effect, Fiber } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
@@ -14,7 +13,13 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { hearthLanes } from "@/operations/lanes"
 import { runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
+import {
+  insertGrant,
+  insertRelay,
+  insertRows,
+  insertUser,
+  selectRows,
+} from "@/test/seed"
 
 import {
   addInstanceDomainFor,
@@ -22,7 +27,7 @@ import {
   removeInstanceDomainFor,
   updateInstanceDomainFor,
 } from "./instance-domains.server"
-import { saveWebRoutes } from "./web-routes.server"
+import { updateWebRoute } from "./web-routes.server"
 
 // An App's config is kept encrypted with it.
 vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
@@ -173,6 +178,12 @@ const together = <A>(
     for (const release of held) release()
     return yield* Fiber.join(running)
   })
+
+// The names Hearth holds for anyone, by name.
+const claimed = Effect.map(
+  selectRows<{ hostname: string }>("hostname_claim"),
+  (rows) => rows.map((row) => row.hostname).sort()
+)
 
 const refusal = <A>(effect: Effect.Effect<A, unknown, AppServices>) =>
   Effect.flip(run(effect)).pipe(
@@ -499,38 +510,75 @@ describeMysql("one of an instance's domains, added or removed", () => {
             [{ hostname: "shop.sites.example", proxied: null }]
           )
 
-          // A page's whole save says the switch of every name of a route
-          // it edits, whether or not the person touched it. It saves, and
-          // such a name stays as it is.
+          // A Network page's edit asks for the switch only when it's
+          // turned, by the route's ID: left alone, it saves, and such a
+          // name stays as it is.
+          const [kept] = relay.routes.get(serverId) ?? []
+          const page = {
+            relayId,
+            resourceId: serverId,
+            resourceType: "instance" as const,
+            route: { id: String(kept?.id) },
+          }
           yield* run(
             runOperation(
-              saveWebRoutes,
-              {
-                relayId,
-                resourceId: serverId,
-                resourceType: "instance",
-                proxy: { hostnames: ["shop.sites.example"], proxied: true },
-                routes: (relay.routes.get(serverId) ?? []).map(
-                  (kept) =>
-                    ({
-                      ...kept,
-                      name: "Shop",
-                    }) as unknown as RelayInstanceWebRouteInput
-                ),
-              },
+              updateWebRoute,
+              { ...page, change: { name: "Shop", www: "serve" } },
               caller
             )
           )
-          assert.strictEqual(
-            saved(serverId)["shop.sites.example"]?.name,
-            "Shop"
-          )
+          assert.deepInclude(saved(serverId)["shop.sites.example"], {
+            name: "Shop",
+            www: "serve",
+          })
           assert.deepStrictEqual(
             (yield* run(instanceDomains(asker, server))).map(
               ({ hostname, proxied }) => ({ hostname, proxied })
             ),
             [{ hostname: "shop.sites.example", proxied: null }]
           )
+
+          // Renamed to another such name with the switch turned on, it is
+          // refused once the name is claimed: nothing is saved, and the
+          // name is let go.
+          const named = saved(serverId)
+          assert.match(
+            yield* refusal(
+              runOperation(
+                updateWebRoute,
+                {
+                  ...page,
+                  change: { hostname: "store.sites.example", proxied: true },
+                },
+                caller
+              )
+            ),
+            /^InvalidRequestError: Kiln doesn't manage store\.sites\.example/u
+          )
+          assert.deepStrictEqual(saved(serverId), named)
+          assert.deepStrictEqual(yield* claimed, [
+            "shop.sites.example",
+            "www.shop.sites.example",
+          ])
+
+          // Renamed with the switch left alone, the new name is claimed
+          // and the old let go by the same save.
+          yield* run(
+            runOperation(
+              updateWebRoute,
+              { ...page, change: { hostname: "store.sites.example" } },
+              caller
+            )
+          )
+          assert.deepStrictEqual(routed(), ["store.sites.example"])
+          assert.strictEqual(
+            saved(serverId)["store.sites.example"]?.name,
+            "Shop"
+          )
+          assert.deepStrictEqual(yield* claimed, [
+            "store.sites.example",
+            "www.store.sites.example",
+          ])
         })
     )
 
