@@ -266,13 +266,16 @@ export const githubRepositoryReadTokenEffect = Effect.fn(
         permissions: { contents: "read" },
         repository_ids: [repositoryId],
       },
-      // What GitHub answers for a repository outside the installation.
-      refused: {
-        422: {
-          message: "The GitHub App isn't installed on this repository",
-          refusal: "not_included",
-        },
-      },
+      // GitHub answers 422 for a repository outside the installation, and
+      // for a request it can't take for another reason: only the first,
+      // which names the repository, is marked.
+      refused: (status, message) =>
+        status === 422 && message?.toLowerCase().includes("repositor")
+          ? {
+              message: "The GitHub App isn't installed on this repository",
+              refusal: "not_included",
+            }
+          : undefined,
       token: jwt,
     }
   )
@@ -611,8 +614,11 @@ function githubRequest<S extends Schema.Constraint>(
   schema: S,
   options: {
     body?: unknown
-    /** What a status means for this request alone. */
-    refused?: Partial<Record<number, StatusFailure>>
+    /** What a refusal means for this request alone, when it means something. */
+    refused?: (
+      status: number,
+      message: string | null
+    ) => StatusFailure | undefined
     token?: string
   } = {}
 ) {
@@ -642,12 +648,10 @@ function githubRequest<S extends Schema.Constraint>(
           value._tag === "Some" ? decodeErrorBody(value.value) : value
         )
       )
+      const said = body._tag === "Some" ? body.value.message : null
       return yield* ExternalServiceError.make({
-        ...(options.refused?.[response.status] ??
-          githubStatusFailure(
-            response.status,
-            body._tag === "Some" ? body.value.message : null
-          )),
+        ...(options.refused?.(response.status, said) ??
+          githubStatusFailure(response.status, said)),
         service: "GitHub",
       })
     }

@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto"
+import { generateKeyPairSync, randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
-import { afterAll, vi } from "vite-plus/test"
+import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import { brickSchema, relayCatalogSchema } from "@workspace/contracts"
 
@@ -13,8 +13,10 @@ import {
 import { saveCustomBrickEffect } from "@/effect/custom-bricks"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
+import { ExternalServiceError } from "@/effect/errors"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -126,11 +128,88 @@ vi.mock("@/server/web-hostname-access.server", () => ({
   generateAppHostnameBestEffort: () => Promise.resolve(),
 }))
 
+import { encryptWithKeyring } from "../../keyring.mjs"
 import {
+  createAppFor,
   createAppOperation,
   withNewAppIdsEffect,
   type CreateAppInput,
 } from "./app-create.server"
+
+// GitHub, for a public repository of another account: any installation's
+// token reads it, and none is given a token to deploy it.
+const github = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input))
+  if (url.pathname === "/repos/elsewhere/public") {
+    return Response.json({
+      default_branch: "main",
+      full_name: "elsewhere/public",
+      html_url: "https://github.com/elsewhere/public",
+      id: 100,
+      private: false,
+    })
+  }
+  if (url.pathname.endsWith("/access_tokens")) {
+    const asked = init?.body ? await new Response(init.body).text() : ""
+    return asked.includes("repository_ids")
+      ? Response.json(
+          {
+            message:
+              "There is at least one repository that does not exist or is not accessible to the parent installation.",
+          },
+          { status: 422 }
+        )
+      : Response.json({
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+          token: "installation-token",
+        })
+  }
+  return Response.json({ message: "Not Found" }, { status: 404 })
+})
+
+// Effect's fetch client keeps the first `fetch` it sees.
+beforeAll(() => {
+  vi.stubGlobal("fetch", github)
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+})
+
+const connectionId = "11111111-1111-4111-8111-111111111111"
+// Alice's GitHub source, installed on her account for the repositories she
+// selected.
+const insertGitHubConnection = Effect.suspend(() => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  return insertRows("github_connection", {
+    id: connectionId,
+    owner_user_id: "alice",
+    app_id: 4242,
+    app_slug: "kiln-test",
+    app_name: "Kiln test",
+    app_url: "https://github.com/apps/kiln-test",
+    app_owner_login: "alice",
+    client_id: "Iv1.test",
+    credentials_ciphertext: encryptWithKeyring(
+      JSON.stringify({
+        clientSecret: "client-secret",
+        privateKey: privateKey.export({ format: "pem", type: "pkcs1" }),
+        webhookSecret: null,
+      }),
+      betterAuthSecrets(),
+      "kiln-github-app-credentials"
+    ),
+    webhook_active: true,
+    installation_id: 777,
+    account_login: "alice",
+    account_type: "User",
+    repository_selection: "selected",
+    suspended: false,
+    trust_maintainers: false,
+    created_at: 0,
+    updated_at: 0,
+  })
+})
 
 const relayId = "1".repeat(12)
 const otherRelayId = "2".repeat(12)
@@ -319,6 +398,43 @@ describeMysql("Creating an App with a database", () => {
           assert.isTrue(app?.brick?.written)
           // It has all it needs to deploy: no source is still to be chosen.
           assert.isTrue(created.deployable)
+        })
+    )
+
+    // GitHub lets the repository be read, so only asking for what a
+    // deployment needs says the source can't deploy it.
+    it.effect(
+      "makes no App from a repository its GitHub source doesn't include",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage"])
+          yield* insertGitHubConnection
+
+          const refused = yield* Effect.tryPromise({
+            try: () =>
+              createAppFor(
+                { user: person("alice") },
+                {
+                  brick: "https://bricks.test/compose.yml",
+                  idempotencyKey: randomUUID(),
+                  name: "Blog",
+                  relayId,
+                  source: {
+                    connectionId,
+                    kind: "repository",
+                    repository: "elsewhere/public",
+                  },
+                }
+              ),
+            catch: (cause) => cause,
+          }).pipe(Effect.flip)
+
+          assert.strictEqual(
+            refused instanceof ExternalServiceError && refused.refusal,
+            "not_included"
+          )
+          assert.deepStrictEqual(yield* apps, [])
+          assert.deepStrictEqual(relay.jobs, [])
         })
     )
   })

@@ -176,7 +176,10 @@ const github = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const asked = init?.body ? await new Response(init.body).text() : ""
     if (asked.includes(String(outsideRepositoryId))) {
       return Response.json(
-        { message: "A repository is not accessible to the installation" },
+        {
+          message:
+            "There is at least one repository that does not exist or is not accessible to the parent installation.",
+        },
         { status: 422 }
       )
     }

@@ -206,8 +206,9 @@ takes both:
   default, every push deploys, and the source is the caller's one usable
   source, refused before anything is made when they have none or several.
   A repository that source can't find, or whose installation doesn't
-  include it, is refused before anything is made too. Past that the App is
-  made either way: a source that couldn't be saved or a first
+  include it, is refused too, before the App or a database for it is made;
+  so is one GitHub couldn't be asked about. Past that the App is made
+  either way: a source that couldn't be saved or a first
   deployment that couldn't be asked for is answered as `sourceError` or
   `deployError`, a refusal in its own words and anything else only that it
   failed.

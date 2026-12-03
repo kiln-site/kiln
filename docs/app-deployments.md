@@ -27,9 +27,11 @@ installation read a public repository, so reading it proves nothing: it
 sends pushes, and gives a deployment its token, only for one the
 installation includes. Saving a source, and creating an App from a
 repository, ask GitHub for that token first (`connectionRepository`) and
-refuse a repository outside the installation before anything is saved or
-made. A repository taken out of the installation afterwards fails its next
-deployment, which says to add it back or choose another source.
+refuse a repository outside the installation before the source is saved or
+an App is made. A repository taken out of the installation afterwards
+fails its next deployment: a public one as its token is refused, which
+says to add it back or choose another source, and a private one sooner, as
+GitHub no longer finds its commit.
 
 For each deployment Hearth resolves the commit to build: the branch head, a
 push's pinned commit, or the commit a redeploy names. It mints an installation token limited to that repository's contents,

@@ -73,7 +73,7 @@ export const createApp = Command.make(
     variable: variableFlag,
     repo: Flag.String("repo").pipe(
       Flag.withDescription(
-        "Deploy the Brick's file from a GitHub repository, owner/name, that `kiln sources repos` lists"
+        "Deploy the Brick's file from a GitHub repository, owner/name, that a source includes (`kiln sources repos`)"
       ),
       Flag.filter(
         isRepository,
