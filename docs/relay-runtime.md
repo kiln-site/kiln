@@ -484,10 +484,10 @@ graphed and alerted on. Both metrics carry `relay.id`,
 Cloudflare data centre a session went through stays in the logs. Hearth
 closing its own connection isn't counted.
 
-| Metric                             | Meaning                                                                                                                 |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `hearth.relay.connection.drops`    | Drops, also by `websocket.close.code` (`none` when the session failed before its socket closed).                        |
-| `hearth.relay.connection.downtime` | Seconds from a drop until the connection was back, recorded as it comes back, labelled with how the dropped one closed. |
+| Metric                             | Meaning                                                                                                                                                                   |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hearth.relay.connection.drops`    | Drops, also by `websocket.close.code` (`none` when the session failed before its socket closed). On `replacement_failed` it's the replacement's code, if it closed first. |
+| `hearth.relay.connection.downtime` | Seconds from a drop until the connection was back, recorded as it comes back, labelled with how the dropped one closed.                                                   |
 
 ## Workload memory limit
 
