@@ -999,6 +999,12 @@ export const appSourceTypeSchema = z.enum([
 
 export const appGitHubBuildSchema = z.enum(["dockerfile", "compose"])
 
+/** Where a repository's file of each kind is when no one says. */
+export const appGitHubBuildPaths = {
+  compose: "compose.yaml",
+  dockerfile: "Dockerfile",
+} as const satisfies Record<z.infer<typeof appGitHubBuildSchema>, string>
+
 // A file in a repository, from its root: no leading slash, no `..`.
 export const appRepositoryPathSchema = z
   .string()

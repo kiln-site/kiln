@@ -11,7 +11,7 @@ import {
   type LaneLock,
   type LockPolicy,
 } from "@/operations/lanes"
-import { asking, operation } from "@/operations/operation"
+import { asking, operation, type PersonCaller } from "@/operations/operation"
 
 /**
  * A change to one game server, database or App, as an operation, holding
@@ -30,11 +30,15 @@ export const resourceOperation = <
   readonly permission: (input: Input) => AccessPermission
   readonly lock: LockPolicy | ((input: Input) => LockPolicy)
   readonly alsoLocks?: (input: Input) => ReadonlyArray<LaneLock>
-  /** The change, for the person who asked and as a Relay is told they did. */
+  /**
+   * The change, for the person who asked and as a Relay is told they did,
+   * and the caller, credential included, for the operations it runs.
+   */
   readonly run: (
     user: AuthenticatedUser,
     input: Input,
-    subject: string
+    subject: string,
+    caller: PersonCaller
   ) => Promise<A>
 }) =>
   operation<Input>()({
@@ -62,8 +66,13 @@ export const resourceOperation = <
       ),
       ...(definition.alsoLocks?.(input) ?? []),
     ],
-    run: ({ context: { person, subject }, input }) =>
-      promiseEffect(() => definition.run(person, input, subject)),
+    run: ({ actor, context: { person, subject }, input }) =>
+      promiseEffect(() =>
+        definition.run(person, input, subject, {
+          credentialId: actor.credentialId,
+          user: person,
+        })
+      ),
     audit: ({ input }) => ({
       id: definition.id(input),
       kind: definition.kind,

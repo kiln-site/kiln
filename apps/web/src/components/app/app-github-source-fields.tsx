@@ -1,7 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import type { AppGitHubBuild } from "@workspace/contracts"
+import { appGitHubBuildPaths, type AppGitHubBuild } from "@workspace/contracts"
 
 import { Input } from "@workspace/ui/components/input"
 import {
@@ -37,14 +37,9 @@ export interface GitHubSourceDraft {
   repository: string
 }
 
-const defaultPaths: Record<AppGitHubBuild, string> = {
-  compose: "compose.yaml",
-  dockerfile: "Dockerfile",
-}
-
 export function emptyGitHubSourceDraft(
   build: AppGitHubBuild = "dockerfile",
-  path: string = defaultPaths[build]
+  path: string = appGitHubBuildPaths[build]
 ): GitHubSourceDraft {
   return {
     autoDeploy: true,
@@ -228,8 +223,8 @@ export function GitHubSourceFields({
                   build,
                   // The other build's default follows the switch.
                   path:
-                    draft.path === defaultPaths[draft.build]
-                      ? defaultPaths[build]
+                    draft.path === appGitHubBuildPaths[draft.build]
+                      ? appGitHubBuildPaths[build]
                       : draft.path,
                 })
               }
@@ -248,7 +243,7 @@ export function GitHubSourceFields({
           >
             <Input
               className="font-mono"
-              placeholder={defaultPaths[draft.build]}
+              placeholder={appGitHubBuildPaths[draft.build]}
               spellCheck={false}
               autoComplete="off"
               value={draft.path}

@@ -16,7 +16,11 @@ import { z } from "zod"
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { Database } from "@/effect/database"
 import { claimInstanceIdEffect } from "@/effect/instance-ids"
-import { CredentialError, KilnFileError } from "@/effect/errors"
+import {
+  CredentialError,
+  KilnFileError,
+  StateConflictError,
+} from "@/effect/errors"
 import { removeIconsEffect } from "@/effect/icons"
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
 import {
@@ -372,16 +376,20 @@ export const updateAppConfigEffect = (
   changeAppEffect(
     relayId,
     appId,
-    ({ brick, config, kilnFile }) => {
+    ({
+      brick,
+      config,
+      kilnFile,
+    }): Effect.Effect<AppChange, KilnFileError | StateConflictError> => {
       const next = update(config)
       // What its Brick set stays as the Brick set it, for as long as the App
       // follows the Brick: the next revision would put it back anyway.
       const held = brick ? heldByAppBrick(config, next, brick) : null
       if (held !== null) {
         return Effect.fail(
-          new Error(
-            `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`
-          )
+          new StateConflictError({
+            message: `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`,
+          })
         )
       }
       // And what its Kiln file set, for as long as it follows the file: the
@@ -445,7 +453,10 @@ export function heldByAppBrick(
   if (next.environment === saved.environment) return null
   const before = appEnvironmentVariables(saved.environment)
   const after = appEnvironmentVariables(next.environment)
-  return brick.environment.find((name) => before[name] !== after[name]) ?? null
+  return (
+    brick.environment.find((name) => before.get(name) !== after.get(name)) ??
+    null
+  )
 }
 
 /**

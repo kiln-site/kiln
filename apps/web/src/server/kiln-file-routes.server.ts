@@ -333,11 +333,11 @@ function namesSettled(
  * owner's route, and stays.
  */
 export const releaseKilnRoutesEffect = Effect.fn("KilnFile.routes.release")(
-  function* (user: AuthenticatedUser, app: App) {
+  function* (caller: PersonCaller, app: App) {
     yield* spanOf(app)
-    const current = yield* routesOf({ user }, app)
+    const current = yield* routesOf(caller, app)
     if (current.some((route) => route.kilnFile)) {
-      yield* save({ user }, app, current.map(plain))
+      yield* save(caller, app, current.map(plain))
     }
   }
 )

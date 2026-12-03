@@ -61,7 +61,8 @@ describe("kilnConfiguration", () => {
       { environment: { LEVEL: "debug" } },
       { config: edited, held: first.held }
     )
-    assert.equal(next.config.environment, "# mine\nOWN=1\nLEVEL=debug\n")
+    // The file's variable in its own place, the owner's lines as written.
+    assert.equal(next.config.environment, "LEVEL=debug\n# mine\nOWN=1\n")
     assert.deepEqual(next.held.environment, ["LEVEL"])
     assert.sameMembers(next.changes, ["Changed LEVEL", "Removed MODE"])
   })
