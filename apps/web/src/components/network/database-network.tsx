@@ -679,7 +679,10 @@ function DatabaseDomainPane({
 }) {
   const queryClient = useQueryClient()
   const [domain, setDomain] = React.useState(editing?.hostname ?? "")
-  const [port, setPort] = React.useState(String(savedPort))
+  // What the form showed when it opened: an edit is what the person
+  // changed from that, not from what's saved since.
+  const [shown] = React.useState({ opened, port: savedPort })
+  const [port, setPort] = React.useState(String(shown.port))
   const [error, setError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const suggestions = React.useMemo(
@@ -702,7 +705,7 @@ function DatabaseDomainPane({
     // meanwhile stays.
     const change = {
       ...(editing && hostname !== editing.hostname ? { hostname } : {}),
-      ...(Number(port) !== savedPort ? { port: Number(port) } : {}),
+      ...(Number(port) !== shown.port ? { port: Number(port) } : {}),
     }
     if (editing && Object.keys(change).length === 0) {
       onDone()
@@ -722,7 +725,7 @@ function DatabaseDomainPane({
               ...(hostname ? { hostname } : {}),
               // Its first opens it at a port; after that only a port the
               // person changed is sent, so one changed meanwhile stays.
-              ...(!opened || Number(port) !== savedPort
+              ...(!shown.opened || Number(port) !== shown.port
                 ? { port: Number(port) }
                 : {}),
             },
