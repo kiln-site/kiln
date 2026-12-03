@@ -985,8 +985,10 @@ export function brickSuggestedValue(
 /**
  * An answer as its input holds it. A command line and a template only ever
  * give text, so text given to an input that holds a number or a boolean is
- * read as one when it is written as one. Anything else stays as it was
- * given, for `brickAnswersProblem` to refuse.
+ * read as one when it is written as one. A number is written as a number
+ * is shown, an exponent included, since a template shows a small one that
+ * way. Anything else stays as it was given, for `brickAnswersProblem` to
+ * refuse.
  */
 function answerRead(
   input: BrickInput,
@@ -997,7 +999,9 @@ function answerRead(
   if (type === "boolean") {
     return value === "true" ? true : value === "false" ? false : value
   }
-  if (type !== "number" || !/^-?\d+(?:\.\d+)?$/u.test(value)) return value
+  if (type !== "number" || !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(value)) {
+    return value
+  }
   const number = Number(value)
   return Number.isFinite(number) ? number : value
 }

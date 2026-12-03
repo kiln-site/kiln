@@ -62,7 +62,7 @@ describe("an App Brick", () => {
   it("reads an answer given as text as its input holds it, and guesses at none", () => {
     const typed = recipe({
       inputs: [
-        { key: "port", label: "Port", type: "number" },
+        { key: "rate", label: "Rate", type: "number" },
         { key: "debug", label: "Debug", type: "boolean" },
         { key: "version", label: "Version", type: "text" },
       ],
@@ -71,16 +71,17 @@ describe("an App Brick", () => {
     expect(
       brickInstallAnswers(
         typed,
-        { debug: "true", port: "8080", version: "1.27" },
+        // A small number is shown with an exponent, as a template fills it.
+        { debug: "true", rate: String(1e-7), version: "1.27" },
         () => ""
       )
-    ).toEqual({ debug: true, port: 8080, version: "1.27" })
+    ).toEqual({ debug: true, rate: 1e-7, version: "1.27" })
     expect(
-      appBrickDeploy(typed, { debug: "yes", port: "8080", version: "1.27" })
+      appBrickDeploy(typed, { debug: "yes", rate: "0.5", version: "1.27" })
     ).toEqual({ problem: "Debug must be a boolean" })
     expect(
-      appBrickDeploy(typed, { debug: true, port: "80 ", version: "1.27" })
-    ).toEqual({ problem: "Port must be a number" })
+      appBrickDeploy(typed, { debug: true, rate: "0.5 ", version: "1.27" })
+    ).toEqual({ problem: "Rate must be a number" })
   })
 
   // The Relay splits an App's start command into arguments again, so what
