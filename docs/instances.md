@@ -692,9 +692,9 @@ from a tag or an image name today.
     and disconnected from a game server, an App or another database on its
     Relay; an App's deploying of each push is turned on or off; and an
     App's environment (by variable, names read and values never), what it
-    runs, its start command, health check and ports are changed. Not
-    offered from the CLI yet: installing a group Brick, an App's mounts,
-    detaching an App from its Brick, changing the rest of an App's source
-    or whether it follows its Kiln file, creating a tunnel, renaming an
-    address, SFTP for anything but a game server, a database's
-    credentials, and its dump export and import.
+    runs, its start command, health check and ports, its repository, and
+    whether it follows its Kiln file are changed. Not offered from the CLI
+    yet: installing a group Brick, an App's mounts, detaching an App from
+    its Brick, creating a tunnel, renaming an address, SFTP for anything
+    but a game server, a database's credentials, and its dump export and
+    import.

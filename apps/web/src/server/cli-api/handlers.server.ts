@@ -44,6 +44,7 @@ import { revokeCliCredentialOperation } from "@/server/account-access.server"
 import { createAppFor } from "@/server/app-create.server"
 import {
   readAppGitHubSource,
+  saveGitHubSource,
   setAutoDeploy,
 } from "@/server/app-deployments.server"
 import {
@@ -95,6 +96,10 @@ import {
   installableBricksFor,
 } from "@/server/installable-bricks.server"
 import { createKilnFileAppInputSchema } from "@/server/kiln-file"
+import {
+  followAppKilnFile,
+  unfollowAppKilnFile,
+} from "@/server/kiln-file-follow.server"
 import { createAppFromKilnFile } from "@/server/kiln-file-install.server"
 import {
   databaseConnections,
@@ -926,6 +931,37 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         })
       }).pipe(refusals)
     )
+    // What the Source dialog saves, with what it would show left out.
+    .handle("saveSource", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(
+          params.id,
+          (subject) => `${subject} has no source to deploy from`
+        )
+        const { queued, source } = yield* operationFor(saveGitHubSource, {
+          ...app,
+          deploy: payload.deploy,
+          repository: payload.repository,
+          ...(payload.source === undefined
+            ? {}
+            : { connectionId: payload.source }),
+          ...(payload.branch === undefined ? {} : { branch: payload.branch }),
+          ...(payload.build === undefined ? {} : { build: payload.build }),
+          ...(payload.path === undefined ? {} : { path: payload.path }),
+          ...(payload.autoDeploy === undefined
+            ? {}
+            : { autoDeploy: payload.autoDeploy }),
+        })
+        return {
+          repository: source.repository,
+          branch: source.branch,
+          build: source.build,
+          path: source.path,
+          autoDeploy: source.autoDeploy,
+          deployQueued: queued,
+        }
+      }).pipe(refusals)
+    )
     .handle("config", ({ params }) =>
       anApp(params.id, noConfiguration).pipe(
         Effect.flatMap(appConfigShown),
@@ -1010,6 +1046,41 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           removed: changed?.removed ?? [],
           notSet: changed?.notSet ?? [],
         }
+      }).pipe(refusals)
+    )
+    // As its page's Follow does: the deployment that reads the file is
+    // asked for too, and one that couldn't be is said, the App following
+    // either way.
+    .handle("followKilnFile", ({ params }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(
+          params.id,
+          (subject) => `${subject} has no Kiln file to follow`
+        )
+        const who = yield* caller
+        const followed = yield* promiseEffect(() => followAppKilnFile(who, app))
+        return {
+          following: true,
+          changed: true,
+          path: followed.path,
+          deployError: failureFor(
+            followed.deployFailure,
+            "Its deployment could not be asked for."
+          ),
+        }
+      }).pipe(refusals)
+    )
+    .handle("unfollowKilnFile", ({ params }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(
+          params.id,
+          (subject) => `${subject} has no Kiln file to follow`
+        )
+        const who = yield* caller
+        const { changed } = yield* promiseEffect(() =>
+          unfollowAppKilnFile(who, app)
+        )
+        return { following: false, changed, path: null, deployError: null }
       }).pipe(refusals)
     )
 )

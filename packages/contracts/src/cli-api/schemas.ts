@@ -121,12 +121,14 @@ export const CliInstances = Schema.Struct({
 })
 
 /**
- * The repository an App deploys from, and whether each push to its branch
- * deploys.
+ * The repository an App deploys from, the file in it that it builds, and
+ * whether each push to its branch deploys.
  */
 export const CliAppSource = Schema.Struct({
   repository: Schema.String,
   branch: Schema.String,
+  build: Schema.Literals(["dockerfile", "compose"]),
+  path: Schema.String,
   autoDeploy: Schema.Boolean,
 })
 
@@ -640,6 +642,31 @@ export const MAXIMUM_APP_FILE_LENGTH = 400_000
 /** The most a Dockerfile saved in an App's configuration holds. */
 export const MAXIMUM_APP_DOCKERFILE_LENGTH = 200_000
 
+/**
+ * A repository to make an App's source. What is left out is the source
+ * saved now's: the GitHub source it reads through (or the caller's one
+ * usable source), what it builds and where, whether pushes deploy, and its
+ * branch while the repository is the same one; otherwise the repository's
+ * default branch, a Dockerfile at the top, and every push deploys.
+ */
+export const CliAppSourceSave = Schema.Struct({
+  repository: CliGitHubRepository,
+  source: Schema.optionalKey(CliSourceId),
+  branch: Schema.optionalKey(CliBranch),
+  build: Schema.optionalKey(Schema.Literals(["dockerfile", "compose"])),
+  path: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_024))
+  ),
+  autoDeploy: Schema.optionalKey(Schema.Boolean),
+  // Deploys its branch's head once saved.
+  deploy: Schema.Boolean,
+})
+
+export const CliAppSourceSaved = Schema.Struct({
+  ...CliAppSource.fields,
+  deployQueued: Schema.Boolean,
+})
+
 /** A port an App publishes on its Relay. */
 export const CliAppPort = Schema.Struct({
   hostPort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
@@ -765,6 +792,19 @@ export const CliAppEnvironmentRequest = Schema.Struct({
     Schema.Struct({ name: CliAppVariableName, value: Schema.String })
   ).check(Schema.isMaxLength(1_024)),
   unset: Schema.Array(CliAppVariableName).check(Schema.isMaxLength(1_024)),
+})
+
+/**
+ * Whether an App follows the Kiln file in its repository, where the file
+ * is, whether the request changed that (unfollowing an App that follows
+ * none doesn't), and why the deployment asked for as it began to wasn't,
+ * if it wasn't.
+ */
+export const CliAppKilnFile = Schema.Struct({
+  following: Schema.Boolean,
+  changed: Schema.Boolean,
+  path: Schema.NullOr(Schema.String),
+  deployError: Schema.NullOr(Schema.String),
 })
 
 /**

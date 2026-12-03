@@ -110,9 +110,9 @@ operation the page that makes the same change runs, for the caller:
 `instance.create`, `instance.startup.update`, the console's command and
 `instance.port.add`, `instance.port.update` and `instance.port.remove` for
 a game server's; `app.create` and `database.create`, with what creating an
-App runs after it (see below); `app.config.update` and
-`app.source.autoDeploy` for an App's settings; `files.save` and
-`files.upload-url` for the
+App runs after it (see below); `app.config.update`, `app.source.save`,
+`app.source.autoDeploy`, `app.kilnFile.follow` and `app.kilnFile.unfollow`
+for an App's settings; `files.save` and `files.upload-url` for the
 files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
@@ -362,9 +362,28 @@ takes both:
   file, saved or from its repository; they stay saved, as on the page.
   What its Brick or its Kiln file holds is refused as the page refuses it
   (`CliConflict`). Mounts are not offered.
+- Making a repository an App's source (`PUT /instances/{id}/source`) runs
+  the Source dialog's `app.source.save`. What the dialog always sends and
+  the CLI may leave out is decided there, from the source saved when it
+  holds the lane: the GitHub source it reads through (or the caller's one
+  usable source), what it builds and where (a Dockerfile at the top for
+  one that had none), whether pushes deploy, and its branch while the
+  repository is the same (else its default branch). A branch or a path it
+  is given is checked by the operation with the dialog's own schemas
+  before anything is saved, so no caller saves one a deployment can't use
+  (`CliInvalid`). It deploys the branch only when asked, which takes
+  `instance.deploy` as the dialog's Save and deploy does.
+- Following an App's Kiln file and stopping (`POST` and `DELETE` on
+  `/instances/{id}/kiln-file`) runs what the page's Follow and Stop
+  following run, both the follow and the deployment it asks for as the
+  caller, so its Relay and the audit record the CLI, the route marks it
+  takes off a file followed before included. A deployment that couldn't be
+  asked for is answered as `deployError`; the App follows either way. A
+  GitHub source removed, or one GitHub won't let read the repository, is
+  `CliConflict`. Stopping on an App that follows none answers
+  `changed: false` and runs nothing, unless another stopped it meanwhile.
 - Not offered from the CLI: installing a group Brick, an App's mounts,
-  detaching an App from its Brick, changing the rest of its source or
-  whether it follows its Kiln file, and creating a tunnel.
+  detaching an App from its Brick, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its

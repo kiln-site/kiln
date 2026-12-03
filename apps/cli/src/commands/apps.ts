@@ -1,12 +1,16 @@
 import {
   type CliAppConfig,
   CliAppVariableName,
+  CliGitHubRepository,
+  CliSourceId,
   MAXIMUM_APP_DOCKERFILE_LENGTH,
   MAXIMUM_APP_FILE_LENGTH,
   appEnvironmentHolds,
   appEnvironmentReserved,
   appEnvironmentUnreadLine,
   appEnvironmentVariables,
+  appRepositoryPathSchema,
+  githubBranchNameSchema,
 } from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -17,9 +21,10 @@ import { readText } from "../inputs.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 
-// What only an App has: its environment, what it runs and how, and the
-// repository it deploys from. Each change is the one its pages make, and
-// what waits for its next deployment says so.
+// What only an App has: its environment, what it runs and how, the
+// repository it deploys from, and the Kiln file it may follow. Each change
+// is the one its pages make, and what waits for its next deployment says
+// so.
 
 const deployHint = (id: string) =>
   `It takes effect when the App next deploys: kiln deploy ${id}`
@@ -580,4 +585,191 @@ export const config = Command.make(
       description: "Go back to the image's own command and health check",
     },
   ])
+)
+
+// Source.
+
+const isRepository = Schema.is(CliGitHubRepository)
+const isSourceId = Schema.is(CliSourceId)
+
+/** `kiln app source <id> --repo <owner/name> [...]`. */
+export const source = Command.make(
+  "source",
+  {
+    id: instanceId,
+    repo: Flag.String("repo").pipe(
+      Flag.withDescription(
+        "The GitHub repository to deploy from, owner/name, that a source includes (`kiln sources repos`)"
+      ),
+      Flag.filter(
+        isRepository,
+        () => "a repository as owner/name, such as kiln-site/kiln"
+      )
+    ),
+    source: Flag.String("source").pipe(
+      Flag.withDescription(
+        "The GitHub source to read it through; the one it reads through now, or your one usable source, when left out"
+      ),
+      Flag.filter(
+        isSourceId,
+        () => "a source's ID. Run `kiln sources list` to find it"
+      ),
+      Flag.optional
+    ),
+    branch: Flag.String("branch").pipe(
+      Flag.withDescription(
+        "The branch to deploy; the one it deploys now for the same repository, or its default branch, when left out"
+      ),
+      Flag.map((value) => value.trim()),
+      // As Hearth checks it before anything is saved.
+      Flag.filter(
+        (value) => githubBranchNameSchema.safeParse(value).success,
+        () => "a branch's name, such as main"
+      ),
+      Flag.optional
+    ),
+    build: Flag.Literals("build", ["dockerfile", "compose"]).pipe(
+      Flag.withDescription(
+        "What it builds from the repository; what it builds now, or a Dockerfile, when left out"
+      ),
+      Flag.optional
+    ),
+    path: Flag.String("path").pipe(
+      Flag.withDescription(
+        "Where that file is in it; where it is now, or Dockerfile or compose.yaml at the top, when left out"
+      ),
+      Flag.map((value) => value.trim()),
+      Flag.filter(
+        (value) => appRepositoryPathSchema.safeParse(value).success,
+        () =>
+          "a path inside the repository, such as Dockerfile or deploy/compose.yaml"
+      ),
+      Flag.optional
+    ),
+    noAutoDeploy: switchFlag(
+      "no-auto-deploy",
+      "Don't deploy each push to the branch (`kiln app auto-deploy` turns it back on)"
+    ),
+    deploy: switchFlag("deploy", "Deploy the branch's head once it is saved"),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const saved = yield* api.apps
+        .saveSource({
+          params: { id: input.id },
+          payload: {
+            repository: input.repo,
+            deploy: input.deploy,
+            ...Option.match(input.source, {
+              onNone: () => ({}),
+              onSome: (id) => ({ source: id }),
+            }),
+            ...Option.match(input.branch, {
+              onNone: () => ({}),
+              onSome: (branch) => ({ branch }),
+            }),
+            ...Option.match(input.build, {
+              onNone: () => ({}),
+              onSome: (build) => ({ build }),
+            }),
+            ...Option.match(input.path, {
+              onNone: () => ({}),
+              onSome: (path) => ({ path }),
+            }),
+            ...(input.noAutoDeploy ? { autoDeploy: false } : {}),
+          },
+        })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(saved, (source) =>
+        lines([
+          `It deploys from ${source.repository}, branch ${source.branch}, building the ${source.build === "compose" ? "Compose file" : "Dockerfile"} at ${source.path}.`,
+          `Deploy on push: ${source.autoDeploy ? "on" : "off"}`,
+          source.deployQueued
+            ? "Its deployment is queued."
+            : deployHint(input.id),
+        ])
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Make a GitHub repository an App's source"),
+  Command.withDescription(
+    "Make a GitHub repository what an App deploys from, in place of an image or a file of its own, which stay saved. It is read through one of your GitHub sources (`kiln sources list`). What you leave out stays as the App's source has it now. An App that follows a Brick deploys what the Brick says, and one that follows a Kiln file builds what the file says; each is refused. With --deploy, its branch is deployed once saved; otherwise on its next deployment or push."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln app source <id> --repo owner/site --branch main --deploy",
+      description: "Deploy a repository's Dockerfile from main, now",
+    },
+    {
+      command:
+        "kiln app source <id> --repo owner/stack --build compose --path deploy/compose.yaml",
+      description: "A Compose file elsewhere in a repository",
+    },
+  ])
+)
+
+// Kiln file.
+
+const follow = Command.make(
+  "follow",
+  { id: instanceId },
+  asking(({ id }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const followed = yield* api.apps
+        .followKilnFile({ params: { id } })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(
+        followed,
+        (state) =>
+          lines([
+            `Following ${state.path ?? "its Kiln file"}.`,
+            ...(state.deployError === null
+              ? ["The deployment that reads it is queued."]
+              : []),
+          ]),
+        undefined,
+        (state) =>
+          state.deployError === null
+            ? ""
+            : line(`Warning: It wasn't deployed: ${state.deployError}`)
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Have an App follow its repository's Kiln file"),
+  Command.withDescription(
+    "Have an App that deploys from a repository follow the Kiln file there (kiln.yaml): every deployment reads it again, and what it sets is changed in the repository, not here. Only the App's owner, or an administrator, can, since the file acts as them. A deployment that reads it is asked for at once."
+  )
+)
+
+const unfollow = Command.make(
+  "unfollow",
+  { id: instanceId },
+  asking(({ id }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const state = yield* api.apps.unfollowKilnFile({ params: { id } })
+      return answer(state, ({ changed }) =>
+        line(
+          changed
+            ? "It no longer follows its Kiln file. It stays as it is, and every setting is yours to change."
+            : "It wasn't following a Kiln file. Nothing changed."
+        )
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Stop an App following its Kiln file"),
+  Command.withDescription(
+    "Stop an App following its Kiln file. It stays as it is, and every setting the file set becomes its own to change."
+  )
+)
+
+/** `kiln app kiln-file follow|unfollow <id>`. */
+export const kilnFile = Command.make("kiln-file").pipe(
+  Command.withDescription("Whether an App follows its repository's Kiln file"),
+  Command.withSubcommands([follow, unfollow])
 )
