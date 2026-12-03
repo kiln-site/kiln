@@ -24,7 +24,14 @@ import {
   saveSessionEffect,
 } from "../config.js"
 import { Json, Profile, Url } from "../globals.js"
-import { answer, answering, lines, writeErr, writeOut } from "../output.js"
+import {
+  answer,
+  answering,
+  line,
+  lines,
+  writeErr,
+  writeOut,
+} from "../output.js"
 import { updateCliEffect } from "../update.js"
 
 // `kiln login`, `logout`, `whoami` and `update`. Signing in uses Hearth's
@@ -220,20 +227,36 @@ const whoami = Command.make(
   )
 ).pipe(Command.withDescription("Show who you are signed in as, and where"))
 
-const update = Command.make(
-  "update",
-  {},
+const updating = (hint?: string) =>
   answering(() =>
     Effect.map(updateCliEffect(), (result) =>
-      answer(result, () =>
-        lines([
-          result.updated
-            ? `Kiln CLI updated to ${result.version}.`
-            : `Kiln CLI ${result.version} is already up to date.`,
-        ])
+      answer(
+        result,
+        () =>
+          lines([
+            result.updated
+              ? `Kiln CLI updated to ${result.version}.`
+              : `Kiln CLI ${result.version} is already up to date.`,
+          ]),
+        undefined,
+        hint === undefined ? undefined : () => line(hint)
       )
     )
   )
-).pipe(Command.withDescription("Update the Kiln CLI itself"))
 
-export const accountCommands = [login, logout, whoami, update] as const
+const update = Command.make("update", {}, updating()).pipe(
+  Command.withDescription("Update the Kiln CLI itself")
+)
+
+// What other tools call it. It updates all the same, says the command's
+// name, and is left out of help so there is one way to learn.
+const upgrade = Command.make(
+  "upgrade",
+  {},
+  updating("Hint: This command is `kiln update`. Use that name next time.")
+).pipe(
+  Command.withDescription("Update the Kiln CLI itself, as `kiln update` does"),
+  Command.unlisted
+)
+
+export const accountCommands = [login, logout, whoami, update, upgrade] as const
