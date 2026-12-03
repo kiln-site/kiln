@@ -898,7 +898,8 @@ function installationRecord(
   }
 }
 
-async function usableConnection(user: AuthenticatedUser, id: string) {
+/** A connection the person may use: theirs, or any for administrators. */
+export async function usableConnection(user: AuthenticatedUser, id: string) {
   const connection = await runAppEffect(
     "github.connection.credential",
     loadGitHubConnectionCredentialEffect({ id })

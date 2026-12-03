@@ -25,6 +25,7 @@ import {
   loadRunningAppDeploymentsEffect,
   loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
+  setAppGitHubSourceAutoDeployEffect,
   type AppDeploymentRecord,
   type AppGitHubSource,
   type DatabaseDeploymentRecord,
@@ -84,7 +85,7 @@ import {
   hasAppPermission,
 } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
-import { connectionToken } from "@/server/github-sync.server"
+import { connectionToken, usableConnection } from "@/server/github-sync.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import { databaseRpc } from "@/server/managed-database-access"
 
@@ -797,13 +798,16 @@ export async function readAppGitHubSource(
 }
 
 // Whether each push to its branch deploys, and nothing else of its source:
-// the rest is read here, under its lane, and saved as its Source dialog
-// saves the whole, so it takes of whoever asks what a save there does.
+// the repository it names, its branch and what it builds stay as they are
+// saved, so nothing is asked of GitHub or of its Relay, and it can be
+// turned off while either is away. It takes what saving its source takes
+// of whoever asks: configuring the App, and the use of the GitHub source
+// it reads through.
 async function setAppAutoDeployHandler(
   user: AuthenticatedUser,
   data: { appId: string; autoDeploy: boolean; relayId: string }
 ) {
-  const { app } = await authorizedAppFor(user, data, "app.manage")
+  const { app, relay } = await authorizedAppFor(user, data, "app.manage")
   // A repository saved for an App that deploys from something else now is
   // kept for its Source dialog, and deploys nothing.
   const source =
@@ -819,21 +823,17 @@ async function setAppAutoDeployHandler(
     })
   }
   if (source.autoDeploy !== data.autoDeploy) {
-    if (!source.connectionId) {
-      throw new StateConflictError({
-        message: "The App's GitHub source was removed; choose another",
-      })
-    }
-    await saveAppGitHubSourceHandler(user, {
-      appId: data.appId,
-      autoDeploy: data.autoDeploy,
-      branch: source.branch,
-      build: source.build,
-      connectionId: source.connectionId,
-      deploy: false,
-      path: source.path,
-      relayId: data.relayId,
-      repository: source.repository,
+    // One whose source was removed from Kiln has none left to use.
+    if (source.connectionId) await usableConnection(user, source.connectionId)
+    await runAppEffect(
+      "apps.github.source.setAutoDeploy",
+      setAppGitHubSourceAutoDeployEffect(data.appId, data.autoDeploy)
+    )
+    publishRealtimeChange({
+      audience: { kind: "relays", relayIds: [relay.id] },
+      scope: { relayId: relay.id },
+      topics: ["apps", "app-deployments"],
+      type: "hearth.invalidate",
     })
   }
   return {

@@ -445,7 +445,8 @@ kiln app auto-deploy <app-id> on
 The rest of its source stays as it is; its repository, branch and build
 file are changed on its page in Hearth. It is refused for an App that
 doesn't deploy from a repository, and takes what saving its source in
-Hearth does: `app.manage`, and a GitHub source the caller may use.
+Hearth does: `app.manage`, and a GitHub source the caller may use. It
+needs neither GitHub nor the App's Relay to be reachable.
 
 ## Create a database
 

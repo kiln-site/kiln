@@ -987,10 +987,12 @@ describeMysql("App deployments", () => {
     )
 
     // A repository kept for an App that deploys an image now is its Source
-    // dialog's to switch back to. Saved again, as turning its pushes on
-    // would save it, it would become what the App deploys.
+    // dialog's to switch back to: turning its pushes on must not make it
+    // what the App deploys. For one that does deploy it, only that changes:
+    // GitHub, which knows no such repository here, is never asked which
+    // one the name means now.
     it.effect(
-      "won't turn pushes on for an App that deploys something else",
+      "turn pushes on or off and change nothing else an App deploys",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
@@ -1013,7 +1015,7 @@ describeMysql("App deployments", () => {
           const { setAutoDeploy } = yield* Effect.promise(
             () => import("@/server/app-deployments.server")
           )
-          const refused = yield* runOperation(
+          const turnOn = runOperation(
             setAutoDeploy,
             { appId: first, autoDeploy: true, relayId },
             {
@@ -1023,7 +1025,8 @@ describeMysql("App deployments", () => {
                 role: "admin",
               } as AuthenticatedUser,
             }
-          ).pipe(Effect.flip)
+          )
+          const refused = yield* turnOn.pipe(Effect.flip)
 
           assert.strictEqual(
             refused instanceof Error && refused.message,
@@ -1031,7 +1034,18 @@ describeMysql("App deployments", () => {
           )
           const saved = yield* loadAppConfigEffect(relayId, first)
           assert.strictEqual(saved?.config.sourceType, "image")
-          assert.isFalse((yield* loadAppGitHubSourceEffect(first))?.autoDeploy)
+          const kept = yield* loadAppGitHubSourceEffect(first)
+          assert.isFalse(kept?.autoDeploy)
+
+          yield* updateAppConfigEffect(relayId, first, (config) => ({
+            ...config,
+            sourceType: "github",
+          }))
+          yield* turnOn
+          assert.deepStrictEqual(yield* loadAppGitHubSourceEffect(first), {
+            ...kept!,
+            autoDeploy: true,
+          })
         })
     )
 
