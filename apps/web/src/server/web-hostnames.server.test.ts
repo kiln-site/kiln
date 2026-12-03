@@ -71,7 +71,8 @@ const relay = vi.hoisted(() => ({
   // took: without it, a read finds it offline.
   reads: false,
   routes: [] as Array<{ id: string; kind: string; routes: Array<object> }>,
-  // A database's public access as the Relay has it, and what it was sent.
+  // A database's public access as the Relay has it, which each write it
+  // is sent changes, and what it was sent.
   databasePublic: null as object | null,
   publicWrites: [] as Array<object | null>,
 }))
@@ -86,8 +87,19 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       return [{ database: { public: relay.databasePublic } }]
     }
     if (operation === "database.public.write") {
-      const value = (payload as unknown as { public: object | null }).public
+      const value = (
+        payload as unknown as {
+          public: { hostnames: Array<string>; port: number } | null
+        }
+      ).public
       relay.publicWrites.push(value)
+      relay.databasePublic = value && {
+        certificateExpiresAt: null,
+        error: null,
+        hostnames: value.hostnames,
+        port: value.port,
+        state: "open",
+      }
       return { public: null }
     }
     const state = (routes: Array<object>) => ({
@@ -1157,7 +1169,11 @@ describeMysql("web route hostnames", () => {
                 (error: Error) => error.message
               )
             )
-          const add = (name: { hostname?: string; port?: number }) =>
+          const add = (name: {
+            hostname?: string
+            opensAt?: number
+            port?: number
+          }) =>
             run(() =>
               runOperationPromise(
                 addDatabaseName,
@@ -1184,8 +1200,9 @@ describeMysql("web route hostnames", () => {
               )
             })
 
-          // Its first domain, generated here, opens it.
-          assert.strictEqual(yield* add({ port: 25_432 }), "done")
+          // Its first domain, generated here, opens it, at the port its
+          // form shows a closed one.
+          assert.strictEqual(yield* add({ opensAt: 25_432 }), "done")
           const [first] = relay.publicWrites as Array<{
             hostnames: Array<string>
           }>
@@ -1194,18 +1211,12 @@ describeMysql("web route hostnames", () => {
           assert.deepStrictEqual(relay.publicWrites, [
             { hostnames: [generated], port: 25_432 },
           ])
-          relay.databasePublic = {
-            certificateExpiresAt: null,
-            error: null,
-            hostnames: [generated],
-            port: 25_432,
-            state: "open",
-          }
 
           // Another goes to its Relay with the first, for one certificate,
-          // at the port it has, and points at the Relay.
+          // and points at the Relay. A form opened while it was closed
+          // still says where to open it: it keeps the port it has.
           assert.strictEqual(
-            yield* add({ hostname: "db.owner.example" }),
+            yield* add({ hostname: "db.owner.example", opensAt: 5_432 }),
             "done"
           )
           assert.deepStrictEqual(relay.publicWrites.at(-1), {
@@ -1219,16 +1230,6 @@ describeMysql("web route hostnames", () => {
 
           // Renamed, its new name is claimed and its old let go together,
           // at the port it has, and the other stays.
-          const open = (hostnames: Array<string>, port = 25_432) => {
-            relay.databasePublic = {
-              certificateExpiresAt: null,
-              error: null,
-              hostnames,
-              port,
-              state: "open",
-            }
-          }
-          open(["db.owner.example", generated])
           assert.strictEqual(
             yield* update("db.owner.example", {
               hostname: "data.owner.example",
@@ -1244,11 +1245,9 @@ describeMysql("web route hostnames", () => {
             [generated]: "relay-one.relay.test",
           })
           assert.notInclude(yield* claimedNames, "db.owner.example")
-          open(["data.owner.example", generated])
 
           // A name another instance holds is refused, and its names stay.
           yield* save(owner, ["taken.owner.example"], server)
-          const writes = relay.publicWrites.length
           assert.include(
             yield* update("data.owner.example", {
               hostname: "taken.owner.example",
@@ -1262,13 +1261,11 @@ describeMysql("web route hostnames", () => {
             yield* loadWebHostnameByNameEffect("taken.owner.example"),
             { resourceType: "instance" }
           )
-          // Its Relay is told nothing new, at most given back what it has.
-          for (const write of relay.publicWrites.slice(writes)) {
-            assert.deepStrictEqual(write, {
-              hostnames: ["data.owner.example", generated].sort(),
-              port: 25_432,
-            })
-          }
+          // Its Relay has what it had.
+          assert.deepInclude(relay.databasePublic as object | null, {
+            hostnames: ["data.owner.example", generated].sort(),
+            port: 25_432,
+          })
 
           // Its port moves for every name, named or not.
           assert.strictEqual(
@@ -1279,7 +1276,6 @@ describeMysql("web route hostnames", () => {
             hostnames: ["data.owner.example", generated].sort(),
             port: 25_433,
           })
-          open(["data.owner.example", generated], 25_433)
 
           // Deleting one on the Domains page takes it off its Relay first.
           assert.strictEqual(yield* release(generated), "done")

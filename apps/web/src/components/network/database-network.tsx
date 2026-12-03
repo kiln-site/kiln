@@ -723,11 +723,14 @@ function DatabaseDomainPane({
             data: {
               ...of,
               ...(hostname ? { hostname } : {}),
-              // Its first opens it at a port; after that only a port the
-              // person changed is sent, so one changed meanwhile stays.
-              ...(!shown.opened || Number(port) !== shown.port
+              // A port the person changed is the port they chose. Left
+              // as it was shown, it's only where a closed one opens: one
+              // opened or moved meanwhile keeps its port.
+              ...(Number(port) !== shown.port
                 ? { port: Number(port) }
-                : {}),
+                : shown.opened
+                  ? {}
+                  : { opensAt: shown.port }),
             },
           }))
       await Promise.all([

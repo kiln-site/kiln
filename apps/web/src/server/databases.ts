@@ -78,6 +78,9 @@ const databasePortSchema = z.number().int().min(1).max(65_535)
 const createDatabaseNameInputSchema = databaseInputSchema.extend({
   /** Left out, one is generated. */
   hostname: databaseHostnameSchema.optional(),
+  /** Where it opens if it's closed; one that's open keeps its port. */
+  opensAt: databasePortSchema.optional(),
+  /** The port the person chose, which every name moves to. */
   port: databasePortSchema.optional(),
 })
 const saveDatabaseNameInputSchema = databaseInputSchema.extend({

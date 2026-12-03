@@ -180,6 +180,9 @@ export interface DatabaseNamesChange {
   hostnames: ReadonlyArray<string>
   // The port all its names are reached at; the one it has when left out.
   port?: number
+  // The port it opens at when it's closed and no other is given; one
+  // that's open keeps its own.
+  opensAt?: number
 }
 
 /**
@@ -228,7 +231,7 @@ export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
       // reaches it at a name another instance may take next.
       yield* save([], open ? write(null) : Effect.void)
     } else {
-      const reachedAt = change.port ?? open?.port
+      const reachedAt = change.port ?? open?.port ?? change.opensAt
       if (reachedAt === undefined) {
         return yield* InvalidRequestError.make({
           message: "Choose the port it's reached at",
@@ -312,7 +315,17 @@ export const saveDatabaseNamesEffect = Effect.fn("databases.names.save")(
  * reached at it.
  */
 export const addDatabaseName = operation<
-  DatabasePublicScope & { hostname?: string; port?: number }
+  DatabasePublicScope & {
+    hostname?: string
+    /** Moves every name to it, as well as opening it there. */
+    port?: number
+    /**
+     * Where its first name opens it, as its form shows before anyone
+     * changes it: read once its lanes are held, so one opened meanwhile
+     * keeps the port it was opened at.
+     */
+    opensAt?: number
+  }
 >()({
   name: "database.names.add",
   doing: "Changing this database's domains",
@@ -320,7 +333,7 @@ export const addDatabaseName = operation<
   locks: ({ input }) => databasePublicLocks(input),
   run: (args) =>
     Effect.gen(function* () {
-      const { hostname, port, ...scope } = args.input
+      const { hostname, opensAt, port, ...scope } = args.input
       const names = yield* namesOf(databaseResource(scope))
       const saved = yield* saveDatabaseNamesEffect(
         scope,
@@ -329,6 +342,7 @@ export const addDatabaseName = operation<
             ? { generate: true, hostnames: names }
             : { hostnames: [...names, hostname] }),
           ...(port === undefined ? {} : { port }),
+          ...(opensAt === undefined ? {} : { opensAt }),
         },
         yield* asking(args)
       )
