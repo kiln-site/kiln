@@ -5,6 +5,7 @@ import { afterAll, vi } from "vite-plus/test"
 
 import { RelayUnavailableError } from "@/effect/errors"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { listAuditEvents } from "@/lib/hearth-audit.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertRelay } from "@/test/seed"
 
@@ -38,7 +39,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
     operation: string,
     payload: { operationId?: string; action?: string; id?: string },
     _timeout?: number,
-    _subject?: string,
+    subject?: string,
     _signal?: AbortSignal,
     frame: {
       operationId?: string
@@ -59,6 +60,26 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       )
     }
     const id = operationId ?? "no-id"
+    // Hearth's record of a change someone asked for starts as it's sent,
+    // as the real connection starts it. How it went is left for the step
+    // to settle.
+    if (subject) {
+      const [{ runAppEffect }, { recordRelayChangeStarted }] =
+        await Promise.all([
+          import("@/effect/runtime"),
+          import("@/lib/hearth-audit.server"),
+        ])
+      await runAppEffect(
+        "test.audit.start",
+        recordRelayChangeStarted({
+          operation: "instance.action",
+          operationId: id,
+          payload,
+          relayId: "relay-one",
+          subject,
+        })
+      )
+    }
     // It keeps each command's outcome under its ID, so one sent again under
     // the same ID is refused.
     if (relay.journal.has(id)) {
@@ -119,6 +140,7 @@ const start = durableOperation({
       operation: "instance.action",
       payload: { action: "start", id: server, kind: "instance" },
       relayId: "relay-one",
+      subject: Effect.succeed("user-1"),
       success: Schema.Struct({ started: Schema.String }),
     }),
   success: Schema.Struct({ started: Schema.String }),
@@ -175,6 +197,16 @@ describeMysql("Relay commands from durable operations", () => {
 
           assert.strictEqual(done?.state, "succeeded")
           assert.deepStrictEqual(relay.applied, ["withdrawn"])
+          // Hearth's record says what became of each send, as the step
+          // learned it: the one withdrawn didn't run, and the next did.
+          const recorded = yield* listAuditEvents({ limit: 10 })
+          assert.sameDeepMembers(
+            recorded.map(({ errorCode, outcome }) => ({ errorCode, outcome })),
+            [
+              { errorCode: "operation_withdrawn", outcome: "not_run" },
+              { errorCode: null, outcome: "succeeded" },
+            ]
+          )
         }).pipe(TestClock.withLive)
     )
   })

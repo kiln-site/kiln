@@ -194,12 +194,13 @@ export const recordRelayChangeStarted = Effect.fn(
 })
 
 /**
- * Gives a pending Relay change its outcome. One its Relay answered,
- * succeeded or failed, is kept as it is. One Hearth could only guess at,
- * as not run or unknown, gives way to what is learned later: a durable
- * step sends a change again, and the write for its first try, or a pass
- * settling what was left pending, can land after the next has started. So
- * not run gives way to unknown, and both to an answer.
+ * Gives a pending Relay change its outcome, as whoever sent it or a pass
+ * settling what was left pending found it. One its Relay answered,
+ * succeeded or failed, is kept as it is, and so is one its Relay withdrew
+ * before it ran. One Hearth could only guess at, as not run or unknown,
+ * gives way to what is found later: not run to unknown, and both to an
+ * answer. A durable step, which sends one change more than once, settles
+ * its own (`settleRelayChange`).
  * A failure keeps only its code: error messages can repeat what was sent,
  * such as a password a database refused.
  */
@@ -218,7 +219,9 @@ export const recordRelayChangeFinished = Effect.fn(
         SET outcome = ?, finished_at = ?, error_code = ?
       WHERE operation_id = ?
         AND (outcome = 'pending'
-             OR (outcome = 'not_run' AND ? IN ('unknown', 'succeeded', 'failed'))
+             OR (outcome = 'not_run'
+                 AND COALESCE(error_code, '') <> 'operation_withdrawn'
+                 AND ? IN ('unknown', 'succeeded', 'failed'))
              OR (outcome = 'unknown' AND ? IN ('succeeded', 'failed')))`,
     [
       input.outcome,
@@ -232,17 +235,34 @@ export const recordRelayChangeFinished = Effect.fn(
 })
 
 /**
- * Gives a Relay change the outcome its Relay's journal has for it, as a
- * durable step learns it when it asks how an earlier send went and sends
- * nothing again. Says nothing of one still running, or that the Relay
- * doesn't know.
+ * Gives a Relay change the outcome its durable step settled on, whatever
+ * was written of it before. The step sends one change again under its ID
+ * and asks its Relay's journal how an earlier send went, so it alone knows
+ * what became of the change: a send's own write says how that send went,
+ * and can land after a later one's.
  */
-export const recordRelayChangeLookedUp = Effect.fn(
-  "audit.recordRelayChangeLookedUp"
-)(function* (operationId: string, answer: RelayOperationLookup) {
-  const outcome = answeredOutcome(answer)
-  if (outcome) yield* recordRelayChangeFinished({ operationId, ...outcome })
-})
+export const settleRelayChange = Effect.fn("audit.settleRelayChange")(
+  function* (input: {
+    readonly errorCode?: string | undefined
+    readonly operationId: string
+    readonly outcome: Exclude<AuditOutcome, "pending">
+  }) {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    yield* database.execute(
+      "audit.settleRelayChange",
+      `UPDATE ${databaseTable("audit_event")}
+          SET outcome = ?, finished_at = ?, error_code = ?
+        WHERE operation_id = ?`,
+      [
+        input.outcome,
+        now,
+        input.errorCode?.slice(0, 64) ?? null,
+        input.operationId,
+      ]
+    )
+  }
+)
 
 // What a Relay's journal says became of a change, when it says: one it
 // withdrew before it ran didn't run.

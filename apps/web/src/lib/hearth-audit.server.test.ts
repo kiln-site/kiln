@@ -6,8 +6,8 @@ import { Effect } from "effect"
 import {
   listAuditEvents,
   recordRelayChangeFinished,
-  recordRelayChangeLookedUp,
   recordRelayChangeStarted,
+  settleRelayChange,
 } from "@/lib/hearth-audit.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 
@@ -75,11 +75,12 @@ describeMysql("Hearth audit", () => {
       })
     )
 
-    // A durable step sends a change again under its ID, and asks its Relay
-    // how an earlier send went. What Hearth wrote of the first try can
-    // land late, and says less than the Relay's answer does.
+    // A durable step sends one change more than once, and learns of an
+    // earlier send from its Relay's journal. What each send wrote of
+    // itself can say less than is known, or land late: the step settles
+    // the change's record itself, and nothing a send writes undoes that.
     it.effect(
-      "keeps what its Relay answered over what Hearth could only guess",
+      "keeps what a durable step settled over what a send could only guess",
       () =>
         Effect.gen(function* () {
           yield* resetDatabase
@@ -99,44 +100,51 @@ describeMysql("Hearth audit", () => {
               relayId,
               subject: "user-1",
             })
+          const finish = (
+            operationId: string,
+            outcome: "failed" | "not_run" | "succeeded" | "unknown"
+          ) => recordRelayChangeFinished({ operationId, outcome })
 
-          // Sent again before the first try's write landed: the second
-          // try's answer stands.
+          // Sent again before the first try's write landed, and Hearth
+          // stopped before the second try's did: the step's own stands.
           const resent = randomUUID()
           yield* start(resent)
           yield* start(resent)
-          yield* recordRelayChangeFinished({
-            operationId: resent,
-            outcome: "not_run",
-          })
-          yield* recordRelayChangeFinished({
+          yield* finish(resent, "not_run")
+          yield* settleRelayChange({
             operationId: resent,
             outcome: "succeeded",
           })
-          assert.strictEqual(yield* outcomeOf(resent), "succeeded")
-          // And nothing written late undoes it.
-          yield* recordRelayChangeFinished({
-            operationId: resent,
-            outcome: "unknown",
-          })
+          yield* finish(resent, "unknown")
           assert.strictEqual(yield* outcomeOf(resent), "succeeded")
 
-          // Its reply was lost, and its Relay's journal says how it went.
-          const lost = randomUUID()
-          yield* start(lost)
-          yield* recordRelayChangeFinished({
-            operationId: lost,
-            outcome: "unknown",
+          // A first try written as failed that its Relay never had, sent
+          // again after a restart, went through.
+          const refused = randomUUID()
+          yield* start(refused)
+          yield* finish(refused, "failed")
+          yield* start(refused)
+          yield* finish(refused, "succeeded")
+          assert.strictEqual(yield* outcomeOf(refused), "failed")
+          yield* settleRelayChange({
+            operationId: refused,
+            outcome: "succeeded",
           })
-          yield* recordRelayChangeLookedUp(lost, { status: "running" })
-          assert.strictEqual(yield* outcomeOf(lost), "unknown")
-          yield* recordRelayChangeLookedUp(lost, {
-            code: "operation_failed",
-            message: "The disk is full",
-            retryable: false,
-            status: "failed",
+          assert.strictEqual(yield* outcomeOf(refused), "succeeded")
+
+          // Its reply was lost, and its Relay's journal says it was
+          // withdrawn before it ran: it didn't run, whatever a late write
+          // of the send says.
+          const withdrawn = randomUUID()
+          yield* start(withdrawn)
+          yield* finish(withdrawn, "unknown")
+          yield* settleRelayChange({
+            errorCode: "operation_withdrawn",
+            operationId: withdrawn,
+            outcome: "not_run",
           })
-          assert.strictEqual(yield* outcomeOf(lost), "failed")
+          yield* finish(withdrawn, "unknown")
+          assert.strictEqual(yield* outcomeOf(withdrawn), "not_run")
         })
     )
   })
