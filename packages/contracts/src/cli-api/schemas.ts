@@ -946,3 +946,90 @@ export const CliDomainRequest = Schema.Struct({
 export const CliDomainRemoved = Schema.Struct({
   removed: Schema.Literal(true),
 })
+
+// A game server's ports, as its Network page lists them: its game port,
+// those its Brick opens, and those added to it.
+
+export const CliPortProtocol = Schema.Literals(["tcp", "udp", "both"])
+
+export const CliPort = Schema.Struct({
+  // Its allocation ID: `primary`, `brick-…`, or eight hex digits.
+  id: Schema.String,
+  name: Schema.String,
+  // The game port, one its Brick opens, or one added to it.
+  kind: Schema.Literals(["primary", "brick", "custom"]),
+  // Null for a game port that isn't configured.
+  internalPort: Schema.NullOr(Schema.Number),
+  // Null until it has one, as a game port pending a restart.
+  externalPort: Schema.NullOr(Schema.Number),
+  protocol: Schema.NullOr(CliPortProtocol),
+  // Where players reach it: its Relay's public address and its public port.
+  address: Schema.NullOr(Schema.String),
+  // Open while the game server runs; a game port assigned while it ran
+  // opens when it next restarts.
+  status: Schema.Literals([
+    "open",
+    "stopped",
+    "pending-restart",
+    "not-configured",
+  ]),
+})
+export type CliPort = typeof CliPort.Type
+
+export const CliPorts = Schema.Struct({ ports: Schema.Array(CliPort) })
+
+/**
+ * One port, by its allocation ID or by its name where only one has it.
+ * Bounded here; Hearth finds it among the game server's.
+ */
+export const CliPortName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64)
+)
+
+const CliPortNumber = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 65_535 })
+)
+
+// A port's name, trimmed and checked by Hearth as its Relay keeps it.
+const CliPortLabel = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64)
+)
+
+/**
+ * A port to add: TCP unless a protocol is given, at the public port asked
+ * for or one its Relay picks.
+ */
+export const CliPortRequest = Schema.Struct({
+  name: CliPortLabel,
+  internalPort: CliPortNumber,
+  protocol: Schema.optionalKey(CliPortProtocol),
+  externalPort: Schema.optionalKey(CliPortNumber),
+})
+
+/**
+ * What changes of a port; one left out stays. Only the game port's public
+ * port moves, and its name stays Default Server.
+ */
+export const CliPortUpdateRequest = Schema.Struct({
+  name: Schema.optionalKey(CliPortLabel),
+  internalPort: Schema.optionalKey(CliPortNumber),
+  protocol: Schema.optionalKey(CliPortProtocol),
+  externalPort: Schema.optionalKey(CliPortNumber),
+})
+
+/** A game server's ports changed, and the port as the change left it. */
+export const CliPortChange = Schema.Struct({
+  server: CliInstanceChange,
+  // None once it's removed.
+  port: Schema.NullOr(CliPort),
+  // Its game port was assigned while it ran: it opens once it restarts.
+  restartRequired: Schema.Boolean,
+  // The change restarted the running game server to apply it, which is
+  // under way; nothing is left to do, unlike `restartRequired`.
+  restarting: Schema.Boolean,
+  // False when the port already stood as asked, and nothing was saved.
+  changed: Schema.Boolean,
+})
+export type CliPortChange = typeof CliPortChange.Type

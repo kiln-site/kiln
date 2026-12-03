@@ -102,6 +102,15 @@ import {
   removeInstanceDomainFor,
   type InstanceDomain,
 } from "@/server/instance-domains.server"
+import {
+  addInstancePort,
+  portAddress,
+  readServerPorts,
+  removeInstancePort,
+  updateInstancePort,
+  type PortChange,
+  type ServerPort,
+} from "@/server/instance-ports.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
 import {
   readRelayDirectoryPage,
@@ -1387,6 +1396,100 @@ const domains = HttpApiBuilder.group(CliApi, "domains", (handlers) =>
     )
 )
 
+// A game server's own, refused by name for any other kind.
+const withPorts = (id: string) =>
+  gameServer(
+    id,
+    (subject) =>
+      `${subject} isn't a game server. Only a game server's ports can be listed or changed.`
+  )
+
+const cliPort = (publicHost: string | null, port: ServerPort) => ({
+  id: port.id,
+  name: port.name,
+  kind: port.kind,
+  internalPort: port.internalPort,
+  externalPort: port.externalPort,
+  protocol: port.protocol,
+  address: portAddress(publicHost, port),
+  status: port.status,
+})
+
+const portChange = ({
+  changed,
+  port,
+  restartRequired,
+  restarting,
+  server,
+}: PortChange) => ({
+  server: {
+    kind: "server" as const,
+    id: server.id,
+    name: server.name,
+    state: server.observedState,
+    desiredState: server.desiredState,
+  },
+  port: port ? cliPort(server.publicHost ?? null, port) : null,
+  restartRequired,
+  restarting,
+  changed,
+})
+
+// Each change reads the game server's ports once it holds their lane, so a
+// port someone else saved meanwhile is kept.
+const ports = HttpApiBuilder.group(CliApi, "ports", (handlers) =>
+  handlers
+    .handle("list", ({ params }) =>
+      Effect.gen(function* () {
+        const server = yield* withPorts(params.id)
+        const read = yield* readServerPorts(yield* person, server)
+        return {
+          ports: read.ports.map((port) => cliPort(read.publicHost, port)),
+        }
+      }).pipe(refusals)
+    )
+    // TCP unless asked, as the page's dialog starts.
+    .handle("add", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const server = yield* withPorts(params.id)
+        const change = yield* operationFor(addInstancePort, {
+          instanceId: server.id,
+          relayId: server.relayId,
+          name: payload.name,
+          internalPort: payload.internalPort,
+          protocol: payload.protocol ?? "tcp",
+          ...(payload.externalPort === undefined
+            ? {}
+            : { externalPort: payload.externalPort }),
+        })
+        return portChange(change)
+      }).pipe(refusals)
+    )
+    .handle("update", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const server = yield* withPorts(params.id)
+        const change = yield* operationFor(updateInstancePort, {
+          instanceId: server.id,
+          relayId: server.relayId,
+          port: params.port,
+          ...payload,
+        })
+        return portChange(change)
+      }).pipe(refusals)
+    )
+    .handle("remove", ({ params }) =>
+      Effect.gen(function* () {
+        const server = yield* withPorts(params.id)
+        const change = yield* operationFor(removeInstancePort, {
+          instanceId: server.id,
+          relayId: server.relayId,
+          port: params.port,
+        })
+        return portChange(change)
+      }).pipe(refusals)
+    )
+)
+
 /** Every endpoint's handler. */
 export const CliApiHandlersLive = Layer.mergeAll(
   account,
@@ -1401,5 +1504,6 @@ export const CliApiHandlersLive = Layer.mergeAll(
   files,
   backups,
   activity,
-  domains
+  domains,
+  ports
 )
