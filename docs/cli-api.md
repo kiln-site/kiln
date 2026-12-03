@@ -38,7 +38,7 @@ CLI is shown to what its caller may see, and each does only its part:
   `CliNotFound`, `invalid_input` is `CliInvalid`, `operation_refused`,
   `state_conflict` and a busy Relay are `CliConflict`). A file too large
   to read whole (`file_too_large`) is `CliInvalid` with `reason:
-  "too_large"`, so the CLI can offer another way to fetch it without
+"too_large"`, so the CLI can offer another way to fetch it without
   reading the words. The Relay gives a
   refusal's code only to words its own code wrote for whoever asked, marked
   where they are written (`refusal` on its Brick and file errors, and
@@ -110,7 +110,9 @@ operation the page that makes the same change runs, for the caller:
 `instance.create`, `instance.startup.update`, the console's command and
 `instance.port.add`, `instance.port.update` and `instance.port.remove` for
 a game server's; `app.create` and `database.create`, with what creating an
-App runs after it (see below); `files.save` and `files.upload-url` for the
+App runs after it (see below); `app.config.update` and
+`app.source.autoDeploy` for an App's settings; `files.save` and
+`files.upload-url` for the
 files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
@@ -321,8 +323,48 @@ takes both:
   saved repository is kept only for that dialog. One whose GitHub source
   was removed from Kiln can have its pushes turned off, and not on. An App's `info` answers the repository,
   the branch and whether pushes deploy.
-- Not offered from the CLI: installing a group Brick, changing the rest of
-  an App's source or its settings once it is made, and creating a tunnel.
+- An App's environment is changed by variable, names to set with their
+  values and names to remove (`PATCH` on `/instances/{id}/environment`),
+  by the operation that saves its whole text from the page
+  (`app.config.update`), which takes both. It merges them into the
+  environment saved when it holds the App's `config` lane, as the row is
+  read for update (`changeAppEnvironment` in contracts, the one reading of
+  the format that Hearth, the CLI and the Relay share). Only the lines of
+  the variables that change are touched: one set to a new value takes the
+  place of the first line that set it, as that line ended, one not set yet
+  goes after the last line that isn't blank, and every other line, comment
+  and order stays, so a variable someone saved meanwhile survives. A
+  change that would change nothing (a variable already that value, a name
+  not set to remove) runs no operation: nothing is saved, asked of the
+  Relay or audited. Two that ask the same change at once may both be
+  admitted, and the second then saves nothing. The `PATCH` answers the variables' names with what the
+  change did to each it named (`set`, `unchanged`, `removed`, `notSet`);
+  it and the read (`GET`) answer names, and which its Kiln file set, never
+  a value. A name is told only to someone who may configure the App, as
+  the page shows them (`getAppConfigHandler`'s `environmentHidden`), and
+  anyone else is `CliForbidden`. A value's schema checks nothing whose
+  refusal would quote it: one the format can't read back as it was set (a
+  line break of any kind, U+2028 and U+2029 included, or a NUL) is refused
+  by the operation, naming the variable, and so is a name the Relay keeps
+  for Docker (`PATH`, `HOME`, `DOCKER_*` and the like), which it would
+  never set.
+- The rest of an App's configuration (`GET` and `PATCH` on
+  `/instances/{id}/config`) is the same operation's patch: what it runs (an
+  image, a Compose file or a Dockerfile, which becomes what it deploys, as
+  the Source dialog switches it), its start command, its health check (null
+  removes it) and the ports it publishes, which replace its list as the
+  Network page saves it. A host port published twice for one protocol is
+  refused by the operation's patch schema, as the Network page refuses it.
+  Its answer is what the page's read gives, field by field: of its Compose
+  file and Dockerfile only their length, and nothing of its environment or
+  mounts. `containerSettingsApply` says whether its start command, health
+  check and ports are used by what it runs: not while it runs a Compose
+  file, saved or from its repository; they stay saved, as on the page.
+  What its Brick or its Kiln file holds is refused as the page refuses it
+  (`CliConflict`). Mounts are not offered.
+- Not offered from the CLI: installing a group Brick, an App's mounts,
+  detaching an App from its Brick, changing the rest of its source or
+  whether it follows its Kiln file, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its

@@ -264,8 +264,9 @@ export function heldByKilnFile(
     return "Its health check"
   }
   if (next.ports !== saved.ports) {
+    // Every entry for it: one more, at another host port, is a change too.
     const at = (ports: AppConfig["ports"], key: string) =>
-      JSON.stringify(ports.find((port) => portKey(port) === key) ?? null)
+      JSON.stringify(ports.filter((port) => portKey(port) === key))
     const port = held.ports.find(
       (key) => at(saved.ports, key) !== at(next.ports, key)
     )

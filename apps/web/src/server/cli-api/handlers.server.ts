@@ -4,6 +4,7 @@ import {
   CliForbidden,
   CliInvalid,
   CliNotFound,
+  appEnvironmentVariables,
   appFileRootId,
   relaySubject,
   aNoun,
@@ -11,6 +12,7 @@ import {
   relaySaveFileInputSchema,
   ResourceKind,
   scopeType,
+  type CliAppConfig,
   type CliInstanceChange,
   type CliLogEvent,
   type RelayConsoleResource,
@@ -40,7 +42,16 @@ import {
 } from "@/operations/operation"
 import { revokeCliCredentialOperation } from "@/server/account-access.server"
 import { createAppFor } from "@/server/app-create.server"
-import { setAutoDeploy } from "@/server/app-deployments.server"
+import {
+  readAppGitHubSource,
+  setAutoDeploy,
+} from "@/server/app-deployments.server"
+import {
+  appConfigPatchSchema,
+  changeAppConfig,
+  changedAppEnvironment,
+  getAppConfigHandler,
+} from "@/server/app-access"
 import { createAppInputSchema } from "@/server/apps"
 import { getActivityForUser } from "@/server/activity-data.server"
 import {
@@ -694,6 +705,98 @@ const sources = HttpApiBuilder.group(CliApi, "sources", (handlers) =>
 const failureFor = (failure: unknown, otherwise: string) =>
   failure === null ? null : (cliRefusal(failure)?.message ?? otherwise)
 
+// An App's own, refused by name for any other kind.
+const anApp = (id: string, lacking: (subject: string) => string) =>
+  Effect.flatMap(located(id), (target) =>
+    target.kind === "app"
+      ? Effect.succeed({ appId: target.id, relayId: target.relayId })
+      : Effect.fail(lacks(target, lacking))
+  )
+
+const noConfiguration = (subject: string) =>
+  `${subject} has no configuration of an App's; only an App has one`
+
+// The App's configuration as its page reads it for the caller.
+const appConfigOf = (app: { appId: string; relayId: string }) =>
+  Effect.flatMap(person, (user) =>
+    promiseEffect(() => getAppConfigHandler(user, app))
+  )
+
+type AppConfigRead = Awaited<ReturnType<typeof getAppConfigHandler>>
+
+// And whether it runs a Compose file, its own or its repository's, which
+// says its services' commands, checks and ports itself.
+const appConfigShown = (app: { appId: string; relayId: string }) =>
+  Effect.flatMap(person, (user) =>
+    promiseEffect(async () => {
+      const read = await getAppConfigHandler(user, app)
+      const source =
+        read.config.sourceType === "github"
+          ? await readAppGitHubSource(user, app)
+          : null
+      return {
+        ...read,
+        runsCompose:
+          read.config.sourceType === "compose" || source?.build === "compose",
+      }
+    })
+  )
+
+// What it runs, without its environment or the files it mounts, and of its
+// Compose file and Dockerfile only how long each is.
+const appConfigAnswer = ({
+  brick,
+  config,
+  kilnFile,
+  runsCompose,
+}: AppConfigRead & { runsCompose: boolean }): CliAppConfig => ({
+  sourceType: config.sourceType,
+  image: config.image,
+  command: config.command,
+  healthCheck: config.healthcheck?.command ?? null,
+  ports: config.ports.map(({ containerPort, hostPort, protocol }) => ({
+    hostPort,
+    containerPort,
+    protocol,
+  })),
+  composeLength: config.compose === "" ? null : config.compose.length,
+  dockerfileLength: config.dockerfile === "" ? null : config.dockerfile.length,
+  brick: brick ? { name: brick.name } : null,
+  kilnFile: kilnFile
+    ? {
+        path: kilnFile.path,
+        command: kilnFile.holds.includes("command"),
+        healthCheck: kilnFile.holds.includes("healthcheck"),
+        ports: kilnFile.ports,
+      }
+    : null,
+  containerSettingsApply: !runsCompose,
+})
+
+// Its variables by name, as the page shows them to those who manage it,
+// and to no one else.
+const appEnvironmentAnswer = ({
+  config,
+  environmentHidden,
+  kilnFile,
+}: AppConfigRead) =>
+  environmentHidden
+    ? Effect.fail(
+        new CliForbidden({
+          message:
+            "Only those who can configure this App see its variables' names.",
+          retryable: false,
+        })
+      )
+    : Effect.succeed({
+        variables: [...appEnvironmentVariables(config.environment).keys()].map(
+          (name) => ({
+            name,
+            kilnFile: kilnFile?.environment.includes(name) ?? false,
+          })
+        ),
+      })
+
 const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
   handlers
     .handle("create", ({ payload }) =>
@@ -813,18 +916,100 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
     // Only an App deploys from a repository.
     .handle("source", ({ params, payload }) =>
       Effect.gen(function* () {
-        const target = yield* located(params.id)
-        if (target.kind !== "app") {
-          return yield* lacks(
-            target,
-            (subject) => `${subject} has no source to deploy from`
-          )
-        }
+        const app = yield* anApp(
+          params.id,
+          (subject) => `${subject} has no source to deploy from`
+        )
         return yield* operationFor(setAutoDeploy, {
-          appId: target.id,
+          ...app,
           autoDeploy: payload.autoDeploy,
-          relayId: target.relayId,
         })
+      }).pipe(refusals)
+    )
+    .handle("config", ({ params }) =>
+      anApp(params.id, noConfiguration).pipe(
+        Effect.flatMap(appConfigShown),
+        Effect.map(appConfigAnswer),
+        refusals
+      )
+    )
+    // What the Source dialog, the editors and the Network page's ports
+    // save, as one patch of `app.config.update`.
+    .handle("configure", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(params.id, noConfiguration)
+        const { runs } = payload
+        const config = yield* validated(appConfigPatchSchema, {
+          ...(runs === undefined
+            ? {}
+            : "image" in runs
+              ? { image: runs.image, sourceType: "image" }
+              : "compose" in runs
+                ? { compose: runs.compose, sourceType: "compose" }
+                : { dockerfile: runs.dockerfile, sourceType: "dockerfile" }),
+          ...(payload.command === undefined
+            ? {}
+            : { command: payload.command }),
+          ...(payload.ports === undefined ? {} : { ports: payload.ports }),
+          ...(payload.healthCheck === undefined
+            ? {}
+            : {
+                healthcheck:
+                  payload.healthCheck === null
+                    ? undefined
+                    : { command: payload.healthCheck },
+              }),
+        })
+        // A health check removed is named as one left undefined, which the
+        // save spreads over the one saved.
+        yield* operationFor(changeAppConfig, { ...app, config })
+        return appConfigAnswer(yield* appConfigShown(app))
+      }).pipe(refusals)
+    )
+    .handle("environment", ({ params }) =>
+      anApp(
+        params.id,
+        (subject) => `${subject} has no environment of its own`
+      ).pipe(
+        Effect.flatMap(appConfigOf),
+        Effect.flatMap(appEnvironmentAnswer),
+        refusals
+      )
+    )
+    // Changed by name in the environment saved when its lane is held, so a
+    // variable someone saved meanwhile stays. One that would change nothing
+    // runs nothing: nothing is saved, asked of its Relay or recorded.
+    .handle("changeEnvironment", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const app = yield* anApp(
+          params.id,
+          (subject) => `${subject} has no environment of its own`
+        )
+        const variables = { set: payload.set, unset: payload.unset }
+        const read = yield* appConfigOf(app)
+        // Only to those who may configure it, as its names are.
+        yield* appEnvironmentAnswer(read)
+        const planned = yield* Effect.try({
+          try: () => changedAppEnvironment(read.config.environment, variables),
+          catch: (cause) => cause,
+        })
+        const changed =
+          planned.set.length === 0 && planned.removed.length === 0
+            ? planned
+            : (yield* operationFor(changeAppConfig, {
+                ...app,
+                config: {},
+                variables,
+              })).variables
+        return {
+          ...(yield* appEnvironmentAnswer(
+            changed === planned ? read : yield* appConfigOf(app)
+          )),
+          set: changed?.set ?? [],
+          unchanged: changed?.unchanged ?? [],
+          removed: changed?.removed ?? [],
+          notSet: changed?.notSet ?? [],
+        }
       }).pipe(refusals)
     )
 )

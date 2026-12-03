@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { generateKeyPairSync, randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
 import {
@@ -9,15 +9,23 @@ import {
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
-import { afterAll, afterEach, vi } from "vite-plus/test"
+import { afterAll, afterEach, beforeAll, vi } from "vite-plus/test"
 
+import { encryptWithKeyring } from "../../../keyring.mjs"
+
+import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
 import { saveCustomBrickEffect } from "@/effect/custom-bricks"
 import { RelayUnavailableError } from "@/effect/errors"
 import { InstanceDirectory } from "@/effect/instance-ids"
-import { createAppRecordEffect } from "@/effect/managed-apps"
+import {
+  createAppRecordEffect,
+  loadAppConfigEffect,
+  type AppKilnFile,
+} from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { databaseTableName } from "@/lib/database-config"
+import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
 import { testBrick, testBrickSource } from "@/test/bricks"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
@@ -192,6 +200,142 @@ const grant = (
         selection_key: permission,
       }))
     )
+  })
+
+// GitHub, for the repository an App deploys from: any installation's token
+// reads it, and its Kiln file builds its Dockerfile.
+const github = vi.fn(async (input: RequestInfo | URL) => {
+  const url = new URL(input instanceof Request ? input.url : String(input))
+  if (url.pathname.endsWith("/access_tokens")) {
+    return Response.json({
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      token: "installation-token",
+    })
+  }
+  if (url.pathname === "/repos/octo/site") {
+    return Response.json({
+      default_branch: "main",
+      full_name: "octo/site",
+      html_url: "https://github.com/octo/site",
+      id: 100,
+      private: true,
+    })
+  }
+  if (url.pathname === "/repos/octo/site/git/trees/main") {
+    return Response.json({
+      sha: "f".repeat(40),
+      tree: ["Dockerfile", "kiln.yaml"].map((path) => ({
+        path,
+        sha: "e".repeat(40),
+        type: "blob",
+      })),
+      truncated: false,
+    })
+  }
+  if (url.pathname === "/repos/octo/site/contents/kiln.yaml") {
+    const text =
+      "format: kiln.file/v1\nbuild: { type: dockerfile, path: Dockerfile }\n"
+    return Response.json({
+      content: Buffer.from(text).toString("base64"),
+      encoding: "base64",
+      size: text.length,
+      type: "file",
+    })
+  }
+  return Response.json({ message: "Not Found" }, { status: 404 })
+})
+
+// Effect's fetch client keeps the first `fetch` it sees.
+beforeAll(() => {
+  vi.stubGlobal("fetch", github)
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+})
+
+const connectionId = "11111111-1111-4111-8111-111111111111"
+// A GitHub source of the administrator's, installed on their account.
+const insertGitHubConnection = Effect.suspend(() => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  return insertRows("github_connection", {
+    id: connectionId,
+    owner_user_id: "admin",
+    app_id: 4242,
+    app_slug: "kiln-test",
+    app_name: "Kiln test",
+    app_url: "https://github.com/apps/kiln-test",
+    app_owner_login: "octo",
+    client_id: "Iv1.test",
+    credentials_ciphertext: encryptWithKeyring(
+      JSON.stringify({
+        clientSecret: "client-secret",
+        privateKey: privateKey.export({ format: "pem", type: "pkcs1" }),
+        webhookSecret: null,
+      }),
+      betterAuthSecrets(),
+      "kiln-github-app-credentials"
+    ),
+    webhook_active: true,
+    installation_id: 777,
+    account_login: "octo",
+    account_type: "User",
+    repository_selection: "all",
+    suspended: false,
+    trust_maintainers: false,
+    created_at: 0,
+    updated_at: 0,
+  })
+})
+
+// An App that deploys octo/site's Dockerfile, owned by `owner`.
+const githubApp = (appId: string, owner: string, kilnFile?: AppKilnFile) =>
+  Effect.gen(function* () {
+    yield* createAppRecordEffect({
+      appId,
+      createdBy: owner,
+      deploys: {
+        sourceType: "github",
+        command: "serve",
+        ports: [{ hostPort: 8080, containerPort: 80, protocol: "tcp" }],
+      },
+      environment: "SECRET_KEY=from-the-file\n",
+      ...(kilnFile ? { kilnFile } : {}),
+      name: "From GitHub",
+      relayId,
+    })
+    yield* saveAppGitHubSourceEffect({
+      appId,
+      autoDeploy: false,
+      branch: "main",
+      build: "dockerfile",
+      connectionId,
+      createdBy: owner,
+      path: "Dockerfile",
+      repository: "octo/site",
+      repositoryId: 100,
+    })
+  })
+
+// Who Hearth's audit says made each change of `action` to `targetId` that
+// was made, once there are `count` of them: its record is written off the
+// request's path.
+const auditedAs = (action: string, targetId: string, count: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const rows = yield* sql<{
+      actor_credential_id: string | null
+      actor_kind: string
+    }>`
+      SELECT actor_kind, actor_credential_id
+        FROM ${sql(databaseTableName("audit_event"))}
+       WHERE action = ${action} AND target_id = ${targetId}
+         AND outcome = 'succeeded'
+    `.pipe(
+      Effect.filterOrFail((found) => found.length >= count),
+      Effect.eventually
+    )
+    return rows.map((row) => ({ ...row }))
   })
 
 // A Brick of the administrator's own, by an ID no catalog has. Its memory
@@ -371,6 +515,9 @@ const seed = Effect.gen(function* () {
           }
         case "app.provision.claim":
         case "database.provision.claim":
+          return {}
+        // The volumes an App's saved configuration mounts.
+        case "app.volumes.write":
           return {}
         case "instance.console.write":
           return { accepted: true, command: payload.command }
@@ -1133,6 +1280,287 @@ describeMysql("what the CLI API lets a caller change", () => {
           ["available"]
         )
       })
+    )
+
+    // An App's environment is changed by variable and read by name: no
+    // answer or refusal says a value back, a variable someone else saves
+    // meanwhile stays, and only those who may configure the App learn the
+    // names.
+    it.effect(
+      "changes an App's variables by name in its lane, never saying a value back",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const appId = "c".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: { sourceType: "image", image: "nginx:alpine" },
+            environment: [
+              "# Database",
+              "DATABASE_URL=postgres://u:value-one@db/site",
+              "MODE=dev",
+              "",
+            ].join("\n"),
+            name: "Site",
+            relayId,
+          })
+          yield* (yield* InstanceDirectory).claim("app", appId, relayId)
+          const values = ["value-one", "value-two", "value-three", "dev"]
+          const path = `/instances/${appId}/environment`
+          const change = (
+            body: Record<string, unknown>,
+            token = tokens.admin
+          ) => askCliApi(path, { body, method: "PATCH", token })
+          const saidNoValue = (text: string) => {
+            for (const value of values) assert.notInclude(text, value)
+          }
+
+          const listed = yield* askCliApi(path, { token: tokens.admin })
+          assert.strictEqual(listed.status, 200, listed.text)
+          assert.deepStrictEqual(listed.body, {
+            variables: [
+              { name: "DATABASE_URL", kilnFile: false },
+              { name: "MODE", kilnFile: false },
+            ],
+          })
+          saidNoValue(listed.text)
+
+          // Two people, each changing another variable at once: both land.
+          const [first, second] = yield* Effect.all(
+            [
+              change({
+                set: [{ name: "API_KEY", value: "value-two" }],
+                unset: [],
+              }),
+              change({ set: [], unset: ["MODE"] }),
+            ],
+            { concurrency: "unbounded" }
+          )
+          for (const answer of [first, second]) {
+            assert.strictEqual(answer.status, 200, answer.text)
+            saidNoValue(answer.text)
+          }
+          const saved = yield* loadAppConfigEffect(relayId, appId)
+          assert.strictEqual(
+            saved?.config.environment,
+            [
+              "# Database",
+              "DATABASE_URL=postgres://u:value-one@db/site",
+              "API_KEY=value-two",
+              "",
+            ].join("\n")
+          )
+
+          // A value an environment can't hold is refused without it.
+          const refused = yield* change({
+            set: [{ name: "TOKEN", value: "value-three\nINJECTED=1" }],
+            unset: [],
+          })
+          assert.strictEqual(refused.status, 400, refused.text)
+          assert.strictEqual(refused.body?._tag, "CliInvalid")
+          saidNoValue(refused.text)
+          assert.notInclude(refused.text, "INJECTED")
+          // Nor does its configuration carry any.
+          const config = yield* askCliApi(`/instances/${appId}/config`, {
+            token: tokens.admin,
+          })
+          assert.strictEqual(config.status, 200, config.text)
+          assert.strictEqual(config.body?.image, "nginx:alpine")
+          saidNoValue(config.text)
+
+          // Someone who may only read the App learns no name, and changes
+          // nothing. App permissions are granted on its Relay.
+          yield* grant("reader", { id: relayId, type: "relay" }, ["app.read"])
+          const hidden = yield* askCliApi(path, { token: tokens.reader })
+          assert.strictEqual(hidden.status, 403, hidden.text)
+          assert.notInclude(hidden.text, "DATABASE_URL")
+          assert.notInclude(hidden.text, "API_KEY")
+          const forbidden = yield* change(
+            { set: [], unset: ["API_KEY"] },
+            tokens.reader
+          )
+          assert.strictEqual(forbidden.status, 403, forbidden.text)
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.config.environment,
+            saved?.config.environment
+          )
+
+          // A change that changes nothing saves nothing, asks its Relay
+          // nothing and is recorded nowhere, and says so by name.
+          const audited = (yield* auditedAs("app.config.update", appId, 2))
+            .length
+          const asks = changes().length
+          for (const [body, said] of [
+            [
+              { set: [], unset: ["NOPE"] },
+              { set: [], unchanged: [], removed: [], notSet: ["NOPE"] },
+            ],
+            [
+              { set: [{ name: "API_KEY", value: "value-two" }], unset: [] },
+              { set: [], unchanged: ["API_KEY"], removed: [], notSet: [] },
+            ],
+          ] as const) {
+            const same = yield* change(body)
+            assert.strictEqual(same.status, 200, same.text)
+            assert.deepInclude(same.body, said)
+            saidNoValue(same.text)
+          }
+          assert.strictEqual(changes().length, asks)
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.config.environment,
+            saved?.config.environment
+          )
+          // Each variable it names is told apart.
+          const mixed = yield* change({
+            set: [
+              { name: "API_KEY", value: "value-two" },
+              { name: "MODE", value: "dev" },
+            ],
+            unset: ["DATABASE_URL", "NOPE"],
+          })
+          assert.strictEqual(mixed.status, 200, mixed.text)
+          assert.deepStrictEqual(mixed.body, {
+            variables: [
+              { name: "API_KEY", kilnFile: false },
+              { name: "MODE", kilnFile: false },
+            ],
+            set: ["MODE"],
+            unchanged: ["API_KEY"],
+            removed: ["DATABASE_URL"],
+            notSet: ["NOPE"],
+          })
+          saidNoValue(mixed.text)
+          // Only the change that changed something was recorded.
+          assert.lengthOf(
+            yield* auditedAs("app.config.update", appId, audited + 1),
+            audited + 1
+          )
+
+          // A name the Relay keeps for Docker would set nothing: refused.
+          const reserved = yield* change({
+            set: [{ name: "DOCKER_HOST", value: "value-three" }],
+            unset: [],
+          })
+          assert.strictEqual(reserved.status, 400, reserved.text)
+          assert.strictEqual(reserved.body?._tag, "CliInvalid")
+          saidNoValue(reserved.text)
+        })
+    )
+
+    // What an App runs is changed as its page changes it, by those who may
+    // configure it, and never what its Kiln file sets.
+    it.effect(
+      "changes what an App runs for those who may configure it, refusing what its Kiln file sets",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const appId = "c".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: { sourceType: "image", image: "nginx:alpine" },
+            name: "Site",
+            relayId,
+          })
+          const configure = (
+            id: string,
+            body: Record<string, unknown>,
+            token = tokens.admin
+          ) =>
+            askCliApi(`/instances/${id}/config`, {
+              body,
+              method: "PATCH",
+              token,
+            })
+          const savedOf = (id: string) =>
+            loadAppConfigEffect(relayId, id).pipe(
+              Effect.map((app) => app?.config)
+            )
+
+          const changed = yield* configure(appId, {
+            runs: { image: "nginx:1.27-alpine" },
+            command: "nginx -g 'daemon off;'",
+            ports: [{ hostPort: 8080, containerPort: 80, protocol: "tcp" }],
+          })
+          assert.strictEqual(changed.status, 200, changed.text)
+          const saved = yield* savedOf(appId)
+          assert.deepInclude(saved, {
+            command: "nginx -g 'daemon off;'",
+            image: "nginx:1.27-alpine",
+            ports: [{ containerPort: 80, hostPort: 8080, protocol: "tcp" }],
+            sourceType: "image",
+          })
+
+          // Someone who may only read it changes nothing.
+          yield* grant("reader", { id: relayId, type: "relay" }, ["app.read"])
+          const forbidden = yield* configure(
+            appId,
+            { runs: { image: "busybox" } },
+            tokens.reader
+          )
+          assert.strictEqual(forbidden.status, 403, forbidden.text)
+          // Nor can a host port be published twice, which couldn't deploy.
+          const twice = yield* configure(appId, {
+            ports: [
+              { hostPort: 8080, containerPort: 80, protocol: "tcp" },
+              { hostPort: 8080, containerPort: 81, protocol: "tcp" },
+            ],
+          })
+          assert.strictEqual(twice.status, 400, twice.text)
+          assert.strictEqual(twice.body?._tag, "CliInvalid")
+          assert.deepStrictEqual(yield* savedOf(appId), saved)
+
+          // What its Kiln file set is changed in its repository.
+          const filed = "e".repeat(12)
+          yield* insertGitHubConnection
+          yield* githubApp(filed, "admin", {
+            commit: "f".repeat(40),
+            environment: ["SECRET_KEY"],
+            holds: ["command", "healthcheck"],
+            limits: {},
+            mounts: [],
+            path: "kiln.yaml",
+            ports: ["80/tcp"],
+            primary: false,
+          })
+          const before = yield* savedOf(filed)
+          for (const [path, body] of [
+            ["config", { command: "other" }],
+            ["config", { healthCheck: "curl -f localhost" }],
+            [
+              "config",
+              {
+                ports: [{ hostPort: 8081, containerPort: 80, protocol: "tcp" }],
+              },
+            ],
+            // Another entry for its port, at another host port.
+            [
+              "config",
+              {
+                ports: [
+                  ...(before?.ports ?? []),
+                  { hostPort: 8082, containerPort: 80, protocol: "tcp" },
+                ],
+              },
+            ],
+            [
+              "environment",
+              { set: [{ name: "SECRET_KEY", value: "mine" }], unset: [] },
+            ],
+            ["environment", { set: [], unset: ["SECRET_KEY"] }],
+          ] as const) {
+            const refused = yield* askCliApi(`/instances/${filed}/${path}`, {
+              body,
+              method: "PATCH",
+              token: tokens.admin,
+            })
+            assert.strictEqual(refused.status, 409, refused.text)
+            assert.strictEqual(refused.body?._tag, "CliConflict")
+            assert.include(refused.body?.message, "kiln.yaml")
+          }
+          assert.deepStrictEqual(yield* savedOf(filed), before)
+        })
     )
 
     it.effect(

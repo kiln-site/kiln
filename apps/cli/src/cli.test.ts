@@ -518,6 +518,10 @@ describe("kiln's secrets", () => {
 
   it.effect("names what is wrong with a command line without echoing it", () =>
     Effect.gen(function* () {
+      const envFile = join(directory, "variables.env")
+      yield* Effect.promise(() =>
+        writeFile(envFile, `A=1\n${MARKER} two\nB=2\n`)
+      )
       // What a person may have pasted in the wrong place, and what each
       // error names instead.
       const lines: Array<[ReadonlyArray<string>, string]> = [
@@ -528,6 +532,13 @@ describe("kiln's secrets", () => {
         [["limits", ID, "--memory", MARKER], "--memory"],
         [["list", "--limit", MARKER], "--limit"],
         [[MARKER], "command"],
+        // A secret where a variable goes, bare, or before a space or an
+        // `=`: said by its place.
+        [["app", "env", "set", ID, MARKER], "1st variable"],
+        [["app", "env", "set", ID, "A=1", `${MARKER} B=2`], "2nd variable"],
+        [["app", "env", "set", ID, `${MARKER}-x=1`], "1st variable"],
+        [["app", "env", "unset", ID, "A", MARKER], "2nd name"],
+        [["app", "env", "set", ID, "--file", envFile], "Line 2"],
       ]
       for (const [args, named] of lines) {
         for (const json of [[], ["--json"]]) {

@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 
+import { APP_ENVIRONMENT_NAME_PATTERN } from "../app-environment.js"
 import { brickInputKeyPattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
@@ -635,6 +636,136 @@ const CliBranch = Schema.String.check(
 
 /** The most characters an App's file sent whole holds. */
 export const MAXIMUM_APP_FILE_LENGTH = 400_000
+
+/** The most a Dockerfile saved in an App's configuration holds. */
+export const MAXIMUM_APP_DOCKERFILE_LENGTH = 200_000
+
+/** A port an App publishes on its Relay. */
+export const CliAppPort = Schema.Struct({
+  hostPort: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+  containerPort: Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: 65_535 })
+  ),
+  protocol: Schema.Literals(["tcp", "udp"]),
+})
+
+/**
+ * What an App runs and how, without its environment or the files it
+ * mounts: of its Compose file and Dockerfile only how large each saved one
+ * is. A setting its Brick or its Kiln file holds is changed there.
+ */
+export const CliAppConfig = Schema.Struct({
+  sourceType: Schema.Literals(["image", "dockerfile", "compose", "github"]),
+  image: Schema.String,
+  // Empty for the image's own.
+  command: Schema.String,
+  healthCheck: Schema.NullOr(Schema.String),
+  ports: Schema.Array(CliAppPort),
+  // Each saved file's length in characters; null when none is saved.
+  composeLength: Schema.NullOr(Schema.Number),
+  dockerfileLength: Schema.NullOr(Schema.Number),
+  brick: Schema.NullOr(Schema.Struct({ name: Name })),
+  kilnFile: Schema.NullOr(
+    Schema.Struct({
+      path: Schema.String,
+      // What the file sets, which is changed in the repository.
+      command: Schema.Boolean,
+      healthCheck: Schema.Boolean,
+      ports: Schema.Array(Schema.String),
+    })
+  ),
+  // Whether its start command, health check and published ports are used
+  // by what it runs: not by a Compose file, saved or from a repository,
+  // whose services say their own. They stay saved for a single container.
+  containerSettingsApply: Schema.Boolean,
+})
+export type CliAppConfig = typeof CliAppConfig.Type
+
+/**
+ * What of an App's configuration to change; each left out stays. What it
+ * runs (`runs`) is an image, a Compose file or a Dockerfile, which becomes
+ * what it deploys; a repository is saved as its source instead
+ * (`PUT /instances/:id/source`). Ports replace those it publishes. Every
+ * change, its ports' too, takes effect when it next deploys.
+ */
+export const CliAppConfigRequest = Schema.Struct({
+  runs: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({
+        image: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(512)
+        ),
+      }),
+      Schema.Struct({
+        compose: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(MAXIMUM_APP_FILE_LENGTH)
+        ),
+      }),
+      Schema.Struct({
+        dockerfile: Schema.String.check(
+          Schema.isMinLength(1),
+          Schema.isMaxLength(MAXIMUM_APP_DOCKERFILE_LENGTH)
+        ),
+      }),
+    ])
+  ),
+  // Empty for the image's own.
+  command: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_000))),
+  // Null for none: the image's own, if it has one.
+  healthCheck: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_048))
+    )
+  ),
+  ports: Schema.optionalKey(
+    Schema.Array(CliAppPort).check(Schema.isMaxLength(32))
+  ),
+})
+
+/** A variable of an App's environment, by its name. */
+export const CliAppVariableName = Schema.String.check(
+  Schema.isPattern(APP_ENVIRONMENT_NAME_PATTERN),
+  Schema.isMaxLength(256)
+)
+
+/**
+ * The variables an App's environment sets, by name and never with a value,
+ * and whether its Kiln file set each: those are changed in its repository.
+ * Only those who may configure the App are told them.
+ */
+export const CliAppEnvironment = Schema.Struct({
+  variables: Schema.Array(
+    Schema.Struct({ name: Schema.String, kilnFile: Schema.Boolean })
+  ),
+})
+
+/**
+ * Its variables' names after a change, and what the change did to each it
+ * named: set to a new value, already that value, removed, or not set to be
+ * removed. Names only, as everywhere.
+ */
+export const CliAppEnvironmentChanged = Schema.Struct({
+  ...CliAppEnvironment.fields,
+  set: Schema.Array(Schema.String),
+  unchanged: Schema.Array(Schema.String),
+  removed: Schema.Array(Schema.String),
+  notSet: Schema.Array(Schema.String),
+})
+
+/**
+ * Variables to set and to remove, each by its name, in the environment
+ * saved when the change runs: every other line stays as it was written.
+ * A value is plain text, on one line; it's never said back, not even in a
+ * refusal, so its schema checks nothing that would quote it.
+ */
+export const CliAppEnvironmentRequest = Schema.Struct({
+  set: Schema.Array(
+    Schema.Struct({ name: CliAppVariableName, value: Schema.String })
+  ).check(Schema.isMaxLength(1_024)),
+  unset: Schema.Array(CliAppVariableName).check(Schema.isMaxLength(1_024)),
+})
 
 /**
  * An App, from an App Brick, with a database it starts connected to (a new
