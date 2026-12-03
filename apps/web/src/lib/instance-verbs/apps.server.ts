@@ -103,6 +103,7 @@ export const apps = {
         appId: target.id,
         ...(noCache && { noCache: true }),
         relayId: relay.id,
+        subject: asker.subject,
         trigger: "manual",
         userId: asker.person.id,
       })
@@ -155,10 +156,12 @@ export const apps = {
         relayAppSchema.parse,
         asker
       )
-      yield* updateAppConfigEffect(relay.id, target.id, (config) => ({
-        ...config,
-        ...limits,
-      }))
+      yield* updateAppConfigEffect(
+        relay.id,
+        target.id,
+        (config) => ({ ...config, ...limits }),
+        asker.subject
+      )
       publishAppChange(relay.id, false)
       return {
         app,

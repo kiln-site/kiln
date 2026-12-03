@@ -10,9 +10,11 @@ import { holdVolumeReferences } from "@/lib/volume-reference-gate"
  * delete a Kiln volume until Hearth sends them again. A Relay that can't be
  * told refuses the change, so none can count what Hearth no longer holds.
  * After, every connection starts again, and sends what Hearth holds then.
+ * Each Relay is told it as whoever asked for the change (`subject`).
  */
 export async function holdingRelayVolumeReferences<A>(
-  replace: () => Promise<A>
+  replace: () => Promise<A>,
+  subject?: string
 ): Promise<A> {
   const release = holdVolumeReferences()
   return ensuringPromise(
@@ -22,7 +24,14 @@ export async function holdingRelayVolumeReferences<A>(
       await Promise.all(
         relays.map((relay) =>
           recoverPromise(
-            () => relayRpc(relay, "relay.volumes.references.hold", {}, 30_000),
+            () =>
+              relayRpc(
+                relay,
+                "relay.volumes.references.hold",
+                {},
+                30_000,
+                subject
+              ),
             () => {
               unreachable.push(relay.name)
             }

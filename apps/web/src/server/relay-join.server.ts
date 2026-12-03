@@ -1371,9 +1371,13 @@ const connectJoinedRelay = Effect.fn("relayJoin.connect")(function* (
     intent.previousClientId &&
     intent.previousClientId !== publicKeyFingerprint(row.client_public_key)
   ) {
-    yield* relayCall(envelope.relayId, "relay.clients.revoke", {
-      clientId: intent.previousClientId,
-    }).pipe(
+    yield* relayCall(
+      envelope.relayId,
+      "relay.clients.revoke",
+      { clientId: intent.previousClientId },
+      undefined,
+      intent.createdBy
+    ).pipe(
       Effect.withSpan("relayJoin.revokePreviousClient"),
       Effect.catchCause((cause) =>
         Effect.logWarning(
@@ -1389,7 +1393,7 @@ const connectJoinedRelay = Effect.fn("relayJoin.connect")(function* (
   // Browsers can't reach a Relay Hearth can't, so its consoles and
   // transfers go through Hearth.
   if ((yield* Fiber.join(reach)) !== null) {
-    yield* useHearthForBrowsers(envelope.relayId).pipe(
+    yield* useHearthForBrowsers(envelope.relayId, intent.createdBy).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning(
           "Couldn't send the Relay's browser traffic through Hearth",
@@ -1408,7 +1412,7 @@ const connectJoinedRelay = Effect.fn("relayJoin.connect")(function* (
 
 // Puts the Relay in `hearth` proxy mode, keeping its other proxy settings.
 const useHearthForBrowsers = Effect.fn("relayJoin.useHearthForBrowsers")(
-  function* (relayId: string) {
+  function* (relayId: string, subject: string) {
     const current = relayProxyReadSchema.parse(
       yield* relayCall(relayId, "relay.proxy.read", {
         includeDiagnostics: true,
@@ -1419,7 +1423,8 @@ const useHearthForBrowsers = Effect.fn("relayJoin.useHearthForBrowsers")(
       relayId,
       "relay.proxy.write",
       relayProxySettingsSchema.parse({ ...current.settings, mode: "hearth" }),
-      240_000
+      240_000,
+      subject
     )
   }
 )
@@ -1567,7 +1572,9 @@ const relayCall = Effect.fnUntraced(function* (
     | "relay.proxy.write"
     | "operation.get",
   payload: unknown,
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
+  /** Whoever joined the Relay, for a change the join makes for them. */
+  subject?: string
 ) {
   const { relayRpc } = yield* promiseEffect(
     () => import("@/lib/relay-connection")
@@ -1577,7 +1584,7 @@ const relayCall = Effect.fnUntraced(function* (
   )
   if (!relay) return yield* Effect.fail(new Error("The Relay isn't saved"))
   return yield* promiseEffect(() =>
-    relayRpc(relay, operation, payload, timeoutMs)
+    relayRpc(relay, operation, payload, timeoutMs, subject)
   )
 })
 

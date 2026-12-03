@@ -7,7 +7,9 @@ import { promiseEffect } from "@/effect/promise"
 // deployed or not, so it keeps which volumes each configuration names, as
 // each paired Hearth says. Hearth saves configurations, so it tells the
 // Relay each App's whole set around every save, and every App's whenever
-// it connects (see `importRelayAppVolumeReferencesEffect`).
+// it connects (see `importRelayAppVolumeReferencesEffect`). One sent for a
+// save someone asked for is told as theirs (`subject`); the import, and a
+// save that is Kiln's own, as no one's.
 
 const RELAY_TIMEOUT_MS = 30_000
 
@@ -25,9 +27,19 @@ export function configuredVolumeIds(config: AppConfig): Array<string> {
 /** Replaces the volumes the Relay holds one App's configuration names. */
 export const sendAppVolumeReferencesEffect = Effect.fn(
   "apps.volumeReferences.send"
-)(function* (relayId: string, appId: string, volumeIds: ReadonlyArray<string>) {
+)(function* (
+  relayId: string,
+  appId: string,
+  volumeIds: ReadonlyArray<string>,
+  subject?: string
+) {
   yield* Effect.annotateCurrentSpan({ "kiln.app_id": appId })
-  yield* relayRequest(relayId, "app.volumes.write", { appId, volumeIds })
+  yield* relayRequest(
+    relayId,
+    "app.volumes.write",
+    { appId, volumeIds },
+    subject
+  )
 })
 
 /**
@@ -55,7 +67,8 @@ export const importAppVolumeReferencesEffect = Effect.fn(
 function relayRequest(
   relayId: string,
   operation: "app.volumes.write" | "relay.volumes.references.import",
-  payload: unknown
+  payload: unknown,
+  subject?: string
 ) {
   return promiseEffect(async () => {
     const [{ activeRelay }, { relayRpc }] = await Promise.all([
@@ -66,7 +79,8 @@ function relayRequest(
       await activeRelay(relayId),
       operation,
       payload,
-      RELAY_TIMEOUT_MS
+      RELAY_TIMEOUT_MS,
+      subject
     )
   })
 }

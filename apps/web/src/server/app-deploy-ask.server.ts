@@ -31,13 +31,18 @@ export const askAppDeploy = resourceOperation({
   doing: "Asking this App to deploy",
   permission: () => "instance.deploy",
   lock: "shared",
-  run: async (user, input) => {
+  run: async (user, input, subject) => {
     const { relay } = await authorizedAppFor(user, input, "instance.deploy")
     const { askAppDeploymentEffect } =
       await import("@/lib/app-deployments.server")
     await runAppEffect(
       "apps.deploy.ask",
-      askAppDeploymentEffect({ ...input, relayId: relay.id, userId: user.id })
+      askAppDeploymentEffect({
+        ...input,
+        relayId: relay.id,
+        subject,
+        userId: user.id,
+      })
     )
     return { queued: true as const }
   },

@@ -552,7 +552,7 @@ export async function provisionConfiguredApp(
       deleteAppRecordEffect(relay.id, id).pipe(
         Effect.andThen(
           volumes.length > 0
-            ? sendSavedAppVolumeReferencesEffect(relay.id, id)
+            ? sendSavedAppVolumeReferencesEffect(relay.id, id, subject)
             : Effect.void
         )
       )
@@ -571,6 +571,7 @@ export async function provisionConfiguredApp(
       mounts: app.mounts,
       name: app.name,
       relayId: relay.id,
+      subject,
     })
   )
   // The Relay creates it in the background, and connects its databases

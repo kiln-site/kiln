@@ -21,7 +21,7 @@ describeMysql("Hearth audit", () => {
         const operationId = randomUUID()
         // A CLI credential's ID, as Hearth issues them.
         const credentialId = randomUUID()
-        yield* recordRelayChangeStarted({
+        const started = recordRelayChangeStarted({
           operation: "instance.action",
           operationId,
           payload: {
@@ -34,6 +34,10 @@ describeMysql("Hearth audit", () => {
           relayId,
           subject: `cli/${credentialId}/user-1`,
         })
+        yield* started
+        // A durable step sends a change again, under its ID, to a Relay
+        // that never saw it: it is the one change still.
+        yield* started
         const [pending] = yield* listAuditEvents({ limit: 10 })
         assert.strictEqual(pending?.outcome, "pending")
 

@@ -413,7 +413,13 @@ const requestRowIn = (
  */
 export const requestResourceKeepRowEffect = Effect.fn(
   "resourceDeletions.requestKeep"
-)(function* (relayId: string, kind: ResourceDeletionKind, resourceId: string) {
+)(function* (
+  relayId: string,
+  kind: ResourceDeletionKind,
+  resourceId: string,
+  /** Who keeps it: the row names them from here, as a retry names who retried. */
+  user: AuthenticatedUser
+) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
   return yield* database.transaction("resource_deletion_keep", (transaction) =>
@@ -421,11 +427,11 @@ export const requestResourceKeepRowEffect = Effect.fn(
       const result = yield* transaction.execute(
         `UPDATE ${databaseTable("resource_deletion")}
             SET status = 'cancelling', attempt = attempt + 1, backup_id = NULL,
-                error = NULL, updated_at = ?
+                error = NULL, requested_by = ?, actor = ?, updated_at = ?
           WHERE relay_id = ? AND resource_kind = ? AND resource_id = ?
             AND status = 'failed' AND relay_deleted_at IS NULL
             AND relay_deleting_at IS NULL`,
-        [now, relayId, kind, resourceId]
+        [user.id, savedActor(user, null), now, relayId, kind, resourceId]
       )
       if (result.affectedRows !== 1) {
         const [current] = yield* transaction.queryRows<ResourceDeletionRow>(

@@ -97,7 +97,7 @@ const followKilnFile = resourceOperation({
   ],
   doing: "Following its Kiln file",
   permission: () => "app.manage",
-  run: async (user, input) => {
+  run: async (user, input, subject) => {
     const { app, relay } = await authorizedAppFor(user, input, "app.manage")
     await requireKilnFileOwner(user, input)
     if (app.kilnFile)
@@ -126,27 +126,31 @@ const followKilnFile = resourceOperation({
     )
     await runAppEffect(
       "apps.kilnFile.follow",
-      changeAppEffect(relay.id, input.appId, ({ brick, config, kilnFile }) =>
-        kilnFile
-          ? Effect.fail(
-              new KilnFileError({
-                message: "This App already follows its Kiln file",
-              })
-            )
-          : Effect.succeed({
-              brick,
-              config,
-              kilnFile: {
-                commit: "",
-                environment: [],
-                holds: [],
-                limits: {},
-                mounts: [],
-                path,
-                ports: [],
-                primary: false,
-              } satisfies AppKilnFile,
-            })
+      changeAppEffect(
+        relay.id,
+        input.appId,
+        ({ brick, config, kilnFile }) =>
+          kilnFile
+            ? Effect.fail(
+                new KilnFileError({
+                  message: "This App already follows its Kiln file",
+                })
+              )
+            : Effect.succeed({
+                brick,
+                config,
+                kilnFile: {
+                  commit: "",
+                  environment: [],
+                  holds: [],
+                  limits: {},
+                  mounts: [],
+                  path,
+                  ports: [],
+                  primary: false,
+                } satisfies AppKilnFile,
+              }),
+        subject
       )
     )
     publishAppChange(relay.id, false)
@@ -184,12 +188,16 @@ const unfollowKilnFile = resourceOperation({
   lock: { part: "config" },
   doing: "Stopping following its Kiln file",
   permission: () => "app.manage",
-  run: async (user, input) => {
+  run: async (user, input, subject) => {
     const { relay } = await authorizedAppFor(user, input, "app.manage")
     await runAppEffect(
       "apps.kilnFile.unfollow",
-      changeAppEffect(relay.id, input.appId, ({ brick, config }) =>
-        Effect.succeed({ brick, config, kilnFile: null })
+      changeAppEffect(
+        relay.id,
+        input.appId,
+        ({ brick, config }) =>
+          Effect.succeed({ brick, config, kilnFile: null }),
+        subject
       )
     )
     publishAppChange(relay.id, false)

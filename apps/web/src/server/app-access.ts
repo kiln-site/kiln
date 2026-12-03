@@ -150,7 +150,9 @@ export async function getAppConfigHandler(
  */
 export async function updateAppConfigHandler(
   user: AuthenticatedUser,
-  data: { appId: string; config: unknown; relayId: string }
+  data: { appId: string; config: unknown; relayId: string },
+  /** How its Relay is told who asked, as their operation has it. */
+  subject?: string
 ): Promise<AppConfig> {
   const patch = appConfigPatchSchema.parse(data.config)
   const { app } = await authorizedAppFor(user, data, "app.manage")
@@ -163,8 +165,11 @@ export async function updateAppConfigHandler(
   }
   return runAppEffect(
     "apps.config.save",
-    updateAppConfigEffect(data.relayId, data.appId, (current) =>
-      appConfigSchema.parse({ ...current, ...patch })
+    updateAppConfigEffect(
+      data.relayId,
+      data.appId,
+      (current) => appConfigSchema.parse({ ...current, ...patch }),
+      subject
     )
   )
 }
@@ -400,8 +405,8 @@ export const changeAppConfig = resourceOperation({
   lock: { part: "config" },
   doing: "Changing this App's configuration",
   permission: () => "app.manage",
-  run: async (user, data) => {
-    const config = await updateAppConfigHandler(user, data)
+  run: async (user, data, subject) => {
+    const config = await updateAppConfigHandler(user, data, subject)
     publishAppChange(data.relayId, false)
     // Which volumes the app uses shows on the Relay's Volumes page.
     if (data.config.mounts) {

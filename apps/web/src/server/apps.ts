@@ -157,11 +157,11 @@ const detachBrick = resourceOperation({
   lock: { part: "config" },
   doing: "Detaching this App from its Brick",
   permission: () => "app.manage",
-  run: async (user, data) => {
+  run: async (user, data, subject) => {
     const { relay } = await authorizedAppFor(user, data, "app.manage")
     await runAppEffect(
       "apps.brick.detach",
-      detachAppBrickEffect(relay.id, data.appId)
+      detachAppBrickEffect(relay.id, data.appId, subject)
     )
     // A revision it was told of is no longer its to take.
     const { settleInstanceBrickNotificationsEffect } =

@@ -68,6 +68,11 @@ export function relayIsAway(error: unknown): boolean {
  *   rebuilt: nobody can say whether it ran, so the step fails.
  *
  * Its trace context goes with it, so the Relay's spans join the operation's.
+ *
+ * A durable operation runs as Hearth's own, whoever started it, so a change
+ * a person asked for names them with `subject`: read from what the
+ * operation keeps of who asked, each time it's sent, since nothing of the
+ * request that started it is left by then.
  */
 export const relayCommand = <A = unknown, R = never>(options: {
   /** Unique within the operation: names its stored steps. */
@@ -81,6 +86,11 @@ export const relayCommand = <A = unknown, R = never>(options: {
    * again only to a Relay that never saw it.
    */
   readonly sendPayload?: Effect.Effect<unknown, RelayCommandError, R>
+  /**
+   * How the Relay is told who asked (`relaySubject`), for a change a
+   * person's request led to; none, or left out, for Hearth's own.
+   */
+  readonly subject?: Effect.Effect<string | undefined, unknown, R>
   readonly timeoutMs?: number
   readonly success?: Schema.Codec<A, unknown>
   /** What the reply said, when the Relay no longer has it. */
@@ -187,6 +197,7 @@ const settle = <A, R>(
     readonly operation: RelayControlOperation
     readonly payload: unknown
     readonly sendPayload?: Effect.Effect<unknown, RelayCommandError, R>
+    readonly subject?: Effect.Effect<string | undefined, unknown, R>
     readonly timeoutMs?: number
     readonly success?: Schema.Codec<A, unknown>
     readonly recover?: Effect.Effect<A, RelayCommandError, R>
@@ -199,15 +210,18 @@ const settle = <A, R>(
     const parent = operation
       ? { operationId: operation.id, step: options.name }
       : undefined
-    const send = (options.sendPayload ?? Effect.succeed(options.payload)).pipe(
-      Effect.flatMap((payload) =>
+    const send = Effect.all([
+      options.sendPayload ?? Effect.succeed(options.payload),
+      options.subject ?? Effect.succeed(undefined),
+    ]).pipe(
+      Effect.flatMap(([payload, subject]) =>
         promiseEffect(() =>
           relayRpc(
             relay,
             options.operation,
             payload,
             options.timeoutMs,
-            undefined,
+            subject,
             undefined,
             { journal: command.journal, operationId: command.id, parent }
           )

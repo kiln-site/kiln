@@ -113,7 +113,7 @@ const importIntoKilnDatabase = operation<{ readonly content: string }>()({
   doing: "Importing into Kiln's database",
   authorize: ({ user }) => platformAdministrator(user),
   locks: () => [exclusive(hearthKey)],
-  run: ({ input }) =>
+  run: ({ input, subject }) =>
     promiseEffect(async () => {
       const [
         { importKilnDatabaseSql },
@@ -128,14 +128,16 @@ const importIntoKilnDatabase = operation<{ readonly content: string }>()({
       ])
       // The App configurations it brings may name volumes these don't, so
       // every Relay stops counting what this Hearth sent before it commits.
-      await holdingRelayVolumeReferences(() =>
-        runAppEffect(
-          "kilnDatabase.import",
-          importKilnDatabaseSql(input.content, {
-            installationId: kilnInstallationId(),
-            now: Date.now(),
-          })
-        )
+      await holdingRelayVolumeReferences(
+        () =>
+          runAppEffect(
+            "kilnDatabase.import",
+            importKilnDatabaseSql(input.content, {
+              installationId: kilnInstallationId(),
+              now: Date.now(),
+            })
+          ),
+        subject
       )
       return { imported: true as const }
     }),
