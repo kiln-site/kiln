@@ -241,7 +241,13 @@ export class ExternalServiceError extends Schema.TaggedError<ExternalServiceErro
      * service.
      */
     refusal: Schema.optional(
-      Schema.Literals(["forbidden", "not_found", "rate_limited", "too_large"])
+      Schema.Literals([
+        "forbidden",
+        "not_found",
+        "not_included",
+        "rate_limited",
+        "too_large",
+      ])
     ),
     cause: Schema.optional(Schema.Defect()),
   }

@@ -4,10 +4,7 @@ import {
   type KilnFile,
 } from "@workspace/contracts"
 import { Effect, Schedule } from "effect"
-import {
-  getGitHubBranchHeadEffect,
-  getGitHubRepositoryEffect,
-} from "@/effect/github-api"
+import { getGitHubBranchHeadEffect } from "@/effect/github-api"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { appNameExistsEffect } from "@/effect/managed-apps"
 import { KilnFileError, StateConflictError } from "@/effect/errors"
@@ -36,6 +33,7 @@ import {
   provisionConfiguredApp,
 } from "@/server/app-create.server"
 import {
+  connectionRepository,
   connectionToken,
   onlyUsableConnection,
 } from "@/server/github-sync.server"
@@ -350,11 +348,15 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   const { user } = caller
   // Settled before anything is read or made, as any App's source is.
   const connectionId = data.connectionId ?? (await onlyUsableConnection(user))
-  const token = await connectionToken(user, connectionId)
+  // One the source can't deploy is refused here, before anything is made.
+  const { repository: found, token } = await connectionRepository(
+    user,
+    connectionId,
+    data.repository
+  )
   const { branch, commit, file, files, path, repository } = await runAppEffect(
     "kilnFile.install.read",
     Effect.gen(function* () {
-      const found = yield* getGitHubRepositoryEffect(token, data.repository)
       const named = data.branch ?? found.default_branch
       const head = yield* getGitHubBranchHeadEffect(
         token,

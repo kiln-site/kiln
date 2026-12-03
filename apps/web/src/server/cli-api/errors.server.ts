@@ -154,6 +154,7 @@ function fromService(cause: ExternalServiceError): CliError | null {
     case "not_found":
       return new CliNotFound({ message: cause.message, retryable: false })
     case "forbidden":
+    case "not_included":
     case "too_large":
       return new CliConflict({ message: cause.message, retryable: false })
     case "rate_limited":

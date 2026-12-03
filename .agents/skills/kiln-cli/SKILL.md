@@ -384,8 +384,10 @@ kiln sources repos <source-id>
 ```
 
 `sources list` shows each source's account, whether it can read
-repositories now, and its ID; `sources repos` lists what one can read, with
-each repository's default branch. GitHub is connected in Hearth, not from
+repositories now, and its ID; `sources repos` lists what one can deploy
+(its first thousand), with each repository's default branch. A source
+deploys only a repository its GitHub App is installed on: any other is
+refused, public or not, before an App is made. GitHub is connected in Hearth, not from
 the CLI.
 
 ## Create an App

@@ -22,6 +22,17 @@ in `app_github_source`, outside the app's encrypted config, so a push can
 find the apps it deploys. Choosing it needs `app.manage` on the app and the
 source's owner, or an administrator, as for a sync.
 
+The source's installation must include the repository. GitHub lets any
+installation read a public repository, so reading it proves nothing: it
+sends pushes, and gives a deployment its token, only for one the
+installation includes. Saving a source, and creating an App from a
+repository, ask GitHub for that token first (`connectionRepository`) and
+refuse a repository outside the installation before the source is saved or
+an App is made. A repository taken out of the installation afterwards
+fails its next deployment: a public one as its token is refused, which
+says to add it back or choose another source, and a private one sooner, as
+GitHub no longer finds its commit.
+
 For each deployment Hearth resolves the commit to build: the branch head, a
 push's pinned commit, or the commit a redeploy names. It mints an installation token limited to that repository's contents,
 read-only. It travels in the `github` field of the App's `instance.deploy` and is never cached,

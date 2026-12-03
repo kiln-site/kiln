@@ -12,6 +12,7 @@ import {
   loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
+import { ExternalServiceError } from "@/effect/errors"
 import {
   createAppRecordEffect,
   loadAppConfigEffect,
@@ -145,8 +146,21 @@ const pushedBy = vi.hoisted(
 )
 // The Kiln file the repository has at each commit, as it is written there.
 const kilnFiles = vi.hoisted(() => new Map<string, string>())
-const github = vi.fn(async (input: RequestInfo | URL) => {
+// A public repository of another account, which the installation doesn't
+// include: GitHub lets it be read, and gives no token for it.
+const outsideRepositoryId = 100
+const github = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
+  const named = /^\/repos\/(octo\/site|elsewhere\/public)$/u.exec(url.pathname)
+  if (named) {
+    return Response.json({
+      default_branch: "main",
+      full_name: named[1],
+      html_url: `https://github.com/${named[1]}`,
+      id: named[1] === "octo/site" ? repositoryId : outsideRepositoryId,
+      private: false,
+    })
+  }
   if (url.pathname === "/repos/octo/site/contents/kiln.yaml") {
     const text = kilnFiles.get(url.searchParams.get("ref") ?? "")
     return text === undefined
@@ -159,6 +173,16 @@ const github = vi.fn(async (input: RequestInfo | URL) => {
         })
   }
   if (url.pathname.endsWith("/access_tokens")) {
+    const asked = init?.body ? await new Response(init.body).text() : ""
+    if (asked.includes(String(outsideRepositoryId))) {
+      return Response.json(
+        {
+          message:
+            "There is at least one repository that does not exist or is not accessible to the parent installation.",
+        },
+        { status: 422 }
+      )
+    }
     return Response.json({
       expires_at: new Date(Date.now() + 3_600_000).toISOString(),
       token: "installation-token",
@@ -1060,6 +1084,58 @@ describeMysql("App deployments", () => {
           })
           yield* turn(false)
           assert.deepStrictEqual(yield* loadAppGitHubSourceEffect(first), kept)
+        })
+    )
+
+    it.effect(
+      "won't take a repository its source's installation doesn't include, though GitHub lets it be read",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("owner", { role: "admin" })
+          yield* insertGitHubConnection
+          yield* seedApp(first)
+
+          const { saveGitHubSource } = yield* Effect.promise(
+            () => import("@/server/app-deployments.server")
+          )
+          const save = (repository: string) =>
+            runOperation(
+              saveGitHubSource,
+              {
+                appId: first,
+                autoDeploy: true,
+                branch: "main",
+                build: "dockerfile" as const,
+                connectionId,
+                deploy: false,
+                path: "Dockerfile",
+                relayId,
+                repository,
+              },
+              {
+                user: {
+                  emailVerifiedAt: new Date().toISOString(),
+                  id: "owner",
+                  role: "admin",
+                } as AuthenticatedUser,
+              }
+            )
+          const refused = yield* save("elsewhere/public").pipe(Effect.flip)
+
+          // In Hearth's words, which may be said to whoever asked.
+          assert.strictEqual(
+            refused instanceof ExternalServiceError && refused.refusal,
+            "not_included"
+          )
+          assert.isNull(yield* loadAppGitHubSourceEffect(first))
+          const kept = yield* loadAppConfigEffect(relayId, first)
+          assert.strictEqual(kept?.config.sourceType, "image")
+
+          yield* save("octo/site")
+          const saved = yield* loadAppGitHubSourceEffect(first)
+          assert.strictEqual(saved?.repositoryId, repositoryId)
         })
     )
 

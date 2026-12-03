@@ -32,6 +32,11 @@ and can use every connection.
 The app asks for repository contents (read and write) and metadata (read).
 Kiln only reads.
 
+A sync, like an App's source, is saved only for a repository the
+connection's installation includes. A public repository outside it could
+be read, but its pushes would never arrive; see
+[GitHub sources](app-deployments.md#github-sources).
+
 A source's **trusted accounts** limit whose pushes deploy its apps; see
 [Trusted accounts](app-deployments.md#trusted-accounts). Syncs don't check
 them.

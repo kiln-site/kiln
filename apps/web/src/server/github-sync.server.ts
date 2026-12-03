@@ -14,6 +14,7 @@ import {
   getGitHubTreeEffect,
   githubAppManifest,
   githubInstallationTokenEffect,
+  githubRepositoryReadTokenEffect,
   getGitHubUserEffect,
   listGitHubBranchesEffect,
   listGitHubRepositoriesEffect,
@@ -40,6 +41,7 @@ import {
 } from "@/effect/github-sync"
 import { countAppGitHubSourcesEffect } from "@/effect/app-deployments"
 import {
+  ExternalServiceError,
   InvalidRequestError,
   ResourceNotFoundError,
   StateConflictError,
@@ -751,11 +753,11 @@ async function saveGitHubSyncHandler(
       throw new Error("Instance not found")
     }
   }
-  const token = await connectionToken(user, data.connectionId)
   // The repository's ID survives renames, so pushes match it after one.
-  const repository = await runAppEffect(
-    "github.repository.get",
-    getGitHubRepositoryEffect(token, data.repository)
+  const { repository } = await connectionRepository(
+    user,
+    data.connectionId,
+    data.repository
   )
   const settings = {
     autoSync: data.autoSync,
@@ -962,25 +964,74 @@ export async function onlyUsableConnection(
   })
 }
 
+// A connection the person may use whose GitHub App is installed and working.
+async function installedConnection(user: AuthenticatedUser, id: string) {
+  const connection = await usableConnection(user, id)
+  const { installation } = connection
+  if (!installation) {
+    throw new StateConflictError({
+      message: "Install the GitHub App on an account first",
+    })
+  }
+  if (installation.suspended) {
+    throw new StateConflictError({
+      message: "The GitHub App is suspended on this account",
+    })
+  }
+  return { ...connection, installation }
+}
+
 /** A token for a connection the person may use: theirs, or any for admins. */
 export async function connectionToken(
   user: AuthenticatedUser,
   connectionId: string
 ) {
-  const connection = await usableConnection(user, connectionId)
-  if (!connection.installation) {
-    throw new StateConflictError({
-      message: "Install the GitHub App on an account first",
-    })
-  }
-  if (connection.installation.suspended) {
-    throw new StateConflictError({
-      message: "The GitHub App is suspended on this account",
-    })
-  }
+  const connection = await installedConnection(user, connectionId)
   return runAppEffect(
     "github.app.installationToken",
     githubInstallationTokenEffect(connection, connection.installation.id)
+  )
+}
+
+/**
+ * The repository a connection is to deploy or sync, found by its name, and
+ * a token that reads it. Refuses one the connection's installation doesn't
+ * include. GitHub lets any installation read a public repository, so the
+ * read alone refuses nothing; but it sends pushes, and gives a deployment
+ * its token, only for one the installation includes. So it is asked for
+ * that token here, as a deployment asks, and the token is dropped unused.
+ */
+export async function connectionRepository(
+  user: AuthenticatedUser,
+  connectionId: string,
+  name: string
+) {
+  const connection = await installedConnection(user, connectionId)
+  return runAppEffect(
+    "github.connection.repository",
+    Effect.gen(function* () {
+      const token = yield* githubInstallationTokenEffect(
+        connection,
+        connection.installation.id
+      )
+      const repository = yield* getGitHubRepositoryEffect(token, name)
+      yield* githubRepositoryReadTokenEffect(
+        connection,
+        connection.installation.id,
+        repository.id
+      ).pipe(
+        Effect.mapError((cause) =>
+          cause.refusal === "not_included"
+            ? ExternalServiceError.make({
+                message: `This GitHub source doesn't include ${repository.full_name}. Add the repository to its GitHub App on GitHub, or choose another source.`,
+                refusal: "not_included",
+                service: "GitHub",
+              })
+            : cause
+        )
+      )
+      return { repository, token }
+    })
   )
 }
 
