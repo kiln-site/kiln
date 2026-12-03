@@ -10,6 +10,7 @@ import {
   relayBrowserConsoleProtocol,
   relayBrowserMaxFrameBytes,
   relayBrowserProtocol,
+  relayAuditSubject,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
   type ResourceType,
 } from "@workspace/contracts"
@@ -879,7 +880,7 @@ async function auditBrowserConsoleWrite(
           details: {
             instanceId,
             permission: "instance.console.write",
-            subject: capability.subject,
+            ...relayAuditSubject(capability.subject),
           },
           event: "browser.console.write",
           id: randomUUID(),

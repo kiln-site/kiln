@@ -1,4 +1,8 @@
-import type { RelayAuditRecord, ResourceKind } from "@workspace/contracts"
+import {
+  parseCliRelaySubject,
+  type RelayAuditRecord,
+  type ResourceKind,
+} from "@workspace/contracts"
 import { z } from "zod"
 
 export const activityTypes = [
@@ -176,6 +180,7 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   if (audit.event === "browser.console.write") return "Sent a console command"
   if (audit.event === "browser.file.upload") return "Uploaded a file"
   if (audit.event === "browser.file.download") return "Downloaded a file"
+  if (audit.event === "browser.backup.download") return "Downloaded a backup"
   if (audit.event === "peer.transfer.download") {
     return "Sent files to another Relay"
   }
@@ -401,16 +406,25 @@ export function activityPermissionForAudit(
   return null
 }
 
-export function auditUserId(audit: RelayAuditRecord): string | null {
+// A Relay records a CLI's request as the person's, from the CLI. Some older
+// records kept the CLI's whole subject instead, which names the same.
+function auditCliSubject(audit: RelayAuditRecord) {
   return typeof audit.details.subject === "string"
-    ? audit.details.subject
+    ? parseCliRelaySubject(audit.details.subject)
     : null
+}
+
+export function auditUserId(audit: RelayAuditRecord): string | null {
+  if (typeof audit.details.subject !== "string") return null
+  return auditCliSubject(audit)?.userId ?? audit.details.subject
 }
 
 export function activitySourceForAudit(
   audit: RelayAuditRecord
 ): ActivitySource {
-  return audit.details.source === "cli" ? "cli" : "web"
+  return audit.details.source === "cli" || auditCliSubject(audit)
+    ? "cli"
+    : "web"
 }
 
 function auditOperation(audit: RelayAuditRecord): string | null {

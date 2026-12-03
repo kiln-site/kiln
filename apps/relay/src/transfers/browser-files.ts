@@ -14,6 +14,7 @@ import {
   databaseIdFromFileRoot,
   fileTransferAction,
   isRelayFileRoot,
+  relayAuditSubject,
   relayBrowserRequestProofTranscript,
 } from "@workspace/contracts"
 
@@ -326,7 +327,7 @@ export function browserFileTransfers(
           method,
           outcome,
           permission: browserFileAction(method, authentication.instanceId),
-          subject: authentication.subject,
+          ...relayAuditSubject(authentication.subject),
         },
         event:
           method === "PUT" ? "browser.file.upload" : "browser.file.download",

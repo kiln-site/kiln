@@ -14,6 +14,7 @@ import { Effect, Option, Scope } from "effect"
 import {
   backupDownloadCapabilityPayloadSchema,
   backupDownloadFormatSchema,
+  relayAuditSubject,
 } from "@workspace/contracts"
 
 import type { RelayConfig } from "../config.js"
@@ -168,7 +169,7 @@ export function backupLinks(options: BackupLinkOptions): BackupLinks {
             bytes: sent.bytes,
             outcome: sent.completed ? "completed" : "aborted",
             permission: "backup.download",
-            subject: capability.subject,
+            ...relayAuditSubject(capability.subject),
           },
           event: "browser.backup.download",
           id: randomUUID(),

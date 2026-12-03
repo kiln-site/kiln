@@ -182,6 +182,44 @@ describe("backup download links", () => {
     expect(resumed.body).toEqual(archive.subarray(4096))
     expect(other.status).toBe(401)
   })
+
+  it("records a download as its person's, from the CLI when a CLI asked", async () => {
+    const relay = await startRelay()
+    await mkdir(join(relay.dataDirectory, "backups"), { recursive: true })
+    await writeFile(
+      join(relay.dataDirectory, "backups", `${backupId}.zip`),
+      randomBytes(1024)
+    )
+    const credentialId = randomUUID()
+
+    for (const subject of ["user-1", `cli/${credentialId}/user-1`]) {
+      const response = await send(relay.port, {
+        method: "GET",
+        path: `/v1/browser/backups/${backupId}?token=${relay.backupToken(backupId, subject)}`,
+      })
+      expect(response.status).toBe(200)
+    }
+
+    const recorded = {
+      backupId,
+      bytes: 1024,
+      outcome: "completed",
+      permission: "backup.download",
+      subject: "user-1",
+    }
+    await vi.waitFor(async () => {
+      const downloads = (await relay.audits())
+        .filter((audit) => audit.event === "browser.backup.download")
+        .map((audit) => audit.details)
+      expect(downloads).toHaveLength(2)
+      expect(downloads).toEqual(
+        expect.arrayContaining([
+          recorded,
+          { ...recorded, cliCredentialId: credentialId, source: "cli" },
+        ])
+      )
+    })
+  })
 })
 
 interface SignedRequest {
@@ -436,7 +474,8 @@ async function startRelay(
           Date.now()
         )
       ),
-    backupToken: (backupId: string) =>
+    audits: () => runtime.runPromise(state.listAudits({ limit: 100 })),
+    backupToken: (backupId: string, subject = "user-1") =>
       signToken(issuerKeys.privateKey, {
         action: "backup.download",
         audience: relayId,
@@ -446,7 +485,7 @@ async function startRelay(
         filename: "backup.zip",
         issuedAt: Date.now(),
         issuer,
-        subject: "user-1",
+        subject,
         version: 1,
       }),
     signedRequest: async (input: {

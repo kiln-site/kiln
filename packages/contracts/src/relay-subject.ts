@@ -31,3 +31,22 @@ export function parseCliRelaySubject(
     ? { credentialId: match[1], userId: match[2] }
     : null
 }
+
+/**
+ * Who asked, as a Relay's audit records it: the person by their user ID, and
+ * for a CLI credential the source and which credential. Every audit the Relay
+ * writes from a subject spreads this into its details, so Hearth's activity
+ * finds the person whichever way the request came.
+ */
+export function relayAuditSubject(subject: string):
+  | { readonly subject: string }
+  | {
+      readonly cliCredentialId: string
+      readonly source: "cli"
+      readonly subject: string
+    } {
+  const cli = parseCliRelaySubject(subject)
+  return cli
+    ? { cliCredentialId: cli.credentialId, source: "cli", subject: cli.userId }
+    : { subject }
+}

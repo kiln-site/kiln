@@ -34,7 +34,7 @@ import {
   isAuditedRelayControlOperation,
   relayControlOperationChanges,
   relayControlOperationRefusedWhilePaused,
-  parseCliRelaySubject,
+  relayAuditSubject,
   type HostedScopeType,
 } from "@workspace/contracts"
 import type {
@@ -1442,12 +1442,7 @@ function auditDetailsForRequest(
     details.permission = permission
   }
   if (request.subject) {
-    const cliSubject = parseCliRelaySubject(request.subject)
-    details.subject = cliSubject?.userId ?? request.subject
-    if (cliSubject) {
-      details.source = "cli"
-      details.cliCredentialId = cliSubject.credentialId
-    }
+    Object.assign(details, relayAuditSubject(request.subject))
   }
   if (
     !request.payload ||
