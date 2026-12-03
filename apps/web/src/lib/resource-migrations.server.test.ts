@@ -578,11 +578,11 @@ const until = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const database = yield* Database
-    for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 2) {
+    for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 10) {
       const value = yield* read
       if (done(value)) return value
       yield* database.queryRows("test.tick", "SELECT 1")
-      yield* TestClock.adjust("2 millis")
+      yield* TestClock.adjust("10 millis")
     }
     return yield* Effect.die("It never came")
   })

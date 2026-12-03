@@ -28,6 +28,31 @@ export function testDatabaseClient(database: string) {
   return Layer.unwrap(Effect.as(create, MysqlClient.layer(config)))
 }
 
+// Building every table takes seconds alone, and minutes beside other schema
+// builds on the box's MySQL.
+export const schemaBuildTimeout = 300_000
+
+// Drops every table of the current database, for a suite that builds its own
+// schema in a database of its own.
+export const dropAllTables = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const tables = yield* sql<{ name: string }>`
+        SELECT table_name AS name FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+      `
+      if (tables.length === 0) return
+      yield* sql`SET FOREIGN_KEY_CHECKS = 0`
+      // One statement for them all: a fraction of the time of one each.
+      yield* sql.unsafe(
+        `DROP TABLE ${tables.map(({ name }) => `\`${name}\``).join(", ")}`
+      )
+      yield* sql`SET FOREIGN_KEY_CHECKS = 1`
+    })
+  )
+})
+
 const migratedClient = Layer.effectDiscard(applyMigrations(migrations)).pipe(
   Layer.provideMerge(testDatabaseClient(process.env.DB_NAME ?? ""))
 )
@@ -59,15 +84,30 @@ export const resetDatabase = Effect.gen(function* () {
       (name) => `${operationsTablePrefix()}_${name}`
     )
   )
+  const tables = (yield* sql<{ name: string }>`
+    SELECT table_name AS name FROM information_schema.tables
+    WHERE table_schema = DATABASE() AND table_name <> ${ledger}
+  `).filter((table) => !engineState.has(table.name))
+  if (tables.length === 0) return
+  // A test fills a few tables of a hundred. Asking which costs one statement,
+  // where emptying every table costs one each. Asked before the transaction:
+  // MariaDB refuses to delete rows that changed since the transaction read
+  // them, as the last test's stragglers can change them.
+  const filled = yield* sql.unsafe<{ name: string }>(
+    tables
+      .map(
+        ({ name }) =>
+          `SELECT ? AS name FROM DUAL WHERE EXISTS (SELECT 1 FROM \`${name}\`)`
+      )
+      .join(" UNION ALL "),
+    tables.map(({ name }) => name)
+  )
+  if (filled.length === 0) return
+  // One connection throughout, so foreign key checks stay off for it.
   yield* sql.withTransaction(
     Effect.gen(function* () {
-      const tables = yield* sql<{ name: string }>`
-        SELECT table_name AS name FROM information_schema.tables
-        WHERE table_schema = DATABASE() AND table_name <> ${ledger}
-      `
       yield* sql`SET FOREIGN_KEY_CHECKS = 0`
-      for (const table of tables) {
-        if (engineState.has(table.name)) continue
+      for (const table of filled) {
         yield* sql`DELETE FROM ${sql(table.name)}`
       }
       yield* sql`SET FOREIGN_KEY_CHECKS = 1`

@@ -189,9 +189,10 @@ switch (command) {
     fail(`Unknown development Docker command: ${command}`)
 }
 
-// Web tests, including the real-MySQL suites, on the box's MySQL. They run as
-// this stack's user, which can make its own test databases and no others, and
-// which destroy drops, so a run can't bring them back afterwards.
+// Hearth's real-MySQL suites, or the tests it is given, on the box's MySQL.
+// They run as this stack's user, which can make its own test databases and
+// no others, and which destroy drops, so a run can't bring them back
+// afterwards.
 async function test() {
   await withStackLock(stack, () =>
     withBoxLock(() => {
