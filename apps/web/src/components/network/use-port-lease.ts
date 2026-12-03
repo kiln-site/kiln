@@ -314,6 +314,13 @@ export function usePortLease({
     )
   }, [commit])
 
+  // A save that failed leaves the dialog open with its reservation, which
+  // is renewed again until it's saved or the dialog closes.
+  const resume = React.useCallback(() => {
+    sealedRef.current = false
+    setSealed(false)
+  }, [])
+
   return {
     commit,
     commitForSubmit,
@@ -321,6 +328,7 @@ export function usePortLease({
     lease,
     pending,
     portValue,
+    resume,
     setPortValue,
   }
 }

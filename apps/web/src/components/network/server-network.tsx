@@ -1060,6 +1060,12 @@ function ServerPortPane({
       setError("Enter an internal port from 1 to 65535.")
       return
     }
+    // Asked for before its reservation is committed to the save: the server
+    // refuses every other name it can't keep.
+    if (!gamePort && name.trim() === "") {
+      setError("Name the port.")
+      return
+    }
     setError(null)
     setPending(true)
     const problem = await attempt(async () => {
@@ -1085,8 +1091,11 @@ function ServerPortPane({
       )
     }, "The port wasn't saved.")
     setPending(false)
-    if (problem) setError(problem)
-    else onDone()
+    if (problem) {
+      // The dialog stays open with its reservation, kept alive for a retry.
+      if (leased) lease.resume()
+      setError(problem)
+    } else onDone()
   }
 
   return (
