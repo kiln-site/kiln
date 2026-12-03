@@ -41,6 +41,11 @@ import { accessPermissions, grantHasPermission } from "@/lib/permissions"
 import type { AccessPermission } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { listPersistedRelays } from "@/lib/relay-registry"
+import {
+  changedAppPorts,
+  type AppPortChange,
+  type AppPortsChanged,
+} from "@/server/app-ports.server"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { requiredRelay } from "@/server/managed-database-access"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -237,14 +242,16 @@ export function changedAppEnvironment(
  * Saves only the fields an edit changes, into the config saved now. A path
  * on the node reaches anything on it, so mounting a new one takes the
  * permission that edits the host's files. Variables named in `variables`
- * are changed in the environment saved then, so one someone else saved
- * meanwhile is kept.
+ * are changed in the environment saved then, and the one port `ports`
+ * names in the ports saved then, so one someone else saved meanwhile is
+ * kept.
  */
 export async function updateAppConfigHandler(
   user: AuthenticatedUser,
   data: {
     appId: string
     config: unknown
+    ports?: AppPortChange
     relayId: string
     variables?: AppVariablesChange
   },
@@ -252,14 +259,21 @@ export async function updateAppConfigHandler(
   subject?: string
 ): Promise<{
   config: AppConfig
+  /** What changing one port did; null when none was named. */
+  ports: AppPortsChanged | null
   /** What changing `variables` did, by name; null when none were named. */
   variables: AppVariablesChanged | null
 }> {
   const patch = appConfigPatchSchema.parse(data.config)
-  const { variables } = data
+  const { ports, variables } = data
   if (variables && patch.environment !== undefined) {
     throw new InvalidRequestError({
       message: "Change the environment's text or its variables, not both",
+    })
+  }
+  if (ports && patch.ports !== undefined) {
+    throw new InvalidRequestError({
+      message: "Change its list of ports or one port, not both",
     })
   }
   const { app } = await authorizedAppFor(user, data, "app.manage")
@@ -276,14 +290,27 @@ export async function updateAppConfigHandler(
     const { environment: _text, ...named } = change
     return named
   }
-  if (variables && Object.keys(patch).length === 0) {
-    const change = changedAppEnvironment(app.config.environment, variables)
-    if (change.set.length === 0 && change.removed.length === 0) {
-      return { config: app.config, variables: what(change) }
+  if (Object.keys(patch).length === 0 && (variables || ports)) {
+    const change = variables
+      ? changedAppEnvironment(app.config.environment, variables)
+      : null
+    const port = ports ? changedAppPorts(app.config.ports, ports) : null
+    if (
+      (!change || (change.set.length === 0 && change.removed.length === 0)) &&
+      (!port || !port.changed)
+    ) {
+      return {
+        config: app.config,
+        ports: port,
+        variables: change && what(change),
+      }
     }
   }
   // As the save found it, holding the App's row.
-  const saved: { change: AppEnvironmentChange | null } = { change: null }
+  const saved: {
+    change: AppEnvironmentChange | null
+    ports: AppPortsChanged | null
+  } = { change: null, ports: null }
   const config = await runAppEffect(
     "apps.config.save",
     updateAppConfigEffect(
@@ -294,16 +321,22 @@ export async function updateAppConfigHandler(
           ? changedAppEnvironment(current.environment, variables)
           : null
         saved.change = change
+        saved.ports = ports ? changedAppPorts(current.ports, ports) : null
         return appConfigSchema.parse({
           ...current,
           ...patch,
           ...(change ? { environment: change.environment } : {}),
+          ...(saved.ports ? { ports: saved.ports.ports } : {}),
         })
       },
       subject
     )
   )
-  return { config, variables: saved.change && what(saved.change) }
+  return {
+    config,
+    ports: saved.ports,
+    variables: saved.change && what(saved.change),
+  }
 }
 
 // Whether mounts mount a path on the node the saved config doesn't, in the

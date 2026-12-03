@@ -21,6 +21,9 @@ import type {
   Deletion,
   InstanceVerbs,
   LimitsInput,
+  PortAddInput,
+  PortRemoveInput,
+  PortUpdateInput,
   Prepared,
   Verb,
 } from "@/lib/instance-verbs/kind.server"
@@ -28,6 +31,7 @@ import {
   verbsOf,
   type InstanceDeployAnswer,
   type InstanceLimitsAnswer,
+  type InstancePortAnswer,
   type InstancePowerAnswer,
   type InstanceRenameAnswer,
 } from "@/lib/instance-verbs/registry.server"
@@ -72,7 +76,7 @@ const nounOf = (kind: AnyKind) =>
 const locate = <V>(
   input: InstanceTarget,
   of: (verbs: InstanceVerbs<AnyKind>) => V | undefined,
-  lacks: (subject: string) => string
+  lacks: (subject: string, kind: AnyKind) => string
 ) =>
   Effect.gen(function* () {
     const target = yield* locateInstanceEffect(input.id)
@@ -91,7 +95,7 @@ const locate = <V>(
     const verb = verbs && of(verbs)
     if (!verb) {
       return yield* new InvalidRequestError({
-        message: lacks(aNoun(nounOf(target.kind))),
+        message: lacks(aNoun(nounOf(target.kind)), target.kind),
       })
     }
     return { target, verb }
@@ -115,7 +119,7 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
     verbs: InstanceVerbs<AnyKind>
   ) => Verb<AnyKind, Input, unknown> | undefined
   /** Why a kind that has no such verb can't be asked, from "A game server". */
-  readonly lacks: (subject: string) => string
+  readonly lacks: (subject: string, kind: AnyKind) => string
 }) =>
   operation<Input>()<
     Answer,
@@ -179,6 +183,59 @@ export const instanceRename = instanceVerb<
   name: "instance.rename",
   of: (verbs) => verbs.rename,
   lacks: (subject) => `${subject} isn't renamed this way`,
+})
+
+// What a kind without ports of its own is told. A database's one public
+// port opens with its first public name, which is one of its domains.
+const noPorts = (subject: string, kind: AnyKind) =>
+  kind === "database"
+    ? `${subject} has no ports of its own: its one public port opens with its first public name. Add a domain to it instead.`
+    : `${subject} has no ports of its own`
+
+/**
+ * An instance's ports, as its Network page lists them, for a kind that has
+ * ports of its own: a game server's and an App's. It changes nothing, so
+ * it is a read, not an operation; its kind's verb checks who may.
+ */
+export const readInstancePorts = Effect.fn("Instances.ports")(function* (
+  asker: Asker,
+  input: InstanceTarget
+) {
+  const { target, verb } = yield* locate(input, (verbs) => verbs.ports, noPorts)
+  return yield* verb(asker, target)
+})
+
+/**
+ * Adds a port to an instance: a game server's, named, at a public port its
+ * Relay reserves; an App's, published on its Relay when it next deploys.
+ */
+export const addInstancePort = instanceVerb<
+  InstanceTarget & PortAddInput,
+  InstancePortAnswer
+>({
+  name: "instance.port.add",
+  of: (verbs) => verbs.addPort,
+  lacks: noPorts,
+})
+
+/** Changes one of an instance's ports, named as its kind names them. */
+export const updateInstancePort = instanceVerb<
+  InstanceTarget & PortUpdateInput,
+  InstancePortAnswer
+>({
+  name: "instance.port.update",
+  of: (verbs) => verbs.updatePort,
+  lacks: noPorts,
+})
+
+/** Removes one of an instance's ports, named as its kind names them. */
+export const removeInstancePort = instanceVerb<
+  InstanceTarget & PortRemoveInput,
+  InstancePortAnswer
+>({
+  name: "instance.port.remove",
+  of: (verbs) => verbs.removePort,
+  lacks: noPorts,
 })
 
 /**

@@ -46,10 +46,12 @@ import {
 } from "@/server/relay-snapshots.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 
-// A game server's ports: the whole list its Network page saves, the public
-// port the page reserves while its dialog is open, and one port added,
-// changed or removed at a time, as the CLI asks. Each is an operation; the
-// page's server functions (`server/relay.ts`) run them in their handlers.
+// A game server's ports: the whole list its Network page saves and the
+// public port the page reserves while its dialog is open, each an operation
+// the page's server functions (`server/relay.ts`) run in their handlers;
+// and one port added, changed or removed at a time, which the game server's
+// verbs (`lib/instance-verbs/servers.server.ts`) run for the operations
+// every kind with ports has (`server/instance-verbs.server.ts`).
 
 const instanceInputSchema = z.object({
   instanceId: z.string().min(1),
@@ -95,7 +97,7 @@ const portsPath = (input: ServerInput) =>
   `/v1/instances/${encodeURIComponent(input.instanceId)}/ports`
 
 // Every change of its ports holds them, and its DNS: a new public port
-// moves its domains' address.
+// moves its domains' address. The one-port changes hold the same.
 const changingPorts = {
   kind: "instance",
   id: (input: ServerInput) => input.instanceId,
@@ -631,39 +633,33 @@ function answered(saved: SavedPorts, id: string | undefined): PortChange {
  * public port is reserved first, the one asked for or one its Relay picks,
  * and its other ports are read once their lane is held.
  */
-export const addInstancePort = resourceOperation({
-  ...changingPorts,
-  name: "instance.port.add",
-  // The page's dialog reserves the public port asked for, which takes
-  // choosing one.
-  permission: (input: AddPortInput) =>
-    input.externalPort === undefined
-      ? "instance.network.write"
-      : "instance.network.public-port.write",
-  run: async (user, input, subject): Promise<PortChange> => {
-    const port = {
-      internalPort: input.internalPort,
-      name: portName(input.name),
-      protocol: input.protocol,
-    }
-    return changingOnePort(input, subject, async (current, save) => {
-      const others = current.ports.map(kept)
-      // Refused before anything is reserved.
-      checkedPorts([...others, port])
-      const saved = await withLease(user, input, subject, (lease) =>
-        save([
-          ...others,
-          { ...port, externalPort: lease.externalPort, leaseId: lease.id },
-        ])
-      )
-      // The Relay names a new port; it's the one that wasn't there.
-      const added = saved.server.ports.find(
-        ({ id }) => !current.ports.some((existing) => existing.id === id)
-      )
-      return answered(saved, added?.id)
-    })
-  },
-})
+export async function addServerPort(
+  user: AuthenticatedUser,
+  input: AddPortInput,
+  subject: string
+): Promise<PortChange> {
+  const port = {
+    internalPort: input.internalPort,
+    name: portName(input.name),
+    protocol: input.protocol,
+  }
+  return changingOnePort(input, subject, async (current, save) => {
+    const others = current.ports.map(kept)
+    // Refused before anything is reserved.
+    checkedPorts([...others, port])
+    const saved = await withLease(user, input, subject, (lease) =>
+      save([
+        ...others,
+        { ...port, externalPort: lease.externalPort, leaseId: lease.id },
+      ])
+    )
+    // The Relay names a new port; it's the one that wasn't there.
+    const added = saved.server.ports.find(
+      ({ id }) => !current.ports.some((existing) => existing.id === id)
+    )
+    return answered(saved, added?.id)
+  })
+}
 
 /**
  * Changes one of a game server's ports, as editing its row on the page
@@ -671,135 +667,126 @@ export const addInstancePort = resourceOperation({
  * a game port assigned while the server runs opens when it next restarts.
  * One left as it is saves nothing, so its container isn't made again.
  */
-export const updateInstancePort = resourceOperation({
-  ...changingPorts,
-  name: "instance.port.update",
-  // Moving the game port's public port takes choosing one, as the page's.
-  permission: (input: UpdatePortInput) =>
+export async function updateServerPort(
+  user: AuthenticatedUser,
+  input: UpdatePortInput,
+  subject: string
+): Promise<PortChange> {
+  if (
+    input.name === undefined &&
+    input.internalPort === undefined &&
+    input.protocol === undefined &&
     input.externalPort === undefined
-      ? "instance.network.write"
-      : "instance.network.public-port.write",
-  run: async (user, input, subject): Promise<PortChange> => {
+  ) {
+    throw refused(
+      "Say what to change of the port: its name, internal port, protocol or public port."
+    )
+  }
+  return changingOnePort(input, subject, async (current, save) => {
+    const named = namedPort(current, input.port)
+    const others = current.ports.map(kept)
+    const gamePortName = (name: string | undefined) => {
+      if (name !== undefined && name.trim() !== DEFAULT_SERVER) {
+        throw refused("The game port is always named Default Server")
+      }
+    }
+
+    if (named.kind === "unassigned") {
+      // Assigning it, as its row does: its Relay picks its public port.
+      // One already set aside as asked is the Relay's to answer
+      // unchanged.
+      gamePortName(input.name)
+      if (input.externalPort !== undefined) {
+        throw refused(
+          "Its Relay picks the game port's public port as it's assigned"
+        )
+      }
+      const internalPort = input.internalPort ?? named.pending?.internalPort
+      if (internalPort === undefined) {
+        throw refused("Give the game port's internal port")
+      }
+      const protocol = input.protocol ?? named.pending?.protocol ?? "tcp"
+      const saved = await save([
+        { id: "primary", internalPort, name: DEFAULT_SERVER, protocol },
+        ...others,
+      ])
+      return answered(saved, "primary")
+    }
+
+    const { port } = named
+    if (port.kind === "primary") gamePortName(input.name)
+    const next = {
+      id: port.id,
+      internalPort: input.internalPort ?? port.internalPort,
+      name:
+        port.kind === "primary"
+          ? DEFAULT_SERVER
+          : input.name === undefined
+            ? port.name
+            : portName(input.name),
+      protocol: input.protocol ?? port.protocol,
+    }
+    const replaced = (with_: RelayInstancePortInput) =>
+      others.map((existing) => (existing.id === port.id ? with_ : existing))
+    // A public port named as the one it has moves nothing and reserves
+    // nothing; the Relay still checks that it has that one, and the game
+    // port's addresses are brought in line with it.
     if (
-      input.name === undefined &&
-      input.internalPort === undefined &&
-      input.protocol === undefined &&
-      input.externalPort === undefined
+      input.externalPort === undefined ||
+      input.externalPort === port.externalPort
     ) {
-      throw refused(
-        "Say what to change of the port: its name, internal port, protocol or public port."
+      return answered(
+        await save(
+          replaced(next),
+          input.externalPort !== undefined && port.kind === "primary"
+        ),
+        port.id
       )
     }
-    return changingOnePort(input, subject, async (current, save) => {
-      const named = namedPort(current, input.port)
-      const others = current.ports.map(kept)
-      const gamePortName = (name: string | undefined) => {
-        if (name !== undefined && name.trim() !== DEFAULT_SERVER) {
-          throw refused("The game port is always named Default Server")
-        }
-      }
-
-      if (named.kind === "unassigned") {
-        // Assigning it, as its row does: its Relay picks its public port.
-        // One already set aside as asked is the Relay's to answer
-        // unchanged.
-        gamePortName(input.name)
-        if (input.externalPort !== undefined) {
-          throw refused(
-            "Its Relay picks the game port's public port as it's assigned"
-          )
-        }
-        const internalPort = input.internalPort ?? named.pending?.internalPort
-        if (internalPort === undefined) {
-          throw refused("Give the game port's internal port")
-        }
-        const protocol = input.protocol ?? named.pending?.protocol ?? "tcp"
-        const saved = await save([
-          { id: "primary", internalPort, name: DEFAULT_SERVER, protocol },
-          ...others,
-        ])
-        return answered(saved, "primary")
-      }
-
-      const { port } = named
-      if (port.kind === "primary") gamePortName(input.name)
-      const next = {
-        id: port.id,
-        internalPort: input.internalPort ?? port.internalPort,
-        name:
-          port.kind === "primary"
-            ? DEFAULT_SERVER
-            : input.name === undefined
-              ? port.name
-              : portName(input.name),
-        protocol: input.protocol ?? port.protocol,
-      }
-      const replaced = (with_: RelayInstancePortInput) =>
-        others.map((existing) => (existing.id === port.id ? with_ : existing))
-      // A public port named as the one it has moves nothing and reserves
-      // nothing; the Relay still checks that it has that one, and the game
-      // port's addresses are brought in line with it.
-      if (
-        input.externalPort === undefined ||
-        input.externalPort === port.externalPort
-      ) {
-        return answered(
-          await save(
-            replaced(next),
-            input.externalPort !== undefined && port.kind === "primary"
-          ),
-          port.id
-        )
-      }
-      if (port.kind !== "primary") {
-        throw refused(
-          "Only the game port's public port can be changed. Remove this port and add it again to move it."
-        )
-      }
-      checkedPorts(replaced(next))
-      const saved = await withLease(
-        user,
-        { ...input, protocol: next.protocol },
-        subject,
-        (lease) =>
-          save(
-            replaced({
-              ...next,
-              externalPort: lease.externalPort,
-              leaseId: lease.id,
-            })
-          )
+    if (port.kind !== "primary") {
+      throw refused(
+        "Only the game port's public port can be changed. Remove this port and add it again to move it."
       )
-      return answered(saved, port.id)
-    })
-  },
-})
+    }
+    checkedPorts(replaced(next))
+    const saved = await withLease(
+      user,
+      { ...input, protocol: next.protocol },
+      subject,
+      (lease) =>
+        save(
+          replaced({
+            ...next,
+            externalPort: lease.externalPort,
+            leaseId: lease.id,
+          })
+        )
+    )
+    return answered(saved, port.id)
+  })
+}
 
 /**
  * Removes one of a game server's ports, as its row's Remove does: only one
  * added to it. Its game port, and one its Brick opens, stay.
  */
-export const removeInstancePort = resourceOperation({
-  ...changingPorts,
-  name: "instance.port.remove",
-  permission: () => "instance.network.write",
-  run: (_user, input: RemovePortInput, subject): Promise<PortChange> =>
-    changingOnePort(input, subject, async (current, save) => {
-      const named = namedPort(current, input.port)
-      if (named.kind === "unassigned" || named.port.kind === "primary") {
-        throw refused(
-          "The Default Server can't be removed: a game server can't go without its game port"
-        )
-      }
-      const { port } = named
-      if (port.kind === "brick") {
-        throw refused(
-          `${port.name} can't be removed: its Brick opens this port`
-        )
-      }
-      const saved = await save(
-        current.ports.map(kept).filter(({ id }) => id !== port.id)
+export const removeServerPort = (
+  input: RemovePortInput,
+  subject: string
+): Promise<PortChange> =>
+  changingOnePort(input, subject, async (current, save) => {
+    const named = namedPort(current, input.port)
+    if (named.kind === "unassigned" || named.port.kind === "primary") {
+      throw refused(
+        "The Default Server can't be removed: a game server can't go without its game port"
       )
-      return answered(saved, undefined)
-    }),
-})
+    }
+    const { port } = named
+    if (port.kind === "brick") {
+      throw refused(`${port.name} can't be removed: its Brick opens this port`)
+    }
+    const saved = await save(
+      current.ports.map(kept).filter(({ id }) => id !== port.id)
+    )
+    return answered(saved, undefined)
+  })

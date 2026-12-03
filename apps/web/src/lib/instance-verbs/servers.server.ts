@@ -8,6 +8,7 @@ import {
   resolveResourceLimits,
   resourceLimitsInputSchema,
   resourceLimitsSchema,
+  type AccessPermission,
   type RelayInstance,
 } from "@workspace/contracts"
 import { Effect } from "effect"
@@ -31,6 +32,15 @@ import { exclusive } from "@/operations/lanes"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
 import { requiredRelayInstance } from "@/server/bricks.server"
 import { redeployServer } from "@/server/instance-deploy.server"
+import {
+  addServerPort,
+  portAddress,
+  readServerPorts,
+  removeServerPort,
+  updateServerPort,
+  type PortChange,
+  type ServerPort,
+} from "@/server/instance-ports.server"
 
 import {
   askRelay,
@@ -38,7 +48,12 @@ import {
   relayOf,
   resourceVerb,
   withoutVolumes,
+  type InstancePort,
   type InstanceVerbs,
+  type Located,
+  type PortAddInput,
+  type PortRemoveInput,
+  type PortUpdateInput,
 } from "./kind.server"
 
 // A game server's Relay keeps it, name and limits included, and tells every
@@ -64,6 +79,50 @@ const serverChanged = (relay: PersistedRelay, instance: RelayInstance) =>
 const answered = (relay: PersistedRelay, instance: RelayInstance) => ({
   kind: "server" as const,
   server: { ...projectRelayInstanceOverview(instance), relayId: relay.id },
+})
+
+// One of its ports as every kind's are listed, with where players reach it.
+const listed = (
+  publicHost: string | null | undefined,
+  port: ServerPort
+): InstancePort => ({ ...port, address: portAddress(publicHost, port) })
+
+// A port change's answer: the server as the change left it, the port, and
+// whether it restarts or is left to restart.
+const portAnswer = ({ port, server, ...change }: PortChange) => ({
+  kind: "server" as const,
+  server,
+  port: port && listed(server.publicHost, port),
+  ...change,
+})
+
+// Every change of its ports holds them, and its DNS: a new public port
+// moves its domains' address. Choosing a public port takes the permission
+// that does, as the page's dialog's.
+const changingPorts = {
+  doing: "Changing this game server's ports",
+  lock: { part: "ports" },
+  alsoLocks: (target: Located<"server">) => [
+    exclusive(
+      dnsKey({
+        relayId: target.relayId,
+        resourceId: target.id,
+        resourceType: "instance",
+      })
+    ),
+  ],
+} as const
+
+const choosingPublicPort = (input: {
+  readonly externalPort?: number | undefined
+}): AccessPermission =>
+  input.externalPort === undefined
+    ? "instance.network.write"
+    : "instance.network.public-port.write"
+
+const located = (target: Located<"server">) => ({
+  instanceId: target.id,
+  relayId: target.relayId,
 })
 
 const limitsSchema = z.object({ limits: resourceLimitsInputSchema })
@@ -217,5 +276,68 @@ export const servers = {
       })
     }
     return { finalBackup: input.createBackup, storageId: input.storageId }
+  }),
+
+  // As its Network page lists them, for someone who may read its network.
+  ports: Effect.fnUntraced(function* (asker, target) {
+    const read = yield* readServerPorts(asker.person, {
+      id: target.id,
+      relayId: target.relayId,
+    })
+    return {
+      ports: read.ports.map((port) => listed(read.publicHost, port)),
+    }
+  }),
+
+  // Its ports are read once their lane is held, so a port someone else
+  // saved meanwhile is kept (`server/instance-ports.server.ts`). TCP unless
+  // asked, as the page's dialog starts.
+  addPort: resourceVerb({
+    ...changingPorts,
+    permission: (input: PortAddInput) => choosingPublicPort(input),
+    run: (asker, target, input) =>
+      promiseEffect(() =>
+        addServerPort(
+          asker.person,
+          {
+            ...located(target),
+            internalPort: input.internalPort,
+            // Refused as the page's form refuses a port without one.
+            name: input.name ?? "",
+            protocol: input.protocol ?? "tcp",
+            ...(input.externalPort === undefined
+              ? {}
+              : { externalPort: input.externalPort }),
+          },
+          asker.subject
+        )
+      ).pipe(Effect.map(portAnswer)),
+  }),
+
+  updatePort: resourceVerb({
+    ...changingPorts,
+    permission: (input: PortUpdateInput) => choosingPublicPort(input),
+    run: (asker, target, input) =>
+      promiseEffect(() =>
+        updateServerPort(
+          asker.person,
+          { ...input, ...located(target) },
+          asker.subject
+        )
+      ).pipe(Effect.map(portAnswer)),
+  }),
+
+  // Removing one chooses no public port.
+  removePort: resourceVerb({
+    ...changingPorts,
+    permission: (_input: PortRemoveInput): AccessPermission =>
+      "instance.network.write",
+    run: (asker, target, input) =>
+      promiseEffect(() =>
+        removeServerPort(
+          { ...located(target), port: input.port },
+          asker.subject
+        )
+      ).pipe(Effect.map(portAnswer)),
   }),
 } satisfies InstanceVerbs<"server">

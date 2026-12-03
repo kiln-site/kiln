@@ -975,8 +975,11 @@ full-access credential and the network permission that kind's page needs.
 
 ## Ports
 
-`kiln server ports` works on a game server's ports, by its ID; another
-kind's ID is refused, saying what it is.
+`kiln server ports` works on a game server's ports, by its ID. Given an
+App's ID, `list` shows the ports it publishes, each named by its public
+port and protocol (`8080-tcp`), which `update` and `remove` take; `add`,
+which always names its port, is refused, as an App's port has no name. A
+database's or a tunnel's ID is refused, saying what it is.
 
 ```sh
 kiln server ports list <server-id>
@@ -1008,7 +1011,7 @@ game server's Network page lets a person do, and refuse the rest:
   Default Server. A Brick's port or one added keeps its public port:
   remove an added one and add it again to move it.
 - A game server without a game port is given one by `update <id> primary
-  --internal <port>`; the Relay picks its public port. One given while the
+--internal <port>`; the Relay picks its public port. One given while the
   game server runs opens when it next restarts: the command says so, and
   `--json` answers `restartRequired: true`. Restart it with
   `kiln server power <id> restart` when ready.

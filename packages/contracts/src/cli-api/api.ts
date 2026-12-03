@@ -383,8 +383,9 @@ export class CliDomainsApi extends HttpApiGroup.make("domains").add(
 ) {}
 
 /**
- * A game server's ports, by its ID. One to change or remove is named by its
- * allocation ID, or by its name where only one has it.
+ * An instance's ports, by its ID, for a kind that has ports of its own: a
+ * game server's and an App's. One to change or remove is named as
+ * `CliPortName` says.
  */
 export class CliPortsApi extends HttpApiGroup.make("ports").add(
   HttpApiEndpoint.get("list", "/instances/:id/ports", {
