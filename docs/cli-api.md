@@ -205,7 +205,9 @@ takes both:
   sent: the file's path is its Brick's, the branch the repository's
   default, every push deploys, and the source is the caller's one usable
   source, refused before anything is made when they have none or several.
-  The App is made either way: a source that couldn't be saved or a first
+  A repository that source can't find, or whose installation doesn't
+  include it, is refused before anything is made too. Past that the App is
+  made either way: a source that couldn't be saved or a first
   deployment that couldn't be asked for is answered as `sourceError` or
   `deployError`, a refusal in its own words and anything else only that it
   failed.
@@ -217,7 +219,8 @@ takes both:
   runs what the dialog's Follow and Initialize run (`createAppFromKilnFile`),
   with the same key, and the same defaults for the source and the branch.
   The file is read, as the caller, before anything is made: a repository
-  without one, or with one Kiln can't use, is refused with the file's
+  the source's installation doesn't include, one without a Kiln file, or
+  with one Kiln can't use, is refused, the last two with the file's
   problem. Routes the file says that couldn't be saved are answered as
   `routeError`, beside `sourceError`.
 - A Kiln file's problem is answered in Hearth's words alone, which quote

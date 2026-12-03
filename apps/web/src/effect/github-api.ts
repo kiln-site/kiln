@@ -244,6 +244,10 @@ export const githubInstallationTokenEffect = Effect.fn(
  * A token that reads one repository's contents and nothing else, for a
  * Relay to download a commit with. Never cached or reused: each deployment
  * gets its own, which expires within the hour.
+ *
+ * GitHub gives one only for a repository the installation includes. Any
+ * installation's own token reads a public repository, included or not, so
+ * this is what says whether the installation can deploy one.
  */
 export const githubRepositoryReadTokenEffect = Effect.fn(
   "github.app.repositoryToken"
@@ -261,6 +265,13 @@ export const githubRepositoryReadTokenEffect = Effect.fn(
       body: {
         permissions: { contents: "read" },
         repository_ids: [repositoryId],
+      },
+      // What GitHub answers for a repository outside the installation.
+      refused: {
+        422: {
+          message: "The GitHub App isn't installed on this repository",
+          refusal: "not_included",
+        },
       },
       token: jwt,
     }
@@ -598,7 +609,12 @@ function githubRequest<S extends Schema.Constraint>(
   method: "DELETE" | "GET" | "POST",
   path: string,
   schema: S,
-  options: { body?: unknown; token?: string } = {}
+  options: {
+    body?: unknown
+    /** What a status means for this request alone. */
+    refused?: Partial<Record<number, StatusFailure>>
+    token?: string
+  } = {}
 ) {
   return Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
@@ -627,10 +643,11 @@ function githubRequest<S extends Schema.Constraint>(
         )
       )
       return yield* ExternalServiceError.make({
-        ...githubStatusFailure(
-          response.status,
-          body._tag === "Some" ? body.value.message : null
-        ),
+        ...(options.refused?.[response.status] ??
+          githubStatusFailure(
+            response.status,
+            body._tag === "Some" ? body.value.message : null
+          )),
         service: "GitHub",
       })
     }
@@ -656,13 +673,15 @@ function githubRequest<S extends Schema.Constraint>(
   )
 }
 
+type StatusFailure = Pick<ExternalServiceError, "message" | "refusal">
+
 // What a refused request comes to. A refusal Hearth has its own words for
 // is marked as one; anything else carries GitHub's message, which stays on
 // Hearth's pages.
 function githubStatusFailure(
   status: number,
   message: string | null
-): Pick<ExternalServiceError, "message" | "refusal"> {
+): StatusFailure {
   if (status === 401) {
     return { message: "GitHub rejected Kiln's app credentials" }
   }

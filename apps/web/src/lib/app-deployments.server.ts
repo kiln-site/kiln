@@ -754,6 +754,19 @@ const checkoutToken = Effect.fnUntraced(function* (
     { appId: connection.appId, privateKey: connection.privateKey },
     token.installationId,
     token.repositoryId
+  ).pipe(
+    // Included when its source was saved, and taken out of the
+    // installation, or moved to another account, since.
+    Effect.mapError((cause) =>
+      cause.refusal === "not_included"
+        ? ExternalServiceError.make({
+            message:
+              "Its GitHub source no longer includes its repository. Add the repository to the source's GitHub App on GitHub, or choose another source.",
+            refusal: "not_included",
+            service: "GitHub",
+          })
+        : cause
+    )
   )
 })
 

@@ -241,17 +241,7 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
  */
 export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
   // Settled before anything is made: one that can't be leaves no App.
-  const source: SettledSource | undefined =
-    data.source?.kind === "repository"
-      ? {
-          ...data.source,
-          connectionId:
-            data.source.connectionId ??
-            (await import("@/server/github-sync.server").then(
-              ({ onlyUsableConnection }) => onlyUsableConnection(caller.user)
-            )),
-        }
-      : data.source
+  const source = await settledSource(caller.user, data.source)
   const { builds, deployable, web, ...created } = await runOperationPromise(
     createAppOperation,
     await withNewAppIds({ ...data, source }, caller.user),
@@ -280,6 +270,21 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
       )
     : null
   return { ...created, deployFailure, sourceFailure }
+}
+
+// The connection a repository is read through, and that it can deploy the
+// repository: one it can't is refused here, as saving the source would
+// refuse it once the App was made.
+async function settledSource(
+  user: AuthenticatedUser,
+  source: CreateAppSource | undefined
+): Promise<SettledSource | undefined> {
+  if (source?.kind !== "repository") return source
+  const { connectionRepository, onlyUsableConnection } =
+    await import("@/server/github-sync.server")
+  const connectionId = source.connectionId ?? (await onlyUsableConnection(user))
+  await connectionRepository(user, connectionId, source.repository)
+  return { ...source, connectionId }
 }
 
 /** What a page shows of a failure: its message. */

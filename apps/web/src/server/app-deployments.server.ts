@@ -36,7 +36,6 @@ import {
 } from "@/effect/app-deployments"
 import {
   getGitHubFileEffect,
-  getGitHubRepositoryEffect,
   githubInstallationTokenEffect,
 } from "@/effect/github-api"
 import {
@@ -86,7 +85,7 @@ import {
 } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
-  connectionToken,
+  connectionRepository,
   requireConnectionUse,
 } from "@/server/github-sync.server"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -712,11 +711,11 @@ export async function saveAppGitHubSourceHandler(
       retryable: true,
     })
   }
-  const token = await connectionToken(user, data.connectionId)
   // The repository's ID survives renames, so pushes match it after one.
-  const repository = await runAppEffect(
-    "github.repository.get",
-    getGitHubRepositoryEffect(token, data.repository)
+  const { repository } = await connectionRepository(
+    user,
+    data.connectionId,
+    data.repository
   )
   await runAppEffect(
     "apps.github.source.save",

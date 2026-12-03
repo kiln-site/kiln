@@ -220,7 +220,7 @@ a game server's alone.
 an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
 can create from and the variables each takes, which `--variable` sets. An
 App whose Brick builds a file takes it from a GitHub repository with
-`--repo` (read through one of your sources, `kiln sources list`) or from a
+`--repo` (one a source of yours includes, `kiln sources repos`) or from a
 local file with `--file` (`-` for standard input), not both. `--new-database
 <brick>` makes a database for it, and `--database <id>` connects one. A
 repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
