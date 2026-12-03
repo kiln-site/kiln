@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, ports, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -199,14 +199,15 @@ runs the instance itself. Don't pass a Relay ID with it, part of an ID, or the
 display name; anything but a full ID is refused before any request.
 
 Generic verbs take any instance's ID: `kiln info`, `power`, `deploy`,
-`rename`, `limits`, `delete`, `logs`, `console` and `files`. The kind nouns
-are the same verbs with the kind checked: `kiln server info <id>`,
-`kiln app deploy <id>`, `kiln database limits <id> ...`. An ID of another
-kind is refused (`not_found`), saying what it is. `kiln servers create`,
-`kiln apps create` and `kiln databases create` make one of each kind. A
-game server has commands no other kind has: `kiln server brick`,
-`kiln server startup`, `kiln server console` and `kiln server ports`; a
-database has `kiln database connections`, `connect` and `disconnect`.
+`rename`, `limits`, `delete`, `logs`, `console`, `files` and `ports`. The
+kind nouns are the same verbs with the kind checked: `kiln server info <id>`,
+`kiln app deploy <id>`, `kiln database limits <id> ...`, `kiln app ports
+list <id>`. An ID of another kind is refused (`not_found`), saying what it
+is. `kiln servers create`, `kiln apps create` and `kiln databases create`
+make one of each kind. A game server has commands no other kind has:
+`kiln server brick`, `kiln server startup` and `kiln server console`; a
+game server and an App have `ports`; a database has
+`kiln database connections`, `connect` and `disconnect`.
 `kiln domains` takes any instance's ID that has domains: a game server's,
 an App's or a database's.
 
@@ -538,11 +539,11 @@ kiln app env unset <app-id> LOG_LEVEL OLD_FLAG
 
 ```sh
 kiln app config <app-id>
-kiln app config <app-id> --image nginx:1.27-alpine --publish 8080:80
+kiln app config <app-id> --image nginx:1.27-alpine
 kiln app config <app-id> --compose ./compose.yaml
 kiln app config <app-id> --dockerfile - < Dockerfile
 kiln app config <app-id> --command "node server.js" --health-check "wget -qO- localhost:3000/health"
-kiln app config <app-id> --no-command --no-health-check --no-publish
+kiln app config <app-id> --no-command --no-health-check
 ```
 
 With no flags it shows what the App runs (an image, a Compose file, a
@@ -559,15 +560,14 @@ environment or the files it mounts.
   succeeds, `--no-health-check` goes back to the image's own. Both apply to
   a single container (an image or a Dockerfile); a Compose file says its
   own.
-- `--publish host:container[/udp]`, repeatable, replaces the ports it
-  publishes on its Relay; `--no-publish` publishes none. A host port is
-  published once per protocol; listing one twice is refused (exit 1,
-  `invalid_request`). A Compose App publishes what its file says instead.
+- Its ports are not changed here: `kiln ports add|update|remove <app-id>`
+  changes them one at a time (see Ports). `--publish` and `--no-publish`
+  are refused (exit 2), saying so.
 - An App that runs a Compose file (saved, or `--build compose` from a
-  repository) keeps a start command, health check and ports it is given,
+  repository) keeps a start command, health check and ports saved for it,
   for when it runs a single container, and says they aren't used now;
   `--json` answers `containerSettingsApply: false`.
-- `app.manage`, as the page's Source dialog, editors and Network page.
+- `app.manage`, as the page's Source dialog and editors.
 
 ### Source
 
@@ -975,35 +975,46 @@ full-access credential and the network permission that kind's page needs.
 
 ## Ports
 
-`kiln server ports` works on a game server's ports, by its ID. Given an
-App's ID, `list` shows the ports it publishes, each named by its public
-port and protocol (`8080-tcp`), which `update` and `remove` take; `add`,
-which always names its port, is refused, as an App's port has no name. A
-database's or a tunnel's ID is refused, saying what it is.
+`kiln ports list|add|update|remove <id>` works on any instance's ports, by
+its ID: a game server's or an App's. `kiln server ports` and
+`kiln app ports` are the same with the kind checked. Hearth decides what
+each kind's port takes and refuses the rest in its words (exit 1,
+`invalid_request`); a database's or a tunnel's ID is refused, saying it has
+no ports of its own.
 
 ```sh
-kiln server ports list <server-id>
-kiln server ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
-kiln server ports add <server-id> --name Map --internal 8100 --public 30100
-kiln server ports update <server-id> "Voice chat" --protocol both
-kiln server ports update <server-id> primary --internal 25565 --public 25566
-kiln server ports remove <server-id> "Voice chat"
+kiln ports list <id>
+kiln ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
+kiln ports add <server-id> --name Map --internal 8100 --public 30100
+kiln ports update <server-id> "Voice chat" --protocol both
+kiln ports update <server-id> primary --internal 25565 --public 25566
+kiln ports remove <server-id> "Voice chat"
+kiln ports add <app-id> --internal 80 --public 8080
+kiln ports update <app-id> 8080-tcp --internal 3000
+kiln ports remove <app-id> 8080
 ```
 
-`list` shows each port's ID, name, kind (`primary` for the game port,
-`brick` for one its Brick opens, `custom` for one added to it), its
-internal and public port, protocol, the address players reach it at, and
-whether it's open (`open`, `stopped`, `pending-restart`,
-`not-configured`).
+`list` shows each port's ID, name (a game server's alone), kind
+(`primary` for the game port, `brick` for one its Brick opens, `custom` for
+one added to a game server, `published` for an App's), its internal and
+public port, protocol, the address players reach a game server's at, and
+its status: `open`, `stopped`, `pending-restart`, `not-configured`, or for
+an App `pending-deploy` (saved since it last deployed) and `unknown` (its
+Relay didn't say).
 
-A port to change or remove is named by its ID (`primary`, `brick-…`, or
-8 hex digits), or by its name where only one port has it; Hearth refuses
-a name several share, listing their IDs. `add` and `update` do what the
-game server's Network page lets a person do, and refuse the rest:
+A port to change or remove is named as `list` shows it: a game server's by
+its ID (`primary`, `brick-…`, or 8 hex digits), or by its name where only
+one port has it; an App's by its public port and protocol (`8080-tcp`), or
+its public port alone where only one protocol publishes it. Hearth refuses
+a name several share, listing their IDs. A port number is checked (1 to
+65535), a name's length and the protocol (`tcp`, `udp`, `both`) before any
+request (exit 2); everything else is Hearth's.
 
-- `add` takes `--name` and `--internal`; `--protocol` is `tcp` unless
-  given. Its public port is the one `--public` asks for, or one the Relay
-  picks when left out.
+A game server's ports, as its Network page changes them:
+
+- `add` takes `--name` (required for a game server's) and `--internal`;
+  `--protocol` is `tcp` unless given. Its public port is the one `--public`
+  asks for, or one the Relay picks when left out.
 - `update` changes what it's given and keeps the rest; it needs at least
   one of `--name`, `--internal`, `--protocol` or `--public`. One that
   leaves the port as it is saves nothing and restarts nothing. Only the
@@ -1021,16 +1032,31 @@ game server's Network page lets a person do, and refuse the rest:
 Any other change applies at once, and a running game server restarts to
 apply it: the command says "The game server is restarting to apply the
 change.", and `--json` answers `restarting: true` (unlike
-`restartRequired`, nothing is left to do). An update that leaves the port
-as its Relay already has it saves nothing, restarts nothing, and says so
-(`changed: false`). Changing ports needs a
-full-access credential and the network permission the Network page needs;
-choosing a public port (`--public`) needs the public port permission too.
-Hearth reads the game server's ports as it changes one, so a port someone
-else saved meanwhile is kept; if they change between its read and its save,
-as while an earlier change is still being saved, it reads them again and
-makes the change again, a few times, then refuses (`CliConflict`) saying
-they kept changing. List them and retry.
+`restartRequired`, nothing is left to do).
+
+An App's ports, as its Network page changes them:
+
+- `add` takes `--internal`; an App's port has no name, so `--name` is
+  refused. `--protocol` is `tcp` or `udp` (`both` is refused: publish it
+  once for each), `tcp` unless given. It is published on `--public`, or
+  on its internal port when left out.
+- A public port is published once for each protocol, and an App publishes
+  at most 32. A port its Kiln file publishes is changed in its repository,
+  and a Compose App's ports are its Compose file's; both are refused.
+- Every change takes effect when the App next deploys: the command says
+  so with the command to run (`kiln deploy <id>`), and `--json` answers
+  `deployRequired: true`.
+
+An update that leaves the port as it already is saves nothing and says so
+(`changed: false`). Changing ports needs a full-access credential and the
+permission the Network page needs: for a game server its network
+permission, and choosing a public port (`--public`) the public port
+permission too; for an App `app.manage`. Hearth reads the ports as it
+changes one, so a port someone else saved meanwhile is kept; if a game
+server's ports change between its read and its save, as while an earlier change
+is still being saved, it reads them again and makes the change again, a
+few times, then refuses (`CliConflict`) saying they kept changing. List
+them and retry.
 
 ## Database connections
 

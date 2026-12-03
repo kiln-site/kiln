@@ -713,8 +713,8 @@ export type CliAppConfig = typeof CliAppConfig.Type
  * What of an App's configuration to change; each left out stays. What it
  * runs (`runs`) is an image, a Compose file or a Dockerfile, which becomes
  * what it deploys; a repository is saved as its source instead
- * (`PUT /instances/:id/source`). Ports replace those it publishes. Every
- * change, its ports' too, takes effect when it next deploys.
+ * (`PUT /instances/:id/source`). Its ports are changed one at a time
+ * (`/instances/:id/ports`). Every change takes effect when it next deploys.
  */
 export const CliAppConfigRequest = Schema.Struct({
   runs: Schema.optionalKey(
@@ -746,9 +746,6 @@ export const CliAppConfigRequest = Schema.Struct({
     Schema.NullOr(
       Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2_048))
     )
-  ),
-  ports: Schema.optionalKey(
-    Schema.Array(CliAppPort).check(Schema.isMaxLength(32))
   ),
 })
 
