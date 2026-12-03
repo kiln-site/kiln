@@ -215,7 +215,7 @@ export async function relayRpc(
         operationId,
         ...(Result.isSuccess(result)
           ? { outcome: "succeeded" }
-          : auditFailure(result.failure)),
+          : hearthAudit.relayChangeFailure(result.failure)),
       })
     )
   }
@@ -2759,39 +2759,6 @@ function auditWrite(write: AuditWrite): Effect.Effect<void, never, Database> {
       })
     )
   )
-}
-
-function auditFailure(error: unknown): {
-  readonly errorCode?: string
-  readonly outcome: "failed" | "not_run" | "succeeded" | "unknown"
-} {
-  if (!(error instanceof RelayUnavailableError)) return { outcome: "failed" }
-  if (error.outcome === "unknown") {
-    return {
-      ...(error.code ? { errorCode: error.code } : {}),
-      outcome: "unknown",
-    }
-  }
-  // It went through; only its reply was lost.
-  if (error.code === "result_unavailable") {
-    return { errorCode: error.code, outcome: "succeeded" }
-  }
-  // An error the Relay sent back carries a code. One without came from the
-  // connection, before the Relay had the change.
-  if (
-    !error.code ||
-    error.code === "forbidden" ||
-    error.code === "operation_withdrawn" ||
-    error.code === "relay_paused" ||
-    error.code === "operation_refused" ||
-    error.code === "too_many_requests"
-  ) {
-    return {
-      ...(error.code ? { errorCode: error.code } : {}),
-      outcome: "not_run",
-    }
-  }
-  return { errorCode: error.code, outcome: "failed" }
 }
 
 type ConnectionLogAttributes = Readonly<

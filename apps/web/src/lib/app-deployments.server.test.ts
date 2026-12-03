@@ -46,6 +46,8 @@ const relay = vi.hoisted(() => ({
   // Each instance's web routes, as it was last sent them.
   routes: new Map<string, Array<{ hostname: string; kilnFile?: true }>>(),
   sent: [] as Array<string>,
+  // Who each deployment it was sent said asked for it.
+  subjects: [] as Array<string | undefined>,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -63,7 +65,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       requests?: Array<{ id: string }>
     },
     _timeout?: number,
-    _subject?: string,
+    subject?: string,
     _signal?: AbortSignal,
     frame: { operationId?: string } = {}
   ) => {
@@ -80,6 +82,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       const deployment = { id: `deployment-${++relay.count}`, state: "running" }
       relay.deployments.set(appId, deployment)
       relay.sent.push(appId)
+      relay.subjects.push(subject)
       relay.configs.push(payload.config)
       const result = relayApp(appId)
       if (frame.operationId) {
@@ -247,6 +250,9 @@ const second = "b".repeat(12)
 const third = "c".repeat(12)
 const fourth = "d".repeat(12)
 const fifth = "e".repeat(12)
+// Two no other test deploys: a deployment one left waiting holds its App.
+const throughCli = "9".repeat(12)
+const kilnsOwn = "4".repeat(12)
 const eighth = "8".repeat(12)
 const tenth = "f".repeat(12)
 
@@ -551,6 +557,90 @@ describeMysql("App deployments", () => {
             history.succeeded?.relayDeploymentId,
             "deployment-1"
           )
+        }).pipe(TestClock.withLive),
+      60_000
+    )
+
+    // A deployment runs as Hearth's own work when its turn comes, so what
+    // it sends its Relay says who asked: the CLI credential a person asked
+    // through, and no one for one Kiln asked for itself.
+    it.effect(
+      "tell the Relay who asked for a deployment, the CLI included",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          relay.count = 0
+          relay.deployments.clear()
+          relay.journal.clear()
+          relay.sent.length = 0
+          relay.subjects.length = 0
+          yield* insertRelay(relayId)
+          yield* insertUser("owner", {
+            emailVerifiedAt: new Date(0),
+            role: "admin",
+          })
+          yield* insertUser("manager", {
+            emailVerifiedAt: new Date(0),
+            role: "admin",
+          })
+          yield* insertRows("relay_database_connection_import", {
+            acknowledged_at: 0,
+            configs_cleared_at: 0,
+            relay_id: relayId,
+          })
+          yield* seedApp(throughCli)
+          yield* seedApp(kilnsOwn)
+          const cli = "cli/3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61/owner"
+          const { askAppDeploymentEffect } = yield* Effect.promise(
+            () => import("@/lib/app-deployments.server")
+          )
+
+          yield* askAppDeploymentEffect({
+            appId: throughCli,
+            relayId,
+            subject: cli,
+            trigger: "manual",
+            userId: "owner",
+          })
+          yield* until(() => sentTo(throughCli) === 1)
+          yield* askAppDeploymentEffect({
+            appId: kilnsOwn,
+            relayId,
+            trigger: "manual",
+          })
+          yield* until(() => sentTo(kilnsOwn) === 1)
+
+          // While that one builds, the CLI asks again and someone else's
+          // ask from a page joins it: the deployment that follows is
+          // theirs alone, with nothing of the credential it joined.
+          const waiting = yield* askAppDeploymentEffect({
+            appId: throughCli,
+            relayId,
+            subject: cli,
+            trigger: "manual",
+            userId: "owner",
+          })
+          const joined = yield* askAppDeploymentEffect({
+            appId: throughCli,
+            relayId,
+            subject: "manager",
+            trigger: "manual",
+            userId: "manager",
+          })
+          assert.strictEqual(joined, waiting)
+          relay.deployments.set(throughCli, {
+            ...relay.deployments.get(throughCli)!,
+            state: "succeeded",
+          })
+          yield* until(() => sentTo(throughCli) === 2)
+
+          // Another test's deployment may be sent meanwhile: only these.
+          const askedAs = (appId: string) =>
+            relay.sent.flatMap((sent, index) =>
+              sent === appId ? [relay.subjects[index]] : []
+            )
+          assert.deepStrictEqual(askedAs(throughCli), [cli, "manager"])
+          assert.deepStrictEqual(askedAs(kilnsOwn), [undefined])
         }).pipe(TestClock.withLive),
       60_000
     )

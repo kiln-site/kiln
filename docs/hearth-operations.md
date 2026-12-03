@@ -315,9 +315,15 @@ ended. Ended ones are kept for 30 days.
    Ask a Relay as the operation's `subject` (`asking` gives the person and
    it), never as the person's ID: one run for a CLI credential names it
    (`cli/<credential>/<user>`), and the Relay's audit and Hearth's record
-   the change as the CLI's. A durable operation keeps what it needs to ask
-   so again after a restart, as a deletion keeps the credential with who
-   asked.
+   the change as the CLI's. A durable operation runs as Hearth's own, with
+   nothing of the request that started it, so it keeps what it needs to ask
+   as whoever did: a deletion keeps the credential with who asked, and who
+   kept the resource instead; a deployment keeps how its person asked
+   beside who they are. Its steps name them to the Relay with
+   `relayCommand`'s `subject`, read as each is sent. What Kiln asks for
+   itself, as a push, a poll or an update of its own, names no one; what
+   it does for an App's owner, as applying the Kiln file a deployment
+   follows, runs as an operation of theirs and names them.
 5. Every mutating server function runs an operation.
    `server/auth-coverage.test.ts` checks each `POST` server function reaches
    `runOperationPromise`, `startDurableOperation` or `queueDurableOperation`.

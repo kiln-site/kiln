@@ -15,6 +15,7 @@ import type {
 } from "@workspace/contracts"
 
 import { Database } from "@/effect/database"
+import { RelayUnavailableError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 
 /**
@@ -141,7 +142,13 @@ function safeDetails(payload: unknown): Record<string, string> | null {
   return Object.keys(details).length ? details : null
 }
 
-/** Records a Relay change as pending, before it's sent. */
+/**
+ * Records a Relay change as pending, before it's sent. A durable step sends
+ * one again under its ID when its Relay never saw it: its record is the one
+ * it has, by whoever it first named, and pending again if all that was
+ * known of it was that it hadn't run or couldn't be told. What its Relay
+ * said of it stays.
+ */
 export const recordRelayChangeStarted = Effect.fn(
   "audit.recordRelayChangeStarted"
 )(function* (input: {
@@ -166,7 +173,11 @@ export const recordRelayChangeStarted = Effect.fn(
        (id, occurred_at, actor_kind, actor_user_id, actor_credential_id,
         action, target_kind, target_id, relay_id, operation_id, outcome,
         details)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+     ON DUPLICATE KEY UPDATE
+       finished_at = IF(outcome IN ('not_run', 'unknown'), NULL, finished_at),
+       error_code = IF(outcome IN ('not_run', 'unknown'), NULL, error_code),
+       outcome = IF(outcome IN ('not_run', 'unknown'), 'pending', outcome)`,
     [
       randomUUID(),
       now,
@@ -184,7 +195,13 @@ export const recordRelayChangeStarted = Effect.fn(
 })
 
 /**
- * Gives a pending Relay change its outcome. Settled ones are kept as they are.
+ * Gives a pending Relay change its outcome, as whoever sent it or a pass
+ * settling what was left pending found it. One its Relay answered,
+ * succeeded or failed, is kept as it is, and so is one its Relay withdrew
+ * before it ran. One Hearth could only guess at, as not run or unknown,
+ * gives way to what is found later: not run to unknown, and both to an
+ * answer. A durable step, which sends one change more than once, settles
+ * its own (`settleRelayChange`).
  * A failure keeps only its code: error messages can repeat what was sent,
  * such as a password a database refused.
  */
@@ -201,15 +218,103 @@ export const recordRelayChangeFinished = Effect.fn(
     "audit.recordRelayChangeFinished",
     `UPDATE ${databaseTable("audit_event")}
         SET outcome = ?, finished_at = ?, error_code = ?
-      WHERE operation_id = ? AND outcome = 'pending'`,
+      WHERE operation_id = ?
+        AND (outcome = 'pending'
+             OR (outcome = 'not_run'
+                 AND COALESCE(error_code, '') <> 'operation_withdrawn'
+                 AND ? IN ('unknown', 'succeeded', 'failed'))
+             OR (outcome = 'unknown' AND ? IN ('succeeded', 'failed')))`,
     [
       input.outcome,
       now,
       input.errorCode?.slice(0, 64) ?? null,
       input.operationId,
+      input.outcome,
+      input.outcome,
     ]
   )
 })
+
+/**
+ * What a send's failure says became of its change: whether its Relay ran
+ * it, never had it, or can't be told.
+ */
+export function relayChangeFailure(error: unknown): {
+  readonly errorCode?: string
+  readonly outcome: "failed" | "not_run" | "succeeded" | "unknown"
+} {
+  if (!(error instanceof RelayUnavailableError)) return { outcome: "failed" }
+  if (error.outcome === "unknown") {
+    return {
+      ...(error.code ? { errorCode: error.code } : {}),
+      outcome: "unknown",
+    }
+  }
+  // It went through; only its reply was lost.
+  if (error.code === "result_unavailable") {
+    return { errorCode: error.code, outcome: "succeeded" }
+  }
+  // An error the Relay sent back carries a code. One without came from the
+  // connection, before the Relay had the change.
+  if (
+    !error.code ||
+    error.code === "forbidden" ||
+    error.code === "operation_withdrawn" ||
+    error.code === "relay_paused" ||
+    error.code === "operation_refused" ||
+    error.code === "too_many_requests"
+  ) {
+    return {
+      ...(error.code ? { errorCode: error.code } : {}),
+      outcome: "not_run",
+    }
+  }
+  return { errorCode: error.code, outcome: "failed" }
+}
+
+/**
+ * Gives a Relay change the outcome its durable step settled on, whatever
+ * was written of it before. The step sends one change again under its ID
+ * and asks its Relay's journal how an earlier send went, so it alone knows
+ * what became of the change: a send's own write says how that send went,
+ * and can land after a later one's.
+ */
+export const settleRelayChange = Effect.fn("audit.settleRelayChange")(
+  function* (input: {
+    readonly errorCode?: string | undefined
+    readonly operationId: string
+    readonly outcome: Exclude<AuditOutcome, "pending">
+  }) {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    yield* database.execute(
+      "audit.settleRelayChange",
+      `UPDATE ${databaseTable("audit_event")}
+          SET outcome = ?, finished_at = ?, error_code = ?
+        WHERE operation_id = ?`,
+      [
+        input.outcome,
+        now,
+        input.errorCode?.slice(0, 64) ?? null,
+        input.operationId,
+      ]
+    )
+  }
+)
+
+// What a Relay's journal says became of a change, when it says: one it
+// withdrew before it ran didn't run.
+function answeredOutcome(answer: RelayOperationLookup): {
+  readonly errorCode?: string
+  readonly outcome: "failed" | "not_run" | "succeeded"
+} | null {
+  if (answer.status === "succeeded") return { outcome: "succeeded" }
+  if (answer.status !== "failed") return null
+  return {
+    errorCode: answer.code,
+    outcome: answer.code === "operation_withdrawn" ? "not_run" : "failed",
+  }
+}
 
 /**
  * Records a Hearth operation that ended: who ran it, on what, and how it
@@ -308,19 +413,10 @@ export const reconcilePendingRelayChanges = Effect.fn(
       const remembered = Number(row.occurred_at) > now - RELAY_REMEMBERS_MS
       yield* recordRelayChangeFinished({
         operationId: row.operation_id,
-        ...(outcome.status === "succeeded"
-          ? { outcome: "succeeded" as const }
-          : outcome.status === "failed"
-            ? {
-                errorCode: outcome.code,
-                outcome:
-                  outcome.code === "operation_withdrawn"
-                    ? ("not_run" as const)
-                    : ("failed" as const),
-              }
-            : outcome.status === "unknown" && remembered
-              ? { outcome: "not_run" as const }
-              : { outcome: "unknown" as const }),
+        ...(answeredOutcome(outcome) ??
+          (outcome.status === "unknown" && remembered
+            ? { outcome: "not_run" as const }
+            : { outcome: "unknown" as const })),
       })
     }
     const last = rows.at(-1)

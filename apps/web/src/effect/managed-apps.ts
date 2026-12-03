@@ -194,6 +194,8 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
     mounts?: AppConfig["mounts"]
     name: string
     relayId: string
+    /** How its Relay is told who made it (`relaySubject`). */
+    subject?: string | undefined
   }) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
@@ -213,7 +215,12 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
     // take them keeps the App from being made.
     const mounted = configuredVolumeIds(config)
     if (mounted.length > 0) {
-      yield* sendAppVolumeReferencesEffect(input.relayId, input.appId, mounted)
+      yield* sendAppVolumeReferencesEffect(
+        input.relayId,
+        input.appId,
+        mounted,
+        input.subject
+      )
     }
     const ciphertext = yield* encryptConfig(config)
     // One that isn't kept after all names what is saved for it, if
@@ -221,9 +228,11 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
     const unkept =
       mounted.length === 0
         ? Effect.void
-        : sendSavedAppVolumeReferencesEffect(input.relayId, input.appId).pipe(
-            Effect.catchCause(() => Effect.void)
-          )
+        : sendSavedAppVolumeReferencesEffect(
+            input.relayId,
+            input.appId,
+            input.subject
+          ).pipe(Effect.catchCause(() => Effect.void))
     yield* database
       .execute(
         "app_create",
@@ -351,36 +360,43 @@ export const listRelayAppConfigsEffect = Effect.fn("apps.configs")(function* (
  * saving; after every save it gets the saved config's. So the Relay never
  * knows of fewer than the saved config names, and a message lost after a
  * save is made good by the next save, or by the import when Hearth next
- * connects to the Relay.
+ * connects to the Relay. Its Relay is told those as whoever asked for the
+ * save (`subject`), or as no one's for one that is Kiln's own.
  */
 export const updateAppConfigEffect = (
   relayId: string,
   appId: string,
-  update: (config: AppConfig) => AppConfig
+  update: (config: AppConfig) => AppConfig,
+  subject?: string
 ) =>
-  changeAppEffect(relayId, appId, ({ brick, config, kilnFile }) => {
-    const next = update(config)
-    // What its Brick set stays as the Brick set it, for as long as the App
-    // follows the Brick: the next revision would put it back anyway.
-    const held = brick ? heldByAppBrick(config, next, brick) : null
-    if (held !== null) {
-      return Effect.fail(
-        new Error(
-          `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`
+  changeAppEffect(
+    relayId,
+    appId,
+    ({ brick, config, kilnFile }) => {
+      const next = update(config)
+      // What its Brick set stays as the Brick set it, for as long as the App
+      // follows the Brick: the next revision would put it back anyway.
+      const held = brick ? heldByAppBrick(config, next, brick) : null
+      if (held !== null) {
+        return Effect.fail(
+          new Error(
+            `${held} is set by its Brick, ${brick?.name}. Detach it from the Brick to change it.`
+          )
         )
-      )
-    }
-    // And what its Kiln file set, for as long as it follows the file: the
-    // next deployment would put it back.
-    const filed = kilnFile ? heldByKilnFile(config, next, kilnFile) : null
-    return filed === null || kilnFile === null
-      ? Effect.succeed({ brick, config: next })
-      : Effect.fail(
-          new KilnFileError({
-            message: heldByKilnFileMessage(filed, kilnFile),
-          })
-        )
-  }).pipe(Effect.map(({ config }) => config))
+      }
+      // And what its Kiln file set, for as long as it follows the file: the
+      // next deployment would put it back.
+      const filed = kilnFile ? heldByKilnFile(config, next, kilnFile) : null
+      return filed === null || kilnFile === null
+        ? Effect.succeed({ brick, config: next })
+        : Effect.fail(
+            new KilnFileError({
+              message: heldByKilnFileMessage(filed, kilnFile),
+            })
+          )
+    },
+    subject
+  ).pipe(Effect.map(({ config }) => config))
 
 /** Why a change to what an App's Kiln file set is refused. */
 export const heldByKilnFileMessage = (
@@ -451,9 +467,16 @@ export type AppChange = Omit<AppFollowing, "kilnFile"> & {
  * Stops an App following its Brick. It stays as it is, and every part of
  * it becomes its owner's to change.
  */
-export const detachAppBrickEffect = (relayId: string, appId: string) =>
-  changeAppEffect(relayId, appId, ({ config }) =>
-    Effect.succeed({ brick: null, config })
+export const detachAppBrickEffect = (
+  relayId: string,
+  appId: string,
+  subject?: string
+) =>
+  changeAppEffect(
+    relayId,
+    appId,
+    ({ config }) => Effect.succeed({ brick: null, config }),
+    subject
   )
 
 /**
@@ -464,7 +487,9 @@ export const detachAppBrickEffect = (relayId: string, appId: string) =>
 export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
   relayId: string,
   appId: string,
-  change: (app: AppFollowing) => Effect.Effect<AppChange, E, R>
+  change: (app: AppFollowing) => Effect.Effect<AppChange, E, R>,
+  /** How its Relay is told who asked for the change (`relaySubject`). */
+  subject?: string
 ) {
   const database = yield* Database
   const now = yield* Clock.currentTimeMillis
@@ -507,9 +532,12 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
           })
         }
         if (after.some((id) => !before.includes(id))) {
-          yield* sendAppVolumeReferencesEffect(relayId, appId, [
-            ...new Set([...before, ...after]),
-          ])
+          yield* sendAppVolumeReferencesEffect(
+            relayId,
+            appId,
+            [...new Set([...before, ...after])],
+            subject
+          )
         }
         yield* transaction.execute(
           `UPDATE ${databaseTable("app")}
@@ -532,7 +560,7 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
   )
   // Saved either way: until the Relay hears, it only keeps a volume too
   // many, as when it's offline, and the next save or import tells it.
-  yield* sendSavedAppVolumeReferencesEffect(relayId, appId).pipe(
+  yield* sendSavedAppVolumeReferencesEffect(relayId, appId, subject).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(
         "The Relay didn't take the volumes an App's saved configuration mounts",
@@ -550,7 +578,7 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
  */
 export const sendSavedAppVolumeReferencesEffect = Effect.fn(
   "apps.volumeReferences.sendSaved"
-)(function* (relayId: string, appId: string) {
+)(function* (relayId: string, appId: string, subject?: string) {
   const database = yield* Database
   yield* database.transaction("app_volume_references", (transaction) =>
     Effect.gen(function* () {
@@ -566,7 +594,8 @@ export const sendSavedAppVolumeReferencesEffect = Effect.fn(
       yield* sendAppVolumeReferencesEffect(
         relayId,
         appId,
-        row ? configuredVolumeIds(yield* decryptConfig(row)) : []
+        row ? configuredVolumeIds(yield* decryptConfig(row)) : [],
+        subject
       )
     })
   )

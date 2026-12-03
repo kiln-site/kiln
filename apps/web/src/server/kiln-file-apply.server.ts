@@ -159,27 +159,32 @@ const applyKilnFile = resourceOperation({
     // Decided again against the configuration saved by then.
     await runAppEffect(
       "apps.kilnFile.apply",
-      changeAppEffect(relay.id, app.appId, ({ brick, config, kilnFile }) => {
-        if (!kilnFile) {
-          return Effect.fail(
-            new KilnFileError({ message: "This App follows no Kiln file" })
-          )
-        }
-        const next = configured(kilnFile, config)
-        const problem = kilnConfigurationProblem(next)
-        return problem === null
-          ? Effect.succeed({
-              brick,
-              config: next.config,
-              kilnFile: {
-                ...next.held,
-                commit: input.commit,
-                path,
-                primary: input.file.routes.some((route) => route.primary),
-              },
-            })
-          : Effect.fail(new KilnFileError({ message: `${path}: ${problem}` }))
-      })
+      changeAppEffect(
+        relay.id,
+        app.appId,
+        ({ brick, config, kilnFile }) => {
+          if (!kilnFile) {
+            return Effect.fail(
+              new KilnFileError({ message: "This App follows no Kiln file" })
+            )
+          }
+          const next = configured(kilnFile, config)
+          const problem = kilnConfigurationProblem(next)
+          return problem === null
+            ? Effect.succeed({
+                brick,
+                config: next.config,
+                kilnFile: {
+                  ...next.held,
+                  commit: input.commit,
+                  path,
+                  primary: input.file.routes.some((route) => route.primary),
+                },
+              })
+            : Effect.fail(new KilnFileError({ message: `${path}: ${problem}` }))
+        },
+        subject
+      )
     )
     // What it builds, and from where in its repository.
     if (

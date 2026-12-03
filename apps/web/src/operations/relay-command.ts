@@ -2,11 +2,24 @@ import { randomUUID } from "node:crypto"
 
 import type { RelayControlOperation } from "@workspace/contracts"
 import { RelayOperationLookupSchema } from "@workspace/contracts"
-import { Clock, Duration, Effect, Result, Schedule, Schema } from "effect"
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Result,
+  Schedule,
+  Schema,
+} from "effect"
 import { Activity } from "effect/workflow"
 
 import { RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
+import { runAppEffect } from "@/effect/runtime"
+import {
+  relayChangeFailure,
+  settleRelayChange,
+} from "@/lib/hearth-audit.server"
 import { relayJournal, relayRpc } from "@/lib/relay-connection"
 
 import { CurrentOperation } from "./current"
@@ -30,6 +43,10 @@ export class RelayCommandError extends Schema.TaggedError<RelayCommandError>()(
 // change first sent within this long can be asked about, and sent again
 // under its ID if the Relay never saw it.
 const RESEND_WITHIN = Duration.days(6)
+
+// How long a step waits to write how its change went in Hearth's own
+// record, which it does its best at and never fails for.
+const AUDIT_SETTLE_WAIT = Duration.seconds(5)
 
 // A change the Relay withdrew before it ran, and how many times one is sent
 // again under a new ID before its step gives up.
@@ -68,6 +85,11 @@ export function relayIsAway(error: unknown): boolean {
  *   rebuilt: nobody can say whether it ran, so the step fails.
  *
  * Its trace context goes with it, so the Relay's spans join the operation's.
+ *
+ * A durable operation runs as Hearth's own, whoever started it, so a change
+ * a person asked for names them with `subject`: read from what the
+ * operation keeps of who asked, each time it's sent, since nothing of the
+ * request that started it is left by then.
  */
 export const relayCommand = <A = unknown, R = never>(options: {
   /** Unique within the operation: names its stored steps. */
@@ -81,6 +103,11 @@ export const relayCommand = <A = unknown, R = never>(options: {
    * again only to a Relay that never saw it.
    */
   readonly sendPayload?: Effect.Effect<unknown, RelayCommandError, R>
+  /**
+   * How the Relay is told who asked (`relaySubject`), for a change a
+   * person's request led to; none, or left out, for Hearth's own.
+   */
+  readonly subject?: Effect.Effect<string | undefined, unknown, R>
   readonly timeoutMs?: number
   readonly success?: Schema.Codec<A, unknown>
   /** What the reply said, when the Relay no longer has it. */
@@ -187,6 +214,7 @@ const settle = <A, R>(
     readonly operation: RelayControlOperation
     readonly payload: unknown
     readonly sendPayload?: Effect.Effect<unknown, RelayCommandError, R>
+    readonly subject?: Effect.Effect<string | undefined, unknown, R>
     readonly timeoutMs?: number
     readonly success?: Schema.Codec<A, unknown>
     readonly recover?: Effect.Effect<A, RelayCommandError, R>
@@ -199,15 +227,18 @@ const settle = <A, R>(
     const parent = operation
       ? { operationId: operation.id, step: options.name }
       : undefined
-    const send = (options.sendPayload ?? Effect.succeed(options.payload)).pipe(
-      Effect.flatMap((payload) =>
+    const send = Effect.all([
+      options.sendPayload ?? Effect.succeed(options.payload),
+      options.subject ?? Effect.succeed(undefined),
+    ]).pipe(
+      Effect.flatMap(([payload, subject]) =>
         promiseEffect(() =>
           relayRpc(
             relay,
             options.operation,
             payload,
             options.timeoutMs,
-            undefined,
+            subject,
             undefined,
             { journal: command.journal, operationId: command.id, parent }
           )
@@ -232,6 +263,35 @@ const settle = <A, R>(
         ? Schema.decodeUnknownEffect(options.success)(reply)
         : Effect.succeed(reply as A)
 
+    // Hearth's record of the change, settled as this step settles it. Each
+    // send writes how it went too, as any request does, but a step sends
+    // one change more than once and learns of an earlier send from the
+    // Relay's journal, so those writes can say less than is known, or land
+    // out of turn. This one is the step's own, made before it ends, and
+    // again if it's cut off first; it stands over the rest. Only a change
+    // that named who asked has a record.
+    const settled = (
+      outcome: "failed" | "not_run" | "succeeded" | "unknown",
+      errorCode?: string
+    ) =>
+      options.subject === undefined
+        ? Effect.void
+        : promiseEffect(() =>
+            runAppEffect(
+              "relay.audit.settle",
+              settleRelayChange({ errorCode, operationId: command.id, outcome })
+            )
+          ).pipe(
+            // Waited for this long; the write itself goes on.
+            Effect.timeout(AUDIT_SETTLE_WAIT),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "Couldn't record how a Relay change went",
+                Cause.squash(cause)
+              )
+            )
+          )
+
     while (true) {
       const outcome = yield* lookup
       yield* Effect.annotateCurrentSpan("relay.command.lookup", outcome.status)
@@ -239,6 +299,7 @@ const settle = <A, R>(
         case "unknown": {
           const age = (yield* Clock.currentTimeMillis) - command.sentAt
           if (age > Duration.toMillis(RESEND_WITHIN)) {
+            yield* settled("unknown")
             return yield* new RelayCommandError({
               code: "outcome_unknown",
               message:
@@ -246,12 +307,24 @@ const settle = <A, R>(
               retryable: false,
             })
           }
-          return yield* decode(yield* send)
+          // A send its Relay turned away for good ends the step, with how
+          // that send went as what became of the change. One that only
+          // found the Relay away is tried again, and settled then.
+          const reply = yield* send.pipe(
+            Effect.tapError((error) => {
+              if (relayIsAway(error)) return Effect.void
+              const { errorCode, outcome } = relayChangeFailure(error)
+              return settled(outcome, errorCode)
+            })
+          )
+          yield* settled("succeeded")
+          return yield* decode(reply)
         }
         case "running":
           yield* Effect.sleep("1 second")
           continue
         case "succeeded":
+          yield* settled("succeeded")
           if ("result" in outcome) return yield* decode(outcome.result)
           if (options.recover) return yield* options.recover
           return yield* new RelayCommandError({
@@ -263,18 +336,21 @@ const settle = <A, R>(
         case "failed":
           // Withdrawn before it ran: sent again under a new ID.
           if (outcome.code === "operation_withdrawn") {
+            yield* settled("not_run", outcome.code)
             return yield* new RelayCommandError({
               code: WITHDRAWN,
               message: outcome.message,
               retryable: true,
             })
           }
+          yield* settled("failed", outcome.code)
           return yield* new RelayCommandError({
             code: outcome.code,
             message: outcome.message,
             retryable: outcome.retryable,
           })
         case "interrupted":
+          yield* settled("unknown", "interrupted")
           return yield* new RelayCommandError({
             code: "interrupted",
             message:

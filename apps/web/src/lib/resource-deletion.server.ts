@@ -52,6 +52,7 @@ import {
   durableOperation,
   queueDurableOperation,
   startDurableOperation,
+  whileMySqlIsAway,
 } from "@/operations/durable"
 import { exclusive, resourceKey, type Initiator } from "@/operations/lanes"
 import { inLanes } from "@/operations/operation"
@@ -289,6 +290,7 @@ const prepare = (input: DeletionInput, takeFinalBackup: boolean) =>
       relayId: input.relayId,
       // It went through: the resource is frozen for this deletion.
       recover: Effect.succeed({ frozen: true }),
+      subject: asker(input),
       timeoutMs: relayControlDeadlineMs("resource.freeze"),
     }).pipe(Effect.mapError(asDeletionError))
     // Frozen, it has no DNS: its networks' DNS is written without it before
@@ -662,6 +664,7 @@ const deleteOnRelay = (input: DeletionInput) =>
       name: "delete",
       relayId: input.relayId,
       ...command,
+      subject: asker(input),
       timeoutMs: relayControlDeadlineMs(command.operation),
       recover: gone,
     }).pipe(
@@ -696,6 +699,7 @@ const deleteAppOnRelay = (input: DeletionInput) => {
       relayId: input.relayId,
       // It went through: the Relay said it's deleted.
       recover: Effect.succeed({ deleted: true as const }),
+      subject: asker(input),
       success: AppDeleted,
       timeoutMs: relayControlDeadlineMs("app.delete"),
     })
@@ -869,6 +873,8 @@ export const keepResource = durableOperation({
         relayId: input.relayId,
         // It went through: the resource is let go.
         recover: Effect.succeed({ frozen: false }),
+        // Whoever keeps it, whom its row names from when they asked.
+        subject: asker(input),
         timeoutMs: relayControlDeadlineMs("resource.unfreeze"),
       }).pipe(Effect.mapError(asDeletionError))
       // Let go, it has DNS again.
@@ -926,7 +932,8 @@ const abortAppDeployment = (deletion: ResourceDeletion) =>
         relay,
         "app.deployment.abort",
         { appId: deletion.resourceId },
-        15_000
+        15_000,
+        askedAs(deletion)
       )
     }).pipe(
       Effect.catchCause((cause) =>
@@ -1186,7 +1193,8 @@ export const cancelResourceDeletionEffect = Effect.fn(
   const deletion = yield* requestResourceKeepRowEffect(
     input.relayId,
     input.kind,
-    input.resourceId
+    input.resourceId,
+    input.user
   )
   yield* startAttempt(deletion, "person")
   publishDeletionChange(deletion)
@@ -1263,6 +1271,15 @@ function publishDeleted(input: DeletionInput): void {
     type: "hearth.invalidate",
   })
 }
+
+// Who its Relay is told asked, as a step is sent: whoever its row names
+// by then, as the one who asked for the deletion or to keep the resource.
+// Read again until MySQL answers: a step mustn't end, unsent, for that.
+const asker = (input: DeletionInput) =>
+  loadResourceDeletionEffect(input.deletionId).pipe(
+    Effect.retry({ schedule: whileMySqlIsAway }),
+    Effect.map((deletion) => (deletion ? askedAs(deletion) : undefined))
+  )
 
 // How its Relay is told who asked for a deletion, however long after.
 function askedAs(deletion: ResourceDeletion): string {

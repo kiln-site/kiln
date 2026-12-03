@@ -679,7 +679,9 @@ export async function saveAppGitHubSourceHandler(
     path: string
     relayId: string
     repository: string
-  }
+  },
+  /** How its Relay is told who asked, as their operation has it. */
+  subject?: string
 ) {
   const { app, relay } = await authorizedAppFor(user, data, "app.manage")
   // Before the repository is saved: what an App deploys is its Brick's to
@@ -733,8 +735,11 @@ export async function saveAppGitHubSourceHandler(
   )
   const config = await runAppEffect(
     "apps.config.save",
-    updateAppConfigEffect(relay.id, data.appId, (current) =>
-      appConfigSchema.parse({ ...current, sourceType: "github" })
+    updateAppConfigEffect(
+      relay.id,
+      data.appId,
+      (current) => appConfigSchema.parse({ ...current, sourceType: "github" }),
+      subject
     )
   )
   publishRealtimeChange({
@@ -754,6 +759,7 @@ export async function saveAppGitHubSourceHandler(
         appId: data.appId,
         awaitProvisioning: true,
         relayId: relay.id,
+        subject,
         trigger: "manual",
         userId: user.id,
       })

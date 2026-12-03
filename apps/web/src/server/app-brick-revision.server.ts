@@ -318,59 +318,67 @@ export async function installAppBrickRevision(
       : await revisedInGroup(relay, appId, { ...follows, member }, newest)
   await runAppEffect(
     "apps.brick.revise",
-    changeAppEffect(relay.id, appId, ({ brick, config }) => {
-      // Detached since: nothing of its is the Brick's any more.
-      if (brick === null) {
-        return Effect.fail(new Error("This App follows no Brick"))
-      }
-      // A variable the revision newly sets that its owner already set
-      // themselves is theirs: the revision doesn't take it over.
-      const own = appEnvironmentVariables(config.environment)
-      const taken = Object.keys(revised.environment).find(
-        (name) => !brick.environment.includes(name) && Object.hasOwn(own, name)
-      )
-      if (taken !== undefined) {
-        return Effect.fail(
-          refused(
-            newest,
-            `it sets ${taken}, which this App already sets itself. Remove ${taken} from the App's environment to take it.`
-          )
+    // Told to its Relay as whoever took the revision; as no one's, for one
+    // Kiln takes itself.
+    changeAppEffect(
+      relay.id,
+      appId,
+      ({ brick, config }) => {
+        // Detached since: nothing of its is the Brick's any more.
+        if (brick === null) {
+          return Effect.fail(new Error("This App follows no Brick"))
+        }
+        // A variable the revision newly sets that its owner already set
+        // themselves is theirs: the revision doesn't take it over.
+        const own = appEnvironmentVariables(config.environment)
+        const taken = Object.keys(revised.environment).find(
+          (name) =>
+            !brick.environment.includes(name) && Object.hasOwn(own, name)
         )
-      }
-      // What it deploys stays what it was installed as: an image doesn't
-      // become a Compose project under an App set up for one.
-      if (revised.runs.type !== config.sourceType) {
-        return Effect.fail(
-          refused(
-            newest,
-            "it deploys another way than this App was installed with. Install it again to take it."
+        if (taken !== undefined) {
+          return Effect.fail(
+            refused(
+              newest,
+              `it sets ${taken}, which this App already sets itself. Remove ${taken} from the App's environment to take it.`
+            )
           )
-        )
-      }
-      // Its health check is the revision's, one it gives or none.
-      const { healthcheck: _checked, ...rest } = config
-      return Effect.succeed({
-        brick: revised.record,
-        config: {
-          ...rest,
-          command: revised.command ?? "",
-          environment: appEnvironmentWith(
-            config.environment,
-            brick.environment,
-            revised.environment
-          ),
-          ...(revised.ready === undefined
-            ? {}
-            : { healthcheck: { command: revised.ready } }),
-          // Its image, or the file its Brick carries.
-          ...(revised.runs.type === "image"
-            ? { image: revised.runs.image }
-            : revised.runs.content === undefined
+        }
+        // What it deploys stays what it was installed as: an image doesn't
+        // become a Compose project under an App set up for one.
+        if (revised.runs.type !== config.sourceType) {
+          return Effect.fail(
+            refused(
+              newest,
+              "it deploys another way than this App was installed with. Install it again to take it."
+            )
+          )
+        }
+        // Its health check is the revision's, one it gives or none.
+        const { healthcheck: _checked, ...rest } = config
+        return Effect.succeed({
+          brick: revised.record,
+          config: {
+            ...rest,
+            command: revised.command ?? "",
+            environment: appEnvironmentWith(
+              config.environment,
+              brick.environment,
+              revised.environment
+            ),
+            ...(revised.ready === undefined
               ? {}
-              : { [revised.runs.type]: revised.runs.content }),
-        },
-      })
-    })
+              : { healthcheck: { command: revised.ready } }),
+            // Its image, or the file its Brick carries.
+            ...(revised.runs.type === "image"
+              ? { image: revised.runs.image }
+              : revised.runs.content === undefined
+                ? {}
+                : { [revised.runs.type]: revised.runs.content }),
+          },
+        })
+      },
+      by.userId ?? undefined
+    )
   )
   publishAppChange(relay.id, false)
   const { askAppDeploymentEffect } =

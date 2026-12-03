@@ -1,5 +1,5 @@
 import { assert, layer } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Schedule } from "effect"
 import { TestClock } from "effect/testing"
 import { afterAll, vi } from "vite-plus/test"
 
@@ -9,6 +9,7 @@ import {
   requestResourceDeletionRowEffect,
 } from "@/effect/resource-deletions"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { operationsAtRest } from "@/operations/test/at-rest"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { stopScheduleDeliveries } from "@/server/schedule-deployment.server"
 import { TestDatabase, describeMysql } from "@/test/database"
@@ -31,6 +32,7 @@ import {
 } from "@/test/resource-deletion"
 
 import {
+  cancelResourceDeletionEffect,
   deleteResource,
   keepResource,
   requestResourceDeletionEffect,
@@ -72,8 +74,79 @@ const deleteServer = (user = owner) =>
     user,
   })
 
+// A CLI credential's ID, as Hearth issues them.
+const cliCredential = "3f6c1b8e-2a4d-4c7f-9b1e-5d8a0c2e4f61"
+
+// Until every operation has let go of its lanes: a deletion's row says it
+// ended a moment before, and what is asked next would be refused as busy.
+const atRest = selectRows<{ state: string }>("operation").pipe(
+  Effect.repeat({
+    schedule: Schedule.spaced("100 millis"),
+    until: operationsAtRest,
+  }),
+  Effect.timeout("45 seconds")
+)
+
 describeMysql("Deleting a game server or database", () => {
   layer(Lanes)((it) => {
+    // A deletion runs as Hearth's own work once it's asked for, so each
+    // change it sends its Relay says who asked: the CLI credential that
+    // deleted it, and whoever kept it, not the one who had asked to delete.
+    it.effect(
+      "tells its Relay each step as whoever asked for it, the CLI included",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* seedApp([{ id: volumeId }])
+          const throughCli = (finalBackup: boolean) =>
+            requestResourceDeletionEffect({
+              credentialId: cliCredential,
+              finalBackup,
+              kind: "volume",
+              relayId,
+              resourceId: volumeId,
+              storageId: null,
+              user: owner,
+            })
+
+          // Its final backup fails, so it stops frozen, and is kept.
+          yield* throughCli(true)
+          yield* failBackup(yield* nextBackup(volumeId, null))
+          yield* until(volumeId, ["failed"])
+          yield* atRest
+          // By someone else, from a page.
+          yield* cancelResourceDeletionEffect({
+            kind: "volume",
+            relayId,
+            resourceId: volumeId,
+            user: stranger,
+          })
+          yield* until(volumeId, ["cancelled"])
+          yield* atRest
+          // Then deleted, through the CLI again.
+          yield* throughCli(false)
+          const done = yield* until(volumeId, ["completed", "failed"])
+
+          assert.strictEqual(done?.status, "completed")
+          const cli = `cli/${cliCredential}/${owner.id}`
+          const steps = [
+            "resource.freeze",
+            "resource.unfreeze",
+            "relay.volumes.delete",
+          ]
+          assert.deepStrictEqual(
+            relay.subjects.filter(([operation]) => steps.includes(operation)),
+            [
+              ["resource.freeze", cli],
+              ["resource.unfreeze", stranger.id],
+              ["resource.freeze", cli],
+              ["relay.volumes.delete", cli],
+            ]
+          )
+        }).pipe(TestClock.withLive),
+      120_000
+    )
+
     // The volumes an App used are no App's: its deletion removes the App
     // alone, whoever else uses them or doesn't. What it keeps is on them,
     // so nothing is backed up first, even when a final backup is asked for.

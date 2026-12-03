@@ -994,6 +994,12 @@ const DeployInput = Schema.Struct({
    * live, and deploys an update whatever its wait.
    */
   requestedBy: Schema.NullOr(Schema.String),
+  /**
+   * How its Relay is told they asked (`relaySubject`), when not as the
+   * person alone: through a CLI credential. One queued before this was
+   * kept has none, and is told as its person's.
+   */
+  requestedAs: Schema.optionalKey(Schema.String),
   /** A new app's first deploy, once its Relay has provisioned it. */
   awaitProvisioning: Schema.optionalKey(Schema.Boolean),
   /**
@@ -1011,6 +1017,15 @@ const DeployInput = Schema.Struct({
   follows: Schema.optionalKey(Schema.Boolean),
 })
 type DeployInput = typeof DeployInput.Type
+
+// Who asked, and how its Relay is told so, kept together.
+const requester = (
+  input: Pick<DeployInput, "requestedAs" | "requestedBy">
+): Pick<DeployInput, "requestedAs" | "requestedBy"> => ({
+  requestedBy: input.requestedBy,
+  ...(input.requestedBy &&
+    input.requestedAs && { requestedAs: input.requestedAs }),
+})
 
 /**
  * Deploys what's asked of an app when its turn comes, holding its #deploy
@@ -1035,7 +1050,8 @@ export const deployAppOperation = durableOperation({
           trigger: asked.trigger,
           ...(asked.commit && { commit: asked.commit }),
           ...(asked.image && { image: asked.image }),
-          requestedBy: asked.requestedBy ?? waiting.requestedBy,
+          // A person's ask stays theirs, with how they asked.
+          ...requester(asked.requestedBy ? asked : waiting),
           ...((waiting.awaitProvisioning || asked.awaitProvisioning) && {
             awaitProvisioning: true,
           }),
@@ -1494,6 +1510,16 @@ export const afterHeldAppDeployment = (
     if (record) yield* afterDeployment(record, named)
   })
 
+// How its Relay is told who asked for a planned deployment: whoever the
+// plan decided it is recorded as, which is no one for a push, a poll or an
+// update of Kiln's own, and for one whose person may no longer deploy.
+const askedAs = (input: DeployInput, plan: DeployPlan) =>
+  plan.record.triggeredBy === null
+    ? undefined
+    : plan.record.triggeredBy === input.requestedBy
+      ? (input.requestedAs ?? plan.record.triggeredBy)
+      : plan.record.triggeredBy
+
 // Records a planned deployment and sends it, as steps, answering with its
 // record once its Relay has taken it.
 const sendPlanned = (
@@ -1519,6 +1545,7 @@ const sendPlanned = (
       recover: currentDeployment(input),
       relayId: input.relayId,
       sendPayload: asSent(plan).pipe(Effect.map(deployRequest)),
+      subject: Effect.succeed(askedAs(input, plan)),
       timeoutMs: 30_000,
     }).pipe(Effect.result)
     if (Result.isFailure(sent)) {
@@ -1742,6 +1769,11 @@ export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
     relayId: string
     trigger: AppDeploymentAsk
     userId?: string | null
+    /**
+     * How its Relay is told `userId` asked, as their operation has it
+     * (`subject`): through a CLI credential, it names the credential.
+     */
+    subject?: string | undefined
   }) {
     const queue = (follows: boolean) =>
       queueDurableOperation(
@@ -1761,6 +1793,9 @@ export const askAppDeploymentEffect = Effect.fn("Apps.deploy.ask")(
             image: { source: ask.image.source, value: ask.image.digest },
           }),
           requestedBy: ask.userId ?? null,
+          ...(ask.userId &&
+            ask.subject &&
+            ask.subject !== ask.userId && { requestedAs: ask.subject }),
           ...(ask.awaitProvisioning && { awaitProvisioning: true }),
           ...(ask.brick && { brick: true }),
           ...(ask.noCache && { noCache: true }),
