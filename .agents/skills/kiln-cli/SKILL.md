@@ -1008,7 +1008,9 @@ one port has it; an App's by its public port and protocol (`8080-tcp`), or
 its public port alone where only one protocol publishes it. Hearth refuses
 a name several share, listing their IDs. A port number is checked (1 to
 65535), a name's length and the protocol (`tcp`, `udp`, `both`) before any
-request (exit 2); everything else is Hearth's.
+request (exit 2); everything else is Hearth's. Two an older save left at one public port and protocol, which can't
+deploy, are listed with their internal port too (`8080-tcp-80`,
+`8080-tcp-81`); name one that way.
 
 A game server's ports, as its Network page changes them:
 
