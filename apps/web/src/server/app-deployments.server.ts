@@ -85,7 +85,10 @@ import {
   hasAppPermission,
 } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
-import { connectionToken, usableConnection } from "@/server/github-sync.server"
+import {
+  connectionToken,
+  requireConnectionUse,
+} from "@/server/github-sync.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import { databaseRpc } from "@/server/managed-database-access"
 
@@ -823,8 +826,15 @@ async function setAppAutoDeployHandler(
     })
   }
   if (source.autoDeploy !== data.autoDeploy) {
-    // One whose source was removed from Kiln has none left to use.
-    if (source.connectionId) await usableConnection(user, source.connectionId)
+    // One whose GitHub source was removed from Kiln hears of no push:
+    // turning them off is all there is to do until it has another.
+    if (source.connectionId) {
+      await requireConnectionUse(user, source.connectionId)
+    } else if (data.autoDeploy) {
+      throw new StateConflictError({
+        message: "The App's GitHub source was removed; choose another",
+      })
+    }
     await runAppEffect(
       "apps.github.source.setAutoDeploy",
       setAppGitHubSourceAutoDeployEffect(data.appId, data.autoDeploy)

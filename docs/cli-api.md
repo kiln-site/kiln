@@ -207,7 +207,8 @@ takes both:
   is away. It takes of the caller what the Source dialog's save does,
   configuring the App and the use of the GitHub source it reads through.
   It is refused for an App that deploys from something else now, whose
-  saved repository is kept only for that dialog. An App's `info` answers the repository,
+  saved repository is kept only for that dialog. One whose GitHub source
+  was removed from Kiln can have its pushes turned off, and not on. An App's `info` answers the repository,
   the branch and whether pushes deploy.
 - Not offered from the CLI: creating an App from a repository's Kiln
   file, installing a group Brick, changing the rest of an App's source or

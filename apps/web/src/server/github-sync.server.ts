@@ -898,8 +898,30 @@ function installationRecord(
   }
 }
 
-/** A connection the person may use: theirs, or any for administrators. */
-export async function usableConnection(user: AuthenticatedUser, id: string) {
+/**
+ * Refuses unless the person may use the connection: theirs, or any for
+ * administrators. It reads who owns it and nothing of its credential, for
+ * a change that needs only the right to use it.
+ */
+export async function requireConnectionUse(
+  user: AuthenticatedUser,
+  id: string
+) {
+  const connection = (
+    await runAppEffect("github.connections.load", loadGitHubConnectionsEffect())
+  ).find((candidate) => candidate.id === id)
+  if (
+    !connection ||
+    (connection.ownerUserId !== user.id && !isPlatformAdmin(user))
+  ) {
+    throw new ResourceNotFoundError({
+      message: "GitHub source not found",
+      resource: "github-connection",
+    })
+  }
+}
+
+async function usableConnection(user: AuthenticatedUser, id: string) {
   const connection = await runAppEffect(
     "github.connection.credential",
     loadGitHubConnectionCredentialEffect({ id })
