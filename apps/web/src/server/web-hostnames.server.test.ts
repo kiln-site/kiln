@@ -34,7 +34,7 @@ import {
   reconcileResourceAddressesEffect,
   saveWebRouteHostnamesEffect,
 } from "./addresses.server"
-import { saveDatabaseNames } from "./database-public.server"
+import { addDatabaseName, updateDatabaseName } from "./database-public.server"
 import {
   getResourceWebHostnamesHandler,
   releaseWebHostnameHandler,
@@ -71,7 +71,8 @@ const relay = vi.hoisted(() => ({
   // took: without it, a read finds it offline.
   reads: false,
   routes: [] as Array<{ id: string; kind: string; routes: Array<object> }>,
-  // A database's public access as the Relay has it, and what it was sent.
+  // A database's public access as the Relay has it, which each write it
+  // is sent changes, and what it was sent.
   databasePublic: null as object | null,
   publicWrites: [] as Array<object | null>,
 }))
@@ -86,8 +87,19 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       return [{ database: { public: relay.databasePublic } }]
     }
     if (operation === "database.public.write") {
-      const value = (payload as unknown as { public: object | null }).public
+      const value = (
+        payload as unknown as {
+          public: { hostnames: Array<string>; port: number } | null
+        }
+      ).public
       relay.publicWrites.push(value)
+      relay.databasePublic = value && {
+        certificateExpiresAt: null,
+        error: null,
+        hostnames: value.hostnames,
+        port: value.port,
+        state: "open",
+      }
       return { public: null }
     }
     const state = (routes: Array<object>) => ({
@@ -1157,15 +1169,26 @@ describeMysql("web route hostnames", () => {
                 (error: Error) => error.message
               )
             )
-          const save = (change: {
-            generate?: boolean
-            hostnames: Array<string>
+          const add = (name: {
+            hostname?: string
+            opensAt?: number
             port?: number
           }) =>
             run(() =>
               runOperationPromise(
-                saveDatabaseNames,
-                { ...database, ...change },
+                addDatabaseName,
+                { ...database, ...name },
+                { user }
+              )
+            )
+          const update = (
+            hostname: string,
+            change: { hostname?: string; port?: number }
+          ) =>
+            run(() =>
+              runOperationPromise(
+                updateDatabaseName,
+                { ...database, change, hostname },
                 { user }
               )
             )
@@ -1177,11 +1200,9 @@ describeMysql("web route hostnames", () => {
               )
             })
 
-          // Its first domain, generated here, opens it.
-          assert.strictEqual(
-            yield* save({ generate: true, hostnames: [], port: 25_432 }),
-            "done"
-          )
+          // Its first domain, generated here, opens it, at the port its
+          // form shows a closed one.
+          assert.strictEqual(yield* add({ opensAt: 25_432 }), "done")
           const [first] = relay.publicWrites as Array<{
             hostnames: Array<string>
           }>
@@ -1190,18 +1211,12 @@ describeMysql("web route hostnames", () => {
           assert.deepStrictEqual(relay.publicWrites, [
             { hostnames: [generated], port: 25_432 },
           ])
-          relay.databasePublic = {
-            certificateExpiresAt: null,
-            error: null,
-            hostnames: [generated],
-            port: 25_432,
-            state: "open",
-          }
 
           // Another goes to its Relay with the first, for one certificate,
-          // at the port it has, and points at the Relay.
+          // and points at the Relay. A form opened while it was closed
+          // still says where to open it: it keeps the port it has.
           assert.strictEqual(
-            yield* save({ hostnames: [generated, "db.owner.example"] }),
+            yield* add({ hostname: "db.owner.example", opensAt: 5_432 }),
             "done"
           )
           assert.deepStrictEqual(relay.publicWrites.at(-1), {
@@ -1213,22 +1228,76 @@ describeMysql("web route hostnames", () => {
             [generated]: "relay-one.relay.test",
           })
 
+          // Renamed, its new name is claimed and its old let go together,
+          // at the port it has, and the other stays.
+          assert.strictEqual(
+            yield* update("db.owner.example", {
+              hostname: "data.owner.example",
+            }),
+            "done"
+          )
+          assert.deepInclude(relay.databasePublic as object | null, {
+            hostnames: ["data.owner.example", generated].sort(),
+            port: 25_432,
+          })
+          assert.deepStrictEqual(cloudflare.dns(), {
+            "data.owner.example": "relay-one.relay.test",
+            [generated]: "relay-one.relay.test",
+          })
+          assert.notInclude(yield* claimedNames, "db.owner.example")
+
+          // A name another instance holds is refused, and its names stay.
+          yield* save(owner, ["taken.owner.example"], server)
+          assert.include(
+            yield* update("data.owner.example", {
+              hostname: "taken.owner.example",
+            }),
+            "taken.owner.example"
+          )
+          assert.isNotNull(
+            yield* loadWebHostnameByNameEffect("data.owner.example")
+          )
+          assert.deepInclude(
+            yield* loadWebHostnameByNameEffect("taken.owner.example"),
+            { resourceType: "instance" }
+          )
+          // Its Relay has what it had.
+          assert.deepInclude(relay.databasePublic as object | null, {
+            hostnames: ["data.owner.example", generated].sort(),
+            port: 25_432,
+          })
+
+          // Its port moves for every name, named or not.
+          assert.strictEqual(
+            yield* update("data.owner.example", { port: 25_433 }),
+            "done"
+          )
+          assert.deepInclude(relay.databasePublic as object | null, {
+            hostnames: ["data.owner.example", generated].sort(),
+            port: 25_433,
+          })
+
           // Deleting one on the Domains page takes it off its Relay first.
           assert.strictEqual(yield* release(generated), "done")
           assert.deepStrictEqual(relay.publicWrites.at(-1), {
-            hostnames: ["db.owner.example"],
-            port: 25_432,
+            hostnames: ["data.owner.example"],
+            port: 25_433,
           })
           assert.isNull(yield* loadWebHostnameByNameEffect(generated))
           assert.deepStrictEqual(cloudflare.dns(), {
-            "db.owner.example": "relay-one.relay.test",
+            "data.owner.example": "relay-one.relay.test",
+            "taken.owner.example": "relay-one.relay.test",
           })
 
           // Deleting its last closes it, gate first, then the name goes.
-          assert.strictEqual(yield* release("db.owner.example"), "done")
+          assert.strictEqual(yield* release("data.owner.example"), "done")
           assert.isNull(relay.publicWrites.at(-1))
-          assert.isNull(yield* loadWebHostnameByNameEffect("db.owner.example"))
-          assert.deepStrictEqual(cloudflare.dns(), {})
+          assert.isNull(
+            yield* loadWebHostnameByNameEffect("data.owner.example")
+          )
+          assert.deepStrictEqual(cloudflare.dns(), {
+            "taken.owner.example": "relay-one.relay.test",
+          })
         })
     )
   })

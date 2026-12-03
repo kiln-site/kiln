@@ -41,7 +41,13 @@ A database's domains are its public domains. A database with a public domain is 
 internet and one without is closed: someone who may
 (`database.network.public-port.write`) adds its first, with the port it's
 reached at, to open it, renames and deletes them as an App's, and deletes
-its last to close it. Each is under any domain they may use, or generated
+its last to close it. Each change is to one domain, from the Network page
+and the CLI alike: `database.names.add` adds one, `database.names.update`
+renames one or moves the port all of them share, and `webHostname.release`
+deletes one. Each reads the database's domains once it holds their lanes,
+so one added or renamed meanwhile, in another tab or from the CLI, is
+kept, and saves them through one handler; a renamed domain's new name is
+claimed and its old let go together. Each is under any domain they may use, or generated
 under its owner's default vanity domain, or Kiln's, as an App's first
 address; each has a record that points at the Relay and never goes
 through Cloudflare's proxy. The Relay's Traefik gets a certificate for
