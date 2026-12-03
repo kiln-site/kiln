@@ -1,6 +1,7 @@
 import { Effect, Semaphore } from "effect"
 
 import type { DockerContainerSummary, DockerEngine } from "./docker-engine.js"
+import { RelayRefusalError } from "./effect/errors.js"
 
 export type HostPortProtocol = "tcp" | "udp"
 
@@ -66,7 +67,7 @@ export class HostPorts {
 
   /**
    * Takes `ports` for containers about to be made, refusing if another holds
-   * one. Those `own` containers bind stay free, for a deployment that
+   * one (`RelayRefusalError`, `invalid_input`). Those `own` containers bind stay free, for a deployment that
    * replaces them. Returns what lets the ports go: call it once the new
    * containers bind them, or never will.
    */
@@ -81,10 +82,13 @@ export class HostPorts {
           try: async () => {
             const taken = await this.#taken(own)
             for (const { port, protocol } of ports) {
+              // Another port would do, so it's whoever asked's to change:
+              // a refusal in words for them, not the Relay's failure.
               if (taken.has(key(port, protocol))) {
-                throw new Error(
-                  `Public port ${port}/${protocol} is already in use`
-                )
+                throw RelayRefusalError.make({
+                  code: "invalid_input",
+                  message: `Public port ${port}/${protocol} is already in use`,
+                })
               }
             }
             for (const { port, protocol } of ports) {
