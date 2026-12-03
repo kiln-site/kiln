@@ -8,10 +8,13 @@ import { afterAll, afterEach, vi } from "vite-plus/test"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
+import { runOperation } from "@/operations/operation"
+import { insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
-vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+// Before the imports above load Better Auth, which reads it.
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 afterAll(() => disposeAppRuntime())
 
 // The Relay control channel is the only external boundary here.
@@ -21,7 +24,10 @@ vi.mock("@/lib/realtime-source.server", () => ({
   publishRealtimeChange: () => undefined,
 }))
 
-import { writeDatabaseConnection } from "./database-connections.server"
+import {
+  connectDatabase,
+  writeDatabaseConnection,
+} from "./database-connections.server"
 
 const relayId = "1".repeat(12)
 const database = "d".repeat(12)
@@ -154,12 +160,11 @@ const connect = (
   databaseId = database
 ) =>
   Effect.promise(() =>
-    writeDatabaseConnection(sessionUser(userId), {
-      connected: true,
-      databaseId,
-      member,
-      relayId,
-    }).then(
+    writeDatabaseConnection(
+      sessionUser(userId),
+      { connected: true, databaseId, member, relayId },
+      userId
+    ).then(
       () => "sent",
       (error: unknown) => (error instanceof Error ? error.message : "failed")
     )
@@ -270,17 +275,55 @@ describeMysql("database connections in Hearth", () => {
         )
 
         const answered = yield* Effect.promise(() =>
-          writeDatabaseConnection(sessionUser("one-server"), {
-            connected: true,
-            databaseId: database,
-            member: { id: server, kind: "instance" },
-            relayId,
-          })
+          writeDatabaseConnection(
+            sessionUser("one-server"),
+            {
+              connected: true,
+              databaseId: database,
+              member: { id: server, kind: "instance" },
+              relayId,
+            },
+            "one-server"
+          )
         )
 
         assert.deepStrictEqual(
           answered.members.map((member) => member.id),
           [server]
+        )
+      })
+    )
+
+    // A CLI's change is the CLI's on its Relay, as a page's is the
+    // person's; it was once told the person asked either way.
+    it.effect("tells the Relay who asked: the CLI, or the person", () =>
+      Effect.gen(function* () {
+        yield* seed
+        const credential = yield* insertCliCredential("everything")
+        relay.rpc.mockImplementation(async (_relay, operation) =>
+          operation === "database.network.write"
+            ? relayDatabase([{ id: server, kind: "instance" }])
+            : { imported: 0 }
+        )
+        const input = {
+          connected: true,
+          databaseId: database,
+          member: { id: server, kind: "instance" },
+          relayId,
+        } as const
+        const user = sessionUser("everything")
+
+        yield* runOperation(connectDatabase, input, {
+          credentialId: credential.id,
+          user,
+        })
+        yield* runOperation(connectDatabase, input, { user })
+
+        assert.deepStrictEqual(
+          relay.rpc.mock.calls.flatMap((call) =>
+            call[1] === "database.network.write" ? [call[4]] : []
+          ),
+          [`cli/${credential.id}/everything`, "everything"]
         )
       })
     )

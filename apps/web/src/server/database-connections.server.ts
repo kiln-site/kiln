@@ -18,7 +18,7 @@ import {
   resourceKey,
   shared,
 } from "@/operations/lanes"
-import { operation, signedIn } from "@/operations/operation"
+import { asking, operation, signedIn } from "@/operations/operation"
 import {
   databaseForViewer,
   databaseRpc,
@@ -36,7 +36,9 @@ export const memberPermission = {
  * Connects a member to a database, or disconnects it: a game server, an App
  * (every service of it), or another database on the same Relay. It changes
  * both, so it needs the database's network permission and the member's
- * own. The Relay keeps the connection and checks the same of Hearth.
+ * own. The Relay keeps the connection and checks the same of Hearth,
+ * told who asked as `subject` (`relaySubject`), so a CLI's change is the
+ * CLI's.
  */
 export async function writeDatabaseConnection(
   user: AuthenticatedUser,
@@ -45,7 +47,8 @@ export async function writeDatabaseConnection(
     databaseId: string
     member: DatabaseConnectionMember
     relayId: string
-  }
+  },
+  subject: string
 ): Promise<RelayManagedDatabase> {
   const relay = await requiredRelay(input.relayId)
   if (input.member.kind === "database" && input.member.id === input.databaseId)
@@ -82,7 +85,7 @@ export async function writeDatabaseConnection(
         member: input.member,
       },
       30_000,
-      user.id
+      subject
     )
   )
   publishRealtimeChange({
@@ -156,8 +159,12 @@ export const connectDatabase = operation<DatabaseConnectionInput>()({
       ? [exclusive(partKey(relayKey(input.relayId), "database-connections"))]
       : []),
   ],
-  run: ({ context: user, input }) =>
-    promiseEffect(() => writeDatabaseConnection(user, input)),
+  run: ({ context: user, input, subject }) =>
+    asking({ subject, user }).pipe(
+      Effect.flatMap((asker) =>
+        promiseEffect(() => writeDatabaseConnection(user, input, asker.subject))
+      )
+    ),
   audit: ({ input }) => ({
     id: input.databaseId,
     kind: "database",
