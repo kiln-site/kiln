@@ -18,8 +18,9 @@ import {
 import { Effect, Result } from "effect"
 import { parseDocument } from "yaml"
 
-import { KilnFileError } from "@/effect/errors"
+import { ExternalServiceError, KilnFileError } from "@/effect/errors"
 import {
+  GitHubFileNotTextError,
   getGitHubTextFileEffect,
   listGitHubTopFilesEffect,
 } from "@/effect/github-api"
@@ -27,6 +28,23 @@ import {
 // The Kiln file in an App's repository: reading it at a branch or a commit,
 // and what it makes of the App's configuration. Hearth reads it, since
 // Hearth keeps the configuration; a Relay only ever builds what that says.
+
+/**
+ * A failure to do with a Kiln file that something else caused: GitHub, or
+ * a Relay. Its message says why in the other's words. Its summary says so
+ * only where those are Hearth's own, for a refusal of GitHub's marked as
+ * one.
+ */
+export function kilnFileFailure(what: string, cause: unknown, after = "") {
+  const said = cause instanceof Error ? cause.message : String(cause)
+  const own =
+    (cause instanceof ExternalServiceError && cause.refusal !== undefined) ||
+    cause instanceof GitHubFileNotTextError
+  return new KilnFileError({
+    message: `${what} (${said})${after}`,
+    summary: `${what}${own ? ` (${said})` : ""}${after}`,
+  })
+}
 
 /**
  * A repository's Kiln file, read, or what is wrong with it. `diagnostic`
@@ -94,6 +112,10 @@ export const readKilnFileAtEffect = Effect.fn("KilnFile.readAt")(function* (
     Effect.map((text) => ({ text })),
     Effect.catchTag("GitHubFileNotTextError", () =>
       Effect.succeed({ problem: "It isn't UTF-8 text" })
+    ),
+    Effect.catchIf(
+      (cause) => cause.refusal === "too_large",
+      () => Effect.succeed({ problem: "It is too large to be a Kiln file" })
     )
   )
   if ("problem" in read) {
@@ -148,12 +170,11 @@ export const readKilnMountedFilesEffect = Effect.fn("KilnFile.mounted")(
         ref,
         APP_MOUNT_FILE_MAX_LENGTH
       ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new KilnFileError({
-              message: `mounts: ${path} couldn't be read from the repository (${cause.message})`,
-              summary: `mounts: ${path} couldn't be read from the repository`,
-            })
+        Effect.mapError((cause) =>
+          kilnFileFailure(
+            `mounts: ${path} couldn't be read from the repository`,
+            cause
+          )
         ),
         Effect.map((content) => [path, content] as const)
       )

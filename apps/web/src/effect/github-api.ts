@@ -504,6 +504,7 @@ const githubFileBytes = Effect.fnUntraced(function* (
   if (file.size > maxBytes || file.encoding !== "base64") {
     return yield* ExternalServiceError.make({
       message: `${path} is too large to show`,
+      refusal: "too_large",
       service: "GitHub",
     })
   }
@@ -665,8 +666,9 @@ function githubStatusFailure(
   if (status === 401) {
     return { message: "GitHub rejected Kiln's app credentials" }
   }
+  // A 429 is a rate limit whatever it says; a 403 is one when it says so.
   if (status === 403 || status === 429) {
-    return message?.toLowerCase().includes("rate limit")
+    return status === 429 || message?.toLowerCase().includes("rate limit")
       ? {
           message:
             "GitHub's rate limit was reached; try again in a few minutes",

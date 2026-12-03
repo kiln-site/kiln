@@ -20,6 +20,7 @@ import { dnsKey } from "@/lib/dns-operations"
 import {
   kilnConfiguration,
   kilnConfigurationProblem,
+  kilnFileFailure,
   readKilnFileAtEffect,
   readKilnMountedFilesEffect,
 } from "@/lib/kiln-file.server"
@@ -30,7 +31,7 @@ import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeBrickVolumes } from "@/server/app-brick-volumes.server"
 import { requireKilnSettings } from "@/server/kiln-file-install.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
-import { errorText, usable } from "@/server/kiln-file.server"
+import { usable } from "@/server/kiln-file.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 
 // A followed Kiln file, applied: an App's settings made again from the file
@@ -134,11 +135,12 @@ const applyKilnFile = resourceOperation({
       promiseEffect(() =>
         makeBrickVolumes(subject, relay, planned.volumes)
       ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new KilnFileError({
-              message: `${path}: its volumes couldn't be made on ${relay.name} (${errorText(cause)}). Deploy again, or take them out of the file.`,
-            })
+        Effect.mapError((cause) =>
+          kilnFileFailure(
+            `${path}: its volumes couldn't be made on ${relay.name}`,
+            cause,
+            ". Deploy again, or take them out of the file."
+          )
         )
       )
     )
@@ -310,11 +312,12 @@ async function applyFollowed(
       ).pipe(
         // With why: one that is gone, too large or out of reach each
         // says so.
-        Effect.mapError(
-          (cause) =>
-            new KilnFileError({
-              message: `${path} couldn't be read at this commit (${cause.message}). Fix it there, or stop following the file.`,
-            })
+        Effect.mapError((cause) =>
+          kilnFileFailure(
+            `${path} couldn't be read at this commit`,
+            cause,
+            ". Fix it there, or stop following the file."
+          )
         )
       )
       const usableFile = yield* usable(read, input.repository)

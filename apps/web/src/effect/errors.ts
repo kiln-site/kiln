@@ -202,9 +202,9 @@ export class KilnFileError extends Schema.TaggedError<KilnFileError>()(
   {
     message: Schema.String,
     /**
-     * The same in Hearth's words alone, when `message` carries a parser's
-     * or GitHub's own, which can quote the file: what is said where only
-     * Hearth's words go.
+     * The same in Hearth's words alone, when `message` carries a parser's,
+     * GitHub's or a Relay's own, or quotes the file: what is said where
+     * only Hearth's words go. One without it says nothing else.
      */
     summary: Schema.optional(Schema.String),
   }
@@ -241,7 +241,7 @@ export class ExternalServiceError extends Schema.TaggedError<ExternalServiceErro
      * service.
      */
     refusal: Schema.optional(
-      Schema.Literals(["forbidden", "not_found", "rate_limited"])
+      Schema.Literals(["forbidden", "not_found", "rate_limited", "too_large"])
     ),
     cause: Schema.optional(Schema.Defect()),
   }
