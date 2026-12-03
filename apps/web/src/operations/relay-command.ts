@@ -16,7 +16,10 @@ import { Activity } from "effect/workflow"
 import { RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
-import { settleRelayChange } from "@/lib/hearth-audit.server"
+import {
+  relayChangeFailure,
+  settleRelayChange,
+} from "@/lib/hearth-audit.server"
 import { relayJournal, relayRpc } from "@/lib/relay-connection"
 
 import { CurrentOperation } from "./current"
@@ -279,7 +282,8 @@ const settle = <A, R>(
               settleRelayChange({ errorCode, operationId: command.id, outcome })
             )
           ).pipe(
-            Effect.timeoutOption(AUDIT_SETTLE_WAIT),
+            // Waited for this long; the write itself goes on.
+            Effect.timeout(AUDIT_SETTLE_WAIT),
             Effect.catchCause((cause) =>
               Effect.logWarning(
                 "Couldn't record how a Relay change went",
@@ -303,7 +307,16 @@ const settle = <A, R>(
               retryable: false,
             })
           }
-          const reply = yield* send
+          // A send its Relay turned away for good ends the step, with how
+          // that send went as what became of the change. One that only
+          // found the Relay away is tried again, and settled then.
+          const reply = yield* send.pipe(
+            Effect.tapError((error) => {
+              if (relayIsAway(error)) return Effect.void
+              const { errorCode, outcome } = relayChangeFailure(error)
+              return settled(outcome, errorCode)
+            })
+          )
           yield* settled("succeeded")
           return yield* decode(reply)
         }

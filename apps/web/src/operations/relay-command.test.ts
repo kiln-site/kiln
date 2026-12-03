@@ -25,7 +25,7 @@ const relay = vi.hoisted(() => ({
     | { status: "succeeded"; result: unknown }
     | { code: string; message: string; retryable: boolean; status: "failed" }
   >(),
-  next: null as null | "loses-reply-and-rebuilds" | "withdraws",
+  next: null as null | "loses-reply-and-rebuilds" | "refuses" | "withdraws",
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -86,6 +86,15 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       throw RelayUnavailableError.make({
         code: "operation_conflict",
         message: "That command ID already has an outcome",
+        retryable: false,
+      })
+    }
+    // Turned away for good, before it was taken in.
+    if (relay.next === "refuses") {
+      relay.next = null
+      throw RelayUnavailableError.make({
+        code: "forbidden",
+        message: "This client may not start game servers",
         retryable: false,
       })
     }
@@ -206,6 +215,22 @@ describeMysql("Relay commands from durable operations", () => {
               { errorCode: "operation_withdrawn", outcome: "not_run" },
               { errorCode: null, outcome: "succeeded" },
             ]
+          )
+
+          // One its Relay turns away for good ends the step, and is
+          // recorded as it went: it never ran.
+          yield* resetDatabase
+          yield* insertRelay("relay-one")
+          resetRelay()
+          relay.next = "refuses"
+          const refused = yield* runToEnd("refused")
+          assert.strictEqual(refused?.state, "failed")
+          assert.deepStrictEqual(relay.applied, [])
+          assert.deepStrictEqual(
+            (yield* listAuditEvents({ limit: 10 })).map(
+              ({ errorCode, outcome }) => ({ errorCode, outcome })
+            ),
+            [{ errorCode: "forbidden", outcome: "not_run" }]
           )
         }).pipe(TestClock.withLive)
     )

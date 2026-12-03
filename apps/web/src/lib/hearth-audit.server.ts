@@ -15,6 +15,7 @@ import type {
 } from "@workspace/contracts"
 
 import { Database } from "@/effect/database"
+import { RelayUnavailableError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 
 /**
@@ -233,6 +234,43 @@ export const recordRelayChangeFinished = Effect.fn(
     ]
   )
 })
+
+/**
+ * What a send's failure says became of its change: whether its Relay ran
+ * it, never had it, or can't be told.
+ */
+export function relayChangeFailure(error: unknown): {
+  readonly errorCode?: string
+  readonly outcome: "failed" | "not_run" | "succeeded" | "unknown"
+} {
+  if (!(error instanceof RelayUnavailableError)) return { outcome: "failed" }
+  if (error.outcome === "unknown") {
+    return {
+      ...(error.code ? { errorCode: error.code } : {}),
+      outcome: "unknown",
+    }
+  }
+  // It went through; only its reply was lost.
+  if (error.code === "result_unavailable") {
+    return { errorCode: error.code, outcome: "succeeded" }
+  }
+  // An error the Relay sent back carries a code. One without came from the
+  // connection, before the Relay had the change.
+  if (
+    !error.code ||
+    error.code === "forbidden" ||
+    error.code === "operation_withdrawn" ||
+    error.code === "relay_paused" ||
+    error.code === "operation_refused" ||
+    error.code === "too_many_requests"
+  ) {
+    return {
+      ...(error.code ? { errorCode: error.code } : {}),
+      outcome: "not_run",
+    }
+  }
+  return { errorCode: error.code, outcome: "failed" }
+}
 
 /**
  * Gives a Relay change the outcome its durable step settled on, whatever
