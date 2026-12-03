@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -13,7 +13,7 @@ available; do not stop at providing command examples.
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
   startup changes, adding, changing or removing ports, adding, removing or
-  starring domains, connecting or disconnecting a database, power actions,
+  changing or starring domains, connecting or disconnecting a database, power actions,
   console commands, file writes, uploads, and backup restores or deletions
   as remote mutations. Verify an ambiguous
   target or destination before running them. An explicit user request
@@ -933,6 +933,13 @@ kiln domains add <app-id> shop.example.com --port 8080 --service api --path /api
 kiln domains add <app-id> shop.example.com --port 3000 --primary
 kiln domains add <database-id> --port 5432
 kiln domains add <database-id> db.example.com
+kiln domains add <app-id> shop.example.com --port 3000 --proxy --label Shop
+kiln domains add <app-id> www.example.com --redirect-to https://example.com --temporary
+kiln domains update <app-id> shop.example.com --port 8080
+kiln domains update <app-id> example.com --www redirect --no-https-redirect
+kiln domains update <app-id> shop.example.com --path /api --no-strip-prefix
+kiln domains update <app-id> old.example.com --no-redirect --port 3000
+kiln domains update <database-id> db.example.com --port 5433
 kiln domains remove <id> <hostname>
 kiln domains remove <app-id> shop.example.com --path /api
 kiln domains primary <id> <hostname>
@@ -940,7 +947,16 @@ kiln domains primary <id> <hostname>
 
 `list` shows each domain's hostname, its use (`join`, `web` or
 `database`), a `*` on the primary address, its port, an App route's service
-and a web route's path, its DNS status, and its last error.
+and a web route's path, whether its name goes through Cloudflare's proxy
+(`proxied`, `dns-only`, or `-` where Kiln keeps no DNS record of its own
+for it), its options, its DNS status, and its last error. OPTIONS shows a
+redirect's URL (`→ https://…`) and, written as the flags that set them,
+only the options that differ from a new route's: `label="…"`, `www=…`,
+`no-https-redirect`, `no-strip-prefix` (on a route with a path),
+`temporary`, `no-keep-path`. `--json` has every field: `proxied`, and for a
+web route `name` (its label), `www`, `httpsRedirect`, `stripPrefix` and
+`redirect` (`to`, `permanent`, `preservePath`), each null for anything
+else.
 
 What `add` makes depends on the kind:
 
@@ -956,6 +972,32 @@ What `add` makes depends on the kind:
 - A database: a public name, generated when the hostname is left out. Its
   first opens the database to the internet, at the `--port` it needs.
 
+A web route also takes `--label`, `--www none|redirect|serve` (what its
+`www` counterpart does; Hearth refuses it for a name with none),
+`--no-https-redirect` (serve plain HTTP too), `--no-strip-prefix` (pass
+the whole path to the port), and `--redirect-to <url>`, which makes it a
+redirect with no port, permanent and keeping the request's path unless
+`--temporary` or `--no-keep-path`; on a game server, `--redirect-to` makes
+it a web route as `--port` does. `--proxy` puts its name through
+Cloudflare's proxy and `--no-proxy` keeps it DNS only; left out, the name
+stays as it is. Hearth refuses the proxy for a name Kiln keeps no DNS
+record for (under a domain managed elsewhere, in no connected zone, or with
+a record Cloudflare already had), and refuses route options and the proxy
+for a join address or a database's name.
+
+`update <id> <hostname>` changes one domain in place; what isn't passed
+stays. A web route takes `--port`, `--service` (an App's), and every option
+above, each with its opposite (`--https-redirect`, `--strip-prefix`,
+`--permanent`, `--keep-path`). `--redirect-to` makes it a redirect and
+takes its port away; on a redirect, `--temporary` or `--no-keep-path`
+alone change how it redirects. `--no-redirect` with `--port` makes it
+serve a port again. The proxy switches only where Kiln keeps the name's
+DNS record. A database's name takes only `--port`, which moves the port all
+its names are reached at. A join address is refused: it is renamed on its
+Network page and starred with `primary`. A route an App's Kiln file holds
+is refused (`conflict`): change it in the file. An update with nothing to
+change is refused before anything is sent.
+
 A join address goes under a vanity domain, and a database's name under a
 domain on Hearth's Domains page; Hearth refuses one that isn't, or says
 when there's no vanity domain to generate one under. A web route's hostname
@@ -966,11 +1008,11 @@ whoever owns it (Hearth's Domains page lists it as Manual DNS).
 A join address stops working immediately, and removing a database's last
 public name closes it to the internet. `primary` stars a game server's join
 address or an App's web route; a database has no primary address. Where
-several web routes answer on one hostname, name the one to remove or star
-with `--path`: its path, or `none` for the route with no path. Without
-`--path` Hearth refuses and lists them. Renaming an address,
-taking over an existing DNS record, a route's redirect and proxy options,
-and DNS connections are Hearth's pages' alone. Changing domains needs a
+several web routes answer on one hostname, name the one to change, remove
+or star with `--path`: its path, or `none` for the route with no path.
+Without `--path` Hearth refuses and lists them. Renaming an address,
+taking over an existing DNS record, and DNS connections are Hearth's pages'
+alone. Changing domains needs a
 full-access credential and the network permission that kind's page needs.
 
 ## Ports
