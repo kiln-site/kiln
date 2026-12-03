@@ -123,6 +123,7 @@ export const RelayConnectionToastMonitor = React.memo(
             if (latest.updating || isRelaySystemUpdateActive(relayId)) {
               // An update began while it was away; its return is the
               // update's, as when the drop is seen during one.
+              previouslyUpdating.current.add(relayId)
               noteRelayDisconnectedDuringUpdate(relayId)
               return
             }
