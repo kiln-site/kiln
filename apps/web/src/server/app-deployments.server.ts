@@ -1,5 +1,8 @@
 import {
   appConfigSchema,
+  appGitHubBuildPaths,
+  appRepositoryPathSchema,
+  githubBranchNameSchema,
   relayDeploymentLogSchema,
   type AppGitHubBuild,
   type RelayDeploymentLog,
@@ -48,6 +51,7 @@ import {
   updateAppConfigEffect,
 } from "@/effect/managed-apps"
 import {
+  InvalidRequestError,
   KilnFileError,
   RelayUnavailableError,
   StateConflictError,
@@ -86,6 +90,7 @@ import {
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
   connectionRepository,
+  onlyUsableConnection,
   requireConnectionUse,
 } from "@/server/github-sync.server"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -664,19 +669,23 @@ const appSourceFileMaxBytes: Record<AppGitHubBuild, number> = {
 
 /**
  * Points the app at a repository and makes it the app's source. Saving one
- * needs the source's owner, or an administrator, like a sync.
+ * needs the source's owner, or an administrator, like a sync. What the page
+ * always sends and the CLI may leave out is the source saved now's, read
+ * while its lane is held: the GitHub source it reads through (or the
+ * caller's one usable source), what it builds and where, whether pushes
+ * deploy, and its branch while the repository is the same one.
  */
 export async function saveAppGitHubSourceHandler(
   user: AuthenticatedUser,
   data: {
     appId: string
-    autoDeploy: boolean
+    autoDeploy?: boolean
     /** Its repository's default branch when none is named. */
     branch?: string
-    build: AppGitHubBuild
-    connectionId: string
+    build?: AppGitHubBuild
+    connectionId?: string
     deploy: boolean
-    path: string
+    path?: string
     relayId: string
     repository: string
   },
@@ -684,6 +693,18 @@ export async function saveAppGitHubSourceHandler(
   subject?: string
 ) {
   const { app, relay } = await authorizedAppFor(user, data, "app.manage")
+  // As its Source dialog checks them, for every caller: a branch or a path
+  // either refuses would be saved, and the App could never deploy.
+  const asked = {
+    branch:
+      data.branch === undefined
+        ? undefined
+        : refusedUnless(githubBranchNameSchema.safeParse(data.branch)),
+    path:
+      data.path === undefined
+        ? undefined
+        : refusedUnless(appRepositoryPathSchema.safeParse(data.path)),
+  }
   // Before the repository is saved: what an App deploys is its Brick's to
   // say while it follows one.
   if (app.brick) {
@@ -691,19 +712,23 @@ export async function saveAppGitHubSourceHandler(
       message: `What it deploys is set by its Brick, ${app.brick.name}. Detach it from the Brick to change it.`,
     })
   }
+  const saved = await runAppEffect(
+    "apps.github.source",
+    loadAppGitHubSourceEffect(data.appId)
+  )
+  const build = data.build ?? saved?.build ?? "dockerfile"
+  const path =
+    asked.path ??
+    (saved && saved.build === build ? saved.path : appGitHubBuildPaths[build])
+  const sameRepository =
+    saved?.repository.toLowerCase() === data.repository.toLowerCase()
   // What it builds, and from where, is its Kiln file's to say while it
   // follows one: the next deployment would put it back. Which repository
   // and branch that is stays its owner's.
-  if (app.kilnFile) {
-    const saved = await runAppEffect(
-      "apps.github.source",
-      loadAppGitHubSourceEffect(data.appId)
-    )
-    if (saved && (saved.build !== data.build || saved.path !== data.path)) {
-      throw new KilnFileError({
-        message: heldByKilnFileMessage("What it builds", app.kilnFile),
-      })
-    }
+  if (app.kilnFile && saved && (saved.build !== build || saved.path !== path)) {
+    throw new KilnFileError({
+      message: heldByKilnFileMessage("What it builds", app.kilnFile),
+    })
   }
   // Changing its source is configuring it; deploying it at once is a deploy.
   if (data.deploy) await authorizedAppFor(user, data, "instance.deploy")
@@ -713,22 +738,30 @@ export async function saveAppGitHubSourceHandler(
       retryable: true,
     })
   }
+  const connectionId =
+    data.connectionId ??
+    saved?.connectionId ??
+    (await onlyUsableConnection(user))
   // The repository's ID survives renames, so pushes match it after one.
   const { repository } = await connectionRepository(
     user,
-    data.connectionId,
+    connectionId,
     data.repository
   )
+  const branch =
+    asked.branch ??
+    (saved && sameRepository ? saved.branch : repository.default_branch)
+  const autoDeploy = data.autoDeploy ?? saved?.autoDeploy ?? true
   await runAppEffect(
     "apps.github.source.save",
     saveAppGitHubSourceEffect({
       appId: data.appId,
-      autoDeploy: data.autoDeploy,
-      branch: data.branch ?? repository.default_branch,
-      build: data.build,
-      connectionId: data.connectionId,
+      autoDeploy,
+      branch,
+      build,
+      connectionId,
       createdBy: user.id,
-      path: data.path,
+      path,
       repository: repository.full_name,
       repositoryId: repository.id,
     })
@@ -765,7 +798,30 @@ export async function saveAppGitHubSourceHandler(
       })
     )
   }
-  return { config, queued: data.deploy === true }
+  return {
+    config,
+    queued: data.deploy === true,
+    source: {
+      autoDeploy,
+      branch,
+      build,
+      path,
+      repository: repository.full_name,
+    },
+  }
+}
+
+// What a schema of the page's took, or its refusal in its own words, which
+// say what is wrong and never quote what was given.
+function refusedUnless<T>(
+  parsed:
+    | { success: true; data: T }
+    | { success: false; error: { issues: ReadonlyArray<{ message: string }> } }
+): T {
+  if (parsed.success) return parsed.data
+  throw new InvalidRequestError({
+    message: parsed.error.issues[0]?.message ?? "This can't be done as asked.",
+  })
 }
 
 // Deploying it at once queues a deployment, which takes its own turn. An
@@ -800,6 +856,8 @@ export async function readAppGitHubSource(
     source && {
       autoDeploy: source.autoDeploy,
       branch: source.branch,
+      build: source.build,
+      path: source.path,
       repository: source.repository,
     }
   )
@@ -854,6 +912,8 @@ async function setAppAutoDeployHandler(
   return {
     autoDeploy: data.autoDeploy,
     branch: source.branch,
+    build: source.build,
+    path: source.path,
     repository: source.repository,
   }
 }

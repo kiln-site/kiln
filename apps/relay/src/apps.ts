@@ -32,6 +32,9 @@ import type {
   ServiceResourceLimits,
 } from "@workspace/contracts"
 import {
+  appEnvironmentReserved,
+  appEnvironmentUnreadLine,
+  appEnvironmentVariables,
   appMountFileName,
   appServiceNameSchema,
   CPU_LIMIT_MILLIS_PER_CORE,
@@ -203,10 +206,6 @@ function appHealthcheck(
       }
     : {}
 }
-// Variables Docker and Compose read themselves; an app's environment can't
-// steer the Relay's own Docker client with them.
-const RESERVED_ENVIRONMENT =
-  /^(?:PATH|HOME|DOCKER_\w*|COMPOSE_\w*|BUILDKIT_\w*|BUILDX_\w*)$/u
 
 interface ContainerInspect {
   Config: {
@@ -2828,32 +2827,30 @@ export class AppDriver {
     return found
   }
 
+  // Read as Hearth reads it (app-environment.ts in contracts), without the
+  // variables Docker and Compose read themselves.
   #environment(
     appId: string,
     deployment: Deployment,
     config: AppConfig
   ): Record<string, string> {
-    const environment: Record<string, string> = {}
-    for (const [index, raw] of config.environment.split("\n").entries()) {
-      const line = raw.trim()
-      if (!line || line.startsWith("#")) continue
-      const match = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/u)
-      if (!match) {
-        throw new Error(`Environment line ${index + 1} is not KEY=VALUE`)
-      }
-      const [, key, value] = match
-      if (RESERVED_ENVIRONMENT.test(key!)) {
+    const unread = appEnvironmentUnreadLine(config.environment)
+    if (unread !== null) {
+      throw new Error(`Environment line ${unread} is not KEY=VALUE`)
+    }
+    const environment = new Map<string, string>()
+    for (const [key, value] of appEnvironmentVariables(config.environment)) {
+      if (appEnvironmentReserved(key)) {
         this.#log(
           appId,
           deployment,
           `Skipping reserved variable ${key}`,
           "warn"
         )
-        continue
-      }
-      environment[key!] = unquote(value!)
+      } else environment.set(key, value)
     }
-    return environment
+    // Each its own property, whatever an object would make of its name.
+    return Object.fromEntries(environment)
   }
 
   async #stream(
@@ -3629,18 +3626,6 @@ function shellWords(input: string): Array<string> {
   if (quote) throw new Error("The start command has an unclosed quote")
   if (started) words.push(current)
   return words
-}
-
-function unquote(value: string): string {
-  const trimmed = value.trim()
-  if (
-    trimmed.length >= 2 &&
-    (trimmed[0] === '"' || trimmed[0] === "'") &&
-    trimmed.at(-1) === trimmed[0]
-  ) {
-    return trimmed.slice(1, -1)
-  }
-  return trimmed
 }
 
 // The TCP ports a container says it listens on, from Docker's `80/tcp`

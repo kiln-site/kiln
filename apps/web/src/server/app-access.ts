@@ -1,10 +1,18 @@
 import type { RowDataPacket } from "mysql2/promise"
 import {
+  APP_ENVIRONMENT_NAME_PATTERN,
   appConfigSchema,
+  appEnvironmentHolds,
+  appEnvironmentReserved,
   appMountsSchema,
+  changeAppEnvironment,
   permissionRelayReach,
 } from "@workspace/contracts"
-import type { AppConfig, AppMount } from "@workspace/contracts"
+import type {
+  AppConfig,
+  AppEnvironmentChange,
+  AppMount,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 import type { z } from "zod"
 
@@ -15,6 +23,7 @@ import {
   type AppBrickRecord,
   type AppKilnFile,
 } from "@/effect/managed-apps"
+import { InvalidRequestError } from "@/effect/errors"
 import { ownerDisplayName } from "@/effect/relay-owners"
 import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
 import { runAppEffect } from "@/effect/runtime"
@@ -138,23 +147,103 @@ export async function getAppConfigHandler(
     // The names of the variables it set are part of the environment, which
     // only those who manage the App read.
     kilnFile: app.kilnFile
-      ? { ...app.kilnFile, environment: canManage ? app.kilnFile.environment : [] }
+      ? {
+          ...app.kilnFile,
+          environment: canManage ? app.kilnFile.environment : [],
+        }
       : null,
   }
 }
 
 /**
+ * Variables of its environment to set and remove, each by its name, rather
+ * than its whole text as the page's editor saves it.
+ */
+export interface AppVariablesChange {
+  set: ReadonlyArray<{ name: string; value: string }>
+  unset: ReadonlyArray<string>
+}
+
+/** What a change by name did to each variable it names. Names only. */
+export type AppVariablesChanged = Omit<AppEnvironmentChange, "environment">
+
+/**
+ * The environment saved now with the variables changed, every other line
+ * kept as it was written, and what changed. A refusal names a variable and
+ * never its value.
+ */
+export function changedAppEnvironment(
+  environment: string,
+  change: AppVariablesChange
+): AppEnvironmentChange {
+  const named = [...change.set.map(({ name }) => name), ...change.unset]
+  // Not said back: text that isn't a name may be a value given as one.
+  if (
+    named.some(
+      (name) => !APP_ENVIRONMENT_NAME_PATTERN.test(name) || name.length > 256
+    )
+  ) {
+    throw new InvalidRequestError({
+      message:
+        "A variable's name is letters, digits and underscores, not starting with a digit",
+    })
+  }
+  // A name the Relay keeps for itself would be said set, and set nothing.
+  const reserved = change.set.find(({ name }) => appEnvironmentReserved(name))
+  if (reserved) {
+    throw new InvalidRequestError({
+      message: `${reserved.name} is a name the Relay keeps for itself, and sets for no App`,
+    })
+  }
+  const unheld = change.set.find(({ value }) => !appEnvironmentHolds(value))
+  if (unheld) {
+    throw new InvalidRequestError({
+      message: `The value of ${unheld.name} has a line break or a NUL, which an environment can't hold`,
+    })
+  }
+  const changed = changeAppEnvironment(environment, {
+    set: new Map(change.set.map(({ name, value }) => [name, value])),
+    unset: change.unset,
+  })
+  if (
+    !appConfigSchema.shape.environment.safeParse(changed.environment).success
+  ) {
+    throw new InvalidRequestError({
+      message: "The environment would be longer than an App's can be",
+    })
+  }
+  return changed
+}
+
+/**
  * Saves only the fields an edit changes, into the config saved now. A path
  * on the node reaches anything on it, so mounting a new one takes the
- * permission that edits the host's files.
+ * permission that edits the host's files. Variables named in `variables`
+ * are changed in the environment saved then, so one someone else saved
+ * meanwhile is kept.
  */
 export async function updateAppConfigHandler(
   user: AuthenticatedUser,
-  data: { appId: string; config: unknown; relayId: string },
+  data: {
+    appId: string
+    config: unknown
+    relayId: string
+    variables?: AppVariablesChange
+  },
   /** How its Relay is told who asked, as their operation has it. */
   subject?: string
-): Promise<AppConfig> {
+): Promise<{
+  config: AppConfig
+  /** What changing `variables` did, by name; null when none were named. */
+  variables: AppVariablesChanged | null
+}> {
   const patch = appConfigPatchSchema.parse(data.config)
+  const { variables } = data
+  if (variables && patch.environment !== undefined) {
+    throw new InvalidRequestError({
+      message: "Change the environment's text or its variables, not both",
+    })
+  }
   const { app } = await authorizedAppFor(user, data, "app.manage")
   if (patch.mounts && mountsNewHostPath(app.config, patch.mounts)) {
     await requireRelayPermission({
@@ -163,15 +252,40 @@ export async function updateAppConfigHandler(
       user,
     })
   }
-  return runAppEffect(
+  // Read while its lane is held: a change by name that changes nothing
+  // saves nothing, and tells its Relay nothing.
+  const what = (change: AppEnvironmentChange) => {
+    const { environment: _text, ...named } = change
+    return named
+  }
+  if (variables && Object.keys(patch).length === 0) {
+    const change = changedAppEnvironment(app.config.environment, variables)
+    if (change.set.length === 0 && change.removed.length === 0) {
+      return { config: app.config, variables: what(change) }
+    }
+  }
+  // As the save found it, holding the App's row.
+  const saved: { change: AppEnvironmentChange | null } = { change: null }
+  const config = await runAppEffect(
     "apps.config.save",
     updateAppConfigEffect(
       data.relayId,
       data.appId,
-      (current) => appConfigSchema.parse({ ...current, ...patch }),
+      (current) => {
+        const change = variables
+          ? changedAppEnvironment(current.environment, variables)
+          : null
+        saved.change = change
+        return appConfigSchema.parse({
+          ...current,
+          ...patch,
+          ...(change ? { environment: change.environment } : {}),
+        })
+      },
       subject
     )
   )
+  return { config, variables: saved.change && what(saved.change) }
 }
 
 // Whether mounts mount a path on the node the saved config doesn't, in the
@@ -400,13 +514,18 @@ export const changeAppConfig = resourceOperation({
     appId: string
     config: z.infer<typeof appConfigPatchSchema>
     relayId: string
+    variables?: AppVariablesChange
   }) => input.appId,
   name: "app.config.update",
   lock: { part: "config" },
   doing: "Changing this App's configuration",
   permission: () => "app.manage",
   run: async (user, data, subject) => {
-    const config = await updateAppConfigHandler(user, data, subject)
+    const { config, variables } = await updateAppConfigHandler(
+      user,
+      data,
+      subject
+    )
     publishAppChange(data.relayId, false)
     // Which volumes the app uses shows on the Relay's Volumes page.
     if (data.config.mounts) {
@@ -417,6 +536,6 @@ export const changeAppConfig = resourceOperation({
         type: "hearth.invalidate",
       })
     }
-    return { config }
+    return { config, variables }
   },
 })

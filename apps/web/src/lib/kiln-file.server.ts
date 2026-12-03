@@ -306,7 +306,10 @@ export function heldByKilnFile(
   if (next.environment === saved.environment) return null
   const before = appEnvironmentVariables(saved.environment)
   const after = appEnvironmentVariables(next.environment)
-  return held.environment.find((name) => before[name] !== after[name]) ?? null
+  return (
+    held.environment.find((name) => before.get(name) !== after.get(name)) ??
+    null
+  )
 }
 
 /** What a Kiln file makes of an App's configuration. */
@@ -348,8 +351,8 @@ export function kilnConfiguration(input: {
   // Its variables: the file's in place of those it set before.
   const before = appEnvironmentVariables(config.environment)
   for (const [name, value] of Object.entries(file.environment)) {
-    if (!Object.hasOwn(before, name)) changes.push(`Set ${name}`)
-    else if (before[name] !== value) changes.push(`Changed ${name}`)
+    if (!before.has(name)) changes.push(`Set ${name}`)
+    else if (before.get(name) !== value) changes.push(`Changed ${name}`)
   }
   for (const name of held?.environment ?? []) {
     if (!Object.hasOwn(file.environment, name)) changes.push(`Removed ${name}`)

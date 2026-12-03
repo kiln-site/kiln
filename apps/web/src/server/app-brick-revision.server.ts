@@ -332,8 +332,7 @@ export async function installAppBrickRevision(
         // themselves is theirs: the revision doesn't take it over.
         const own = appEnvironmentVariables(config.environment)
         const taken = Object.keys(revised.environment).find(
-          (name) =>
-            !brick.environment.includes(name) && Object.hasOwn(own, name)
+          (name) => !brick.environment.includes(name) && own.has(name)
         )
         if (taken !== undefined) {
           return Effect.fail(

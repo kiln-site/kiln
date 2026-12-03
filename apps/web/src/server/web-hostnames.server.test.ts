@@ -874,7 +874,7 @@ describeMysql("web route hostnames", () => {
           yield* Effect.promise(() =>
             runAppEffect(
               "kilnFile.routes.release",
-              releaseKilnRoutesEffect(user, { id: appId, relayId })
+              releaseKilnRoutesEffect({ user }, { id: appId, relayId })
             )
           )
           assert.deepStrictEqual(served(), ["mine.owner.example"])

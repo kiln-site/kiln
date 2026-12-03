@@ -75,7 +75,12 @@ export const followAppKilnFile = createServerFn({ method: "POST" })
     const user = await requireEligibleResourceUser()
     const { followAppKilnFile: follow } =
       await import("@/server/kiln-file-follow.server")
-    return follow(user, data)
+    // Its words, which a page shows; not the failure itself.
+    const { deployFailure: _failure, ...followed } = await follow(
+      { user },
+      data
+    )
+    return followed
   })
 
 /** Stops an App following its Kiln file: every setting is its owner's. */
@@ -85,5 +90,5 @@ export const unfollowAppKilnFile = createServerFn({ method: "POST" })
     const user = await requireEligibleResourceUser()
     const { unfollowAppKilnFile: unfollow } =
       await import("@/server/kiln-file-follow.server")
-    return unfollow(user, data)
+    return unfollow({ user }, data)
   })
