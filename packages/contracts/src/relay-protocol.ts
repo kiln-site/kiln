@@ -907,6 +907,11 @@ export const relayRefusals = {
   forbidden: "forbidden",
   /** What was asked can't be done as it is asked: fix the request. */
   invalid_input: "invalid",
+  /**
+   * A file larger than the request takes, as one read whole: fetch it
+   * another way. Its own code, so a caller with another way can offer it.
+   */
+  file_too_large: "invalid",
   /** Something the request names isn't on the Relay. */
   not_found: "not_found",
   /** Something the Relay keeps says it mustn't run now. */

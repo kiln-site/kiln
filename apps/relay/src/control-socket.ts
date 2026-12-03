@@ -2411,10 +2411,12 @@ function controlFailureFor(
 // The control code of a file refusal the Relay worded for whoever asked.
 function filesystemRefusal(
   code: string
-): "invalid_input" | "not_found" | "state_conflict" {
+): "file_too_large" | "invalid_input" | "not_found" | "state_conflict" {
   switch (code) {
     case "not_found":
       return "not_found"
+    case "file_too_large":
+      return "file_too_large"
     case "file_changed":
     case "target_exists":
       return "state_conflict"

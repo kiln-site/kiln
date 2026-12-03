@@ -92,6 +92,11 @@ new login when an authenticated profile already targets the requested Hearth.
 `kiln logout` tries to revoke the credential, then removes both the saved
 profile and its system credential even if revoking failed. If native credential
 deletion fails, the CLI reports a warning after removing the profile.
+Logging out of the active profile leaves no other profile active: until
+`--profile <name>` names a saved one or `kiln login` signs in again, a
+command says the profile isn't saved and lists the saved ones (exit 3). The
+same answer comes for `--profile` naming a profile that isn't saved; pick a
+listed one rather than signing in again.
 
 Use `--profile <name>` on any command to select a saved profile, or `--url` and
 `--token` to target a Hearth directly. `KILN_URL`, `KILN_TOKEN`, and
@@ -679,6 +684,9 @@ kiln files list <id> .
 kiln files list <id> plugins
 ```
 
+The table lists folders first, then files, each by name whatever its case;
+`--json` keeps the order Hearth answered in.
+
 Read text to stdout:
 
 ```sh
@@ -686,7 +694,11 @@ kiln files read <id> bukkit.yml
 ```
 
 Use `files read` for text inspection. Use `files download` for binary files or
-when preserving exact bytes matters.
+when preserving exact bytes matters. `files read` prints a file of at most
+2 MiB; a larger one is refused (`invalid_request`), and for a game server
+the error names the `files download` command to fetch it with. An App's
+files aren't served over SFTP, so its larger files can't be fetched by the
+CLI.
 
 Write a text file from a local file, or from standard input when the
 source is `-` or left out:

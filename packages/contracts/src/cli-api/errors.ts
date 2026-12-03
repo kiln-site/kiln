@@ -45,10 +45,14 @@ export class CliConflict extends Schema.TaggedError<CliConflict>()(
   { httpApiStatus: 409 }
 ) {}
 
-/** A malformed request, or a verb the instance's kind doesn't have. */
+/**
+ * A malformed request, or a verb the instance's kind doesn't have. `reason`
+ * is `too_large` for a file larger than the request takes, which another
+ * command may fetch.
+ */
 export class CliInvalid extends Schema.TaggedError<CliInvalid>()(
   "CliInvalid",
-  fields,
+  { ...fields, reason: Schema.optionalKey(Schema.Literal("too_large")) },
   { httpApiStatus: 400 }
 ) {}
 

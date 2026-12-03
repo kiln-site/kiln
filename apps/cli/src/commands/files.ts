@@ -1,12 +1,12 @@
 import { basename } from "node:path"
 
-import type { CliDirectory } from "@workspace/contracts"
+import type { CliDirectory, CliInvalid } from "@workspace/contracts"
 import { Effect, Option } from "effect"
 import { Argument, Command } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { forceFlag, refuseToReplace } from "../downloads.js"
-import { usageError } from "../errors.js"
+import { commandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
 import { answer, formatBytes, line, tableOr } from "../output.js"
 import {
@@ -22,6 +22,21 @@ import { downloadSftpFileEffect, uploadSftpFileEffect } from "../sftp.js"
 // game server's files only.
 
 type Entry = (typeof CliDirectory.Type)["entries"][number]
+
+// Folders first, then files, each by name whatever its case. `--json`
+// keeps Hearth's order: it is the API's answer, passed on as it is.
+const sortedForPeople = (entries: ReadonlyArray<Entry>) =>
+  [...entries].sort(
+    (left, right) =>
+      Number(right.kind === "directory") - Number(left.kind === "directory") ||
+      compareNames(left.path, right.path)
+  )
+
+const compareNames = (left: string, right: string) => {
+  const a = left.toLowerCase()
+  const b = right.toLowerCase()
+  return a < b ? -1 : a > b ? 1 : 0
+}
 
 const list = Command.make(
   "list",
@@ -46,7 +61,7 @@ const list = Command.make(
         tableOr(
           "No files found.",
           ["PATH", "SIZE"],
-          listed.entries.map((entry) => [
+          sortedForPeople(listed.entries).map((entry) => [
             // A directory's path ends in / as Hearth answers it.
             entry.kind === "directory" && !entry.path.endsWith("/")
               ? `${entry.path}/`
@@ -65,11 +80,54 @@ const read = Command.make(
   asking(({ id, path }) =>
     Effect.gen(function* () {
       const { api } = yield* Hearth
-      const file = yield* api.files.read({ params: { id }, query: { path } })
+      const file = yield* api.files
+        .read({ params: { id }, query: { path } })
+        .pipe(
+          Effect.catchIf(
+            (refusal): refusal is CliInvalid =>
+              refusal._tag === "CliInvalid" && refusal.reason === "too_large",
+            (refusal) => tooLargeToRead(id, path, refusal)
+          )
+        )
       return answer(file, ({ content }) => content)
     })
   )
 ).pipe(Command.withDescription("Print a file"))
+
+// A path as it can be pasted after a command: quoted when a shell would
+// otherwise split or expand it, and after `--` when it would read as a flag.
+const shellArgument = (value: string) => {
+  const quoted = /^[A-Za-z0-9._/-]+$/u.test(value)
+    ? value
+    : `'${value.replaceAll("'", "'\\''")}'`
+  return value.startsWith("-") ? `-- ${quoted}` : quoted
+}
+
+// The Relay hands over a file whole only up to what its editor opens. A
+// game server's larger file comes over SFTP; an App's files aren't served
+// there, so it has no other way to offer.
+const tooLargeToRead = Effect.fn("cli.files.tooLargeToRead")(function* (
+  id: string,
+  path: string,
+  refusal: CliInvalid
+) {
+  const { api } = yield* Hearth
+  const kind = yield* api.instances.info({ params: { id } }).pipe(
+    Effect.map((found) => found.kind),
+    Effect.orElseSucceed(() => null)
+  )
+  return yield* commandError({
+    code: "invalid_request",
+    message:
+      kind === "server"
+        ? `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id} ${shellArgument(path)}\`.`
+        : `${path} is too large to print with \`kiln files read\`.`,
+    ...(refusal.requestId === undefined
+      ? {}
+      : { requestId: refusal.requestId }),
+    ...(refusal.detail === undefined ? {} : { detail: refusal.detail }),
+  })
+})
 
 const download = Command.make(
   "download",
