@@ -15,7 +15,7 @@ import {
   type KilnFile,
   type KilnMount,
 } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Result } from "effect"
 import { parseDocument } from "yaml"
 
 import { KilnFileError } from "@/effect/errors"
@@ -28,18 +28,52 @@ import {
 // and what it makes of the App's configuration. Hearth reads it, since
 // Hearth keeps the configuration; a Relay only ever builds what that says.
 
-/** A repository's Kiln file, read, or what is wrong with it. */
+/**
+ * A repository's Kiln file, read, or what is wrong with it. `diagnostic`
+ * is its parser's own account of that, which quotes the file: it is for
+ * whoever is shown the file's problem on a page, and goes nowhere that
+ * takes only Hearth's words.
+ */
 export type RepositoryKilnFile = { path: string } & (
   | { file: KilnFile }
-  | { problem: string }
+  | { problem: string; diagnostic?: string }
 )
 
-function documentOf(path: string, text: string): unknown {
-  if (path.endsWith(".json")) return JSON.parse(text)
+/** A Kiln file's problem as a page says it: the parser's account, if any. */
+export const kilnFileProblemShown = (read: {
+  problem: string
+  diagnostic?: string
+}) => read.diagnostic ?? read.problem
+
+function documentOf(
+  path: string,
+  text: string
+): { document: unknown } | { problem: string; diagnostic: string } {
+  const unparsed = (problem: string) => (cause: unknown) => ({
+    diagnostic: cause instanceof Error ? cause.message : String(cause),
+    problem,
+  })
+  if (path.endsWith(".json")) {
+    return Result.try({
+      try: () => ({ document: JSON.parse(text) as unknown }),
+      catch: unparsed("It isn't valid JSON"),
+    }).pipe(Result.merge)
+  }
   const document = parseDocument(text, { prettyErrors: true, uniqueKeys: true })
   const [error] = document.errors
-  if (error) throw new Error(error.message)
-  return document.toJS({ maxAliasCount: 20 })
+  if (error) {
+    const at = error.linePos?.[0]
+    return {
+      diagnostic: error.message,
+      problem: at
+        ? `It isn't valid YAML at line ${at.line}, column ${at.col}`
+        : "It isn't valid YAML",
+    }
+  }
+  return Result.try({
+    try: () => ({ document: document.toJS({ maxAliasCount: 20 }) as unknown }),
+    catch: unparsed("It isn't valid YAML"),
+  }).pipe(Result.merge)
 }
 
 /** The Kiln file at a path of a repository, at a branch or commit. */
@@ -65,17 +99,13 @@ export const readKilnFileAtEffect = Effect.fn("KilnFile.readAt")(function* (
   if ("problem" in read) {
     return { path, problem: read.problem } satisfies RepositoryKilnFile
   }
-  const { text } = read
-  const document = yield* Effect.try({
-    try: () => documentOf(path, text),
-    catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
-  }).pipe(Effect.result)
-  if (document._tag === "Failure") {
-    return { path, problem: document.failure } satisfies RepositoryKilnFile
+  const parsed = documentOf(path, read.text)
+  if ("problem" in parsed) {
+    return { path, ...parsed } satisfies RepositoryKilnFile
   }
   return {
     path,
-    ...readKilnFile(document.success),
+    ...readKilnFile(parsed.document),
   } satisfies RepositoryKilnFile
 })
 
@@ -122,6 +152,7 @@ export const readKilnMountedFilesEffect = Effect.fn("KilnFile.mounted")(
           (cause) =>
             new KilnFileError({
               message: `mounts: ${path} couldn't be read from the repository (${cause.message})`,
+              summary: `mounts: ${path} couldn't be read from the repository`,
             })
         ),
         Effect.map((content) => [path, content] as const)

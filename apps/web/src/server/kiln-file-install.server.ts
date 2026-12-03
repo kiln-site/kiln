@@ -18,6 +18,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   kilnConfiguration,
   kilnConfigurationProblem,
+  kilnFileProblemShown,
   readKilnMountedFilesEffect,
   readRepositoryKilnFileEffect,
   type KilnConfiguration,
@@ -108,7 +109,7 @@ const previewed = (
 ): KilnFilePreview => ({
   commit,
   path: read.path,
-  problem: "problem" in read ? read.problem : null,
+  problem: "problem" in read ? kilnFileProblemShown(read) : null,
   reads: "file" in read ? previewOf(read.file) : null,
 })
 
@@ -142,7 +143,8 @@ export async function previewKilnFile(
 }
 
 export interface CreateKilnAppInput {
-  autoDeploy: boolean
+  /** Deploys every push to its branch unless false. */
+  autoDeploy?: boolean
   /** The repository's default branch when left out. */
   branch?: string
   /** The person's one usable GitHub connection when left out. */
@@ -422,7 +424,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
         saveGitHubSource,
         {
           appId: created.id,
-          autoDeploy: data.autoDeploy,
+          autoDeploy: data.autoDeploy ?? true,
           branch,
           build: file.build.type,
           connectionId,

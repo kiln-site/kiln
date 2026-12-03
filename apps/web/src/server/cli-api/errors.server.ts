@@ -16,6 +16,7 @@ import { HttpApiError } from "effect/http-api"
 import {
   CliAccessError,
   ExternalServiceError,
+  KilnFileError,
   RelayResponseError,
   RelayUnavailableError,
 } from "@/effect/errors"
@@ -117,10 +118,19 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "This can't be done as asked."),
         retryable: false,
       })
-    // What its state, its Kiln file, a deletion that stopped partway or the
-    // backups catalog doesn't allow now, said as the operation says it.
-    case "StateConflictError":
+    // A Kiln file that can't be used: without the parser's or GitHub's own
+    // words, which can quote the file, where its message carries them.
     case "KilnFileError":
+      return new CliConflict({
+        message:
+          cause instanceof KilnFileError && cause.summary !== undefined
+            ? cause.summary
+            : messageOf(cause, "This can't be done now."),
+        retryable: false,
+      })
+    // What its state, a deletion that stopped partway or the backups
+    // catalog doesn't allow now, said as the operation says it.
+    case "StateConflictError":
     case "ResourceDeletionError":
     case "BackupLimitError":
     case "BackupStorageError":
@@ -128,17 +138,26 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "This can't be done now."),
         retryable: false,
       })
-    // What GitHub says of a repository, a branch or a file the caller
-    // named, in the words Hearth writes for it. Any other service's answer
-    // stays Hearth's to report.
+    // A service's refusal of what the caller named, as a repository or a
+    // branch GitHub can't find: only one marked as said in Hearth's own
+    // words. Any other failure of a service may quote it, and stays
+    // Hearth's to report.
     case "ExternalServiceError":
-      return cause instanceof ExternalServiceError && cause.service === "GitHub"
-        ? new CliConflict({
-            message: messageOf(cause, "GitHub couldn't be read."),
-            retryable: false,
-          })
-        : null
+      return cause instanceof ExternalServiceError ? fromService(cause) : null
     default:
+      return null
+  }
+}
+
+function fromService(cause: ExternalServiceError): CliError | null {
+  switch (cause.refusal) {
+    case "not_found":
+      return new CliNotFound({ message: cause.message, retryable: false })
+    case "forbidden":
+      return new CliConflict({ message: cause.message, retryable: false })
+    case "rate_limited":
+      return new CliRateLimited({ message: cause.message, retryable: true })
+    case undefined:
       return null
   }
 }

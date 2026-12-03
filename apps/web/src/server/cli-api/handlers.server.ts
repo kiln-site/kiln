@@ -761,7 +761,9 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
     .handle("createFromKilnFile", ({ payload }) =>
       Effect.gen(function* () {
         const input = yield* validated(createKilnFileAppInputSchema, {
-          autoDeploy: payload.autoDeploy ?? true,
+          ...(payload.autoDeploy === undefined
+            ? {}
+            : { autoDeploy: payload.autoDeploy }),
           ...(payload.branch === undefined ? {} : { branch: payload.branch }),
           ...(payload.source === undefined
             ? {}

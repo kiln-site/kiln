@@ -199,7 +199,15 @@ export class DomainConfigurationError extends Schema.TaggedError<DomainConfigura
  */
 export class KilnFileError extends Schema.TaggedError<KilnFileError>()(
   "KilnFileError",
-  { message: Schema.String }
+  {
+    message: Schema.String,
+    /**
+     * The same in Hearth's words alone, when `message` carries a parser's
+     * or GitHub's own, which can quote the file: what is said where only
+     * Hearth's words go.
+     */
+    summary: Schema.optional(Schema.String),
+  }
 ) {}
 
 /**
@@ -226,6 +234,15 @@ export class ExternalServiceError extends Schema.TaggedError<ExternalServiceErro
   {
     service: Schema.String,
     message: Schema.String,
+    /**
+     * Why the service turned the request away, when `message` is Hearth's
+     * own words for it and none of the service's: safe to say to whoever
+     * asked. Left out for any other failure, whose message may quote the
+     * service.
+     */
+    refusal: Schema.optional(
+      Schema.Literals(["forbidden", "not_found", "rate_limited"])
+    ),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {}

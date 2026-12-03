@@ -2,7 +2,10 @@ import type { KilnFile } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { KilnFileError } from "@/effect/errors"
-import { type RepositoryKilnFile } from "@/lib/kiln-file.server"
+import {
+  kilnFileProblemShown,
+  type RepositoryKilnFile,
+} from "@/lib/kiln-file.server"
 
 // What reading a repository's Kiln file comes to, said as an error when it
 // can't be used.
@@ -19,6 +22,11 @@ export const usable = (
     ? Effect.fail(new KilnFileError({ message: `${where} has no Kiln file` }))
     : "problem" in read
       ? Effect.fail(
-          new KilnFileError({ message: `${read.path}: ${read.problem}` })
+          new KilnFileError({
+            message: `${read.path}: ${kilnFileProblemShown(read)}`,
+            ...(read.diagnostic !== undefined && {
+              summary: `${read.path}: ${read.problem}`,
+            }),
+          })
         )
       : Effect.succeed(read.file)

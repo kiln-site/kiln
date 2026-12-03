@@ -40,7 +40,7 @@ export const getRepositoryKilnFile = createServerFn({ method: "GET" })
  * default branch, unless each is named.
  */
 export const createKilnFileAppInputSchema = z.strictObject({
-  autoDeploy: z.boolean(),
+  autoDeploy: z.boolean().optional(),
   branch: githubBranchNameSchema.optional(),
   connectionId: z.uuid().optional(),
   idempotencyKey: z.uuid(),

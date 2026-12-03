@@ -206,10 +206,18 @@ takes both:
   without one, or with one Kiln can't use, is refused with the file's
   problem. Routes the file says that couldn't be saved are answered as
   `routeError`, beside `sourceError`.
-- What GitHub says of a repository, a branch or a file the caller named is
-  answered in the words Hearth writes for it (`CliConflict`): that it
-  couldn't be found or read, or that its rate limit was reached. Another
-  service's failure stays unexpected.
+- A Kiln file's problem is answered in Hearth's words alone. What its
+  parser says of a file it can't read quotes the file, and what GitHub
+  says of one it won't give is GitHub's: a page shows them to whoever is
+  fixing the file, and the CLI is told where the problem is
+  (`KilnFileError`'s `summary`).
+- GitHub's refusal of a repository or a branch the caller named is
+  answered only where Hearth has its own words for it (an
+  `ExternalServiceError` marked with its `refusal`): `CliNotFound` when
+  GitHub can't find it or the GitHub App can't see it, `CliConflict` when
+  the App has no access, `CliRateLimited` when its rate limit was reached.
+  Any other failure of GitHub's, whose message is GitHub's own, and every
+  other service's, stays unexpected.
 - Whether each push to an App's branch deploys is one change
   (`PATCH /instances/{id}/source`, `app.source.autoDeploy`), made under
   the lane a save of its source holds. Nothing else of the source is
