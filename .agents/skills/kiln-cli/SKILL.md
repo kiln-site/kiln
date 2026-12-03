@@ -241,8 +241,9 @@ kiln server info <id>
 ```
 
 `kiln info` shows any kind: a game server, an App (its deployment and
-containers), a database (its engine and limits), a tunnel (its domains and
-gateways), or a gateway.
+containers, and for one that deploys from a repository, the repository,
+its branch and whether each push deploys), a database (its engine and
+limits), a tunnel (its domains and gateways), or a gateway.
 
 The response omits Brick variables, container identifiers, internal paths,
 and secrets. For custom Brick sources, credentials, query parameters, and
@@ -425,10 +426,26 @@ can't be saved as its source or its first deployment can't be asked for,
 the command still exits 0 and prints the created line, with each problem
 as a `Warning:` line on stderr. With `--json` the answer carries them as
 `sourceError` and `deployError` (null when fine) and stderr stays empty.
-Read them, then fix the App from its page in Hearth: its source and
-settings aren't changed from the CLI. Each command sends Hearth one key, so
-a request sent again is refused because the name is taken, never made
-twice. Creating an App needs a full-access credential and `app.create`.
+Read them, then fix the App from its page in Hearth. Each command sends
+Hearth one key, so a request sent again is refused because the name is
+taken, never made twice. Creating an App needs a full-access credential
+and `app.create`.
+
+### Deploy on push
+
+An App that deploys from a repository deploys each push to its branch
+unless that is turned off:
+
+```sh
+kiln app auto-deploy <app-id> off
+kiln app auto-deploy <app-id> on
+```
+
+`kiln app info <app-id>` shows which it is, with the repository and branch.
+The rest of its source stays as it is; its repository, branch and build
+file are changed on its page in Hearth. It is refused for an App that
+doesn't deploy from a repository, and takes what saving its source in
+Hearth does: `app.manage`, and a GitHub source the caller may use.
 
 ## Create a database
 

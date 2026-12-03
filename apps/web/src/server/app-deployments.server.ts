@@ -774,6 +774,86 @@ export const saveGitHubSource = resourceOperation({
 })
 
 /**
+ * The repository an App deploys from now, for whoever may read the App, as
+ * its page says it; null when it deploys from something else.
+ */
+export async function readAppGitHubSource(
+  user: AuthenticatedUser,
+  data: { appId: string; relayId: string }
+) {
+  const { app } = await authorizedAppFor(user, data, "app.read")
+  if (app.config.sourceType !== "github") return null
+  const source = await runAppEffect(
+    "apps.github.source",
+    loadAppGitHubSourceEffect(data.appId)
+  )
+  return (
+    source && {
+      autoDeploy: source.autoDeploy,
+      branch: source.branch,
+      repository: source.repository,
+    }
+  )
+}
+
+// Whether each push to its branch deploys, and nothing else of its source:
+// the rest is read here, under its lane, and saved as its Source dialog
+// saves the whole, so it takes of whoever asks what a save there does.
+async function setAppAutoDeployHandler(
+  user: AuthenticatedUser,
+  data: { appId: string; autoDeploy: boolean; relayId: string }
+) {
+  const { app } = await authorizedAppFor(user, data, "app.manage")
+  // A repository saved for an App that deploys from something else now is
+  // kept for its Source dialog, and deploys nothing.
+  const source =
+    app.config.sourceType === "github"
+      ? await runAppEffect(
+          "apps.github.source",
+          loadAppGitHubSourceEffect(data.appId)
+        )
+      : null
+  if (!source) {
+    throw new StateConflictError({
+      message: "This App doesn't deploy from a repository",
+    })
+  }
+  if (source.autoDeploy !== data.autoDeploy) {
+    if (!source.connectionId) {
+      throw new StateConflictError({
+        message: "The App's GitHub source was removed; choose another",
+      })
+    }
+    await saveAppGitHubSourceHandler(user, {
+      appId: data.appId,
+      autoDeploy: data.autoDeploy,
+      branch: source.branch,
+      build: source.build,
+      connectionId: source.connectionId,
+      deploy: false,
+      path: source.path,
+      relayId: data.relayId,
+      repository: source.repository,
+    })
+  }
+  return {
+    autoDeploy: data.autoDeploy,
+    branch: source.branch,
+    repository: source.repository,
+  }
+}
+
+export const setAutoDeploy = resourceOperation({
+  kind: "app",
+  id: (input: Parameters<typeof setAppAutoDeployHandler>[1]) => input.appId,
+  name: "app.source.autoDeploy",
+  doing: "Changing this App's source",
+  permission: () => "app.manage",
+  lock: { part: "config" },
+  run: setAppAutoDeployHandler,
+})
+
+/**
  * Deploys a past deployment's commit or digest again, or the app's config,
  * queued behind any deployment running.
  */

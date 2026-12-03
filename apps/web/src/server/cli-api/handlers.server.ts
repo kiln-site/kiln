@@ -39,6 +39,7 @@ import {
 } from "@/operations/operation"
 import { revokeCliCredentialOperation } from "@/server/account-access.server"
 import { createAppFor } from "@/server/app-create.server"
+import { setAutoDeploy } from "@/server/app-deployments.server"
 import { createAppInputSchema } from "@/server/apps"
 import { getActivityForUser } from "@/server/activity-data.server"
 import {
@@ -679,78 +680,96 @@ const failureFor = (failure: unknown, otherwise: string) =>
   failure === null ? null : (cliRefusal(failure)?.message ?? otherwise)
 
 const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
-  handlers.handle("create", ({ payload }) =>
-    Effect.gen(function* () {
-      const { relayId } = payload
-      const brick = yield* brickSource("app", payload.brick, relayId)
-      const database =
-        payload.database === undefined
-          ? undefined
-          : "id" in payload.database
-            ? { id: payload.database.id, kind: "existing" as const }
-            : {
-                brick: yield* brickSource(
-                  "database",
-                  payload.database.brick,
-                  relayId
-                ),
-                kind: "new" as const,
-                ...(payload.database.name === undefined
-                  ? {}
-                  : { name: payload.database.name }),
-                ...(payload.database.variables === undefined
-                  ? {}
-                  : { variables: payload.database.variables }),
-              }
-      const source =
-        payload.source === undefined
-          ? undefined
-          : "file" in payload.source
-            ? { content: payload.source.file, kind: "file" as const }
-            : {
-                kind: "repository" as const,
-                repository: payload.source.repository,
-                ...(payload.source.source === undefined
-                  ? {}
-                  : { connectionId: payload.source.source }),
-                ...(payload.source.branch === undefined
-                  ? {}
-                  : { branch: payload.source.branch }),
-                ...(payload.source.path === undefined
-                  ? {}
-                  : { path: payload.source.path }),
-                ...(payload.source.autoDeploy === undefined
-                  ? {}
-                  : { autoDeploy: payload.source.autoDeploy }),
-              }
-      const input = yield* validated(createAppInputSchema, {
-        brick,
-        ...(database ? { database } : {}),
-        idempotencyKey: payload.idempotencyKey,
-        name: payload.name,
-        relayId,
-        ...(source ? { source } : {}),
-        ...(payload.variables ? { variables: payload.variables } : {}),
-      })
-      const who = yield* caller
-      const created = yield* promiseEffect(() => createAppFor(who, input))
-      return {
-        id: created.id,
-        name: input.name,
-        relayId: created.relayId,
-        state: created.observedState,
-        databaseId: created.databaseId,
-        deployError: failureFor(
-          created.deployFailure,
-          "Its first deployment could not be asked for."
-        ),
-        sourceError: failureFor(
-          created.sourceFailure,
-          "Its source could not be saved."
-        ),
-      }
-    }).pipe(refusals)
-  )
+  handlers
+    .handle("create", ({ payload }) =>
+      Effect.gen(function* () {
+        const { relayId } = payload
+        const brick = yield* brickSource("app", payload.brick, relayId)
+        const database =
+          payload.database === undefined
+            ? undefined
+            : "id" in payload.database
+              ? { id: payload.database.id, kind: "existing" as const }
+              : {
+                  brick: yield* brickSource(
+                    "database",
+                    payload.database.brick,
+                    relayId
+                  ),
+                  kind: "new" as const,
+                  ...(payload.database.name === undefined
+                    ? {}
+                    : { name: payload.database.name }),
+                  ...(payload.database.variables === undefined
+                    ? {}
+                    : { variables: payload.database.variables }),
+                }
+        const source =
+          payload.source === undefined
+            ? undefined
+            : "file" in payload.source
+              ? { content: payload.source.file, kind: "file" as const }
+              : {
+                  kind: "repository" as const,
+                  repository: payload.source.repository,
+                  ...(payload.source.source === undefined
+                    ? {}
+                    : { connectionId: payload.source.source }),
+                  ...(payload.source.branch === undefined
+                    ? {}
+                    : { branch: payload.source.branch }),
+                  ...(payload.source.path === undefined
+                    ? {}
+                    : { path: payload.source.path }),
+                  ...(payload.source.autoDeploy === undefined
+                    ? {}
+                    : { autoDeploy: payload.source.autoDeploy }),
+                }
+        const input = yield* validated(createAppInputSchema, {
+          brick,
+          ...(database ? { database } : {}),
+          idempotencyKey: payload.idempotencyKey,
+          name: payload.name,
+          relayId,
+          ...(source ? { source } : {}),
+          ...(payload.variables ? { variables: payload.variables } : {}),
+        })
+        const who = yield* caller
+        const created = yield* promiseEffect(() => createAppFor(who, input))
+        return {
+          id: created.id,
+          name: input.name,
+          relayId: created.relayId,
+          state: created.observedState,
+          databaseId: created.databaseId,
+          deployError: failureFor(
+            created.deployFailure,
+            "Its first deployment could not be asked for."
+          ),
+          sourceError: failureFor(
+            created.sourceFailure,
+            "Its source could not be saved."
+          ),
+        }
+      }).pipe(refusals)
+    )
+    // Only an App deploys from a repository.
+    .handle("source", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* located(params.id)
+        if (target.kind !== "app") {
+          return yield* lacks(
+            target,
+            (subject) => `${subject} has no source to deploy from`
+          )
+        }
+        return yield* operationFor(setAutoDeploy, {
+          appId: target.id,
+          autoDeploy: payload.autoDeploy,
+          relayId: target.relayId,
+        })
+      }).pipe(refusals)
+    )
 )
 
 const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>

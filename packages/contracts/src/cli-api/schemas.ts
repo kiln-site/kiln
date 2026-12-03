@@ -119,6 +119,21 @@ export const CliInstances = Schema.Struct({
   instances: Schema.Array(CliInstanceRow),
 })
 
+/**
+ * The repository an App deploys from, and whether each push to its branch
+ * deploys.
+ */
+export const CliAppSource = Schema.Struct({
+  repository: Schema.String,
+  branch: Schema.String,
+  autoDeploy: Schema.Boolean,
+})
+
+/** What of an App's source to change: whether each push deploys. */
+export const CliAppSourceRequest = Schema.Struct({
+  autoDeploy: Schema.Boolean,
+})
+
 const CliLimits = Schema.Struct({
   memoryBytes: Bytes,
   cpuMillis: Schema.NullOr(Schema.Number),
@@ -172,6 +187,9 @@ export const CliInstanceInfo = Schema.Union([
     containers: Schema.NullOr(
       Schema.Struct({ total: Schema.Number, running: Schema.Number })
     ),
+    // The repository it deploys from now; null when it runs an image or a
+    // file of its own.
+    source: Schema.NullOr(CliAppSource),
   }),
   Schema.Struct({
     kind: Schema.Literal("database"),

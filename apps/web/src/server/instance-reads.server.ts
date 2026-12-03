@@ -21,6 +21,7 @@ import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { getAppDirectoryHandler } from "@/server/app-access"
+import { readAppGitHubSource } from "@/server/app-deployments.server"
 import { readInfraServerDirectory } from "@/server/infra-directory.server"
 import {
   InstanceInventorySourceLive,
@@ -292,6 +293,9 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         detail && "value" in detail && detail.value.kind === "app"
           ? detail.value.data
           : null
+      const source = yield* promiseEffect(() =>
+        readAppGitHubSource(user, { appId: id, relayId: app.relayId })
+      )
       return {
         kind: "app" as const,
         id,
@@ -315,6 +319,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
                   .length,
               }
             : null,
+        source,
       }
     }
     case "database": {

@@ -10,6 +10,8 @@ import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
 import {
   CliActivity,
+  CliAppSource,
+  CliAppSourceRequest,
   CliBackupDeleteRequest,
   CliBackupDeleted,
   CliBackupDownload,
@@ -183,6 +185,12 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
   HttpApiEndpoint.post("create", "/apps", {
     payload: CliCreateAppRequest,
     success: CliCreatedApp,
+  }).middleware(CliChanges),
+  // Its source as it is saved, with what the request changes of it.
+  HttpApiEndpoint.patch("source", "/instances/:id/source", {
+    params: instance,
+    payload: CliAppSourceRequest,
+    success: CliAppSource,
   }).middleware(CliChanges)
 ) {}
 

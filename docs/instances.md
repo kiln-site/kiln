@@ -685,9 +685,10 @@ from a tag or an image name today.
     App, a database and, where the verb exists, a tunnel. A game server,
     an App (from an image, a repository, or a Compose file or Dockerfile
     sent with it, with a new or existing database) and a database are
-    created from it, from the Bricks it lists; and an instance's domains
-    are listed, added, removed and starred one at a time. Not offered from
-    the CLI yet: creating an App from a repository's Kiln file, installing
-    a group Brick, changing an App's source or settings once it is made,
-    creating a tunnel, renaming an address, and SFTP for anything but a
-    game server.
+    created from it, from the Bricks it lists; an instance's domains are
+    listed, added, removed and starred one at a time; and an App's
+    deploying of each push is turned on or off. Not offered from the CLI
+    yet: creating an App from a repository's Kiln file, installing a group
+    Brick, changing the rest of an App's source or its settings once it is
+    made, creating a tunnel, renaming an address, and SFTP for anything but
+    a game server.

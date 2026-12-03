@@ -9,6 +9,7 @@ import { afterAll, beforeAll, vi } from "vite-plus/test"
 import {
   insertAppDeploymentEffect,
   latestAppDeploymentsEffect,
+  loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
 import {
@@ -21,6 +22,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { betterAuthSecrets } from "@/lib/environment"
 import { databaseTableName } from "@/lib/database-config"
 import { operationsTablePrefix } from "@/operations/engine"
+import { runOperation } from "@/operations/operation"
 import { loadOperation } from "@/operations/records"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -982,6 +984,55 @@ describeMysql("App deployments", () => {
           yield* until(() => sentTo(third) === 1)
         }).pipe(TestClock.withLive),
       60_000
+    )
+
+    // A repository kept for an App that deploys an image now is its Source
+    // dialog's to switch back to. Saved again, as turning its pushes on
+    // would save it, it would become what the App deploys.
+    it.effect(
+      "won't turn pushes on for an App that deploys something else",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("owner", { role: "admin" })
+          yield* insertGitHubConnection
+          yield* seedApp(first)
+          yield* saveAppGitHubSourceEffect({
+            appId: first,
+            autoDeploy: false,
+            branch: "main",
+            build: "dockerfile",
+            connectionId,
+            createdBy: "owner",
+            path: "Dockerfile",
+            repository: "octo/site",
+            repositoryId,
+          })
+
+          const { setAutoDeploy } = yield* Effect.promise(
+            () => import("@/server/app-deployments.server")
+          )
+          const refused = yield* runOperation(
+            setAutoDeploy,
+            { appId: first, autoDeploy: true, relayId },
+            {
+              user: {
+                emailVerifiedAt: new Date().toISOString(),
+                id: "owner",
+                role: "admin",
+              } as AuthenticatedUser,
+            }
+          ).pipe(Effect.flip)
+
+          assert.strictEqual(
+            refused instanceof Error && refused.message,
+            "This App doesn't deploy from a repository"
+          )
+          const saved = yield* loadAppConfigEffect(relayId, first)
+          assert.strictEqual(saved?.config.sourceType, "image")
+          assert.isFalse((yield* loadAppGitHubSourceEffect(first))?.autoDeploy)
+        })
     )
 
     it.effect("won't read a deployment's log as another app's", () =>
