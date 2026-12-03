@@ -389,6 +389,41 @@ const seed = Effect.gen(function* () {
             sha256: "a".repeat(64),
             size: 4,
           }
+        // A public port is reserved until it's saved; a save keeps each
+        // port's public port unless it brings a new one, and makes the
+        // container again.
+        case "instance.network.ports.reserve":
+          return {
+            expiresAt: "2026-01-02T00:00:00.000Z",
+            externalPort: payload.externalPort ?? 30_000,
+            id: "f".repeat(32),
+            protocol: payload.protocol,
+          }
+        case "instance.network.ports.release":
+          return { released: true }
+        case "instance.network.ports.write": {
+          const instance = held(payload.instanceId)
+          const before = (instance.ports ?? []) as Array<{
+            externalPort: number
+            id: string
+          }>
+          return {
+            changed: true,
+            instance: Object.assign(instance, {
+              ports: (payload.ports as Array<Record<string, unknown>>).map(
+                ({ leaseId: _leaseId, ...port }, index) => ({
+                  ...port,
+                  externalPort:
+                    port.externalPort ??
+                    before.find(({ id }) => id === port.id)?.externalPort,
+                  id: port.id ?? index.toString(16).padStart(8, "0"),
+                  kind: port.id === "primary" ? "primary" : "custom",
+                })
+              ),
+            }),
+            recreated: true,
+          }
+        }
         case "tunnel.list":
         case "app.list":
         case "database.list":
@@ -572,6 +607,99 @@ describeMysql("what the CLI API lets a caller change", () => {
           assert.deepStrictEqual(
             audited.map((row) => ({ ...row })),
             [{ actor_credential_id: credentialId, actor_kind: "cli" }]
+          )
+        })
+    )
+
+    it.effect(
+      "lets a game server's ports be read and changed only as its network permissions allow",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          relay.servers.set(serverId, {
+            ...server,
+            managedByRelay: true,
+            ports: [
+              {
+                externalPort: 25_565,
+                id: "primary",
+                internalPort: 25_565,
+                kind: "primary",
+                name: "Default Server",
+                protocol: "tcp",
+              },
+              {
+                externalPort: 24_454,
+                id: "0000abcd",
+                internalPort: 24_454,
+                kind: "custom",
+                name: "Voice chat",
+                protocol: "udp",
+              },
+            ],
+          })
+          // One who may read the game server, but not its network.
+          const hidden = yield* askCliApi(`/instances/${serverId}/ports`, {
+            token: tokens.reader,
+          })
+          assert.strictEqual(hidden.status, 403, hidden.text)
+          assert.strictEqual(hidden.body?._tag, "CliForbidden")
+          assert.notInclude(hidden.text, "Voice chat")
+          assert.notInclude(hidden.text, "24454")
+
+          // One who may change its network, but not choose a public port.
+          yield* insertUser("networker", verified)
+          yield* grant("networker", { id: serverId, type: "instance" }, [
+            "instance.read",
+            "instance.network.read",
+            "instance.network.write",
+          ])
+          const networker = yield* insertCliCredential("networker")
+          for (const [path, method, body] of [
+            [
+              `/instances/${serverId}/ports`,
+              "POST",
+              { externalPort: 30_100, internalPort: 8_100, name: "Map" },
+            ],
+            [
+              `/instances/${serverId}/ports/primary`,
+              "PATCH",
+              { externalPort: 30_101 },
+            ],
+          ] as const) {
+            const refused = yield* askCliApi(path, {
+              body,
+              method,
+              token: networker.token,
+            })
+            assert.strictEqual(refused.status, 403, `${path}: ${refused.text}`)
+            assert.strictEqual(refused.body?._tag, "CliForbidden")
+          }
+          assert.deepStrictEqual(changes(), [])
+
+          // A port its Relay picks the public port of is theirs to add, and
+          // the Relay is told the CLI asked.
+          const added = yield* askCliApi(`/instances/${serverId}/ports`, {
+            body: { internalPort: 8_100, name: "Map" },
+            method: "POST",
+            token: networker.token,
+          })
+          assert.strictEqual(added.status, 200, added.text)
+          assert.deepStrictEqual(
+            asked("instance.network.ports.write").map(({ subject }) => subject),
+            [`cli/${networker.id}/networker`]
+          )
+          const listed = yield* askCliApi(`/instances/${serverId}/ports`, {
+            token: networker.token,
+          })
+          assert.deepStrictEqual(
+            (
+              (listed.body?.ports ?? []) as Array<{
+                externalPort: number
+                name: string
+              }>
+            ).map(({ externalPort, name }) => `${name} ${externalPort}`),
+            ["Default Server 25565", "Voice chat 24454", "Map 30000"]
           )
         })
     )

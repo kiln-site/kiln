@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, remove or star an instance's domains, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -12,7 +12,8 @@ available; do not stop at providing command examples.
 ## Safety and credentials
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
-  startup changes, adding, removing or starring domains, power actions,
+  startup changes, adding, changing or removing ports, adding, removing or
+  starring domains, power actions,
   console commands, file writes, uploads, and backup restores or deletions
   as remote mutations. Verify an ambiguous
   target or destination before running them. An explicit user request
@@ -204,8 +205,9 @@ are the same verbs with the kind checked: `kiln server info <id>`,
 kind is refused (`not_found`), saying what it is. `kiln servers create`,
 `kiln apps create` and `kiln databases create` make one of each kind. A
 game server has commands no other kind has: `kiln server brick`,
-`kiln server startup` and `kiln server console`. `kiln domains` takes any
-instance's ID that has domains: a game server's, an App's or a database's.
+`kiln server startup`, `kiln server console` and `kiln server ports`.
+`kiln domains` takes any instance's ID that has domains: a game server's,
+an App's or a database's.
 
 ## Relays and activity
 
@@ -841,6 +843,62 @@ with `--path`: its path, or `none` for the route with no path. Without
 taking over an existing DNS record, a route's redirect and proxy options,
 and DNS connections are Hearth's pages' alone. Changing domains needs a
 full-access credential and the network permission that kind's page needs.
+
+## Ports
+
+`kiln server ports` works on a game server's ports, by its ID; another
+kind's ID is refused, saying what it is.
+
+```sh
+kiln server ports list <server-id>
+kiln server ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
+kiln server ports add <server-id> --name Map --internal 8100 --public 30100
+kiln server ports update <server-id> "Voice chat" --protocol both
+kiln server ports update <server-id> primary --internal 25565 --public 25566
+kiln server ports remove <server-id> "Voice chat"
+```
+
+`list` shows each port's ID, name, kind (`primary` for the game port,
+`brick` for one its Brick opens, `custom` for one added to it), its
+internal and public port, protocol, the address players reach it at, and
+whether it's open (`open`, `stopped`, `pending-restart`,
+`not-configured`).
+
+A port to change or remove is named by its ID (`primary`, `brick-…`, or
+8 hex digits), or by its name where only one port has it; Hearth refuses
+a name several share, listing their IDs. `add` and `update` do what the
+game server's Network page lets a person do, and refuse the rest:
+
+- `add` takes `--name` and `--internal`; `--protocol` is `tcp` unless
+  given. Its public port is the one `--public` asks for, or one the Relay
+  picks when left out.
+- `update` changes what it's given and keeps the rest; it needs at least
+  one of `--name`, `--internal`, `--protocol` or `--public`. One that
+  leaves the port as it is saves nothing and restarts nothing. Only the
+  game port's public port can move (`--public`), and its name stays
+  Default Server. A Brick's port or one added keeps its public port:
+  remove an added one and add it again to move it.
+- A game server without a game port is given one by `update <id> primary
+  --internal <port>`; the Relay picks its public port. One given while the
+  game server runs opens when it next restarts: the command says so, and
+  `--json` answers `restartRequired: true`. Restart it with
+  `kiln server power <id> restart` when ready.
+- `remove` asks nothing and removes only a port added to the game server.
+  Its game port and its Brick's ports are refused.
+
+Any other change applies at once, and a running game server restarts to
+apply it: the command says "The game server is restarting to apply the
+change.", and `--json` answers `restarting: true` (unlike
+`restartRequired`, nothing is left to do). An update that leaves the port
+as its Relay already has it saves nothing, restarts nothing, and says so
+(`changed: false`). Changing ports needs a
+full-access credential and the network permission the Network page needs;
+choosing a public port (`--public`) needs the public port permission too.
+Hearth reads the game server's ports as it changes one, so a port someone
+else saved meanwhile is kept; if they change between its read and its save,
+as while an earlier change is still being saved, it reads them again and
+makes the change again, a few times, then refuses (`CliConflict`) saying
+they kept changing. List them and retry.
 
 ## Diagnose failures
 

@@ -54,6 +54,11 @@ import {
   CliListKind,
   CliLogEvent,
   CliLogs,
+  CliPortChange,
+  CliPortName,
+  CliPortRequest,
+  CliPortUpdateRequest,
+  CliPorts,
   CliPowerRequest,
   CliRelayInfo,
   CliRelays,
@@ -317,6 +322,31 @@ export class CliDomainsApi extends HttpApiGroup.make("domains").add(
   }).middleware(CliChanges)
 ) {}
 
+/**
+ * A game server's ports, by its ID. One to change or remove is named by its
+ * allocation ID, or by its name where only one has it.
+ */
+export class CliPortsApi extends HttpApiGroup.make("ports").add(
+  HttpApiEndpoint.get("list", "/instances/:id/ports", {
+    params: instance,
+    success: CliPorts,
+  }),
+  HttpApiEndpoint.post("add", "/instances/:id/ports", {
+    params: instance,
+    payload: CliPortRequest,
+    success: CliPortChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("update", "/instances/:id/ports/:port", {
+    params: { ...instance, port: CliPortName },
+    payload: CliPortUpdateRequest,
+    success: CliPortChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("remove", "/instances/:id/ports/:port", {
+    params: { ...instance, port: CliPortName },
+    success: CliPortChange,
+  }).middleware(CliChanges)
+) {}
+
 export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
@@ -331,6 +361,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliBackupsApi)
   .add(CliActivityApi)
   .add(CliDomainsApi)
+  .add(CliPortsApi)
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}

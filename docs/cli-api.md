@@ -107,7 +107,8 @@ Every endpoint that isn't a `GET` changes something, and each runs the
 operation the page that makes the same change runs, for the caller:
 `instance.power`, `instance.deploy`, `instance.rename`,
 `instance.limits.update` and `instance.delete` for any instance's ID;
-`instance.create`, `instance.startup.update` and the console's command for
+`instance.create`, `instance.startup.update`, the console's command and
+`instance.port.add`, `instance.port.update` and `instance.port.remove` for
 a game server's; `app.create` and `database.create`, with what creating an
 App runs after it (see below); `files.save` and `files.upload-url` for the
 files of a game server or an App; `backup.run.create`, `backup.sync`, the
@@ -161,6 +162,55 @@ Relay's ID is not found, as on every instance endpoint.
 Renaming an address, taking over an existing record, Cloudflare's proxy
 switch, a route's redirect and other options, and platform-wide domain
 settings (connections, domains managed elsewhere) are the pages' alone.
+
+A game server's ports (`/instances/:id/ports`) are read as its Network
+page lists them, for someone who may read its network, and added, changed
+and removed one at a time by `instance.port.add`, `instance.port.update`
+and `instance.port.remove` (`server/instance-ports.server.ts`). Each reads
+the ports only once it holds the lane the page's whole-list save
+(`instance.ports.update`) holds, and saves through the same handler, so a
+port someone else saved meanwhile is kept. A save whose answer never came
+frees that lane while the Relay may still be saving it, and answering reads
+with the ports it had, so each also sends everything it decided from
+(`expected`): every allocation in full, public port included, and the game
+port set aside for the next restart, or none. The Relay refuses the save
+inside its own lane (`state_conflict`) unless all of it is as it has it,
+and the change reads them again and is made again, three tries in all,
+then is refused saying they kept changing. The page's whole-list save
+sends none (`expected: null`): it saves what a person edited. Each does
+what the page lets a person do to each kind of port, and refuses the rest
+in its words:
+
+- One to change or remove is named by its allocation ID, or by its name
+  where only one port has it; a name several share is refused, listing
+  their IDs.
+- A port added reserves its public port first, the one asked for or one
+  its Relay picks, as the page's dialog does, and gives the reservation
+  back when the save fails. Choosing one takes
+  `instance.network.public-port.write`; the rest
+  `instance.network.write`.
+- Only the game port's public port moves, and its name stays Default
+  Server. A game server without one is given it (`primary`), its Relay
+  picking the public port; one given while the server runs opens when it
+  next restarts, which the change answers as `restartRequired`.
+- An update names something to change, which Hearth refuses before it
+  reads anything. One that leaves the port as it is is still sent, since
+  only the Relay can tell, once an earlier save has finished, that it
+  already stands so; it then saves nothing, so the container isn't made
+  again, and answers `changed: false`.
+- The Relay's answer says whether the save changed anything and whether
+  it made the container again; `changed` and `restarting` come from it. A
+  save that made the container again and left it desired running answers
+  `restarting`: it restarted to apply the change, under way already.
+- A game server's addresses follow its game port's public port. Naming
+  that port in an update brings them in line even when the save changed
+  nothing: an earlier save may have moved it without Hearth hearing back,
+  and so without telling DNS.
+- Only a port added to the game server is removed; its game port and its
+  Brick's are refused.
+
+Each answers with the game server as the change left it and the port, none
+once it's removed. Another kind's ID is refused by name.
 
 An adapter does four things: takes the caller the middleware gave it,
 resolves the ID, runs the operation for the caller, and shapes the answer.

@@ -175,6 +175,10 @@ kiln server info <server-id>
 kiln server startup <server-id> --memory 6GiB --java-version 25
 kiln server brick <server-id> fabric --game-version 1.21.11
 kiln server console <server-id> "say deploy complete"
+kiln server ports list <server-id>
+kiln server ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
+kiln server ports update <server-id> primary --public 25566
+kiln server ports remove <server-id> "Voice chat"
 kiln bricks list --kind app
 kiln sources list
 kiln sources repos <source-id>
@@ -213,8 +217,8 @@ Every instance is addressed by its 12-character ID alone. The generic verbs
 `kiln app deploy <id>`, `kiln database limits <id>`) are the same with the
 kind checked. A kind without a verb, such as a tunnel's limits, is refused by
 Hearth with its reason. Files are a game server's and an App's; a database
-has none to browse. A game server's Brick and startup, and its console, are
-a game server's alone.
+has none to browse. A game server's Brick and startup, its console and its
+ports are a game server's alone.
 
 `kiln servers create`, `kiln apps create` and `kiln databases create` make
 an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
@@ -242,6 +246,15 @@ a database's name is generated when the hostname is left out. Removing asks
 nothing; a database's last public name closes it to the internet. Where
 several web routes share a hostname, `--path` names one (`none` for the
 route with no path).
+
+`kiln server ports` lists, adds, changes and removes a game server's ports,
+each named by its ID or, where only one has it, its name. A port added gets
+the public port `--public` asks for, or one the Relay picks. Only the game
+port's public port moves; only a port added to the server is removed. A
+running game server restarts to apply a change, which the command says
+(`restarting` in `--json`), except a game port given to a running server
+that has none, which opens when it next restarts (`restartRequired`). An
+update that leaves the port as it is restarts nothing.
 
 Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin` (which

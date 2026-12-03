@@ -11,6 +11,7 @@ import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
+import { ports } from "./commands/ports.js"
 import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
 import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
@@ -46,7 +47,7 @@ const verbs = (kind: InstanceKind) => [
   remove(kind),
   logs(kind),
   // A game server's own, and an App's.
-  ...(kind === "server" ? [consoleCommand(kind), brick, startup] : []),
+  ...(kind === "server" ? [consoleCommand(kind), brick, startup, ports] : []),
   ...(kind === "app" ? [autoDeploy] : []),
 ]
 
