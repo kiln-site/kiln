@@ -709,6 +709,13 @@ class RelayConnection {
   #opener: RelayControlDirection = "hearth"
   // Which way the socket came in, when the Relay opened it.
   #ingress: RelayControlIngress = hearthOpened
+  // Who opened the last session that authenticated, and which way it came
+  // in, for its logs: a socket taking its place that fails before it's up
+  // doesn't lend the session it ends its own.
+  #session: {
+    readonly ingress: RelayControlIngress
+    readonly opener: RelayControlDirection
+  } = { ingress: hearthOpened, opener: "hearth" }
   // Which of the two this Hearth keeps when both can connect.
   #preference: RelayControlDirection
   // Set while the connection moves to another socket, which isn't the
@@ -1631,6 +1638,7 @@ class RelayConnection {
           this.#browserAuthorization = browserIssuerGeneration !== undefined
           this.#browserAuthorizationReadiness = browserAuthorizationReadiness()
           this.#sessionId = sessionId
+          this.#session = { ingress: this.#ingress, opener: this.#opener }
           this.#authenticatedAt = Date.now()
           this.#lastHeardAt = this.#authenticatedAt
           this.#setState("authenticated", null)
@@ -2381,7 +2389,7 @@ class RelayConnection {
     this.#dropped = {
       at: now,
       cause: typeof cause === "string" ? cause : "unknown",
-      opener: this.#opener,
+      opener: this.#session.opener,
       sessionId: this.#sessionId,
     }
     // Hearth closing its own connection isn't a drop.
@@ -2389,7 +2397,7 @@ class RelayConnection {
       recordRelayConnectionDrop(
         this.#relay.id,
         this.#dropped.cause,
-        this.#opener,
+        this.#dropped.opener,
         typeof closeCode === "number" ? closeCode : null
       )
     }
@@ -2428,8 +2436,8 @@ class RelayConnection {
 
   #logAttributes(): ConnectionLogAttributes {
     return {
-      ...this.#ingress,
-      "kiln.relay.control.opener": this.#opener,
+      ...this.#session.ingress,
+      "kiln.relay.control.opener": this.#session.opener,
       "kiln.relay.control.preference": this.#preference,
       "kiln.relay.id": this.#relay.id,
       "kiln.relay.session_id": this.#sessionId,
