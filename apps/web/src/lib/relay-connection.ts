@@ -79,6 +79,8 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayPausedError } from "@/lib/relay-availability"
 import {
   countHearthRefusal,
+  recordRelayConnectionDrop,
+  recordRelayConnectionRestored,
   recordRelayRequest,
   type RelayConnectionCapacity,
 } from "@/lib/relay-metrics"
@@ -289,6 +291,27 @@ function checkRelayChallenge(
 }
 
 /**
+ * Which way a control connection the Relay opened came in, as its session's
+ * logs say: the address Hearth's socket is connected to, the client address
+ * Hearth took from any proxy in front of it, and, through Cloudflare, the
+ * request and data centre.
+ */
+export interface RelayControlIngress {
+  readonly "client.address": string | null
+  readonly "kiln.relay.control.cf_colo": string | null
+  readonly "kiln.relay.control.cf_ray": string | null
+  readonly "network.peer.address": string | null
+}
+
+// A connection Hearth opened: its logs name the Relay's endpoint instead.
+const hearthOpened: RelayControlIngress = {
+  "client.address": null,
+  "kiln.relay.control.cf_colo": null,
+  "kiln.relay.control.cf_ray": null,
+  "network.peer.address": null,
+}
+
+/**
  * Takes a control connection a Relay opened to this Hearth, once its
  * challenge for Hearth's `nonce` arrived, unless Hearth keeps the one it
  * has (see `RelayConnection.adopt`).
@@ -297,9 +320,10 @@ export function adoptRelayControlSocket(
   relay: RelayEndpoint,
   socket: WebSocket,
   challenge: RelayAuthChallenge,
-  nonce: string
+  nonce: string,
+  ingress: RelayControlIngress
 ): Promise<void> {
-  return connectionFor(relay).adopt(socket, challenge, nonce)
+  return connectionFor(relay).adopt(socket, challenge, nonce, ingress)
 }
 
 /**
@@ -667,6 +691,7 @@ class RelayConnection {
   #dropped: {
     readonly at: number
     readonly cause: string
+    readonly opener: RelayControlDirection
     readonly sessionId: string | null
   } | null = null
   // Whether this Hearth wants the Relay paused, and what the Relay last
@@ -682,6 +707,8 @@ class RelayConnection {
   #socket: WebSocket | null = null
   // Who opened the socket: Hearth, or the Relay dialing out to Hearth.
   #opener: RelayControlDirection = "hearth"
+  // Which way the socket came in, when the Relay opened it.
+  #ingress: RelayControlIngress = hearthOpened
   // Which of the two this Hearth keeps when both can connect.
   #preference: RelayControlDirection
   // Set while the connection moves to another socket, which isn't the
@@ -735,7 +762,8 @@ class RelayConnection {
   adopt(
     socket: WebSocket,
     challenge: RelayAuthChallenge,
-    nonce: string
+    nonce: string,
+    ingress: RelayControlIngress
   ): Promise<void> {
     if (this.#closed) {
       socket.close(1001, "Hearth connection closed")
@@ -764,7 +792,7 @@ class RelayConnection {
           },
           onSuccess: () => {
             if (socket.readyState === WebSocket.OPEN) {
-              this.#takeDialed(socket, challenge, nonce)
+              this.#takeDialed(socket, challenge, nonce, ingress)
             }
           },
         })
@@ -775,7 +803,8 @@ class RelayConnection {
   #takeDialed(
     socket: WebSocket,
     challenge: RelayAuthChallenge,
-    nonce: string
+    nonce: string,
+    ingress: RelayControlIngress
   ): void {
     if (this.#closed) {
       socket.close(1001, "Hearth connection closed")
@@ -833,7 +862,7 @@ class RelayConnection {
     }
     this.#forkConnecting(
       "relay.connection.adopt",
-      this.#adoptEffect(socket, challenge, nonce)
+      this.#adoptEffect(socket, challenge, nonce, ingress)
     )
   }
 
@@ -1414,7 +1443,8 @@ class RelayConnection {
   #adoptEffect(
     socket: WebSocket,
     challenge: RelayAuthChallenge,
-    nonce: string
+    nonce: string,
+    ingress: RelayControlIngress
   ): Effect.Effect<void, RelayUnavailableError> {
     return Effect.gen({ self: this }, function* () {
       this.#beginSocket()
@@ -1425,6 +1455,7 @@ class RelayConnection {
       }
       this.#credentials = credentials
       this.#opener = "relay"
+      this.#ingress = ingress
       this.#socket = socket
       yield* this.#authenticateEffect(socket, { challenge, nonce }).pipe(
         Effect.timeout(relayAuthenticationWindowMs),
@@ -1479,6 +1510,7 @@ class RelayConnection {
       if (this.#closed) return
       this.#credentials = credentials
       this.#opener = "hearth"
+      this.#ingress = hearthOpened
       const protocol = this.#relay.useTls ? "wss" : "ws"
       const activeSocket = yield* Effect.try({
         try: () =>
@@ -2345,10 +2377,21 @@ class RelayConnection {
     const details = this.#dropDetails ?? {}
     this.#dropDetails = null
     const cause = details["kiln.relay.control.close_cause"]
+    const closeCode = details["websocket.close.code"]
     this.#dropped = {
       at: now,
       cause: typeof cause === "string" ? cause : "unknown",
+      opener: this.#opener,
       sessionId: this.#sessionId,
+    }
+    // Hearth closing its own connection isn't a drop.
+    if (cause !== "hearth_closed") {
+      recordRelayConnectionDrop(
+        this.#relay.id,
+        this.#dropped.cause,
+        this.#opener,
+        typeof closeCode === "number" ? closeCode : null
+      )
     }
     logAppEvent(
       cause === "hearth_closed" ? "info" : "warning",
@@ -2367,6 +2410,14 @@ class RelayConnection {
     const dropped = this.#dropped
     this.#dropped = null
     if (!dropped) return
+    if (dropped.cause !== "hearth_closed") {
+      recordRelayConnectionRestored(
+        this.#relay.id,
+        dropped.cause,
+        dropped.opener,
+        now - dropped.at
+      )
+    }
     logAppEvent("info", "Relay connection restored", {
       ...this.#logAttributes(),
       "kiln.relay.control.close_cause": dropped.cause,
@@ -2377,6 +2428,7 @@ class RelayConnection {
 
   #logAttributes(): ConnectionLogAttributes {
     return {
+      ...this.#ingress,
       "kiln.relay.control.opener": this.#opener,
       "kiln.relay.control.preference": this.#preference,
       "kiln.relay.id": this.#relay.id,
@@ -2405,7 +2457,12 @@ class RelayConnection {
     if (becameAuthenticated) {
       // Left by a socket that closed before it authenticated.
       this.#dropDetails = null
+      // One line for each session, so which way it came in is recorded
+      // even if it never drops.
       if (this.#dropped) this.#logRestored(now)
+      else {
+        logAppEvent("info", "Relay connection opened", this.#logAttributes())
+      }
     }
     if (
       wasReachable &&

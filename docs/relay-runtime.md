@@ -454,15 +454,36 @@ lasts a moment still leaves a record. Both log the same
 `kiln.relay.session_id`, the one the Relay's challenge names, so the two
 sides of one session can be lined up.
 
+A session the Relay dialed through Cloudflare also carries the request it
+went through: `kiln.relay.control.cf_ray`, from the `cf-ray` header of its
+upgrade, and `kiln.relay.control.cf_colo`, the data centre at the ray's end.
+Hearth reads it from the request and the Relay from Hearth's answer, so both
+name the same one. Hearth's logs of such a session also carry
+`network.peer.address`, the address its socket is connected to, and
+`client.address`, the one it takes from `X-Forwarded-For`. Each is null when
+there's none, as on a connection Hearth opened.
+
 | Log                                                               | From   | Says                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Relay connection dropped`                                        | Hearth | The Relay stopped reading as connected. `kiln.relay.control.close_cause` is `liveness` (silent for three 15-second intervals), `closed`, `error`, `failed` (it failed before it was fully up, such as when its first snapshot never came), `hearth_reconnect`, `hearth_closed` or `replacement_failed`. Also logs the close code and reason, session length, and time since the Relay was last heard. |
+| `Relay connection opened`                                         | Hearth | A session authenticated that doesn't follow a drop, so each session leaves one line, this or the next.                                                                                                                                                                                                                                                                                                |
 | `Relay connection restored`                                       | Hearth | Connected again after a drop, with `kiln.relay.control.downtime_ms`.                                                                                                                                                                                                                                                                                                                                  |
 | `Relay replaced its control connection`                           | Hearth | A connection the Relay dialed took the place of the current one, which isn't a drop.                                                                                                                                                                                                                                                                                                                  |
 | `Relay's address changed, so Hearth reconnects`                   | Hearth | The endpoint Hearth opens its connection to changed, so the old connection was closed.                                                                                                                                                                                                                                                                                                                |
 | `Hearth's control connection opened`                              | Relay  | A session authenticated, with who opened it and its session ID.                                                                                                                                                                                                                                                                                                                                       |
 | `Hearth's control connection closed`                              | Relay  | An authenticated session ended, with its close code and reason, who opened it, and the time since Hearth last answered a ping.                                                                                                                                                                                                                                                                        |
 | `Dropped Hearth's control connection: it stopped answering pings` | Relay  | The Relay's 15-second heartbeat got no pong in time and dropped the session.                                                                                                                                                                                                                                                                                                                          |
+
+With `OTEL_METRICS_EXPORTER=otlp`, Hearth also counts drops, so they can be
+graphed and alerted on. Both metrics carry `relay.id`,
+`kiln.relay.control.close_cause` and `kiln.relay.control.opener`; which
+Cloudflare data centre a session went through stays in the logs. Hearth
+closing its own connection isn't counted.
+
+| Metric                             | Meaning                                                                                                                 |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `hearth.relay.connection.drops`    | Drops, also by `websocket.close.code` (`none` when the session failed before its socket closed).                        |
+| `hearth.relay.connection.downtime` | Seconds from a drop until the connection was back, recorded as it comes back, labelled with how the dropped one closed. |
 
 ## Workload memory limit
 

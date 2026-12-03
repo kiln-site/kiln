@@ -48,7 +48,9 @@ export interface ControlDialOptions {
   readonly adopt: (
     socket: WebSocket,
     binding: RelayDialBinding,
-    peerAddress: string | undefined
+    peerAddress: string | undefined,
+    // The `cf-ray` header Hearth's answer came with, through Cloudflare.
+    cfRay: string | undefined
   ) => void
   readonly state: RelayStateStore["Service"]
   /**
@@ -312,10 +314,16 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
   }>((resume) => {
     let adopted = false
     let error: string | null = null
+    let cfRay: string | undefined
     const socket = new WebSocket(dial.url, relayControlProtocol, {
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
       maxPayload: relayControlMaxFrameBytes,
       perMessageDeflate: false,
+    })
+    // Names the Cloudflare request the session went through, if it did.
+    socket.once("upgrade", (response) => {
+      const ray = response.headers["cf-ray"]
+      cfRay = typeof ray === "string" ? ray : undefined
     })
     const helloTimer = setTimeout(() => {
       socket.close(4408, "Hearth didn't say hello")
@@ -345,7 +353,8 @@ const dialOnce = (options: ControlDialOptions, clientId: string, dial: Dial) =>
           hearthOrigin: hearthOrigin(dial.url),
         },
         (socket as WebSocket & { _socket?: { remoteAddress?: string } })._socket
-          ?.remoteAddress
+          ?.remoteAddress,
+        cfRay
       )
     })
     socket.on("error", (cause) => {

@@ -333,3 +333,28 @@ function fnv1a(value: string): string {
   }
   return (hash >>> 0).toString(16).padStart(8, "0")
 }
+
+// A Cloudflare ray ID: the request's ID, then the data centre that took it,
+// such as `8f2b3c4d5e6f7a8b-SJC`.
+const cloudflareRay = /^[0-9a-f]{1,32}-([A-Z]{3,4})$/i
+
+/**
+ * Names the Cloudflare request a Relay control connection came through, from
+ * the `cf-ray` header of its upgrade, so Hearth's and the Relay's logs of
+ * one session name the same request and data centre. Both are null without
+ * Cloudflare, and for anything that isn't a ray ID: the header comes from
+ * whoever connected.
+ */
+export function cloudflareRayAttributes(
+  header: string | ReadonlyArray<string> | undefined
+): {
+  readonly "kiln.relay.control.cf_colo": string | null
+  readonly "kiln.relay.control.cf_ray": string | null
+} {
+  const ray = typeof header === "string" ? header.trim() : ""
+  const colo = cloudflareRay.exec(ray)?.[1]
+  return {
+    "kiln.relay.control.cf_colo": colo?.toUpperCase() ?? null,
+    "kiln.relay.control.cf_ray": colo ? ray : null,
+  }
+}

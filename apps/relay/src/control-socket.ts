@@ -17,6 +17,7 @@ import {
   Schedule,
   Schema,
 } from "effect"
+import { cloudflareRayAttributes } from "@workspace/telemetry"
 import type { Effect as EffectType } from "effect"
 import { WebSocket, WebSocketServer } from "ws"
 
@@ -179,7 +180,8 @@ export interface ControlSocketServer {
   readonly adoptDialed: (
     socket: WebSocket,
     binding: RelayDialBinding,
-    peerAddress: string | undefined
+    peerAddress: string | undefined,
+    cfRay: string | undefined
   ) => void
   /** How full the control sessions are, across every Hearth session. */
   readonly capacity: () => ControlCapacity
@@ -246,6 +248,7 @@ export function attachControlSocket(
   const serve = (
     socket: WebSocket,
     peerAddress: string | undefined,
+    cfRay: string | undefined,
     dial: RelayDialBinding | null
   ) => {
     if (sockets.size >= MAX_CONTROL_SESSIONS) {
@@ -263,6 +266,7 @@ export function attachControlSocket(
       operations,
       capacity,
       peerAddress,
+      cfRay,
       dial
     )
     socket.once("close", () => {
@@ -275,7 +279,13 @@ export function attachControlSocket(
   }
 
   wss.on("connection", (socket, request) => {
-    serve(socket, request.socket.remoteAddress, null)
+    const cfRay = request.headers["cf-ray"]
+    serve(
+      socket,
+      request.socket.remoteAddress,
+      typeof cfRay === "string" ? cfRay : undefined,
+      null
+    )
   })
 
   const heartbeatFiber = Effect.runFork(
@@ -299,8 +309,8 @@ export function attachControlSocket(
   )
 
   return {
-    adoptDialed: (socket, binding, peerAddress) => {
-      serve(socket, peerAddress, binding)
+    adoptDialed: (socket, binding, peerAddress, cfRay) => {
+      serve(socket, peerAddress, cfRay, binding)
     },
     capacity: () => {
       const now = Date.now()
@@ -430,6 +440,8 @@ function authenticateSocket(
   operations: OperationRegistry,
   capacity: CapacityTracking,
   peerAddress: string | undefined,
+  // The Cloudflare request the connection came through, if it did.
+  cfRay: string | undefined,
   dial: RelayDialBinding | null
 ): void {
   const unsignedChallenge = {
@@ -717,9 +729,11 @@ function authenticateSocket(
 
   // One line for every session that authenticated, so a brief drop leaves
   // a record on the Relay of who closed it and why. Hearth logs its side
-  // under the same session ID.
+  // under the same session ID, and the same Cloudflare request.
+  const ingress = cloudflareRayAttributes(cfRay)
   function sessionLogAttributes() {
     return {
+      ...ingress,
       "kiln.hearth.client_id": authenticatedClient?.id ?? null,
       "kiln.relay.connection_id": connectionId,
       "kiln.relay.control.opener": dial ? "relay" : "hearth",
