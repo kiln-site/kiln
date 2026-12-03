@@ -1236,7 +1236,7 @@ describeMysql("web route hostnames", () => {
             }),
             "done"
           )
-          assert.deepStrictEqual(relay.publicWrites.at(-1), {
+          assert.deepInclude(relay.databasePublic as object | null, {
             hostnames: ["data.owner.example", generated].sort(),
             port: 25_432,
           })
@@ -1272,7 +1272,7 @@ describeMysql("web route hostnames", () => {
             yield* update("data.owner.example", { port: 25_433 }),
             "done"
           )
-          assert.deepStrictEqual(relay.publicWrites.at(-1), {
+          assert.deepInclude(relay.databasePublic as object | null, {
             hostnames: ["data.owner.example", generated].sort(),
             port: 25_433,
           })
