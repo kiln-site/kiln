@@ -155,6 +155,11 @@ which runs the operation that kind's Network page runs:
   mode on a name with no `www` counterpart. An App's primary route can be
   made a redirect, as on the page, and the first route that serves then
   stands in.
+- A redirect reaches no service, so one made to serve a port again reaches
+  the service it had, or the one the change names. An App's that never
+  had one reaches its one service, which a Compose App, running its own
+  file or its repository's, has none of: its is named, or the change is
+  refused before anything is saved, as adding a route to one is.
 - Cloudflare's proxy switches only where Kiln keeps the name's record, as
   the dialog's switch does. A name under a domain managed elsewhere, in no
   zone Kiln has, or whose record Cloudflare already had has none, and

@@ -4,6 +4,7 @@ import { Effect, Fiber } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { addManualDomainEffect } from "@/effect/domains"
+import { createAppRecordEffect } from "@/effect/managed-apps"
 import {
   disposeAppRuntime,
   runAppEffect,
@@ -22,6 +23,9 @@ import {
   updateInstanceDomainFor,
 } from "./instance-domains.server"
 import { saveWebRoutes } from "./web-routes.server"
+
+// An App's config is kept encrypted with it.
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 
 // The Relay is the boundary: it keeps each instance's web routes and a
 // database's public names as it is sent them, and answers reads from what
@@ -387,6 +391,62 @@ describeMysql("one of an instance's domains, added or removed", () => {
           },
         })
       })
+    )
+
+    it.effect(
+      "has a Compose App's redirect name its service to serve a port again",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: {
+              sourceType: "compose",
+              compose:
+                "services:\n  frontend:\n    image: nginx\n  backend:\n    image: nginx\n",
+            },
+            name: "Shop",
+            relayId,
+          })
+          relay.routes.set(appId, [])
+
+          // A redirect reaches no service, so it's added without one.
+          yield* run(
+            addInstanceDomainFor(caller, app, {
+              hostname: "old.example.test",
+              redirect: { to: "https://new.example.test" },
+            })
+          )
+          const before = saved(appId)
+
+          // Serving a port again, it reaches one of the file's services:
+          // the one Kiln calls an App's own is none of them, and a route
+          // to it would save and reach nothing.
+          assert.match(
+            yield* refusal(
+              updateInstanceDomainFor(caller, app, {
+                hostname: "old.example.test",
+                change: { port: 8080, redirect: null },
+              })
+            ),
+            /^InvalidRequestError: Name the service/u
+          )
+          assert.deepStrictEqual(saved(appId), before)
+
+          yield* run(
+            updateInstanceDomainFor(caller, app, {
+              hostname: "old.example.test",
+              change: { port: 8080, redirect: null, service: "frontend" },
+            })
+          )
+          const now = saved(appId)["old.example.test"]
+          assert.strictEqual(now?.service, "frontend")
+          assert.strictEqual(now?.targetPort, 8080)
+          assert.strictEqual(now?.redirect, null)
+        })
     )
 
     it.effect(

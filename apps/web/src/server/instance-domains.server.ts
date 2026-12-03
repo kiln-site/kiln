@@ -1,5 +1,4 @@
 import {
-  APP_SERVICE,
   instanceNouns,
   NO_ROUTE_PATH,
   primaryWebRoute,
@@ -24,7 +23,6 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
-import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -51,6 +49,7 @@ import {
 } from "@/server/web-hostname-access.server"
 import {
   addWebRoute,
+  appRouteService,
   findWebRoute,
   getWebRoutesHandler,
   removeWebRoute,
@@ -392,22 +391,11 @@ const routeOnly = (input: {
   readonly [Field in (typeof routeOnlyFields)[number]]?: unknown
 }) => routeOnlyFields.filter((field) => input[field] !== undefined)
 
-// The service an App's route reaches when none is named: the one anything
-// but Compose runs. A Compose App's are its own to name.
-const defaultService = Effect.fnUntraced(function* (target: DomainTarget) {
-  const app = yield* loadAppConfigEffect(target.relayId, target.id)
-  if (!app) {
-    return yield* ResourceNotFoundError.make({
-      message: "App not found",
-      resource: "app",
-    })
-  }
-  return app.config.sourceType === "compose"
-    ? yield* refused(
-        "Name the service this domain reaches: a Compose App runs several"
-      )
-    : APP_SERVICE
-})
+// The service an App's route reaches when none is named.
+const defaultService = (target: DomainTarget) =>
+  promiseEffect(() =>
+    appRouteService({ appId: target.id, relayId: target.relayId })
+  )
 
 // The route answering there, refused as `findWebRoute` refuses.
 const routeAt = <Route extends { hostname: string; path: string | null }>(

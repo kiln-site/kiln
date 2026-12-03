@@ -205,6 +205,19 @@ export const loadAppGitHubSourceEffect = Effect.fn("apps.github.source")(
   }
 )
 
+/**
+ * Whether an App runs a Compose file, its own or its repository's. Such an
+ * App names its services and publishes its ports itself, in the file.
+ */
+export const appRunsComposeEffect = Effect.fn("apps.runsCompose")(function* (
+  appId: string,
+  config: { readonly sourceType: AppSourceType }
+) {
+  if (config.sourceType === "compose") return true
+  if (config.sourceType !== "github") return false
+  return (yield* loadAppGitHubSourceEffect(appId))?.build === "compose"
+})
+
 /** Sources that deploy on their own, by repository or connection. */
 export const loadAutoDeployGitHubSourcesEffect = Effect.fn(
   "apps.github.sources.autoDeploy"

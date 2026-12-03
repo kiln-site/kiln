@@ -29,7 +29,11 @@ import {
   KilnFileError,
   ResourceNotFoundError,
 } from "@/effect/errors"
-import { loadAppKilnFileEffect } from "@/effect/managed-apps"
+import { appRunsComposeEffect } from "@/effect/app-deployments"
+import {
+  loadAppConfigEffect,
+  loadAppKilnFileEffect,
+} from "@/effect/managed-apps"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { dnsKey } from "@/lib/dns-operations"
@@ -413,6 +417,39 @@ const definedOf = <A extends object>(value: A) =>
   ) as { [K in keyof A]?: Exclude<A[K], undefined> }
 
 /**
+ * The service an App's web route reaches when none is named: the one
+ * anything but Compose runs. A Compose App's are its own to name, since
+ * Kiln's name for that one service is none of theirs, and a route to it
+ * would save and reach nothing.
+ */
+export async function appRouteService(app: {
+  appId: string
+  relayId: string
+}): Promise<string> {
+  const saved = await runAppEffect(
+    "apps.config.load",
+    loadAppConfigEffect(app.relayId, app.appId)
+  )
+  if (!saved) {
+    throw ResourceNotFoundError.make({
+      message: "App not found",
+      resource: "app",
+    })
+  }
+  const compose = await runAppEffect(
+    "apps.runsCompose",
+    appRunsComposeEffect(app.appId, saved.config)
+  )
+  if (compose) {
+    throw InvalidRequestError.make({
+      message:
+        "Name the service this domain reaches: a Compose App runs several",
+    })
+  }
+  return APP_SERVICE
+}
+
+/**
  * Changes the one web route answering where it's asked, read once its DNS
  * is held, so a change made meanwhile is kept, and saves it with the rest
  * as the whole list is. Its names' proxy switches only where Kiln keeps
@@ -440,7 +477,24 @@ export const updateWebRoute = operation<
           })
         }
       }
-      const next = { ...changedRoute(route, change), id: route.id }
+      // A redirect made to serve a port again reaches a service. One it
+      // was never given is its App's one service, which a Compose App has
+      // none of: its is named.
+      const serving =
+        resource.resourceType === "app" &&
+        route.redirect !== null &&
+        change.redirect === null &&
+        change.service === undefined &&
+        webRouteService(route) === APP_SERVICE
+          ? {
+              ...change,
+              service: await appRouteService({
+                appId: resource.resourceId,
+                relayId: resource.relayId,
+              }),
+            }
+          : change
+      const next = { ...changedRoute(route, serving), id: route.id }
       return saveWebRoutesHandler(
         user,
         {
