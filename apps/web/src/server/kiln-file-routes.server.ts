@@ -183,11 +183,18 @@ export const saveKilnRoutesEffect = Effect.fn("KilnFile.routes.save")(
       const issue = together.error.issues[0]
       const index = issue?.path[0]
       const where = typeof index === "number" ? next[index] : undefined
+      if (issue?.code === "too_big" && where === undefined) {
+        return yield* new KilnFileError({
+          message: `Its Kiln file's routes and its owner's are ${next.length} together, more than an App may have. Take some out of the file, or remove some in Hearth.`,
+        })
+      }
+      // Which route, and why, name the addresses written in the file and
+      // in Hearth: for whoever is shown it on a page.
+      const unsavable =
+        "Its Kiln file's routes can't be saved beside its owner's"
       return yield* new KilnFileError({
-        message:
-          issue?.code === "too_big" && where === undefined
-            ? `Its Kiln file's routes and its owner's are ${next.length} together, more than an App may have. Take some out of the file, or remove some in Hearth.`
-            : `Its Kiln file's routes can't be saved beside its owner's (${where ? `${routeKey(where)}: ` : ""}${issue?.message ?? "they aren't valid together"})`,
+        message: `${unsavable} (${where ? `${routeKey(where)}: ` : ""}${issue?.message ?? "they aren't valid together"})`,
+        summary: unsavable,
       })
     }
     // A deployment that changes no route saves none: an App's deployments

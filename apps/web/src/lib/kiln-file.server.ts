@@ -33,9 +33,16 @@ import {
  * A failure to do with a Kiln file that something else caused: GitHub, or
  * a Relay. Its message says why in the other's words. Its summary says so
  * only where those are Hearth's own, for a refusal of GitHub's marked as
- * one.
+ * one. GitHub's rate limit is no file's fault and passes as it is, to be
+ * tried again.
  */
 export function kilnFileFailure(what: string, cause: unknown, after = "") {
+  if (
+    cause instanceof ExternalServiceError &&
+    cause.refusal === "rate_limited"
+  ) {
+    return cause
+  }
   const said = cause instanceof Error ? cause.message : String(cause)
   const own =
     (cause instanceof ExternalServiceError && cause.refusal !== undefined) ||
