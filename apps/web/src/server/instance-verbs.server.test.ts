@@ -41,6 +41,7 @@ import {
   instanceLimits,
   instancePower,
   instanceRename,
+  removeInstancePort,
 } from "./instance-verbs.server"
 
 const relayId = "1".repeat(12)
@@ -363,6 +364,40 @@ describeMysql("what every instance can be asked to do", () => {
           "PermissionDeniedError"
         )
       })
+    )
+
+    it.effect(
+      "says what a kind doesn't have only to whoever may read the instance",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const remove = (id: string, user: string) =>
+            runOperationPromise(
+              removeInstancePort,
+              { id, port: "primary" },
+              as(user)
+            )
+
+          // A database has no ports of its own. To someone who can't read
+          // it, it is not found, as an ID nothing has is.
+          assert.strictEqual(
+            yield* refusal(() => remove(databaseId, "configurer")),
+            "InstanceNotFoundError"
+          )
+          assert.strictEqual(
+            yield* refusal(() => remove("f".repeat(12), "configurer")),
+            "InstanceNotFoundError"
+          )
+
+          // Whoever may read it is told why.
+          yield* grant("configurer", { id: databaseId, type: "database" }, [
+            "database.read",
+          ])
+          assert.strictEqual(
+            yield* refusal(() => remove(databaseId, "configurer")),
+            "InvalidRequestError"
+          )
+        })
     )
 
     it.effect(

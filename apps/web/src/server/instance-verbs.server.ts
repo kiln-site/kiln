@@ -35,6 +35,7 @@ import {
   type InstancePowerAnswer,
   type InstanceRenameAnswer,
 } from "@/lib/instance-verbs/registry.server"
+import { locateReadableInstance } from "@/server/instance-reads.server"
 import {
   awaitResourceDeletion,
   requestResourceDeletionEffect,
@@ -72,8 +73,12 @@ const nounOf = (kind: AnyKind) =>
 
 // Finds the instance and its kind's verb: one the directory holds as
 // another kind's or on another Relay than whoever asked was shown is not
-// found, and a kind without the verb is refused by name.
+// found, and a kind without the verb is refused by name. That refusal says
+// what the instance is, so it is for whoever may read it alone: to anyone
+// else it is not found, as an ID nothing has is, since no verb of its kind
+// is there to check who may.
 const locate = <V>(
+  asker: Asker,
   input: InstanceTarget,
   of: (verbs: InstanceVerbs<AnyKind>) => V | undefined,
   lacks: (subject: string, kind: AnyKind) => string
@@ -94,6 +99,7 @@ const locate = <V>(
     const verbs = verbsOf(target.kind)
     const verb = verbs && of(verbs)
     if (!verb) {
+      yield* locateReadableInstance(asker.person, target.id)
       return yield* new InvalidRequestError({
         message: lacks(aNoun(nounOf(target.kind)), target.kind),
       })
@@ -133,6 +139,7 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
       Effect.gen(function* () {
         const asker = yield* asking(args)
         const { target, verb: ask } = yield* locate(
+          asker,
           args.input,
           verb.of,
           verb.lacks
@@ -201,7 +208,12 @@ export const readInstancePorts = Effect.fn("Instances.ports")(function* (
   asker: Asker,
   input: InstanceTarget
 ) {
-  const { target, verb } = yield* locate(input, (verbs) => verbs.ports, noPorts)
+  const { target, verb } = yield* locate(
+    asker,
+    input,
+    (verbs) => verbs.ports,
+    noPorts
+  )
   return yield* verb(asker, target)
 })
 
@@ -266,6 +278,7 @@ export const instanceDelete = operation<InstanceTarget & DeleteInput>()<
     Effect.gen(function* () {
       const asker = yield* asking(args)
       const { target, verb } = yield* locate(
+        asker,
         args.input,
         (verbs) => verbs.delete,
         (subject) => `${subject} isn't deleted this way`

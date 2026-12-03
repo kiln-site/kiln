@@ -11,7 +11,6 @@ import {
   type RelayInstancePendingPrimaryPort,
   type RelayInstancePortAllocation,
   type RelayInstancePortInput,
-  type RelayInstancePortLease,
   type RelayInstancePortProtocol,
   type RelayInstancePortsState,
 } from "@workspace/contracts"
@@ -32,11 +31,9 @@ import {
   requireRelayPermissionEffect,
 } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { dnsKey } from "@/lib/dns-operations"
-import { instancePortsWritePermission } from "@/lib/permissions"
+import type { PortLease } from "@/lib/instance-verbs/kind.server"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { invalidateRelayCache, relayCachePolicy } from "@/lib/relay-client"
-import { exclusive } from "@/operations/lanes"
 import { provisionInstanceDomainBestEffort } from "@/server/addresses.server"
 import { requiredRelayInstance } from "@/server/bricks.server"
 import {
@@ -46,20 +43,17 @@ import {
 } from "@/server/relay-snapshots.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 
-// A game server's ports: the whole list its Network page saves and the
-// public port the page reserves while its dialog is open, each an operation
-// the page's server functions (`server/relay.ts`) run in their handlers;
-// and one port added, changed or removed at a time, which the game server's
-// verbs (`lib/instance-verbs/servers.server.ts`) run for the operations
-// every kind with ports has (`server/instance-verbs.server.ts`).
+// A game server's ports: the public port its Network page reserves while
+// its dialog is open, an operation the page's server functions
+// (`server/relay.ts`) run in their handlers; and one port added, changed or
+// removed at a time, which the game server's verbs
+// (`lib/instance-verbs/servers.server.ts`) run for the operations every
+// kind with ports has (`server/instance-verbs.server.ts`), from its page
+// and the CLI alike.
 
 const instanceInputSchema = z.object({
   instanceId: z.string().min(1),
   relayId: relayIdSchema,
-})
-
-export const portsInputSchema = instanceInputSchema.extend({
-  ports: relayInstancePortInputsSchema,
 })
 
 export const portLeaseInputSchema = instanceInputSchema.extend(
@@ -71,15 +65,6 @@ export const portLeaseReleaseInputSchema = instanceInputSchema.extend(
 )
 
 type ServerInput = z.infer<typeof instanceInputSchema>
-
-// What a change that provisions a game server's domains also holds, so
-// its DNS step runs inside it.
-const instanceDnsKey = (input: ServerInput) =>
-  dnsKey({
-    relayId: input.relayId,
-    resourceId: input.instanceId,
-    resourceType: "instance",
-  })
 
 async function relayInstanceRequest(
   subject: string,
@@ -96,35 +81,14 @@ async function relayInstanceRequest(
 const portsPath = (input: ServerInput) =>
   `/v1/instances/${encodeURIComponent(input.instanceId)}/ports`
 
-// Every change of its ports holds them, and its DNS: a new public port
-// moves its domains' address. The one-port changes hold the same.
-const changingPorts = {
-  kind: "instance",
-  id: (input: ServerInput) => input.instanceId,
-  lock: { part: "ports" },
-  alsoLocks: (input: ServerInput) => [exclusive(instanceDnsKey(input))],
-  doing: "Changing this game server's ports",
-} as const
-
-/** Saves a game server's whole list of ports, as its Network page does. */
-export const changeInstancePorts = resourceOperation({
-  ...changingPorts,
-  name: "instance.ports.update",
-  permission: (input: z.infer<typeof portsInputSchema>) =>
-    instancePortsWritePermission(input.ports),
-  run: async (_user, data, subject) =>
-    (await updateInstancePortsHandler({ ...data, expected: null }, subject))
-      .server,
-})
-
-// Saves a list of ports, and answers with the server as its Relay left it
-// and what the save did, as the Relay says.
+// Saves a list of ports derived from a read, and answers with the server
+// as its Relay left it and what the save did, as the Relay says.
 async function updateInstancePortsHandler(
-  data: z.infer<typeof portsInputSchema> & {
+  data: ServerInput & {
+    readonly ports: ReadonlyArray<RelayInstancePortInput>
     // The ports the list was derived from, which the Relay checks inside
-    // its lane. Null for the page's save, which sends the list a person
-    // edited rather than one derived from a read.
-    readonly expected: RelayInstancePortsState | null
+    // its lane.
+    readonly expected: RelayInstancePortsState
     /**
      * The caller named the game port's public port. Its addresses follow
      * it even when this save changed nothing: an earlier save may have
@@ -367,21 +331,29 @@ export interface PortChange {
 
 type SavedPorts = Awaited<ReturnType<typeof updateInstancePortsHandler>>
 
-/** A port to add: its public port is the one asked for, or one picked. */
+/**
+ * A port to add: its public port is the one asked for, one already
+ * reserved for it, or one picked.
+ */
 export interface AddPortInput extends ServerInput {
   readonly name: string
   readonly internalPort: number
   readonly protocol: RelayInstancePortProtocol
   readonly externalPort?: number | undefined
+  readonly lease?: PortLease | undefined
 }
 
-/** One port, by its ID or its name, and what changes of it. */
+/**
+ * One port, by its ID or its name, and what changes of it: a public port
+ * asked for, or one already reserved for it, moves the game port.
+ */
 export interface UpdatePortInput extends ServerInput {
   readonly port: string
   readonly name?: string | undefined
   readonly internalPort?: number | undefined
   readonly protocol?: RelayInstancePortProtocol | undefined
   readonly externalPort?: number | undefined
+  readonly lease?: PortLease | undefined
 }
 
 /** One port to remove, by its ID or its name. */
@@ -390,6 +362,18 @@ export interface RemovePortInput extends ServerInput {
 }
 
 const refused = (message: string) => InvalidRequestError.make({ message })
+
+// A public port is asked for, or handed over already reserved, not both.
+function oneLease(input: {
+  readonly externalPort?: number | undefined
+  readonly lease?: PortLease | undefined
+}) {
+  if (input.externalPort !== undefined && input.lease !== undefined) {
+    throw refused(
+      "Ask for a public port or give one already reserved, not both"
+    )
+  }
+}
 
 // Its ports as its Relay has them now, read once their lane is held, so a
 // change someone else saved meanwhile is kept. A container Kiln didn't
@@ -502,22 +486,29 @@ function namedPort(instance: RelayInstance, named: string): NamedPort {
   })
 }
 
-// Reserves a public port for one being saved, and gives it back if the
-// save fails, so a port is never held for a change that didn't happen.
-// One the save took is already the server's, and giving it back does
-// nothing. A reservation whose answer was lost can't be given back, since
-// its ID never arrived; like one that can't be given back, it lapses on
-// its own once its lease expires, two minutes after it's made
-// (`PORT_LEASE_TTL_MS` in the Relay's `lifecycle.ts`).
+// The public port one being saved takes. One already reserved for it, as
+// the page's dialog holds, is saved with as it is and left to whoever
+// reserved it: the dialog gives it back when it closes, and keeps it
+// meanwhile so a save that failed can be tried again. Otherwise one is
+// reserved here, and given back if the save fails, so a port is never held
+// for a change that didn't happen. One the save took is already the
+// server's, and giving it back does nothing. A reservation whose answer
+// was lost can't be given back, since its ID never arrived; like one that
+// can't be given back, it lapses on its own once its lease expires, two
+// minutes after it's made (`PORT_LEASE_TTL_MS` in the Relay's
+// `lifecycle.ts`).
 async function withLease<A>(
   user: AuthenticatedUser,
   input: ServerInput & {
     readonly externalPort?: number | undefined
+    readonly lease?: PortLease | undefined
     readonly protocol: RelayInstancePortProtocol
   },
   subject: string,
-  save: (lease: RelayInstancePortLease) => Promise<A>
+  save: (lease: PortLease) => Promise<A>
 ) {
+  if (input.lease)
+    return save(await heldLease(user, input, input.lease, subject))
   const lease = await reserveInstancePortHandler(
     user,
     {
@@ -552,6 +543,72 @@ async function withLease<A>(
     // However the save ends without taking it, an interruption too.
     promiseEffect(() => save(lease)).pipe(Effect.onError(() => release))
   )
+}
+
+// A reservation someone hands over, as its Relay holds it. A Relay asked
+// to save with one it doesn't hold, lapsed or never made, reserves the port
+// it names instead, which would let whoever names one choose a public port
+// without the permission that takes. So for anyone who may not choose one
+// it's asked for again by its ID alone first: the Relay renews one it
+// holds, at the port it has, and answers anything else with another, which
+// is given back and refused. Someone who may choose one is naming a port
+// they could have asked for outright.
+async function heldLease(
+  user: AuthenticatedUser,
+  input: ServerInput & { readonly protocol: RelayInstancePortProtocol },
+  held: PortLease,
+  subject: string
+): Promise<PortLease> {
+  const mayChoose = await runAppEffect(
+    "Servers.ports.lease.mayChoose",
+    requireRelayPermissionEffect({
+      user,
+      relayId: input.relayId,
+      permission: "instance.network.public-port.write",
+      instanceId: input.instanceId,
+    }).pipe(
+      Effect.as(true),
+      Effect.catchTag("PermissionDeniedError", () => Effect.succeed(false))
+    )
+  )
+  if (mayChoose) return held
+  const renewed = await reserveInstancePortHandler(
+    user,
+    {
+      instanceId: input.instanceId,
+      leaseId: held.id,
+      protocol: input.protocol,
+      relayId: input.relayId,
+    },
+    subject
+  )
+  if (renewed.id === held.id && renewed.externalPort === held.externalPort) {
+    return held
+  }
+  await runAppEffect(
+    "Servers.ports.lease.stray",
+    promiseEffect(() =>
+      releaseInstancePortHandler(
+        {
+          instanceId: input.instanceId,
+          leaseId: renewed.id,
+          relayId: input.relayId,
+        },
+        subject
+      )
+    ).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          `Port ${renewed.externalPort} reserved for game server ${input.instanceId} could not be given back; it lapses on its own`,
+          cause
+        )
+      )
+    )
+  )
+  throw StateConflictError.make({
+    message:
+      "That public port is no longer reserved for this port. Close this and open it again to reserve another.",
+  })
 }
 
 // How many times one port's change reads the ports and saves, while a save
@@ -629,15 +686,16 @@ function answered(saved: SavedPorts, id: string | undefined): PortChange {
 }
 
 /**
- * Adds a port to a game server, as the page's Add Route dialog does: its
- * public port is reserved first, the one asked for or one its Relay picks,
- * and its other ports are read once their lane is held.
+ * Adds a port to a game server, as the page's Add Route dialog does: at the
+ * public port its dialog reserved, or one reserved first, the one asked for
+ * or one its Relay picks; its other ports are read once their lane is held.
  */
 export async function addServerPort(
   user: AuthenticatedUser,
   input: AddPortInput,
   subject: string
 ): Promise<PortChange> {
+  oneLease(input)
   const port = {
     internalPort: input.internalPort,
     name: portName(input.name),
@@ -672,11 +730,13 @@ export async function updateServerPort(
   input: UpdatePortInput,
   subject: string
 ): Promise<PortChange> {
+  oneLease(input)
   if (
     input.name === undefined &&
     input.internalPort === undefined &&
     input.protocol === undefined &&
-    input.externalPort === undefined
+    input.externalPort === undefined &&
+    input.lease === undefined
   ) {
     throw refused(
       "Say what to change of the port: its name, internal port, protocol or public port."
@@ -696,7 +756,7 @@ export async function updateServerPort(
       // One already set aside as asked is the Relay's to answer
       // unchanged.
       gamePortName(input.name)
-      if (input.externalPort !== undefined) {
+      if (input.externalPort !== undefined || input.lease !== undefined) {
         throw refused(
           "Its Relay picks the game port's public port as it's assigned"
         )
@@ -730,10 +790,12 @@ export async function updateServerPort(
       others.map((existing) => (existing.id === port.id ? with_ : existing))
     // A public port named as the one it has moves nothing and reserves
     // nothing; the Relay still checks that it has that one, and the game
-    // port's addresses are brought in line with it.
+    // port's addresses are brought in line with it. One already reserved
+    // is always another.
     if (
-      input.externalPort === undefined ||
-      input.externalPort === port.externalPort
+      input.lease === undefined &&
+      (input.externalPort === undefined ||
+        input.externalPort === port.externalPort)
     ) {
       return answered(
         await save(

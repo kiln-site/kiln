@@ -50,11 +50,9 @@ import type { AccessPermission } from "@/lib/permissions"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { requireEligibleResourceUser } from "@/server/auth"
 import {
-  changeInstancePorts,
   leaseInstancePort,
   portLeaseInputSchema,
   portLeaseReleaseInputSchema,
-  portsInputSchema,
   releaseInstancePortLease,
 } from "@/server/instance-ports.server"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -421,14 +419,6 @@ export const getRelayInstanceResources = createServerFn({ method: "GET" })
       instance: projectRelayInstanceOverview(snapshot.instance),
     }
   })
-
-export const updateInstancePorts = createServerFn({ method: "POST" })
-  .validator(portsInputSchema)
-  .handler(async ({ data }) =>
-    runOperationPromise(changeInstancePorts, data, {
-      user: await instanceSessionUser(),
-    })
-  )
 
 export const reserveInstancePort = createServerFn({ method: "POST" })
   .validator(portLeaseInputSchema)

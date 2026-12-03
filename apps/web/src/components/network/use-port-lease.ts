@@ -178,11 +178,17 @@ export function usePortLease({
                 return
               }
               if (cancelled || leaseRef.current?.id !== currentLease.id) {
-                forkPromise(() =>
-                  releaseInstancePort({
-                    data: { instanceId, leaseId: nextLease.id, relayId },
-                  })
-                )
+                // A renewal that outlived its effect, as one in flight
+                // when a save sealed the reservation. One the dialog still
+                // holds, kept after that save was refused, stays held:
+                // only a reservation nothing holds any more is given back.
+                if (leaseRef.current?.id !== nextLease.id) {
+                  forkPromise(() =>
+                    releaseInstancePort({
+                      data: { instanceId, leaseId: nextLease.id, relayId },
+                    })
+                  )
+                }
                 return
               }
               leaseRef.current = nextLease
@@ -314,6 +320,13 @@ export function usePortLease({
     )
   }, [commit])
 
+  // A save that failed leaves the dialog open with its reservation, which
+  // is renewed again until it's saved or the dialog closes.
+  const resume = React.useCallback(() => {
+    sealedRef.current = false
+    setSealed(false)
+  }, [])
+
   return {
     commit,
     commitForSubmit,
@@ -321,6 +334,7 @@ export function usePortLease({
     lease,
     pending,
     portValue,
+    resume,
     setPortValue,
   }
 }

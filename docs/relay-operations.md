@@ -624,8 +624,10 @@ reach, its tickets, slots and limits are in
   lease, the same game port set aside) without touching the container,
   and every answer says whether the save changed anything and whether it
   made the container again, so the caller reports what happened rather
-  than inferring it. The Network page's save sends `expected: null` and is
-  saved as it is, recreating the container as before.
+  than inferring it. Hearth always sends `expected` now, its Network page
+  included, which changes one port at a time; the Relay still accepts a
+  save without it (`expected: null`), saved as it is, until that is
+  removed.
 - **Unknown outcomes remain possible.** Docker can apply a change and the
   Relay can stop before recording it, or a Relay can stay away past a
   change's deadline. Hearth reports those as unknown instead of guessing.

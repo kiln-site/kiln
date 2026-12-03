@@ -28,16 +28,6 @@ const platformRolePermissions: Record<
   user: new Set(),
 }
 
-export function instancePortsWritePermission(
-  ports: ReadonlyArray<{ externalPort?: number; id?: string }>
-): AccessPermission {
-  return ports.some(
-    (port) => port.id !== undefined && port.externalPort !== undefined
-  )
-    ? "instance.network.public-port.write"
-    : "instance.network.write"
-}
-
 /** Resolved grants carry their expanded permissions; an empty list grants nothing. */
 export function grantHasPermission(
   grant: { permissions: readonly string[] },

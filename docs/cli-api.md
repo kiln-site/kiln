@@ -202,9 +202,10 @@ share is refused, listing what names each. A field a kind doesn't take, as
 an App's port's name or `both` for its protocol, is refused, never
 dropped.
 
-A game server's are read for someone who may read its network. Each change
-reads the ports only once it holds the lane the page's whole-list save
-(`instance.ports.update`) holds, and saves through the same handler
+A game server's are read for someone who may read its network. Its
+Network page changes them through the same operations, one port at a
+time. Each change reads the ports only once it holds the lane every change
+of them holds, and saves through one handler
 (`server/instance-ports.server.ts`), so a port someone else saved
 meanwhile is kept. A save whose answer never came frees that lane while the
 Relay may still be saving it, and answering reads with the ports it had, so
@@ -213,15 +214,23 @@ in full, public port included, and the game port set aside for the next
 restart, or none. The Relay refuses the save inside its own lane
 (`state_conflict`) unless all of it is as it has it, and the change reads
 them again and is made again, three tries in all, then is refused saying
-they kept changing. The page's whole-list save sends none
-(`expected: null`): it saves what a person edited. Each does what the page
-lets a person do to each kind of port, and refuses the rest in its words:
+they kept changing. Each does what the page lets a person do to each kind
+of port, and refuses the rest in its words:
 
 - A port added reserves its public port first, the one asked for or one
-  its Relay picks, as the page's dialog does, and gives the reservation
-  back when the save fails. Choosing one takes
-  `instance.network.public-port.write`; the rest
+  its Relay picks, and gives the reservation back when the save fails.
+  Choosing one takes `instance.network.public-port.write`; the rest
   `instance.network.write`. It is named, as the page's form asks.
+- The page's dialog reserves a public port while it is open, and hands
+  that reservation to the change (`lease`: its ID and port) instead of a
+  public port. The change saves with it and reserves none of its own, and
+  never gives it back: the dialog keeps it after a failed save, so the
+  person can try again, and gives it back once as it closes, which does
+  nothing once a save has taken it. Adding a port with it takes
+  `instance.network.write`, since reserving a port the person typed
+  already took choosing one; moving the game port with it takes
+  `instance.network.public-port.write`, as asking for one does. The CLI
+  sends no reservation.
 - Only the game port's public port moves, and its name stays Default
   Server. A game server without one is given it (`primary`), its Relay
   picking the public port; one given while the server runs opens when it
