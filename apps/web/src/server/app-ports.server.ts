@@ -1,6 +1,10 @@
 import { MAXIMUM_APP_PORTS, type AppPort } from "@workspace/contracts"
 
-import { appPortId } from "@/components/network/ports"
+import {
+  appPortFullId,
+  appPortId,
+  appPortNames,
+} from "@/components/network/ports"
 import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 
 // One port an App publishes, added, changed or removed in the list its
@@ -33,44 +37,36 @@ const refused = (message: string) => new InvalidRequestError({ message })
 
 // Where it is in the list, by its public port and protocol, or by its
 // public port alone where only one protocol publishes it. Saved more than
-// once at one public port and protocol, which can't deploy, it's every
-// one of them; a change of one of them is refused, and removing it removes
-// them all.
-function namedAppPort(
-  ports: ReadonlyArray<AppPort>,
-  named: string
-): ReadonlyArray<number> {
+// once at one public port and protocol, which can't deploy, each is named
+// with its internal port too (`appPortFullId`), so one of them is changed
+// or removed and the other kept.
+function namedAppPort(ports: ReadonlyArray<AppPort>, named: string): number {
+  const full = ports.findIndex((port) => appPortFullId(port) === named)
+  if (full !== -1) return full
+  const candidates = (at: ReadonlyArray<number>) =>
+    [...new Set(at.map((index) => appPortNames(ports)[index]!))].join(", ")
   const exact = ports.flatMap((port, at) =>
     appPortId(port) === named ? [at] : []
   )
-  if (exact.length > 0) return exact
+  if (exact.length === 1) return exact[0]!
+  if (exact.length > 1) {
+    throw refused(
+      `${named} is published more than once, which can't deploy. Name one with its internal port: ${candidates(exact)}`
+    )
+  }
   const byHostPort = ports.flatMap((port, at) =>
     String(port.hostPort) === named ? [at] : []
   )
+  if (byHostPort.length === 1) return byHostPort[0]!
   if (byHostPort.length > 1) {
     throw refused(
-      `Port ${named} is published more than once. Name one: ${byHostPort
-        .map((at) => appPortId(ports[at]!))
-        .join(", ")}`
+      `Port ${named} is published more than once. Name one: ${candidates(byHostPort)}`
     )
   }
-  if (byHostPort.length === 1) return byHostPort
   throw new ResourceNotFoundError({
     message: `This App publishes no port ${named}`,
     resource: "port",
   })
-}
-
-// The one port a change names; one saved more than once is removed and
-// added again instead.
-function onlyOne(ports: ReadonlyArray<AppPort>, named: string): number {
-  const [at, ...others] = namedAppPort(ports, named)
-  if (others.length > 0) {
-    throw refused(
-      `${named} is published more than once, which can't deploy. Remove it and add it again.`
-    )
-  }
-  return at!
 }
 
 /**
@@ -85,12 +81,12 @@ export function changedAppPorts(
   if (change.kind === "remove") {
     const found = namedAppPort(ports, change.named)
     return {
-      ports: ports.filter((_port, index) => !found.includes(index)),
+      ports: ports.filter((_port, index) => index !== found),
       port: null,
       changed: true,
     }
   }
-  const at = change.kind === "add" ? null : onlyOne(ports, change.named)
+  const at = change.kind === "add" ? null : namedAppPort(ports, change.named)
   const before = at === null ? null : ports[at]!
   const port: AppPort =
     change.kind === "add"

@@ -271,9 +271,11 @@ is kept. The page's server function for the rest of its configuration
   it runs.
 - One that leaves the port as it is saves nothing and answers
   `changed: false`.
-- One saved twice at the same public port and protocol, which can't
-  deploy, can't be told apart: a change of it is refused, and removing it
-  removes every entry at that port and protocol.
+- Two saved at the same public port and protocol, which an older save
+  could leave and which can't deploy, are each listed and named with their
+  internal port too (`8080-tcp-80`, `8080-tcp-81`), so one of them is
+  changed or removed and the other kept. The name they share picks
+  neither, and is refused naming both.
 
 A port listed is open where its Relay publishes it as saved, and otherwise
 waits for the App's next deploy (`pending-deploy`) while it runs; with its

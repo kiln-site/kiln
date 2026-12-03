@@ -45,7 +45,7 @@ import {
   RelayLink,
 } from "@/components/network/network-page"
 import {
-  appPortId,
+  appPortNames,
   hostPort,
   portProtocolLabels,
 } from "@/components/network/ports"
@@ -117,21 +117,32 @@ const AdoptRecordDialog = React.lazy(() =>
 )
 
 const portPrefix = "port:"
-// A saved port's row, by the name a change gives it (`8080-tcp`); a second
-// saved at the same public port and protocol, which can't deploy, gets a
-// row of its own and shares that name.
-const portRowId = (port: AppPort, index: number, seen: Set<string>) => {
-  const id = `${portPrefix}${appPortId(port)}`
-  if (!seen.has(id)) {
+// A saved port's row, by the name a change gives it (`8080-tcp`, or with
+// its internal port too where another is saved at the same public port and
+// protocol, which can't deploy). Two saved alike share a name, and the
+// second's row says which it is.
+const portRowIds = (ports: ReadonlyArray<AppPort>) => {
+  const seen = new Set<string>()
+  return appPortNames(ports).map((name, index) => {
+    const id = `${portPrefix}${name}`
+    if (seen.has(id)) return `${id}#${index}`
     seen.add(id)
     return id
-  }
-  return `${id}#${index}`
+  })
+}
+/** A saved port, with the name that changes or removes it. */
+interface NamedPort {
+  name: string
+  port: AppPort
 }
 // The saved port a row is, by its name.
-const rowPort = (ports: ReadonlyArray<AppPort>, id: string) => {
-  const named = id.slice(portPrefix.length).split("#")[0]
-  return ports.find((port) => appPortId(port) === named)
+const rowPort = (
+  ports: ReadonlyArray<AppPort>,
+  id: string
+): NamedPort | undefined => {
+  const name = id.slice(portPrefix.length).split("#")[0] ?? ""
+  const port = ports[appPortNames(ports).indexOf(name)]
+  return port && { name, port }
 }
 const protocols = ["tcp", "udp"] as const
 const noSavedPorts: ReadonlyArray<AppPort> = []
@@ -149,7 +160,7 @@ function selectSuffixes(data: DomainSettings): Array<DomainSuffix> {
 
 type Removal =
   | { hostname: ResourceWebHostname; kind: "held" }
-  | { kind: "port"; port: AppPort }
+  | ({ kind: "port" } & NamedPort)
   | { kind: "tunnel"; membership: TunnelMembership }
 
 export function AppNetworkPage() {
@@ -221,7 +232,7 @@ function AppNetwork({ app }: { app: App }) {
     select: selectSuffixes,
   })
 
-  // One port at a time, named as `appPortId` names it; the server keeps an
+  // One port at a time, by its name (`appPortNames`); the server keeps an
   // App's rules and refuses what breaks them in its own words.
   const savePort = useMutation({
     mutationFn: (change: InstancePortChange) =>
@@ -361,9 +372,9 @@ function AppNetwork({ app }: { app: App }) {
         )
       )
     else {
-      const seen = new Set<string>()
+      const ids = portRowIds(savedPorts)
       savedPorts.forEach((port, index) => {
-        const row = portRow(port, portRowId(port, index, seen), "", canPorts)
+        const row = portRow(port, ids[index]!, "", canPorts)
         // A port its Kiln file publishes is the file's: a deploy would put
         // it back, so it isn't offered to change here.
         list.push(
@@ -463,7 +474,7 @@ function AppNetwork({ app }: { app: App }) {
         return
       }
       const port = rowPort(current.savedPorts, id)
-      if (port) setRemoval({ kind: "port", port })
+      if (port) setRemoval({ kind: "port", ...port })
     },
     [tunnelActions]
   )
@@ -654,7 +665,7 @@ function AppNetwork({ app }: { app: App }) {
           title="Remove port"
           onConfirm={() =>
             savePort.mutate(
-              { action: "remove", port: appPortId(removal.port) },
+              { action: "remove", port: removal.name },
               { onSuccess: () => setRemoval(null) }
             )
           }
@@ -847,20 +858,20 @@ function AppPortPane({
   onDone,
   onSavePort,
 }: {
-  /** The saved port being edited; none for a new one. */
-  editing: AppPort | null
+  /** The saved port being edited, with its name; none for a new one. */
+  editing: NamedPort | null
   onCancel: () => void
   onDone: () => void
   onSavePort: (change: InstancePortChange) => Promise<unknown>
 }) {
   const [containerPort, setContainerPort] = React.useState(
-    editing ? String(editing.containerPort) : ""
+    editing ? String(editing.port.containerPort) : ""
   )
   const [hostPortValue, setHostPortValue] = React.useState(
-    editing ? String(editing.hostPort) : ""
+    editing ? String(editing.port.hostPort) : ""
   )
   const [protocol, setProtocol] = React.useState<AppPort["protocol"]>(
-    editing?.protocol ?? "tcp"
+    editing?.port.protocol ?? "tcp"
   )
   const [error, setError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -881,7 +892,7 @@ function AppPortPane({
       () =>
         onSavePort(
           editing
-            ? { action: "update", port: appPortId(editing), ...port }
+            ? { action: "update", port: editing.name, ...port }
             : { action: "add", ...port }
         ).then(() => null),
       "The port wasn't saved."
