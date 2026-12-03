@@ -1685,6 +1685,82 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
+    // Saved twice at one public port and protocol, as an App made before
+    // the save refused it could be, it can't deploy. Each of the two is
+    // named with its internal port too, so one is removed and the other
+    // kept.
+    it.effect(
+      "names each of an App's ports saved twice at one public port, so one of them is removed",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const appId = "8".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: {
+              sourceType: "image",
+              image: "nginx:alpine",
+              ports: [
+                { hostPort: 8080, containerPort: 80, protocol: "tcp" },
+                { hostPort: 8080, containerPort: 81, protocol: "tcp" },
+                { hostPort: 9000, containerPort: 9000, protocol: "udp" },
+              ],
+            },
+            name: "Twice",
+            relayId,
+          })
+          const ask = (
+            named: string,
+            method: "GET" | "PATCH" | "DELETE",
+            body?: object
+          ) =>
+            askCliApi(`/instances/${appId}/ports${named}`, {
+              ...(body ? { body } : {}),
+              method,
+              token: tokens.admin,
+            })
+          const portsOf = loadAppConfigEffect(relayId, appId).pipe(
+            Effect.map((app) =>
+              app?.config.ports.map(
+                ({ containerPort, hostPort }) => `${hostPort}:${containerPort}`
+              )
+            )
+          )
+          const all = ["8080:80", "8080:81", "9000:9000"]
+
+          // Listed under names that tell them apart.
+          const listed = yield* ask("", "GET")
+          assert.deepStrictEqual(
+            (listed.body as { ports: Array<{ id: string }> }).ports.map(
+              ({ id }) => id
+            ),
+            ["8080-tcp-80", "8080-tcp-81", "9000-udp"]
+          )
+
+          // The name they share picks neither, to change or to remove.
+          for (const method of ["PATCH", "DELETE"] as const) {
+            const shared = yield* ask(
+              "/8080-tcp",
+              method,
+              method === "PATCH" ? { internalPort: 82 } : undefined
+            )
+            assert.strictEqual(shared.status, 400, shared.text)
+            assert.include(shared.text, "8080-tcp-80, 8080-tcp-81")
+            assert.deepStrictEqual(yield* portsOf, all)
+          }
+
+          // One of them, removed, leaves the other, which the name they
+          // shared now names alone.
+          const removed = yield* ask("/8080-tcp-81", "DELETE")
+          assert.strictEqual(removed.status, 200, removed.text)
+          assert.deepStrictEqual(yield* portsOf, ["8080:80", "9000:9000"])
+          const changed = yield* ask("/8080-tcp", "PATCH", { internalPort: 82 })
+          assert.strictEqual(changed.status, 200, changed.text)
+          assert.deepStrictEqual(yield* portsOf, ["8080:82", "9000:9000"])
+        })
+    )
+
     it.effect(
       "refuses an App's port its Kiln file or its Compose file publishes, and the ports of a kind without its own",
       () =>

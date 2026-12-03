@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Network, Rocket } from "lucide-react"
 import {
   APP_SERVICE as APP_SERVICE_NAME,
-  appPortSchema,
   appTailscaleMemberId,
   webPortCandidates,
 } from "@workspace/contracts"
@@ -45,7 +44,11 @@ import {
   NetworkPage,
   RelayLink,
 } from "@/components/network/network-page"
-import { hostPort, portProtocolLabels } from "@/components/network/ports"
+import {
+  appPortNames,
+  hostPort,
+  portProtocolLabels,
+} from "@/components/network/ports"
 import {
   attempt,
   orderForms,
@@ -88,8 +91,12 @@ import {
   domainSettingsQueryOptions,
   queryKeys,
 } from "@/lib/query-options"
-import { deployInstanceAgain } from "@/lib/instance-actions"
-import { updateAppConfig, updateAppNetwork } from "@/server/apps"
+import {
+  changeInstancePort,
+  deployInstanceAgain,
+  type InstancePortChange,
+} from "@/lib/instance-actions"
+import { updateAppNetwork } from "@/server/apps"
 import {
   updatePrimaryWebRoute,
   type ResourceWebHostname,
@@ -110,6 +117,33 @@ const AdoptRecordDialog = React.lazy(() =>
 )
 
 const portPrefix = "port:"
+// A saved port's row, by the name a change gives it (`8080-tcp`, or with
+// its internal port too where another is saved at the same public port and
+// protocol, which can't deploy). Two saved alike share a name, and the
+// second's row says which it is.
+const portRowIds = (ports: ReadonlyArray<AppPort>) => {
+  const seen = new Set<string>()
+  return appPortNames(ports).map((name, index) => {
+    const id = `${portPrefix}${name}`
+    if (seen.has(id)) return `${id}#${index}`
+    seen.add(id)
+    return id
+  })
+}
+/** A saved port, with the name that changes or removes it. */
+interface NamedPort {
+  name: string
+  port: AppPort
+}
+// The saved port a row is, by its name.
+const rowPort = (
+  ports: ReadonlyArray<AppPort>,
+  id: string
+): NamedPort | undefined => {
+  const name = id.slice(portPrefix.length).split("#")[0] ?? ""
+  const port = ports[appPortNames(ports).indexOf(name)]
+  return port && { name, port }
+}
 const protocols = ["tcp", "udp"] as const
 const noSavedPorts: ReadonlyArray<AppPort> = []
 const noSuffixes: ReadonlyArray<DomainSuffix> = []
@@ -126,7 +160,7 @@ function selectSuffixes(data: DomainSettings): Array<DomainSuffix> {
 
 type Removal =
   | { hostname: ResourceWebHostname; kind: "held" }
-  | { index: number; kind: "port"; port: AppPort }
+  | ({ kind: "port" } & NamedPort)
   | { kind: "tunnel"; membership: TunnelMembership }
 
 export function AppNetworkPage() {
@@ -198,11 +232,14 @@ function AppNetwork({ app }: { app: App }) {
     select: selectSuffixes,
   })
 
-  const savePorts = useMutation({
-    mutationFn: (ports: Array<AppPort>) =>
-      updateAppConfig({
-        data: { appId: app.id, config: { ports }, relayId: app.relayId },
-      }),
+  // One port at a time, by its name (`appPortNames`); the server keeps an
+  // App's rules and refuses what breaks them in its own words.
+  const savePort = useMutation({
+    mutationFn: (change: InstancePortChange) =>
+      changeInstancePort(
+        { id: app.id, kind: "app", relayId: app.relayId },
+        change
+      ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.apps.config(app.relayId, app.id),
@@ -334,9 +371,10 @@ function AppNetwork({ app }: { app: App }) {
           portRow(port, `${portPrefix}live-${index}`, port.service, false)
         )
       )
-    else
+    else {
+      const ids = portRowIds(savedPorts)
       savedPorts.forEach((port, index) => {
-        const row = portRow(port, `${portPrefix}${index}`, "", canPorts)
+        const row = portRow(port, ids[index]!, "", canPorts)
         // A port its Kiln file publishes is the file's: a deploy would put
         // it back, so it isn't offered to change here.
         list.push(
@@ -351,6 +389,7 @@ function AppNetwork({ app }: { app: App }) {
             : row
         )
       })
+    }
     for (const row of web.rows) {
       const shown =
         choosing && row.primary !== null
@@ -434,9 +473,8 @@ function AppNetwork({ app }: { app: App }) {
         if (membership) setRemoval({ kind: "tunnel", membership })
         return
       }
-      const index = Number(id.slice(portPrefix.length))
-      const port = current.savedPorts[index]
-      if (port) setRemoval({ index, kind: "port", port })
+      const port = rowPort(current.savedPorts, id)
+      if (port) setRemoval({ kind: "port", ...port })
     },
     [tunnelActions]
   )
@@ -616,18 +654,18 @@ function AppNetwork({ app }: { app: App }) {
           tunnels={tunnels}
           web={web}
           onClose={closeDialog}
-          onSavePorts={savePorts.mutateAsync}
+          onSavePort={savePort.mutateAsync}
         />
       ) : null}
       {removal?.kind === "port" ? (
         <ConfirmDialog
           action="Remove port"
-          error={savePorts.error ? savePorts.error.message : null}
-          pending={savePorts.isPending}
+          error={savePort.error ? savePort.error.message : null}
+          pending={savePort.isPending}
           title="Remove port"
           onConfirm={() =>
-            savePorts.mutate(
-              savedPorts.filter((_port, index) => index !== removal.index),
+            savePort.mutate(
+              { action: "remove", port: removal.name },
               { onSuccess: () => setRemoval(null) }
             )
           }
@@ -684,7 +722,7 @@ function AppRouteDialog({
   tunnels,
   web,
   onClose,
-  onSavePorts,
+  onSavePort,
 }: {
   app: App
   compose: boolean
@@ -696,7 +734,7 @@ function AppRouteDialog({
   tunnels: TunnelRoutes
   web: WebRoutes
   onClose: () => void
-  onSavePorts: (ports: Array<AppPort>) => Promise<unknown>
+  onSavePort: (change: InstancePortChange) => Promise<unknown>
 }) {
   const editingId = state.mode === "edit" ? state.id : null
   // What's being edited, as it was when the dialog opened.
@@ -710,8 +748,8 @@ function AppRouteDialog({
       const route = web.findRoute(editingId)
       return route ? { kind: "website" as const, route } : null
     }
-    const index = Number(editingId.slice(portPrefix.length))
-    return savedPorts[index] ? { index, kind: "port" as const } : null
+    const port = rowPort(savedPorts, editingId)
+    return port ? { kind: "port" as const, port } : null
   })
   const start = state.mode === "add" ? state.start : undefined
   const [form, setForm] = React.useState<RouteForm>(() =>
@@ -774,11 +812,10 @@ function AppRouteDialog({
       {form === "port" && !compose ? (
         <AppPortPane
           key="port"
-          index={editing?.kind === "port" ? editing.index : null}
-          saved={savedPorts}
+          editing={editing?.kind === "port" ? editing.port : null}
           onCancel={onClose}
           onDone={onClose}
-          onSavePorts={onSavePorts}
+          onSavePort={onSavePort}
         />
       ) : form === "tunnel" ? (
         <TunnelPane
@@ -816,28 +853,25 @@ function AppRouteDialog({
  * and its protocol. Its next deploy publishes it.
  */
 function AppPortPane({
-  index,
-  saved,
+  editing,
   onCancel,
   onDone,
-  onSavePorts,
+  onSavePort,
 }: {
-  /** The saved port being edited, by its place in the list. */
-  index: number | null
-  saved: ReadonlyArray<AppPort>
+  /** The saved port being edited, with its name; none for a new one. */
+  editing: NamedPort | null
   onCancel: () => void
   onDone: () => void
-  onSavePorts: (ports: Array<AppPort>) => Promise<unknown>
+  onSavePort: (change: InstancePortChange) => Promise<unknown>
 }) {
-  const editing = index === null ? undefined : saved[index]
   const [containerPort, setContainerPort] = React.useState(
-    editing ? String(editing.containerPort) : ""
+    editing ? String(editing.port.containerPort) : ""
   )
   const [hostPortValue, setHostPortValue] = React.useState(
-    editing ? String(editing.hostPort) : ""
+    editing ? String(editing.port.hostPort) : ""
   )
   const [protocol, setProtocol] = React.useState<AppPort["protocol"]>(
-    editing?.protocol ?? "tcp"
+    editing?.port.protocol ?? "tcp"
   )
   const [error, setError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
@@ -845,35 +879,21 @@ function AppPortPane({
   const publicPort = hostPortValue || containerPort
 
   const submit = async () => {
-    const parsed = appPortSchema.safeParse({
-      containerPort: Number(containerPort),
-      hostPort: Number(publicPort),
-      protocol,
-    })
-    if (!parsed.success || !validPort(parsed.data.hostPort)) {
+    const internalPort = Number(containerPort)
+    const externalPort = Number(publicPort)
+    if (!validPort(internalPort) || !validPort(externalPort)) {
       setError("Ports must be between 1 and 65535.")
-      return
-    }
-    const port = parsed.data
-    if (
-      saved.some(
-        (other, at) =>
-          at !== index &&
-          other.hostPort === port.hostPort &&
-          other.protocol === port.protocol
-      )
-    ) {
-      setError(`This App already publishes ${port.hostPort}/${port.protocol}.`)
       return
     }
     setError(null)
     setPending(true)
+    const port = { externalPort, internalPort, protocol }
     const problem = await attempt(
       () =>
-        onSavePorts(
-          index === null
-            ? [...saved, port]
-            : saved.map((other, at) => (at === index ? port : other))
+        onSavePort(
+          editing
+            ? { action: "update", port: editing.name, ...port }
+            : { action: "add", ...port }
         ).then(() => null),
       "The port wasn't saved."
     )
@@ -884,7 +904,7 @@ function AppPortPane({
 
   return (
     <RoutePane
-      editing={editing !== undefined}
+      editing={editing !== null}
       error={error}
       form="port"
       pending={pending}

@@ -252,11 +252,12 @@ of port, and refuses the rest in its words:
   Brick's are refused.
 
 An App's are read for someone who may read it, and changed by whoever may
-configure it (`app.manage`), as the Network page's port save. Each change
-merges one port into the ports saved once it holds the lane
-`app.config.update` holds, through the same save, as its variables are
-merged by name, so a port someone else saved meanwhile is kept. It holds
-the page's rules, now on the server:
+configure it (`app.manage`), through the same operations its Network page
+runs, one port at a time. Each change merges one port into the ports saved
+once it holds the lane `app.config.update` holds, through the same save, as
+its variables are merged by name, so a port someone else saved meanwhile
+is kept. The page's server function for the rest of its configuration
+(`updateAppConfig`) takes no list of ports. Its rules are the server's:
 
 - A port added is TCP unless asked, and published on its internal port
   unless a public port is given, as the page's form starts.
@@ -270,6 +271,11 @@ the page's rules, now on the server:
   it runs.
 - One that leaves the port as it is saves nothing and answers
   `changed: false`.
+- Two saved at the same public port and protocol, which an older save
+  could leave and which can't deploy, are each listed and named with their
+  internal port too (`8080-tcp-80`, `8080-tcp-81`), so one of them is
+  changed or removed and the other kept. The name they share picks
+  neither, and is refused naming both.
 
 A port listed is open where its Relay publishes it as saved, and otherwise
 waits for the App's next deploy (`pending-deploy`) while it runs; with its

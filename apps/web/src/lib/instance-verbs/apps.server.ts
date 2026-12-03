@@ -16,6 +16,7 @@ import {
 import { Effect } from "effect"
 import { z } from "zod"
 
+import { appPortId, appPortNames } from "@/components/network/ports"
 import {
   InvalidRequestError,
   KilnFileError,
@@ -42,7 +43,7 @@ import {
   updateAppConfigHandler,
 } from "@/server/app-access"
 import { readRelayVolumes } from "@/server/app-backups.server"
-import { appPortId, type AppPortChange } from "@/server/app-ports.server"
+import type { AppPortChange } from "@/server/app-ports.server"
 
 import {
   askRelay,
@@ -260,8 +261,12 @@ export const apps = {
         ? (live?.containers ?? []).flatMap(({ ports }) =>
             ports.map((port) => appListed(port, "open"))
           )
-        : read.config.ports.map((port) =>
-            appListed(port, statusOf(live, port))
+        : read.config.ports.map((port, at) =>
+            appListed(
+              port,
+              statusOf(live, port),
+              appPortNames(read.config.ports)[at]
+            )
           ),
     }
   }),
@@ -373,9 +378,12 @@ const statusOf = (
 
 const appListed = (
   port: AppPort,
-  status: InstancePort["status"]
+  status: InstancePort["status"],
+  // Its name among those saved with it, where another shares its public
+  // port and protocol.
+  id = appPortId(port)
 ): InstancePort => ({
-  id: appPortId(port),
+  id,
   name: null,
   kind: "published",
   internalPort: port.containerPort,
@@ -444,7 +452,13 @@ const savePort = Effect.fnUntraced(function* (
   return {
     kind: "app" as const,
     name: saved.name,
-    port: port && appListed(port, statusOf(live, port)),
+    port:
+      port &&
+      appListed(
+        port,
+        statusOf(live, port),
+        ports ? appPortNames(ports.ports)[ports.ports.indexOf(port)] : undefined
+      ),
     deployRequired: changed,
     changed,
   }
