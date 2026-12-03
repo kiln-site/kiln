@@ -25,6 +25,7 @@ import {
   loadRunningAppDeploymentsEffect,
   loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
+  setAppGitHubSourceAutoDeployEffect,
   type AppDeploymentRecord,
   type AppGitHubSource,
   type DatabaseDeploymentRecord,
@@ -84,7 +85,10 @@ import {
   hasAppPermission,
 } from "@/server/app-access"
 import { requireEligibleResourceUser } from "@/server/auth"
-import { connectionToken } from "@/server/github-sync.server"
+import {
+  connectionToken,
+  requireConnectionUse,
+} from "@/server/github-sync.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import { databaseRpc } from "@/server/managed-database-access"
 
@@ -771,6 +775,92 @@ export const saveGitHubSource = resourceOperation({
   permission: () => "app.manage",
   lock: { part: "config" },
   run: saveAppGitHubSourceHandler,
+})
+
+/**
+ * The repository an App deploys from now, for whoever may read the App, as
+ * its page says it; null when it deploys from something else.
+ */
+export async function readAppGitHubSource(
+  user: AuthenticatedUser,
+  data: { appId: string; relayId: string }
+) {
+  const { app } = await authorizedAppFor(user, data, "app.read")
+  if (app.config.sourceType !== "github") return null
+  const source = await runAppEffect(
+    "apps.github.source",
+    loadAppGitHubSourceEffect(data.appId)
+  )
+  return (
+    source && {
+      autoDeploy: source.autoDeploy,
+      branch: source.branch,
+      repository: source.repository,
+    }
+  )
+}
+
+// Whether each push to its branch deploys, and nothing else of its source:
+// the repository it names, its branch and what it builds stay as they are
+// saved, so nothing is asked of GitHub or of its Relay, and it can be
+// turned off while either is away. It takes what saving its source takes
+// of whoever asks: configuring the App, and the use of the GitHub source
+// it reads through.
+async function setAppAutoDeployHandler(
+  user: AuthenticatedUser,
+  data: { appId: string; autoDeploy: boolean; relayId: string }
+) {
+  const { app, relay } = await authorizedAppFor(user, data, "app.manage")
+  // A repository saved for an App that deploys from something else now is
+  // kept for its Source dialog, and deploys nothing.
+  const source =
+    app.config.sourceType === "github"
+      ? await runAppEffect(
+          "apps.github.source",
+          loadAppGitHubSourceEffect(data.appId)
+        )
+      : null
+  if (!source) {
+    throw new StateConflictError({
+      message: "This App doesn't deploy from a repository",
+    })
+  }
+  if (source.autoDeploy !== data.autoDeploy) {
+    // One whose GitHub source was removed from Kiln hears of no push:
+    // turning them off is all there is to do until it has another.
+    if (source.connectionId) {
+      await requireConnectionUse(user, source.connectionId)
+    } else if (data.autoDeploy) {
+      throw new StateConflictError({
+        message: "The App's GitHub source was removed; choose another",
+      })
+    }
+    await runAppEffect(
+      "apps.github.source.setAutoDeploy",
+      setAppGitHubSourceAutoDeployEffect(data.appId, data.autoDeploy)
+    )
+    publishRealtimeChange({
+      audience: { kind: "relays", relayIds: [relay.id] },
+      scope: { relayId: relay.id },
+      topics: ["apps", "app-deployments"],
+      type: "hearth.invalidate",
+    })
+  }
+  return {
+    autoDeploy: data.autoDeploy,
+    branch: source.branch,
+    repository: source.repository,
+  }
+}
+
+export const setAutoDeploy = resourceOperation({
+  kind: "app",
+  id: (input: Parameters<typeof setAppAutoDeployHandler>[1]) => input.appId,
+  name: "app.source.autoDeploy",
+  doing: "Changing this App's source",
+  permission: () => "app.manage",
+  lock: { part: "config" },
+  run: setAppAutoDeployHandler,
 })
 
 /**

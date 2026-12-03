@@ -9,6 +9,7 @@ import { afterAll, beforeAll, vi } from "vite-plus/test"
 import {
   insertAppDeploymentEffect,
   latestAppDeploymentsEffect,
+  loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
 import {
@@ -21,6 +22,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { betterAuthSecrets } from "@/lib/environment"
 import { databaseTableName } from "@/lib/database-config"
 import { operationsTablePrefix } from "@/operations/engine"
+import { runOperation } from "@/operations/operation"
 import { loadOperation } from "@/operations/records"
 import { testOperationsEngine } from "@/operations/test/engine"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -982,6 +984,83 @@ describeMysql("App deployments", () => {
           yield* until(() => sentTo(third) === 1)
         }).pipe(TestClock.withLive),
       60_000
+    )
+
+    // A repository kept for an App that deploys an image now is its Source
+    // dialog's to switch back to: turning its pushes on must not make it
+    // what the App deploys. For one that does deploy it, only that changes:
+    // GitHub, which knows no such repository here, is never asked which
+    // one the name means now. And it takes the use of the GitHub source,
+    // which configuring the App alone doesn't give.
+    it.effect(
+      "turn pushes on or off and change nothing else an App deploys",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId, { created_by: "manager" })
+          yield* insertUser("owner", { role: "admin" })
+          yield* insertUser("manager", { emailVerifiedAt: new Date(0) })
+          yield* insertGitHubConnection
+          yield* seedApp(first)
+          yield* saveAppGitHubSourceEffect({
+            appId: first,
+            autoDeploy: false,
+            branch: "main",
+            build: "dockerfile",
+            connectionId,
+            createdBy: "owner",
+            path: "Dockerfile",
+            repository: "octo/site",
+            repositoryId,
+          })
+
+          const { setAutoDeploy } = yield* Effect.promise(
+            () => import("@/server/app-deployments.server")
+          )
+          const turn = (autoDeploy: boolean, id = "owner", role = "admin") =>
+            runOperation(
+              setAutoDeploy,
+              { appId: first, autoDeploy, relayId },
+              {
+                user: {
+                  emailVerifiedAt: new Date().toISOString(),
+                  id,
+                  role,
+                } as AuthenticatedUser,
+              }
+            )
+          const refused = yield* turn(true).pipe(Effect.flip)
+
+          assert.strictEqual(
+            refused instanceof Error && refused.message,
+            "This App doesn't deploy from a repository"
+          )
+          const saved = yield* loadAppConfigEffect(relayId, first)
+          assert.strictEqual(saved?.config.sourceType, "image")
+          const kept = yield* loadAppGitHubSourceEffect(first)
+          assert.isFalse(kept?.autoDeploy)
+
+          yield* updateAppConfigEffect(relayId, first, (config) => ({
+            ...config,
+            sourceType: "github",
+          }))
+          // Whoever made the Relay configures its Apps, and the source is
+          // someone else's.
+          const foreign = yield* turn(true, "manager", "user").pipe(Effect.flip)
+          assert.strictEqual(
+            foreign instanceof Error && foreign.message,
+            "GitHub source not found"
+          )
+          assert.deepStrictEqual(yield* loadAppGitHubSourceEffect(first), kept)
+
+          yield* turn(true)
+          assert.deepStrictEqual(yield* loadAppGitHubSourceEffect(first), {
+            ...kept!,
+            autoDeploy: true,
+          })
+          yield* turn(false)
+          assert.deepStrictEqual(yield* loadAppGitHubSourceEffect(first), kept)
+        })
     )
 
     it.effect("won't read a deployment's log as another app's", () =>

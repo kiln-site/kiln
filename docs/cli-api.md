@@ -199,9 +199,20 @@ takes both:
   works a Brick's answers out reads text given to an input that holds a
   number or a boolean as one (`brickAnswers`), for every way of asking, so
   the CLI knows no Brick's inputs and a page's form sends the same values.
+- Whether each push to an App's branch deploys is one change
+  (`PATCH /instances/{id}/source`, `app.source.autoDeploy`), made under
+  the lane a save of its source holds. Nothing else of the source is
+  written, so the repository it names is never looked up again, and
+  neither GitHub nor its Relay is asked: it can be turned off while either
+  is away. It takes of the caller what the Source dialog's save does,
+  configuring the App and the use of the GitHub source it reads through.
+  It is refused for an App that deploys from something else now, whose
+  saved repository is kept only for that dialog. One whose GitHub source
+  was removed from Kiln can have its pushes turned off, and not on. An App's `info` answers the repository,
+  the branch and whether pushes deploy.
 - Not offered from the CLI: creating an App from a repository's Kiln
-  file, installing a group Brick, changing an App's source or settings
-  once it is made, and creating a tunnel.
+  file, installing a group Brick, changing the rest of an App's source or
+  its settings once it is made, and creating a tunnel.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its

@@ -290,6 +290,24 @@ export const saveAppGitHubSourceEffect = Effect.fn("apps.github.source.save")(
 )
 
 /**
+ * Whether each push to an App's branch deploys, and nothing else of the
+ * source saved for it.
+ */
+export const setAppGitHubSourceAutoDeployEffect = Effect.fn(
+  "apps.github.source.setAutoDeploy"
+)(function* (appId: string, autoDeploy: boolean) {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  yield* database.execute(
+    "apps.github.source.setAutoDeploy",
+    `UPDATE ${databaseTable("app_github_source")}
+        SET auto_deploy = ?, updated_at = ?
+      WHERE app_id = ?`,
+    [autoDeploy, now, appId]
+  )
+})
+
+/**
  * Records a deployment, once: recording one again, as a durable step run
  * again does, changes nothing.
  */

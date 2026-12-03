@@ -178,6 +178,12 @@ function describe(info: CliInstanceInfo): string {
               `Containers: ${info.containers.running} of ${info.containers.total} running`,
             ]
           : []),
+        ...(info.source
+          ? [
+              `Source: ${info.source.repository}, branch ${info.source.branch}`,
+              `Deploy on push: ${info.source.autoDeploy ? "on" : "off"}`,
+            ]
+          : []),
       ])
     case "database":
       return lines([

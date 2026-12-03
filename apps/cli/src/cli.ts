@@ -3,6 +3,7 @@ import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 
 import { accountCommands } from "./commands/account.js"
 import { activity } from "./commands/activity.js"
+import { autoDeploy } from "./commands/apps.js"
 import { backup, backups } from "./commands/backups.js"
 import { bricks, sources } from "./commands/bricks.js"
 import { createApp, createDatabase } from "./commands/create.js"
@@ -44,8 +45,9 @@ const verbs = (kind: InstanceKind) => [
   limits(kind),
   remove(kind),
   logs(kind),
-  // A game server's own.
+  // A game server's own, and an App's.
   ...(kind === "server" ? [consoleCommand(kind), brick, startup] : []),
+  ...(kind === "app" ? [autoDeploy] : []),
 ]
 
 const kindNouns = instanceKinds.map((kind) =>

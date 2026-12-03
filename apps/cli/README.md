@@ -179,6 +179,7 @@ kiln sources repos <source-id>
 kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
+kiln app auto-deploy <app-id> off
 kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln domains list <id>
 kiln domains add <server-id> play.example.com
@@ -224,7 +225,9 @@ for is still made: the command exits 0 and warns on stderr, and `--json`
 answers `sourceError` and `deployError`.
 
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
-reads it as the Brick's input holds it.
+reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`
+turns deploying each push to an App's branch on or off, and `kiln app info`
+shows which it is.
 
 `kiln domains` lists, adds, removes and stars a game server's, an App's or a
 database's domains: a game server's join addresses (with `--port`, web
