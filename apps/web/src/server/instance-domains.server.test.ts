@@ -1,4 +1,5 @@
 import { assert, layer } from "@effect/vitest"
+import type { RelayInstanceWebRouteInput } from "@workspace/contracts"
 import { Effect, Fiber } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
@@ -10,6 +11,7 @@ import {
 } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { hearthLanes } from "@/operations/lanes"
+import { runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
@@ -19,6 +21,7 @@ import {
   removeInstanceDomainFor,
   updateInstanceDomainFor,
 } from "./instance-domains.server"
+import { saveWebRoutes } from "./web-routes.server"
 
 // The Relay is the boundary: it keeps each instance's web routes and a
 // database's public names as it is sent them, and answers reads from what
@@ -429,6 +432,39 @@ describeMysql("one of an instance's domains, added or removed", () => {
             )
           }
           assert.deepStrictEqual(saved(serverId), before)
+          assert.deepStrictEqual(
+            (yield* run(instanceDomains(asker, server))).map(
+              ({ hostname, proxied }) => ({ hostname, proxied })
+            ),
+            [{ hostname: "shop.sites.example", proxied: null }]
+          )
+
+          // A page's whole save says the switch of every name of a route
+          // it edits, whether or not the person touched it. It saves, and
+          // such a name stays as it is.
+          yield* run(
+            runOperation(
+              saveWebRoutes,
+              {
+                relayId,
+                resourceId: serverId,
+                resourceType: "instance",
+                proxy: { hostnames: ["shop.sites.example"], proxied: true },
+                routes: (relay.routes.get(serverId) ?? []).map(
+                  (kept) =>
+                    ({
+                      ...kept,
+                      name: "Shop",
+                    }) as unknown as RelayInstanceWebRouteInput
+                ),
+              },
+              caller
+            )
+          )
+          assert.strictEqual(
+            saved(serverId)["shop.sites.example"]?.name,
+            "Shop"
+          )
           assert.deepStrictEqual(
             (yield* run(instanceDomains(asker, server))).map(
               ({ hostname, proxied }) => ({ hostname, proxied })

@@ -158,11 +158,14 @@ which runs the operation that kind's Network page runs:
 - Cloudflare's proxy switches only where Kiln keeps the name's record, as
   the dialog's switch does. A name under a domain managed elsewhere, in no
   zone Kiln has, or whose record Cloudflare already had has none, and
-  asking for it is refused rather than left as it was: turned on for a
-  route added, either way for a route changed. Saving routes by hand,
-  from the page too, refuses putting such a name through the proxy
-  (`proxyKeptOnly`); a Kiln file's routes say it of every name, and only a
-  name Kiln keeps takes it.
+  asking for it by name is refused rather than left as it was: turned on
+  for a route added (`proxyAsked`), either way for a route changed. Only
+  the route's own hostname is held to that: its `www` name takes the
+  switch where Kiln keeps it, as a page's whole save and a Kiln file's
+  routes say it of every name. A name added just now, whose record
+  Cloudflare turns out to have had already, is found only once its DNS is
+  reconciled: its route is saved without the proxy, and its answer says
+  `proxied: null` with the status `external`.
 - An App's own generated address, while nothing routes it, and a
   database's public names are removed by `webHostname.release`. A
   database's name is added by `database.names.add`, under the same rule as

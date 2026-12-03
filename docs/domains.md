@@ -154,8 +154,9 @@ switch sets it for the route's hostname and its `www` counterpart, and the
 save marks a record that changes for the next sync, like a new one. A
 name Kiln keeps no record for (one managed elsewhere, in no connected zone,
 or whose record Cloudflare already had) has no proxy to switch: the dialog
-turns the switch off for a route on one, and a save asking to proxy one is
-refused. A Kiln file says it of each name, and only one Kiln keeps takes it. Kiln
+turns the switch off for a route on one, and a save takes the switch only
+for the names Kiln keeps, as a Kiln file's routes do. Asked for by name,
+as the CLI asks it of one route, it is refused for such a name. Kiln
 keeps the records it manages that way, so Sync turns back a change made in
 Cloudflare's dashboard. The Domains page and each web route show it; an
 existing record shows how Cloudflare had it when Kiln last looked. A game

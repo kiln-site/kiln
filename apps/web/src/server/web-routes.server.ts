@@ -69,6 +69,13 @@ export type SaveWebRoutesInput = WebHostnameResource & {
   byKilnFile?: true
   /** The dialog's one switch, or each of a Kiln file's routes' own. */
   proxy?: WebHostnameProxyChange | ReadonlyArray<WebHostnameProxyChange>
+  /**
+   * Names whose proxy was asked for by name, as adding one route with it
+   * is: refused where Kiln keeps no record of its own for one. A whole
+   * save says the switch of every name of a route, its www name too, and
+   * is taken where Kiln can. Never taken from a request.
+   */
+  proxyAsked?: ReadonlyArray<string>
   routes: ReadonlyArray<RelayInstanceWebRouteInput>
 }
 
@@ -293,6 +300,7 @@ export const addWebRoute = operation<
         {
           ...resource,
           ...proxyOf(route, proxied),
+          ...(proxied ? { proxyAsked: [route.hostname] } : {}),
           routes: changedRoutes(resource, [...routes, route]),
         },
         subject
@@ -450,7 +458,13 @@ export const updateWebRoute = operation<
 
 async function saveWebRoutesHandler(
   user: AuthenticatedUser,
-  { byKilnFile, proxy: asks, routes: asked, ...resource }: SaveWebRoutesInput,
+  {
+    byKilnFile,
+    proxy: asks,
+    proxyAsked,
+    routes: asked,
+    ...resource
+  }: SaveWebRoutesInput,
   subject: string | undefined
 ) {
   const relay = await activeRelay(resource.relayId)
@@ -488,9 +502,7 @@ async function saveWebRoutesHandler(
         )
       ),
     proxy,
-    // A Kiln file's routes switch the proxy where Kiln can; a person's
-    // switch is refused where it can't.
-    !byKilnFile
+    proxyAsked
   )
   publishRealtimeChange({
     audience: { kind: "relays", relayIds: [relay.id] },

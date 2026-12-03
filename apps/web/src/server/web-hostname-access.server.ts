@@ -323,7 +323,7 @@ export async function saveClaimingWebRouteHostnames<T>(
   hostnames: ReadonlyArray<string>,
   save: () => Promise<T>,
   proxy: ReadonlyArray<WebHostnameProxyChange> = [],
-  proxyKeptOnly = false
+  proxyKeptOnly: ReadonlyArray<string> = []
 ): Promise<T> {
   return runAppEffect(
     "webHostnames.claimAndSave",
