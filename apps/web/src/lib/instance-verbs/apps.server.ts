@@ -22,7 +22,7 @@ import {
   KilnFileError,
   ResourceNotFoundError,
 } from "@/effect/errors"
-import { loadAppGitHubSourceEffect } from "@/effect/app-deployments"
+import { appRunsComposeEffect } from "@/effect/app-deployments"
 import {
   heldByKilnFileMessage,
   loadAppConfigEffect,
@@ -345,15 +345,7 @@ const runningNow = (asker: Asker, target: Located<"app">) =>
 
 // Whether it runs a Compose file, its own or its repository's, which
 // publishes its ports itself.
-const runsCompose = Effect.fnUntraced(function* (
-  appId: string,
-  config: AppConfig
-) {
-  if (config.sourceType === "compose") return true
-  if (config.sourceType !== "github") return false
-  const source = yield* loadAppGitHubSourceEffect(appId)
-  return source?.build === "compose"
-})
+const runsCompose = appRunsComposeEffect
 
 // Open where it's published as saved; otherwise its next deploy publishes
 // it, while it runs, as its Network page says.

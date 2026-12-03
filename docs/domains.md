@@ -61,7 +61,8 @@ See [Instances](instances.md#one-primary-address).
 A game server's and an App's web routes are the same thing, read and saved
 the same way: one request to the Relay that keeps them, saved by one handler
 in Hearth, whose operations (`webRoutes.save` for the page's whole list,
-`webRoutes.add` and `webRoutes.remove` for one route at a time) take
+`webRoutes.add`, `webRoutes.update` and `webRoutes.remove` for one route at
+a time) take
 `instance.network.write` of whoever saves them, whatever kind of instance
 they belong to.
 
@@ -150,7 +151,12 @@ then the address Hearth reaches the Relay at.
 Each web route hostname Kiln keeps a record for is DNS-only or proxied
 (Cloudflare's orange cloud). The route dialog's **Proxy through Cloudflare**
 switch sets it for the route's hostname and its `www` counterpart, and the
-save marks a record that changes for the next sync, like a new one. Kiln
+save marks a record that changes for the next sync, like a new one. A
+name Kiln keeps no record for (one managed elsewhere, in no connected zone,
+or whose record Cloudflare already had) has no proxy to switch: the dialog
+turns the switch off for a route on one, and a save takes the switch only
+for the names Kiln keeps, as a Kiln file's routes do. Asked for by name,
+as the CLI asks it of one route, it is refused for such a name. Kiln
 keeps the records it manages that way, so Sync turns back a change made in
 Cloudflare's dashboard. The Domains page and each web route show it; an
 existing record shows how Cloudflare had it when Kiln last looked. A game

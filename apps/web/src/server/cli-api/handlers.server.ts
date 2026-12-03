@@ -126,6 +126,7 @@ import {
   instanceDomains,
   primaryInstanceDomainFor,
   removeInstanceDomainFor,
+  updateInstanceDomainFor,
   type InstanceDomain,
 } from "@/server/instance-domains.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
@@ -1673,9 +1674,21 @@ const cliDomain = (domain: InstanceDomain) => ({
   service: domain.service,
   path: domain.path,
   error: domain.error,
+  proxied: domain.proxied,
+  name: domain.route?.name ?? null,
+  www: domain.route?.www ?? null,
+  httpsRedirect: domain.route?.httpsRedirect ?? null,
+  stripPrefix: domain.route?.stripPrefix ?? null,
+  redirect: domain.route?.redirect
+    ? {
+        to: domain.route.redirect.to,
+        permanent: domain.route.redirect.permanent,
+        preservePath: domain.route.redirect.preservePath,
+      }
+    : null,
 })
 
-// Where a domain to remove or star answers: its hostname, and its path
+// Where a domain to change, remove or star answers: its hostname, and its path
 // where several web routes answer on it.
 const domainAt = (hostname: string, path: string | undefined) => ({
   hostname,
@@ -1696,6 +1709,17 @@ const domains = HttpApiBuilder.group(CliApi, "domains", (handlers) =>
         const target = yield* withDomains(params.id)
         return cliDomain(
           yield* addInstanceDomainFor(yield* caller, target, payload)
+        )
+      }).pipe(refusals)
+    )
+    .handle("update", ({ params, query, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        return cliDomain(
+          yield* updateInstanceDomainFor(yield* caller, target, {
+            ...domainAt(params.hostname, query.path),
+            change: payload,
+          })
         )
       }).pipe(refusals)
     )

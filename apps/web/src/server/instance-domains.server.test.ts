@@ -1,8 +1,10 @@
 import { assert, layer } from "@effect/vitest"
+import type { RelayInstanceWebRouteInput } from "@workspace/contracts"
 import { Effect, Fiber } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { addManualDomainEffect } from "@/effect/domains"
+import { createAppRecordEffect } from "@/effect/managed-apps"
 import {
   disposeAppRuntime,
   runAppEffect,
@@ -10,14 +12,20 @@ import {
 } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { hearthLanes } from "@/operations/lanes"
+import { runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertGrant, insertRelay, insertUser } from "@/test/seed"
+import { insertGrant, insertRelay, insertRows, insertUser } from "@/test/seed"
 
 import {
   addInstanceDomainFor,
   instanceDomains,
   removeInstanceDomainFor,
+  updateInstanceDomainFor,
 } from "./instance-domains.server"
+import { saveWebRoutes } from "./web-routes.server"
+
+// An App's config is kept encrypted with it.
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 
 // The Relay is the boundary: it keeps each instance's web routes and a
 // database's public names as it is sent them, and answers reads from what
@@ -93,6 +101,7 @@ afterAll(() => disposeAppRuntime())
 const relayId = "1".repeat(12)
 const serverId = "a".repeat(12)
 const databaseId = "d".repeat(12)
+const appId = "c".repeat(12)
 const admin: AuthenticatedUser = {
   email: "admin@example.test",
   emailVerified: true,
@@ -108,6 +117,7 @@ const caller = { user: admin }
 const asker = { person: admin, subject: admin.id }
 const server = { id: serverId, kind: "server", relayId } as const
 const database = { id: databaseId, kind: "database", relayId } as const
+const app = { id: appId, kind: "app", relayId } as const
 
 const route = (hostname: string, path: string | null, id: string) => ({
   hostname,
@@ -120,6 +130,15 @@ const route = (hostname: string, path: string | null, id: string) => ({
   targetPort: 8080,
   www: "none",
 })
+
+// Each of an instance's routes as its Relay keeps them, by where it answers.
+const saved = (id: string) =>
+  Object.fromEntries(
+    (relay.routes.get(id) ?? []).map(({ id: _id, ...rest }) => [
+      `${String(rest.hostname)}${String(rest.path ?? "")}`,
+      rest,
+    ])
+  )
 
 // Where each of the game server's routes answers, as its Relay keeps them.
 const routed = () =>
@@ -226,6 +245,295 @@ describeMysql("one of an instance's domains, added or removed", () => {
         })
     )
 
+    it.effect(
+      "changes one web route and keeps every other, whoever saved them",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          // Saved by someone else, which this caller never read.
+          relay.routes.set(serverId, [
+            route("shop.example.test", null, "00000001"),
+            route("api.example.test", null, "00000002"),
+            route("api.example.test", "/v2", "00000003"),
+          ])
+          const before = saved(serverId)
+
+          // Two at once each land, and each changes only what it names.
+          yield* together([
+            updateInstanceDomainFor(caller, server, {
+              hostname: "shop.example.test",
+              change: { name: "Shop", httpsRedirect: false },
+            }),
+            updateInstanceDomainFor(caller, server, {
+              hostname: "api.example.test",
+              path: "none",
+              change: { port: 9090 },
+            }),
+          ])
+          assert.deepStrictEqual(saved(serverId), {
+            ...before,
+            "shop.example.test": {
+              ...before["shop.example.test"],
+              name: "Shop",
+              httpsRedirect: false,
+            },
+            "api.example.test": {
+              ...before["api.example.test"],
+              targetPort: 9090,
+            },
+          })
+
+          // A redirect takes its port away; taking the redirect away needs
+          // one again, and nothing changes until it's given.
+          yield* run(
+            updateInstanceDomainFor(caller, server, {
+              hostname: "api.example.test",
+              path: "/v2",
+              change: { redirect: { to: "https://shop.example.test" } },
+            })
+          )
+          const redirecting = {
+            ...before["api.example.test/v2"],
+            redirect: {
+              permanent: true,
+              preservePath: true,
+              to: "https://shop.example.test/",
+            },
+            targetPort: null,
+          }
+          assert.deepStrictEqual(
+            saved(serverId)["api.example.test/v2"],
+            redirecting
+          )
+          assert.match(
+            yield* refusal(
+              updateInstanceDomainFor(caller, server, {
+                hostname: "api.example.test",
+                path: "/v2",
+                change: { redirect: null },
+              })
+            ),
+            /^InvalidRequestError/u
+          )
+          assert.deepStrictEqual(
+            saved(serverId)["api.example.test/v2"],
+            redirecting
+          )
+
+          // A change that names nothing is refused, even with its Relay
+          // away, since nothing is read for it.
+          relay.held = []
+          assert.match(
+            yield* refusal(
+              updateInstanceDomainFor(caller, server, {
+                hostname: "shop.example.test",
+                change: {},
+              })
+            ),
+            /^InvalidRequestError/u
+          )
+          relay.held = null
+        })
+    )
+
+    it.effect("leaves an App's Kiln file the routes it holds", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* insertRelay(relayId)
+        yield* insertUser("admin", { role: "admin" })
+        yield* insertRows("app", {
+          app_id: appId,
+          relay_id: relayId,
+          name: "Shop",
+          config_ciphertext: "config",
+          created_by: "admin",
+          owner_id: "admin",
+          kiln_file: JSON.stringify({ commit: "", path: "kiln.yaml" }),
+          created_at: 0,
+          updated_at: 0,
+        })
+        relay.routes.set(appId, [
+          {
+            ...route("file.example.test", null, "00000001"),
+            kilnFile: true,
+            service: "app",
+          },
+          { ...route("mine.example.test", null, "00000002"), service: "app" },
+        ])
+        const before = saved(appId)
+
+        // The file's is refused, as the page's save refuses it.
+        assert.match(
+          yield* refusal(
+            updateInstanceDomainFor(caller, app, {
+              hostname: "file.example.test",
+              change: { port: 9090 },
+            })
+          ),
+          /^KilnFileError/u
+        )
+        assert.deepStrictEqual(saved(appId), before)
+
+        // Its owner's changes, and the file's keeps its mark.
+        yield* run(
+          updateInstanceDomainFor(caller, app, {
+            hostname: "mine.example.test",
+            change: { www: "redirect" },
+          })
+        )
+        assert.deepStrictEqual(saved(appId), {
+          ...before,
+          "mine.example.test": {
+            ...before["mine.example.test"],
+            www: "redirect",
+          },
+        })
+      })
+    )
+
+    it.effect(
+      "has a Compose App's redirect name its service to serve a port again",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: {
+              sourceType: "compose",
+              compose:
+                "services:\n  frontend:\n    image: nginx\n  backend:\n    image: nginx\n",
+            },
+            name: "Shop",
+            relayId,
+          })
+          relay.routes.set(appId, [])
+
+          // A redirect reaches no service, so it's added without one.
+          yield* run(
+            addInstanceDomainFor(caller, app, {
+              hostname: "old.example.test",
+              redirect: { to: "https://new.example.test" },
+            })
+          )
+          const before = saved(appId)
+
+          // Serving a port again, it reaches one of the file's services:
+          // the one Kiln calls an App's own is none of them, and a route
+          // to it would save and reach nothing.
+          assert.match(
+            yield* refusal(
+              updateInstanceDomainFor(caller, app, {
+                hostname: "old.example.test",
+                change: { port: 8080, redirect: null },
+              })
+            ),
+            /^InvalidRequestError: Name the service/u
+          )
+          assert.deepStrictEqual(saved(appId), before)
+
+          yield* run(
+            updateInstanceDomainFor(caller, app, {
+              hostname: "old.example.test",
+              change: { port: 8080, redirect: null, service: "frontend" },
+            })
+          )
+          const now = saved(appId)["old.example.test"]
+          assert.strictEqual(now?.service, "frontend")
+          assert.strictEqual(now?.targetPort, 8080)
+          assert.strictEqual(now?.redirect, null)
+        })
+    )
+
+    it.effect(
+      "refuses Cloudflare's proxy for a name Kiln keeps no record of, saving nothing",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          yield* addManualDomainEffect("sites.example", null)
+          relay.routes.set(serverId, [])
+
+          // Asked when it's added, before its Relay is sent anything.
+          assert.match(
+            yield* refusal(
+              addInstanceDomainFor(caller, server, {
+                hostname: "shop.sites.example",
+                port: 8080,
+                proxied: true,
+              })
+            ),
+            /^InvalidRequestError/u
+          )
+          assert.deepStrictEqual(routed(), [])
+
+          // Or of a route it has, either way, as the page's switch is off.
+          yield* run(
+            addInstanceDomainFor(caller, server, {
+              hostname: "shop.sites.example",
+              port: 8080,
+            })
+          )
+          const before = saved(serverId)
+          for (const proxied of [true, false]) {
+            assert.match(
+              yield* refusal(
+                updateInstanceDomainFor(caller, server, {
+                  hostname: "shop.sites.example",
+                  change: { proxied, port: 9090 },
+                })
+              ),
+              /^InvalidRequestError/u
+            )
+          }
+          assert.deepStrictEqual(saved(serverId), before)
+          assert.deepStrictEqual(
+            (yield* run(instanceDomains(asker, server))).map(
+              ({ hostname, proxied }) => ({ hostname, proxied })
+            ),
+            [{ hostname: "shop.sites.example", proxied: null }]
+          )
+
+          // A page's whole save says the switch of every name of a route
+          // it edits, whether or not the person touched it. It saves, and
+          // such a name stays as it is.
+          yield* run(
+            runOperation(
+              saveWebRoutes,
+              {
+                relayId,
+                resourceId: serverId,
+                resourceType: "instance",
+                proxy: { hostnames: ["shop.sites.example"], proxied: true },
+                routes: (relay.routes.get(serverId) ?? []).map(
+                  (kept) =>
+                    ({
+                      ...kept,
+                      name: "Shop",
+                    }) as unknown as RelayInstanceWebRouteInput
+                ),
+              },
+              caller
+            )
+          )
+          assert.strictEqual(
+            saved(serverId)["shop.sites.example"]?.name,
+            "Shop"
+          )
+          assert.deepStrictEqual(
+            (yield* run(instanceDomains(asker, server))).map(
+              ({ hostname, proxied }) => ({ hostname, proxied })
+            ),
+            [{ hostname: "shop.sites.example", proxied: null }]
+          )
+        })
+    )
+
     it.effect("keeps a database's other names when it's given one", () =>
       Effect.gen(function* () {
         yield* resetDatabase
@@ -251,6 +559,18 @@ describeMysql("one of an instance's domains, added or removed", () => {
           ["orders.data.example:25432", "reports.data.example:25432"]
         )
 
+        // Its port moves for every name, as editing one on its page does.
+        yield* run(
+          updateInstanceDomainFor(caller, database, {
+            hostname: "orders.data.example",
+            change: { port: 25_433 },
+          })
+        )
+        assert.deepStrictEqual(relay.databasePublic, {
+          hostnames: ["orders.data.example", "reports.data.example"],
+          port: 25_433,
+        })
+
         // Removing one leaves the other open.
         yield* run(
           removeInstanceDomainFor(caller, database, {
@@ -259,7 +579,7 @@ describeMysql("one of an instance's domains, added or removed", () => {
         )
         assert.deepStrictEqual(relay.databasePublic, {
           hostnames: ["reports.data.example"],
-          port: 25_432,
+          port: 25_433,
         })
       })
     )
@@ -293,13 +613,20 @@ describeMysql("one of an instance's domains, added or removed", () => {
           const viewer = {
             user: { ...admin, id: "viewer", role: "user" as const },
           }
-          const [held, missing] = yield* Effect.all(
-            ["orders.data.example", "missing.data.example"].map((hostname) =>
+          const [held, missing, changed] = yield* Effect.all([
+            ...["orders.data.example", "missing.data.example"].map((hostname) =>
               refusal(removeInstanceDomainFor(viewer, database, { hostname }))
-            )
-          )
+            ),
+            refusal(
+              updateInstanceDomainFor(viewer, database, {
+                hostname: "orders.data.example",
+                change: { port: 25_433 },
+              })
+            ),
+          ])
           assert.match(held!, /^PermissionDeniedError/u)
           assert.strictEqual(missing, held)
+          assert.strictEqual(changed, held)
           assert.deepStrictEqual(relay.databasePublic, {
             hostnames: ["orders.data.example"],
             port: 25_432,

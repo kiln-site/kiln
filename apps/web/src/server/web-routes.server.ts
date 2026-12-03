@@ -1,19 +1,25 @@
 import {
   APP_SERVICE,
   NO_ROUTE_PATH,
+  relayInstanceWebRouteInputSchema,
   relayInstanceWebRouteStateSchema,
   relayWebRouteInputsSchemaFor,
   webRouteHostnames,
   webRouteService,
   type AppBrickWeb,
   type RelayInstanceWebRouteInput,
+  type WebRouteWww,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { loadTunnelNameEffect, tunnelNameOf } from "@/effect/tunnel-names"
 import { runAppEffect } from "@/effect/runtime"
-import type { WebHostnameResource } from "@/effect/addresses"
+import {
+  keptRecordProxied,
+  listResourceWebHostnamesEffect,
+  type WebHostnameResource,
+} from "@/effect/addresses"
 import {
   loadPrimaryAddressEffect,
   setPrimaryAddressEffect,
@@ -23,7 +29,11 @@ import {
   KilnFileError,
   ResourceNotFoundError,
 } from "@/effect/errors"
-import { loadAppKilnFileEffect } from "@/effect/managed-apps"
+import { appRunsComposeEffect } from "@/effect/app-deployments"
+import {
+  loadAppConfigEffect,
+  loadAppKilnFileEffect,
+} from "@/effect/managed-apps"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { dnsKey } from "@/lib/dns-operations"
@@ -63,6 +73,13 @@ export type SaveWebRoutesInput = WebHostnameResource & {
   byKilnFile?: true
   /** The dialog's one switch, or each of a Kiln file's routes' own. */
   proxy?: WebHostnameProxyChange | ReadonlyArray<WebHostnameProxyChange>
+  /**
+   * Names whose proxy was asked for by name, as adding one route with it
+   * is: refused where Kiln keeps no record of its own for one. A whole
+   * save says the switch of every name of a route, its www name too, and
+   * is taken where Kiln can. Never taken from a request.
+   */
+  proxyAsked?: ReadonlyArray<string>
   routes: ReadonlyArray<RelayInstanceWebRouteInput>
 }
 
@@ -248,12 +265,21 @@ export const addWebRoute = operation<
   WebRoutesResource & {
     /** Makes it its App's primary address, as its star does. */
     primary?: boolean
+    /**
+     * Puts its names through Cloudflare's proxy, or not, as the dialog's
+     * switch does; left out, they stay as they are.
+     */
+    proxied?: boolean
     route: RelayInstanceWebRouteInput
   }
 >()({
   ...changingRoutes,
   name: "webRoutes.add",
-  run: ({ context: user, input: { primary, route, ...resource }, subject }) =>
+  run: ({
+    context: user,
+    input: { primary, proxied, route, ...resource },
+    subject,
+  }) =>
     promiseEffect(async () => {
       const app = { appId: resource.resourceId, relayId: resource.relayId }
       // Refused before it's saved: a route that can't be the primary asked
@@ -275,7 +301,12 @@ export const addWebRoute = operation<
       const { routes } = await routesOn(relay, resource, subject)
       const state = await saveWebRoutesHandler(
         user,
-        { ...resource, routes: changedRoutes(resource, [...routes, route]) },
+        {
+          ...resource,
+          ...proxyOf(route, proxied),
+          ...(proxied ? { proxyAsked: [route.hostname] } : {}),
+          routes: changedRoutes(resource, [...routes, route]),
+        },
         subject
       )
       return primary
@@ -312,9 +343,182 @@ export const removeWebRoute = operation<
     }),
 })
 
+// The dialog's switch for a route's names, its www name too, when asked.
+const proxyOf = (
+  route: RelayInstanceWebRouteInput,
+  proxied: boolean | undefined
+) =>
+  proxied === undefined
+    ? {}
+    : { proxy: { hostnames: webRouteHostnames(route), proxied } }
+
+/**
+ * A change to one web route, as the route dialog's edit makes it: what it
+ * names changes, and the rest stays as the route is saved.
+ */
+export interface WebRouteChange {
+  targetPort?: number | undefined
+  service?: string | undefined
+  name?: string | undefined
+  www?: WebRouteWww | undefined
+  httpsRedirect?: boolean | undefined
+  stripPrefix?: boolean | undefined
+  /**
+   * Merged into the redirect it has, so one it hasn't needs `to`, and it
+   * then has no port. Null makes it serve a port again.
+   */
+  redirect?:
+    | {
+        to?: string | undefined
+        permanent?: boolean | undefined
+        preservePath?: boolean | undefined
+      }
+    | null
+    | undefined
+  /** Puts its names through Cloudflare's proxy, or takes them out. */
+  proxied?: boolean | undefined
+}
+
+// The route as the change leaves it, checked when it's saved with the rest.
+function changedRoute(
+  route: RelayInstanceWebRouteInput,
+  change: WebRouteChange
+): RelayInstanceWebRouteInput {
+  const { proxied: _proxied, redirect: asked, targetPort, ...options } = change
+  const redirect =
+    asked === undefined
+      ? route.redirect
+      : asked === null
+        ? null
+        : { ...route.redirect, ...definedOf(asked) }
+  if (redirect && redirect.to === undefined) {
+    throw InvalidRequestError.make({
+      message: "Give the URL it redirects to",
+    })
+  }
+  const parsed = relayInstanceWebRouteInputSchema.safeParse({
+    ...route,
+    ...definedOf(options),
+    redirect,
+    // A redirect sends its visitors elsewhere, so it serves no port.
+    targetPort: targetPort ?? (asked ? null : route.targetPort),
+  })
+  if (!parsed.success) {
+    throw InvalidRequestError.make({
+      message: parsed.error.issues[0]?.message ?? "That route can't be saved",
+    })
+  }
+  return parsed.data
+}
+
+const definedOf = <A extends object>(value: A) =>
+  Object.fromEntries(
+    Object.entries(value).filter(([, field]) => field !== undefined)
+  ) as { [K in keyof A]?: Exclude<A[K], undefined> }
+
+/**
+ * The service an App's web route reaches when none is named: the one
+ * anything but Compose runs. A Compose App's are its own to name, since
+ * Kiln's name for that one service is none of theirs, and a route to it
+ * would save and reach nothing.
+ */
+export async function appRouteService(app: {
+  appId: string
+  relayId: string
+}): Promise<string> {
+  const saved = await runAppEffect(
+    "apps.config.load",
+    loadAppConfigEffect(app.relayId, app.appId)
+  )
+  if (!saved) {
+    throw ResourceNotFoundError.make({
+      message: "App not found",
+      resource: "app",
+    })
+  }
+  const compose = await runAppEffect(
+    "apps.runsCompose",
+    appRunsComposeEffect(app.appId, saved.config)
+  )
+  if (compose) {
+    throw InvalidRequestError.make({
+      message:
+        "Name the service this domain reaches: a Compose App runs several",
+    })
+  }
+  return APP_SERVICE
+}
+
+/**
+ * Changes the one web route answering where it's asked, read once its DNS
+ * is held, so a change made meanwhile is kept, and saves it with the rest
+ * as the whole list is. Its names' proxy switches only where Kiln keeps
+ * their record, as the dialog's switch does for a route it edits.
+ */
+export const updateWebRoute = operation<
+  WebRoutesResource & { at: WebRouteAt; change: WebRouteChange }
+>()({
+  ...changingRoutes,
+  name: "webRoutes.update",
+  run: ({ context: user, input: { at, change, ...resource }, subject }) =>
+    promiseEffect(async () => {
+      const relay = await activeRelay(resource.relayId)
+      const { routes } = await routesOn(relay, resource, subject)
+      const route = findWebRoute(routes, at)
+      if (change.proxied !== undefined) {
+        const names = await runAppEffect(
+          "webHostnames.resource",
+          listResourceWebHostnamesEffect(resource)
+        )
+        const row = names.find((name) => name.hostname === route.hostname)
+        if (!row || keptRecordProxied(row) === null) {
+          throw InvalidRequestError.make({
+            message: `Kiln doesn't manage ${route.hostname}'s DNS record, so it has no Cloudflare proxy to switch`,
+          })
+        }
+      }
+      // A redirect made to serve a port again reaches a service. One it
+      // was never given is its App's one service, which a Compose App has
+      // none of: its is named.
+      const serving =
+        resource.resourceType === "app" &&
+        route.redirect !== null &&
+        change.redirect === null &&
+        change.service === undefined &&
+        webRouteService(route) === APP_SERVICE
+          ? {
+              ...change,
+              service: await appRouteService({
+                appId: resource.resourceId,
+                relayId: resource.relayId,
+              }),
+            }
+          : change
+      const next = { ...changedRoute(route, serving), id: route.id }
+      return saveWebRoutesHandler(
+        user,
+        {
+          ...resource,
+          ...proxyOf(next, change.proxied),
+          routes: changedRoutes(
+            resource,
+            routes.map((other) => (other.id === route.id ? next : other))
+          ),
+        },
+        subject
+      )
+    }),
+})
+
 async function saveWebRoutesHandler(
   user: AuthenticatedUser,
-  { byKilnFile, proxy: asks, routes: asked, ...resource }: SaveWebRoutesInput,
+  {
+    byKilnFile,
+    proxy: asks,
+    proxyAsked,
+    routes: asked,
+    ...resource
+  }: SaveWebRoutesInput,
   subject: string | undefined
 ) {
   const relay = await activeRelay(resource.relayId)
@@ -351,7 +555,8 @@ async function saveWebRoutesHandler(
           subject
         )
       ),
-    proxy
+    proxy,
+    proxyAsked
   )
   publishRealtimeChange({
     audience: { kind: "relays", relayIds: [relay.id] },
@@ -543,18 +748,14 @@ async function serveNewAppHandler(
     user,
     {
       ...resource,
+      // Otherwise as a new route is, which the route's schema says.
       routes: [
-        {
+        relayInstanceWebRouteInputSchema.parse({
           hostname,
-          httpsRedirect: true,
-          name: "",
           path: null,
-          redirect: null,
           service: input.web.service ?? APP_SERVICE,
-          stripPrefix: true,
           targetPort: input.web.port,
-          www: "none",
-        },
+        }),
       ],
     },
     subject

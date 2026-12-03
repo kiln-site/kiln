@@ -41,6 +41,7 @@ import {
   settleManualAddressEffect,
   listAddressesEffect,
   listDueAddressResourcesEffect,
+  keptRecordProxied,
   listResourceAddressesEffect,
   listActiveGameAddressesEffect,
   loadAddressEffect,
@@ -1814,6 +1815,13 @@ interface ClaimInput {
   hostnames: ReadonlyArray<string>
   /** Puts some hostnames through Cloudflare's proxy, or takes them out. */
   proxy?: ReadonlyArray<WebHostnameProxyChange>
+  /**
+   * Names someone asked by name to put through Cloudflare's proxy: one of
+   * them Kiln keeps no record of its own for is refused, since it has no
+   * proxy to switch. Every other name's switch is taken where Kiln can,
+   * as a page's whole save and a Kiln file's routes say it of every name.
+   */
+  proxyKeptOnly?: ReadonlyArray<string>
   resource: WebHostnameResource
 }
 
@@ -1933,7 +1941,13 @@ export function saveWebRouteHostnamesEffect<A, E, R>(
       // A failed save keeps its claims: the Relay may have taken the
       // routes even so. They get no record until a save says the routes
       // use them, and the next save that doesn't lets them go.
-      yield* claimHostnamesEffect(input)
+      const claimed = yield* claimHostnamesEffect(input)
+      if (input.proxyKeptOnly?.length) {
+        // Refused before anything is saved, so what it claimed goes.
+        yield* refuseUnkeptProxyEffect(input, proxies).pipe(
+          Effect.tapError(() => releaseClaimsEffect(claimed))
+        )
+      }
       const saved = yield* save
       const wanted = new Set(input.hostnames.map(canonicalHostname))
       const rows = yield* listResourceAddressesEffect(input.resource)
@@ -1991,6 +2005,43 @@ const refuseProxiedGameAddressEffect = Effect.fnUntraced(function* (
   if (hostname) {
     return yield* InvalidRequestError.make({
       message: `${hostname} is this game server's address, which players connect to directly, so it can't go through Cloudflare's proxy`,
+    })
+  }
+})
+
+/**
+ * Refuses to put a name through Cloudflare's proxy that was asked for by
+ * name when Kiln keeps no record of its own for it, now its names are
+ * claimed: one under a domain managed elsewhere or in no zone Kiln has, or
+ * one whose record Kiln already knows Cloudflare had. The proxy is
+ * Cloudflare's, on a record Kiln writes, so nothing else has one to
+ * switch. A name claimed just now, whose record Cloudflare turns out to
+ * have had already, is only found once its DNS is reconciled: its route is
+ * saved without the proxy, and its row says so.
+ */
+const refuseUnkeptProxyEffect = Effect.fnUntraced(function* (
+  input: ClaimInput,
+  proxies: ReadonlyArray<WebHostnameProxyChange>
+) {
+  const asked = proxies.filter((proxy) => proxy.proxied)
+  if (asked.length === 0) return
+  const rows = new Map(
+    (yield* listResourceAddressesEffect(input.resource)).map((row) => [
+      row.hostname,
+      row,
+    ])
+  )
+  const byName = new Set(input.proxyKeptOnly)
+  const hostname = asked
+    .flatMap((proxy) => proxy.hostnames)
+    .filter((name) => byName.has(name))
+    .find((name) => {
+      const row = rows.get(name)
+      return !row || keptRecordProxied(row) === null
+    })
+  if (hostname) {
+    return yield* InvalidRequestError.make({
+      message: `Kiln doesn't manage ${hostname}'s DNS record, so it can't go through Cloudflare's proxy`,
     })
   }
 })

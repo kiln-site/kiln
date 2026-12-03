@@ -1,7 +1,17 @@
 // What a web route answers to and where it sends people, shared by the
 // Relay's Traefik configuration and Hearth's tables and headers.
 
-export type WebRouteWww = "none" | "redirect" | "serve"
+// Whether a hostname's www counterpart is left alone, redirects to it, or
+// serves the same.
+export const WEB_ROUTE_WWW_MODES = ["none", "redirect", "serve"] as const
+
+export type WebRouteWww = (typeof WEB_ROUTE_WWW_MODES)[number]
+
+// The longest label a route is shown with beside its hostname.
+export const WEB_ROUTE_NAME_MAX_LENGTH = 32
+
+// The longest URL a route redirects to.
+export const WEB_ROUTE_REDIRECT_MAX_LENGTH = 2_048
 
 export interface WebRouteRedirect {
   readonly permanent: boolean

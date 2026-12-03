@@ -1,17 +1,18 @@
 import {
-  APP_SERVICE,
   instanceNouns,
   NO_ROUTE_PATH,
   primaryWebRoute,
   relayInstanceWebRouteInputSchema,
   scopeType,
-  type RelayInstanceWebRouteInput,
+  type RelayInstanceWebRoute,
   type ResourceKind,
+  type WebRouteWww,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { z } from "zod"
 
 import {
+  keptRecordProxied,
   listInstanceGameAddressesEffect,
   listResourceWebHostnamesEffect,
   type Address,
@@ -22,7 +23,6 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
-import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -41,6 +41,7 @@ import {
 import {
   addDatabaseName,
   databasePublicPortEffect,
+  setDatabaseNamesPort,
 } from "@/server/database-public.server"
 import {
   releaseHostname,
@@ -48,11 +49,14 @@ import {
 } from "@/server/web-hostname-access.server"
 import {
   addWebRoute,
+  appRouteService,
   findWebRoute,
   getWebRoutesHandler,
   removeWebRoute,
   setPrimaryWebRoute,
+  updateWebRoute,
   type WebRouteAt,
+  type WebRouteChange,
 } from "@/server/web-routes.server"
 
 // An instance's domains, the same way for every kind that has them: one
@@ -81,6 +85,27 @@ export interface InstanceDomain {
   readonly path: string | null
   /** Why its DNS last failed, as its row on the Network page says. */
   readonly error: string | null
+  /**
+   * Whether its record goes through Cloudflare's proxy, as its row on the
+   * Network page says; null where Kiln keeps no record of its own for it.
+   */
+  readonly proxied: boolean | null
+  /** A web route's options, as the route dialog shows them; null else. */
+  readonly route: WebRouteOptions | null
+}
+
+/** What a web route takes beside where it answers and what it reaches. */
+export interface WebRouteOptions {
+  /** Its label, empty when it has none. */
+  readonly name: string
+  readonly www: WebRouteWww
+  readonly httpsRedirect: boolean
+  readonly stripPrefix: boolean
+  readonly redirect: {
+    readonly to: string
+    readonly permanent: boolean
+    readonly preservePath: boolean
+  } | null
 }
 
 /** An instance with domains: a game server, an App or a database. */
@@ -102,6 +127,51 @@ export interface AddDomainInput {
   readonly path?: string | undefined
   /** Makes it its instance's primary address. */
   readonly primary?: boolean | undefined
+  /** A web route's label. */
+  readonly name?: string | undefined
+  readonly www?: WebRouteWww | undefined
+  readonly httpsRedirect?: boolean | undefined
+  readonly stripPrefix?: boolean | undefined
+  /** Makes a web route a redirect there, with no port. */
+  readonly redirect?:
+    | {
+        readonly to: string
+        readonly permanent?: boolean | undefined
+        readonly preservePath?: boolean | undefined
+      }
+    | undefined
+  /** Puts a web route's names through Cloudflare's proxy, or not. */
+  readonly proxied?: boolean | undefined
+}
+
+/**
+ * A change to one of an instance's domains: what it names changes, and
+ * the rest stays. A web route takes all of it; another kind's domain only
+ * what its Network page changes there.
+ */
+export interface DomainChange {
+  /** A web route's target port, or a database's public port. */
+  readonly port?: number | undefined
+  readonly service?: string | undefined
+  readonly name?: string | undefined
+  readonly www?: WebRouteWww | undefined
+  readonly httpsRedirect?: boolean | undefined
+  readonly stripPrefix?: boolean | undefined
+  /** Merged into its redirect; null makes it serve a port again. */
+  readonly redirect?:
+    | {
+        readonly to?: string | undefined
+        readonly permanent?: boolean | undefined
+        readonly preservePath?: boolean | undefined
+      }
+    | null
+    | undefined
+  readonly proxied?: boolean | undefined
+}
+
+/** One domain to change, and the change. */
+export interface DomainUpdate extends WebRouteAt {
+  readonly change: DomainChange
 }
 
 type Caller = OperationCaller & { readonly user: AuthenticatedUser }
@@ -119,6 +189,7 @@ interface DomainKind {
     target: DomainTarget
   ) => Effect.Effect<ReadonlyArray<InstanceDomain>, unknown, AppServices>
   readonly add: Verb<AddDomainInput, InstanceDomain>
+  readonly update: Verb<DomainUpdate, InstanceDomain>
   readonly remove: Verb<WebRouteAt, void>
   readonly primary: Verb<WebRouteAt, InstanceDomain>
 }
@@ -198,6 +269,11 @@ const namesOf = (resource: WebHostnameResource) =>
     Effect.map((rows) => new Map(rows.map((row) => [row.hostname, row])))
   )
 
+// Whether a name Kiln holds goes through Cloudflare's proxy, as its row on
+// the Network page says.
+const proxiedOf = (row: Address | undefined) =>
+  row ? keptRecordProxied(row) : null
+
 const joinDomain = (row: Address): InstanceDomain => ({
   hostname: row.hostname,
   use: "join",
@@ -207,15 +283,12 @@ const joinDomain = (row: Address): InstanceDomain => ({
   service: null,
   path: null,
   error: row.lastError,
+  proxied: proxiedOf(row),
+  route: null,
 })
 
 const webDomain = (
-  route: {
-    hostname: string
-    path: string | null
-    service?: string | undefined
-    targetPort: number | null
-  },
+  route: RelayInstanceWebRoute,
   names: ReadonlyMap<string, Address>,
   primary: boolean
 ): InstanceDomain => {
@@ -229,6 +302,18 @@ const webDomain = (
     service: route.service ?? null,
     path: route.path,
     error: row?.lastError ?? null,
+    proxied: proxiedOf(row),
+    route: {
+      name: route.name,
+      www: route.www,
+      httpsRedirect: route.httpsRedirect,
+      stripPrefix: route.stripPrefix,
+      redirect: route.redirect && {
+        to: route.redirect.to,
+        permanent: route.redirect.permanent,
+        preservePath: route.redirect.preservePath,
+      },
+    },
   }
 }
 
@@ -243,6 +328,8 @@ const unroutedDomain = (row: Address): InstanceDomain => ({
   service: null,
   path: null,
   error: row.lastError,
+  proxied: proxiedOf(row),
+  route: null,
 })
 
 // The App's web route that is its primary address now: the one chosen, or
@@ -256,7 +343,8 @@ const primaryRouteId = (state: {
     ? null
     : (primaryWebRoute(state.routes, state.primaryRouteId)?.id ?? null)
 
-// A web route as the Add Route dialog makes one, to a port.
+// A web route as the Add Route dialog makes one, to a port or a redirect:
+// what it isn't given is what the route's schema gives a new one.
 const webRoute = Effect.fnUntraced(function* (
   target: DomainTarget & { kind: "app" | "server" },
   input: AddDomainInput
@@ -264,45 +352,50 @@ const webRoute = Effect.fnUntraced(function* (
   if (input.hostname === undefined) {
     return yield* refused("Name the domain a web route answers on")
   }
-  if (input.port === undefined) {
+  if (input.port === undefined && input.redirect === undefined) {
     return yield* refused("Give the port a web route serves")
   }
   if (target.kind === "server" && input.service !== undefined) {
     return yield* refused("A game server's web route reaches no service")
   }
   const service =
-    target.kind === "server"
-      ? undefined
+    target.kind === "server" || input.redirect !== undefined
+      ? input.service
       : (input.service ?? (yield* defaultService(target)))
-  return {
+  // A field left out takes the schema's default for a new route.
+  return yield* parse(relayInstanceWebRouteInputSchema, {
     hostname: input.hostname,
-    httpsRedirect: true,
-    name: "",
+    httpsRedirect: input.httpsRedirect,
+    name: input.name,
     path: input.path ?? null,
-    redirect: null,
-    stripPrefix: true,
-    targetPort: input.port,
-    www: "none",
-    ...(service === undefined ? {} : { service }),
-  } satisfies RelayInstanceWebRouteInput
+    redirect: input.redirect,
+    service,
+    stripPrefix: input.stripPrefix,
+    targetPort: input.port ?? null,
+    www: input.www,
+  })
 })
 
-// The service an App's route reaches when none is named: the one anything
-// but Compose runs. A Compose App's are its own to name.
-const defaultService = Effect.fnUntraced(function* (target: DomainTarget) {
-  const app = yield* loadAppConfigEffect(target.relayId, target.id)
-  if (!app) {
-    return yield* ResourceNotFoundError.make({
-      message: "App not found",
-      resource: "app",
-    })
-  }
-  return app.config.sourceType === "compose"
-    ? yield* refused(
-        "Name the service this domain reaches: a Compose App runs several"
-      )
-    : APP_SERVICE
-})
+const routeOnlyFields = [
+  "service",
+  "path",
+  "name",
+  "www",
+  "httpsRedirect",
+  "stripPrefix",
+  "redirect",
+] as const
+
+// What a request gives that only a web route has, by name.
+const routeOnly = (input: {
+  readonly [Field in (typeof routeOnlyFields)[number]]?: unknown
+}) => routeOnlyFields.filter((field) => input[field] !== undefined)
+
+// The service an App's route reaches when none is named.
+const defaultService = (target: DomainTarget) =>
+  promiseEffect(() =>
+    appRouteService({ appId: target.id, relayId: target.relayId })
+  )
 
 // The route answering there, refused as `findWebRoute` refuses.
 const routeAt = <Route extends { hostname: string; path: string | null }>(
@@ -321,10 +414,44 @@ const addRoute = Effect.fnUntraced(function* (
   const resource = routesResource(target)
   const state = yield* runOperation(
     addWebRoute,
-    { ...resource, route, ...(input.primary ? { primary: true } : {}) },
+    {
+      ...resource,
+      route,
+      ...(input.primary ? { primary: true } : {}),
+      ...(input.proxied === undefined ? {} : { proxied: input.proxied }),
+    },
     caller
   )
   const saved = yield* routeAt(state.routes, route)
+  return webDomain(
+    saved,
+    yield* namesOf(resource),
+    target.kind === "app" && saved.id === primaryRouteId(state)
+  )
+})
+
+// Changes one web route of a game server or an App, answered with how it
+// stands after.
+const updateRoute = Effect.fnUntraced(function* (
+  caller: Caller,
+  target: DomainTarget & { kind: "app" | "server" },
+  { change, ...at }: DomainUpdate
+) {
+  if (target.kind === "server" && change.service !== undefined) {
+    return yield* refused("A game server's web route reaches no service")
+  }
+  const { port, ...rest } = change
+  const routeChange: WebRouteChange = {
+    ...rest,
+    ...(port === undefined ? {} : { targetPort: port }),
+  }
+  const resource = routesResource(target)
+  const state = yield* runOperation(
+    updateWebRoute,
+    { ...resource, at, change: routeChange },
+    caller
+  )
+  const saved = yield* routeAt(state.routes, at)
   return webDomain(
     saved,
     yield* namesOf(resource),
@@ -380,6 +507,29 @@ const joinName = Effect.fnUntraced(function* (
   return { domain, vanityLabel }
 })
 
+// A database's name is no web route: asked with a path or a service, the
+// request means something else, and is refused rather than read as the
+// name alone, whose last would close it.
+const noRoute = (fields: ReadonlyArray<string>) =>
+  refused(
+    `A database's domain reaches its public port, with no ${listed(fields)}`
+  )
+
+// A database's names point straight at its Relay, as a game server's join
+// addresses at its game port: Cloudflare's proxy carries web traffic only.
+const databaseUnproxied = refused(
+  "A database's domain points straight at its Relay, never through Cloudflare's proxy"
+)
+
+const joinUnproxied = refused(
+  "A join address points straight at its game server, never through Cloudflare's proxy"
+)
+
+const listed = (fields: ReadonlyArray<string>) =>
+  fields.length <= 1
+    ? (fields[0] ?? "")
+    : `${fields.slice(0, -1).join(", ")} or ${fields.at(-1)}`
+
 const serverDomains: DomainKind = {
   list: (asker, target) =>
     Effect.gen(function* () {
@@ -398,18 +548,21 @@ const serverDomains: DomainKind = {
         ...state.routes.map((route) => webDomain(route, names, false)),
       ]
     }),
-  // With a port it's a web route; without, a join address to its game port.
+  // With a port or a redirect it's a web route; without, a join address
+  // to its game port.
   add: (caller, target, input) =>
     Effect.gen(function* () {
       const kind = { ...target, kind: "server" as const }
-      if (input.port !== undefined) {
+      if (input.port !== undefined || input.redirect !== undefined) {
         return yield* addRoute(caller, kind, input)
       }
-      if (input.service !== undefined || input.path !== undefined) {
+      const options = routeOnly(input)
+      if (options.length > 0) {
         return yield* refused(
-          "A join address goes straight to the game port; give a port for a web route"
+          `A join address goes straight to the game port, with no ${listed(options)}; give a port for a web route`
         )
       }
+      if (input.proxied !== undefined) return yield* joinUnproxied
       const { domain, vanityLabel } = yield* joinName(
         caller,
         target,
@@ -439,7 +592,24 @@ const serverDomains: DomainKind = {
             service: null,
             path: null,
             error: added.lastError,
+            proxied: null,
+            route: null,
           }
+    }),
+  // A join address is renamed or starred, which `update` doesn't do; else
+  // the web route there.
+  update: (caller, target, update) =>
+    Effect.gen(function* () {
+      const join =
+        update.path === undefined
+          ? yield* joinAt(target, update.hostname)
+          : undefined
+      if (join) {
+        return yield* refused(
+          "A join address goes straight to the game port, never through Cloudflare's proxy: only its name and which is primary change"
+        )
+      }
+      return yield* updateRoute(caller, { ...target, kind: "server" }, update)
     }),
   // A join address by its hostname, else the web route there.
   remove: (caller, target, at) =>
@@ -499,6 +669,8 @@ const appDomains: DomainKind = {
     }),
   add: (caller, target, input) =>
     addRoute(caller, { ...target, kind: "app" }, input),
+  update: (caller, target, update) =>
+    updateRoute(caller, { ...target, kind: "app" }, update),
   // Its own generated address that nothing routes goes with its record;
   // anything else is the web route there.
   remove: (caller, target, at) =>
@@ -531,12 +703,25 @@ const appDomains: DomainKind = {
     }),
 }
 
-// A database's name is no web route: asked with a path or a service, the
-// request means something else, and is refused rather than read as the
-// name alone, whose last would close it.
-const noRoute = refused(
-  "A database's domain reaches its public port, with no service or path"
-)
+// One of a database's names as a change left it.
+const databaseDomain = Effect.fnUntraced(function* (
+  target: DomainTarget,
+  name: { hostname: string; port: number | null }
+) {
+  const row = (yield* namesOf(resourceOf(target))).get(name.hostname)
+  return {
+    hostname: name.hostname,
+    use: "database" as const,
+    primary: false,
+    status: row ? nameStatus(row) : null,
+    port: name.port,
+    service: null,
+    path: null,
+    error: row?.lastError ?? null,
+    proxied: proxiedOf(row),
+    route: null,
+  } satisfies InstanceDomain
+})
 
 const databaseDomains: DomainKind = {
   list: (asker, target) =>
@@ -559,6 +744,8 @@ const databaseDomains: DomainKind = {
         service: null,
         path: null,
         error: row.lastError,
+        proxied: proxiedOf(row),
+        route: null,
       }))
     }),
   // Its first opens it, at the port given; one left out is generated.
@@ -567,9 +754,9 @@ const databaseDomains: DomainKind = {
       if (input.primary) {
         return yield* refused("A database has no primary address")
       }
-      if (input.service !== undefined || input.path !== undefined) {
-        return yield* noRoute
-      }
+      const options = routeOnly(input)
+      if (options.length > 0) return yield* noRoute(options)
+      if (input.proxied !== undefined) return yield* databaseUnproxied
       const added = yield* runOperation(
         addDatabaseName,
         {
@@ -580,22 +767,35 @@ const databaseDomains: DomainKind = {
         },
         caller
       )
-      const row = (yield* namesOf(resourceOf(target))).get(added.hostname)
-      return {
-        hostname: added.hostname,
-        use: "database" as const,
-        primary: false,
-        status: row ? nameStatus(row) : null,
-        port: added.port,
-        service: null,
-        path: null,
-        error: row?.lastError ?? null,
+      return yield* databaseDomain(target, added)
+    }),
+  // As editing its row on the Domains table does: the port all its names
+  // are reached at. Renaming one is the page's alone.
+  update: (caller, target, { change, hostname, path }) =>
+    Effect.gen(function* () {
+      if (path !== undefined) return yield* noRoute(["path"])
+      const options = routeOnly(change)
+      if (options.length > 0) return yield* noRoute(options)
+      if (change.proxied !== undefined) return yield* databaseUnproxied
+      if (change.port === undefined) {
+        return yield* refused("A database's domain changes only its port")
       }
+      const saved = yield* runOperation(
+        setDatabaseNamesPort,
+        {
+          databaseId: target.id,
+          hostname,
+          port: change.port,
+          relayId: target.relayId,
+        },
+        caller
+      )
+      return yield* databaseDomain(target, { hostname, port: saved.port })
     }),
   // As deleting its row on the Domains table does; its last closes it.
   remove: (caller, target, at) =>
     Effect.gen(function* () {
-      if (at.path !== undefined) return yield* noRoute
+      if (at.path !== undefined) return yield* noRoute(["path"])
       const row = (yield* listResourceWebHostnamesEffect(
         resourceOf(target)
       )).find(
@@ -639,6 +839,28 @@ export const addInstanceDomainFor = (
     Effect.andThen(parsedAdd(input)),
     Effect.flatMap((parsed) => kinds[target.kind].add(caller, target, parsed))
   )
+
+/**
+ * Changes one of an instance's domains, found by its hostname, and by its
+ * path where several web routes answer on it. A change that names nothing
+ * is refused before anything is read.
+ */
+export const updateInstanceDomainFor = (
+  caller: Caller,
+  target: DomainTarget,
+  update: DomainUpdate
+) =>
+  Object.values(update.change).every((value) => value === undefined)
+    ? refused("Name something of the domain to change")
+    : mayChange(caller, target).pipe(
+        Effect.andThen(parsedAt(update)),
+        Effect.flatMap((at) =>
+          kinds[target.kind].update(caller, target, {
+            ...at,
+            change: update.change,
+          })
+        )
+      )
 
 /**
  * Takes one of an instance's domains away, found by its hostname, and by
