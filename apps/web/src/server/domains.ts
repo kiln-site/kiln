@@ -133,6 +133,8 @@ const webRoutesResourceSchema = z.object({
 // A route as the Domain form makes one. Which routes are a Kiln file's is
 // only the file's to say, never a request's.
 const createWebRouteInputSchema = webRoutesResourceSchema.extend({
+  /** Where Undo puts a removed route back among its routes. */
+  position: z.number().int().min(0).max(1024).optional(),
   /** The dialog's switch, when the person switched it. */
   proxied: z.boolean().optional(),
   route: relayInstanceWebRouteInputSchema.omit({ kilnFile: true }),

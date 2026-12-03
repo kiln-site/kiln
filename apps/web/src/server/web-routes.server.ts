@@ -321,6 +321,12 @@ export const addWebRoute = operation<
      */
     proxied?: boolean
     /**
+     * Where it goes among its routes, as Undo puts a removed route back
+     * where it was, so the first that serves is the one it was. After them
+     * all when left out, or when fewer are left.
+     */
+    position?: number
+    /**
      * The route. With the ID of one the instance just had, as Undo puts a
      * removed route back, it keeps that ID, and the primary address that
      * named it names it again.
@@ -332,7 +338,7 @@ export const addWebRoute = operation<
   name: "webRoutes.add",
   run: ({
     context: user,
-    input: { primary, proxied, route: asked, ...resource },
+    input: { position, primary, proxied, route: asked, ...resource },
     subject,
   }) =>
     promiseEffect(async () => {
@@ -361,6 +367,7 @@ export const addWebRoute = operation<
       }
       const relay = await activeRelay(resource.relayId)
       const { routes } = await routesOn(relay, resource, subject)
+      const at = Math.min(position ?? routes.length, routes.length)
       const state = await saveWebRoutesHandler(
         user,
         {
@@ -369,7 +376,11 @@ export const addWebRoute = operation<
             ? await carriedProxy(resource, route.hostname, route)
             : proxyOf(route, proxied)),
           ...(proxied ? { proxyAsked: [route.hostname] } : {}),
-          routes: changedRoutes(resource, [...routes, route]),
+          routes: changedRoutes(resource, [
+            ...routes.slice(0, at),
+            route,
+            ...routes.slice(at),
+          ]),
         },
         subject
       )

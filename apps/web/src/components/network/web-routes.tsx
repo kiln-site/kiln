@@ -81,7 +81,13 @@ type RouteEdit = SaveWebRouteInput["change"]
  * own operation, which reads the routes once it holds them.
  */
 type RouteChange =
-  | { kind: "add"; proxied?: boolean; route: RelayInstanceWebRouteInput }
+  | {
+      kind: "add"
+      /** Where Undo puts a removed route back; after the rest otherwise. */
+      position?: number
+      proxied?: boolean
+      route: RelayInstanceWebRouteInput
+    }
   | {
       change: RouteEdit
       id: string
@@ -239,6 +245,9 @@ export function useWebRoutes(
             data: {
               ...of,
               route: change.route,
+              ...(change.position === undefined
+                ? {}
+                : { position: change.position }),
               ...(change.proxied === undefined
                 ? {}
                 : { proxied: change.proxied }),
@@ -278,8 +287,10 @@ export function useWebRoutes(
     | undefined => {
     if (!saved || !asked) return saved
     switch (asked.kind) {
-      case "add":
-        return [...saved, asked.route]
+      case "add": {
+        const at = Math.min(asked.position ?? saved.length, saved.length)
+        return [...saved.slice(0, at), asked.route, ...saved.slice(at)]
+      }
       case "update":
         return saved.map((route) =>
           route.id === asked.id ? { ...asked.route, id: route.id } : route
@@ -454,13 +465,14 @@ export function useWebRoutes(
       toasts.clear()
     }
   }, [])
-  // No question asked: the toast that follows puts it back, added again
-  // with its ID, so an App's primary address that named it names it again.
-  // It goes after the routes it has then.
+  // No question asked: the toast that follows puts it back where it was,
+  // added again with its ID, so an App's primary address is the one it was,
+  // named or the first that serves.
   const remove = React.useCallback(
     (rowId: string) => {
       const route = findRoute(rowId)
-      if (!route) return
+      if (!saved || !route) return
+      const position = saved.indexOf(route)
       const { kilnFile: _mark, ...restored } = route
       const restore = () => {
         const current = latest.current
@@ -474,7 +486,7 @@ export function useWebRoutes(
         if (current.saved?.some((candidate) => candidate.id === route.id))
           return
         changeRoutes(
-          { kind: "add", route: restored },
+          { kind: "add", position, route: restored },
           {
             onError: (cause) =>
               showToast({
@@ -514,7 +526,7 @@ export function useWebRoutes(
         }
       )
     },
-    [changeRoutes, findRoute]
+    [changeRoutes, findRoute, saved]
   )
   return {
     canChange: names.data?.canChange ?? false,
@@ -807,7 +819,9 @@ export function DomainPane({
       return "Enter the port the domain serves."
     // Only a switch the person turned is asked for, as they left it: left
     // alone, the save carries the route's as it is, and never refuses it.
-    const switched = draft.proxyChosen ? draft.proxied : undefined
+    // A switch turned while another name was typed says nothing of a name
+    // that has none to turn.
+    const switched = draft.proxyChosen && !unmanaged ? draft.proxied : undefined
     if (!editing) {
       await web.change({
         kind: "add",

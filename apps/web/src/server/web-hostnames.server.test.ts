@@ -43,7 +43,11 @@ import {
   releaseKilnRoutesEffect,
   saveKilnRoutesEffect,
 } from "./kiln-file-routes.server"
-import { addWebRoute, updateWebRoute } from "./web-routes.server"
+import {
+  addWebRoute,
+  removeWebRoute,
+  updateWebRoute,
+} from "./web-routes.server"
 
 // Who's signed in, and what they may change, for the network page's read.
 const access = vi.hoisted(() => ({ canManage: true }))
@@ -1089,6 +1093,49 @@ describeMysql("web route hostnames", () => {
             hostname: "shop.elsewhere.example",
             name: "Moved",
           })
+
+          // Removed and put back as Undo does, it is where it was: first,
+          // so an App whose primary address is its first route keeps it.
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                removeWebRoute,
+                { ...app, route: { id: "00000000" } },
+                { user }
+              )
+            )
+          )
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                addWebRoute,
+                {
+                  ...app,
+                  position: 0,
+                  route: {
+                    hostname: "shop.elsewhere.example",
+                    httpsRedirect: true,
+                    name: "Moved",
+                    path: null,
+                    redirect: null,
+                    service: "app",
+                    stripPrefix: true,
+                    targetPort: 3000,
+                    www: "none",
+                  },
+                },
+                { user }
+              )
+            )
+          )
+          assert.deepStrictEqual(
+            routes().map((route) => route.hostname),
+            [
+              "shop.elsewhere.example",
+              "plain.owner.example",
+              "plain.owner.example",
+            ]
+          )
           relay.reads = false
         })
     )
