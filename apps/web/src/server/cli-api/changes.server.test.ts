@@ -1585,6 +1585,202 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
+    // An App's ports are changed one at a time through the operations a
+    // game server's are, merged into what Hearth saved once the App's
+    // configuration lane is held.
+    it.effect(
+      "changes one of an App's ports at a time, keeping those saved meanwhile, for those who may configure it",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const appId = "c".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: {
+              sourceType: "image",
+              image: "nginx:alpine",
+              ports: [{ hostPort: 8080, containerPort: 80, protocol: "tcp" }],
+            },
+            name: "Site",
+            relayId,
+          })
+          const portsOf = loadAppConfigEffect(relayId, appId).pipe(
+            Effect.map((app) =>
+              (app?.config.ports ?? [])
+                .map(
+                  ({ containerPort, hostPort, protocol }) =>
+                    `${hostPort}->${containerPort}/${protocol}`
+                )
+                .sort()
+            )
+          )
+          const ask = (
+            path: string,
+            method: "GET" | "POST" | "PATCH" | "DELETE",
+            body?: Record<string, unknown>,
+            token = tokens.admin
+          ) =>
+            askCliApi(`/instances/${appId}/ports${path}`, {
+              ...(body ? { body } : {}),
+              method,
+              token,
+            })
+
+          // Two added at once each land, beside the one it had.
+          const added = yield* Effect.all(
+            [
+              ask("", "POST", { internalPort: 9000, protocol: "udp" }),
+              ask("", "POST", { internalPort: 3000, externalPort: 8081 }),
+            ],
+            { concurrency: "unbounded" }
+          )
+          for (const answer of added) {
+            assert.strictEqual(answer.status, 200, answer.text)
+            assert.isTrue(answer.body?.deployRequired)
+          }
+          assert.deepStrictEqual(yield* portsOf, [
+            "8080->80/tcp",
+            "8081->3000/tcp",
+            "9000->9000/udp",
+          ])
+
+          // Changed by its public port alone, removed by its public port
+          // and protocol: only that one.
+          const moved = yield* ask("/8080", "PATCH", { internalPort: 81 })
+          assert.strictEqual(moved.status, 200, moved.text)
+          const removed = yield* ask("/9000-udp", "DELETE")
+          assert.strictEqual(removed.status, 200, removed.text)
+          const saved = yield* portsOf
+          assert.deepStrictEqual(saved, ["8080->81/tcp", "8081->3000/tcp"])
+          const listed = yield* ask("", "GET")
+          assert.deepStrictEqual(
+            ((listed.body?.ports ?? []) as Array<{ id: string }>).map(
+              ({ id }) => id
+            ),
+            ["8080-tcp", "8081-tcp"]
+          )
+
+          // A host port is published once for each protocol.
+          const twice = yield* ask("/8081-tcp", "PATCH", { externalPort: 8080 })
+          assert.strictEqual(twice.status, 400, twice.text)
+          assert.strictEqual(twice.body?._tag, "CliInvalid")
+
+          // Someone who may read it changes nothing, and someone who may
+          // not read it isn't told it is there.
+          yield* grant("reader", { id: relayId, type: "relay" }, ["app.read"])
+          const forbidden = yield* ask(
+            "/8080-tcp",
+            "DELETE",
+            undefined,
+            tokens.reader
+          )
+          assert.strictEqual(forbidden.status, 403, forbidden.text)
+          yield* insertUser("stranger", verified)
+          const stranger = yield* insertCliCredential("stranger")
+          const hidden = yield* ask("", "GET", undefined, stranger.token)
+          assert.strictEqual(hidden.status, 404, hidden.text)
+          assert.notInclude(hidden.text, "8080")
+          assert.deepStrictEqual(yield* portsOf, saved)
+        })
+    )
+
+    it.effect(
+      "refuses an App's port its Kiln file or its Compose file publishes, and the ports of a kind without its own",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const portsOf = (id: string) =>
+            loadAppConfigEffect(relayId, id).pipe(
+              Effect.map((app) => app?.config.ports)
+            )
+          const ask = (
+            id: string,
+            path: string,
+            method: "POST" | "PATCH" | "DELETE",
+            body?: Record<string, unknown>
+          ) =>
+            askCliApi(`/instances/${id}/ports${path}`, {
+              ...(body ? { body } : {}),
+              method,
+              token: tokens.admin,
+            })
+
+          // What its Kiln file publishes is changed in its repository:
+          // that port, and another entry for it at another host port.
+          const filed = "e".repeat(12)
+          yield* insertGitHubConnection
+          yield* githubApp(filed, "admin", {
+            commit: "f".repeat(40),
+            environment: [],
+            holds: [],
+            limits: {},
+            mounts: [],
+            path: "kiln.yaml",
+            ports: ["80/tcp"],
+            primary: false,
+          })
+          const before = yield* portsOf(filed)
+          for (const [path, method, body] of [
+            ["/8080-tcp", "PATCH", { externalPort: 8081 }],
+            ["/8080-tcp", "DELETE", undefined],
+            ["", "POST", { internalPort: 80, externalPort: 8082 }],
+          ] as const) {
+            const refused = yield* ask(filed, path, method, body)
+            assert.strictEqual(refused.status, 409, refused.text)
+            assert.strictEqual(refused.body?._tag, "CliConflict")
+            assert.include(refused.body?.message, "kiln.yaml")
+          }
+          assert.deepStrictEqual(yield* portsOf(filed), before)
+
+          // A Compose file publishes its own, pasted or its repository's.
+          const pasted = "b".repeat(12)
+          yield* createAppRecordEffect({
+            appId: pasted,
+            createdBy: "admin",
+            deploys: {
+              sourceType: "compose",
+              compose: "services:\n  web:\n    image: nginx\n",
+            },
+            name: "Pasted",
+            relayId,
+          })
+          const repository = "9".repeat(12)
+          yield* createAppRecordEffect({
+            appId: repository,
+            createdBy: "admin",
+            deploys: { sourceType: "github" },
+            name: "Composed",
+            relayId,
+          })
+          yield* saveAppGitHubSourceEffect({
+            appId: repository,
+            autoDeploy: false,
+            branch: "main",
+            build: "compose",
+            connectionId,
+            createdBy: "admin",
+            path: "compose.yaml",
+            repository: "octo/site",
+            repositoryId: 100,
+          })
+          for (const id of [pasted, repository]) {
+            const ports = yield* portsOf(id)
+            const refused = yield* ask(id, "", "POST", { internalPort: 8000 })
+            assert.strictEqual(refused.status, 400, refused.text)
+            assert.strictEqual(refused.body?._tag, "CliInvalid")
+            assert.deepStrictEqual(yield* portsOf(id), ports)
+          }
+
+          // A database has none of its own.
+          const database = yield* ask(databaseId, "", "POST", {
+            internalPort: 5432,
+          })
+          assert.strictEqual(database.status, 400, database.text)
+          assert.strictEqual(database.body?._tag, "CliInvalid")
+        })
+    )
+
     it.effect(
       "saves an App's source as the CLI, refusing a branch or path its page refuses",
       () =>

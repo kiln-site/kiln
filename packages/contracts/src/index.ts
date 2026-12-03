@@ -9,6 +9,7 @@ export { validateBrickIconSvg } from "./brick-icons"
 
 import {
   MAXIMUM_INSTANCE_NAME_LENGTH,
+  MAXIMUM_PORT_NAME_LENGTH,
   MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
 } from "./instance-limits.js"
 import { APP_COMMAND_MAX_LENGTH, APP_IMAGE_MAX_LENGTH } from "./app-bricks.js"
@@ -1049,6 +1050,9 @@ export const relayAppGitHubCheckoutSchema = z
   })
   .strict()
 
+/** How many ports one App publishes at most. */
+export const MAXIMUM_APP_PORTS = 32
+
 export const appPortSchema = z
   .object({
     containerPort: z.number().int().min(1).max(65_535),
@@ -1149,7 +1153,7 @@ export const appConfigSchema = z
     image: z.string().trim().max(APP_IMAGE_MAX_LENGTH),
     // Configs saved before mounts have none.
     mounts: appMountsSchema.default([]),
-    ports: z.array(appPortSchema).max(32),
+    ports: z.array(appPortSchema).max(MAXIMUM_APP_PORTS),
     serviceLimits: appServiceLimitsSchema.default({}),
     sourceType: appSourceTypeSchema,
   })
@@ -2174,7 +2178,11 @@ export const relayInstancePortIdSchema = z
     "Port allocation ID is invalid"
   )
 
-export const relayInstancePortNameSchema = z.string().trim().min(1).max(32)
+export const relayInstancePortNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAXIMUM_PORT_NAME_LENGTH)
 
 export const relayInstancePortProtocolSchema = z.enum(["tcp", "udp", "both"])
 

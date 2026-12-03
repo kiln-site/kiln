@@ -106,9 +106,9 @@ through its backups.
 Every endpoint that isn't a `GET` changes something, and each runs the
 operation the page that makes the same change runs, for the caller:
 `instance.power`, `instance.deploy`, `instance.rename`,
-`instance.limits.update` and `instance.delete` for any instance's ID;
-`instance.create`, `instance.startup.update`, the console's command and
-`instance.port.add`, `instance.port.update` and `instance.port.remove` for
+`instance.limits.update`, `instance.delete`, `instance.port.add`,
+`instance.port.update` and `instance.port.remove` for any instance's ID;
+`instance.create`, `instance.startup.update` and the console's command for
 a game server's; `app.create` and `database.create`, with what creating an
 App runs after it (see below); `app.config.update`, `app.source.save`,
 `app.source.autoDeploy`, `app.kilnFile.follow` and `app.kilnFile.unfollow`
@@ -186,32 +186,42 @@ Renaming an address, taking over an existing record, Cloudflare's proxy
 switch, a route's redirect and other options, and platform-wide domain
 settings (connections, domains managed elsewhere) are the pages' alone.
 
-A game server's ports (`/instances/:id/ports`) are read as its Network
-page lists them, for someone who may read its network, and added, changed
-and removed one at a time by `instance.port.add`, `instance.port.update`
-and `instance.port.remove` (`server/instance-ports.server.ts`). Each reads
-the ports only once it holds the lane the page's whole-list save
-(`instance.ports.update`) holds, and saves through the same handler, so a
-port someone else saved meanwhile is kept. A save whose answer never came
-frees that lane while the Relay may still be saving it, and answering reads
-with the ports it had, so each also sends everything it decided from
-(`expected`): every allocation in full, public port included, and the game
-port set aside for the next restart, or none. The Relay refuses the save
-inside its own lane (`state_conflict`) unless all of it is as it has it,
-and the change reads them again and is made again, three tries in all,
-then is refused saying they kept changing. The page's whole-list save
-sends none (`expected: null`): it saves what a person edited. Each does
-what the page lets a person do to each kind of port, and refuses the rest
-in its words:
+An instance's ports (`/instances/:id/ports`) are read as its Network page
+lists them, and added, changed and removed one at a time by
+`instance.port.add`, `instance.port.update` and `instance.port.remove`
+(`server/instance-verbs.server.ts`), for any kind that has ports of its
+own: a game server and an App. Each finds the instance by its ID, and its
+kind's verbs (`lib/instance-verbs`) say who may, what the change holds,
+and make it, as for power or limits. A database or a tunnel is refused by
+name: a database's one public port opens with its first public name, one
+of its domains. A port is named as its kind names it: a game server's by
+its allocation ID, or by its name where only one port has it; an App's,
+which has neither, by its public port and protocol (`8080-tcp`), or by its
+public port alone where only one protocol publishes it. A name several
+share is refused, listing what names each. A field a kind doesn't take, as
+an App's port's name or `both` for its protocol, is refused, never
+dropped.
 
-- One to change or remove is named by its allocation ID, or by its name
-  where only one port has it; a name several share is refused, listing
-  their IDs.
+A game server's are read for someone who may read its network. Each change
+reads the ports only once it holds the lane the page's whole-list save
+(`instance.ports.update`) holds, and saves through the same handler
+(`server/instance-ports.server.ts`), so a port someone else saved
+meanwhile is kept. A save whose answer never came frees that lane while the
+Relay may still be saving it, and answering reads with the ports it had, so
+each also sends everything it decided from (`expected`): every allocation
+in full, public port included, and the game port set aside for the next
+restart, or none. The Relay refuses the save inside its own lane
+(`state_conflict`) unless all of it is as it has it, and the change reads
+them again and is made again, three tries in all, then is refused saying
+they kept changing. The page's whole-list save sends none
+(`expected: null`): it saves what a person edited. Each does what the page
+lets a person do to each kind of port, and refuses the rest in its words:
+
 - A port added reserves its public port first, the one asked for or one
   its Relay picks, as the page's dialog does, and gives the reservation
   back when the save fails. Choosing one takes
   `instance.network.public-port.write`; the rest
-  `instance.network.write`.
+  `instance.network.write`. It is named, as the page's form asks.
 - Only the game port's public port moves, and its name stays Default
   Server. A game server without one is given it (`primary`), its Relay
   picking the public port; one given while the server runs opens when it
@@ -232,8 +242,34 @@ in its words:
 - Only a port added to the game server is removed; its game port and its
   Brick's are refused.
 
-Each answers with the game server as the change left it and the port, none
-once it's removed. Another kind's ID is refused by name.
+An App's are read for someone who may read it, and changed by whoever may
+configure it (`app.manage`), as the Network page's port save. Each change
+merges one port into the ports saved once it holds the lane
+`app.config.update` holds, through the same save, as its variables are
+merged by name, so a port someone else saved meanwhile is kept. It holds
+the page's rules, now on the server:
+
+- A port added is TCP unless asked, and published on its internal port
+  unless a public port is given, as the page's form starts.
+- A host port is published once for each protocol, and an App publishes at
+  most 32 ports.
+- A port its Kiln file publishes is refused by the save as the page
+  refuses it (`CliConflict`), another entry for it at another host port
+  included. A Brick holds none of an App's ports.
+- A Compose App's ports are its Compose file's, pasted or its
+  repository's, and are refused saying so; it lists those it publishes as
+  it runs.
+- One that leaves the port as it is saves nothing and answers
+  `changed: false`.
+
+A port listed is open where its Relay publishes it as saved, and otherwise
+waits for the App's next deploy (`pending-deploy`) while it runs; with its
+Relay away, the ports are still listed, as `unknown`.
+
+Each answers with the instance as the change left it and the port, none
+once it's removed, and what is left to do: a game server's
+`restartRequired` and `restarting`, and an App's `deployRequired`, since
+its ports are published as saved when it next deploys.
 
 An adapter does four things: takes the caller the middleware gave it,
 resolves the ID, runs the operation for the caller, and shapes the answer.
@@ -271,7 +307,7 @@ takes both:
   named after the App unless named, or one on its Relay. An App whose
   Brick builds a file takes where the file is, in the same request: a
   repository, read through one of the caller's GitHub sources (`GET
-  /sources`), which saves it as the App's source and deploys its branch
+/sources`), which saves it as the App's source and deploys its branch
   (`app.source.save`); or the file itself, saved as its Compose file or
   Dockerfile (`app.config.update`) and deployed (`app.deploy.ask`). What
   the dialog picks in the browser is decided by Hearth when it isn't
@@ -353,7 +389,8 @@ takes both:
   image, a Compose file or a Dockerfile, which becomes what it deploys, as
   the Source dialog switches it), its start command, its health check (null
   removes it) and the ports it publishes, which replace its list as the
-  Network page saves it. A host port published twice for one protocol is
+  Network page saves it; one port at a time is changed through its ports
+  (above). A host port published twice for one protocol is
   refused by the operation's patch schema, as the Network page refuses it.
   Its answer is what the page's read gives, field by field: of its Compose
   file and Dockerfile only their length, and nothing of its environment or

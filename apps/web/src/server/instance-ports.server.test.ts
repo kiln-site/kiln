@@ -6,8 +6,10 @@ import { Effect, Fiber } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { RelayUnavailableError } from "@/effect/errors"
+import { InstanceDirectory } from "@/effect/instance-ids"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import type { InstancePortAnswer } from "@/lib/instance-verbs/registry.server"
 import type { AccessPermission } from "@/lib/permissions"
 import { hearthLanes } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
@@ -18,7 +20,7 @@ import {
   addInstancePort,
   removeInstancePort,
   updateInstancePort,
-} from "./instance-ports.server"
+} from "./instance-verbs.server"
 
 const relayId = "1".repeat(12)
 const serverId = "a".repeat(12)
@@ -281,7 +283,13 @@ const member = (id: string, role: "admin" | "user"): AuthenticatedUser => ({
   twoFactorEnabled: false,
 })
 const admin = { user: member("admin", "admin") }
-const at = { instanceId: serverId, relayId }
+const at = { id: serverId, relayId }
+
+// What a change of a game server's port answers, as its kind's verb does.
+const onServer = (answer: InstancePortAnswer) => {
+  if (answer.kind !== "server") throw new Error("Not a game server's answer")
+  return answer
+}
 
 const startingPorts = (): Array<Port> => [
   {
@@ -313,6 +321,8 @@ const startingPorts = (): Array<Port> => [
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   yield* insertRelay(relayId)
+  const directory = yield* InstanceDirectory
+  yield* directory.claim("server", serverId, relayId)
   yield* insertUser("admin", { role: "admin" })
   relay.ports = startingPorts()
   relay.pending = null
@@ -619,7 +629,7 @@ describeMysql("one of a game server's ports, added, changed or removed", () => {
           )
         )
         assert.isFalse(change.changed)
-        assert.isFalse(change.restarting)
+        assert.isFalse(onServer(change).restarting)
         assert.strictEqual(change.port?.protocol, "udp")
         assert.deepStrictEqual(ports(), startingPorts().map(described).sort())
       })
@@ -663,8 +673,8 @@ describeMysql("one of a game server's ports, added, changed or removed", () => {
             protocol: "udp",
           })
           assert.isTrue(change.changed)
-          assert.isTrue(change.restartRequired)
-          assert.isFalse(change.restarting)
+          assert.isTrue(onServer(change).restartRequired)
+          assert.isFalse(onServer(change).restarting)
 
           // Something else made its container again after this read, with
           // its ports as they were: setting the game port aside still
@@ -680,7 +690,7 @@ describeMysql("one of a game server's ports, added, changed or removed", () => {
           )
           assert.strictEqual(relay.container, 1)
           assert.isTrue(aside.changed)
-          assert.isFalse(aside.restarting)
+          assert.isFalse(onServer(aside).restarting)
           assert.strictEqual(relay.pending?.internalPort, 25_567)
         })
     )

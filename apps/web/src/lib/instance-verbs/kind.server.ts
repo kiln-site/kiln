@@ -126,6 +126,82 @@ export interface LimitsInput {
 }
 
 /**
+ * One of an instance's ports, as its Network page lists it: a game
+ * server's game port, one its Brick opens or one added to it, or a port an
+ * App publishes.
+ */
+export interface InstancePort {
+  /**
+   * How a change names it: a game server's allocation ID, or an App's
+   * public port and protocol (`8080-tcp`).
+   */
+  readonly id: string
+  /** A game server's port's name; an App's have none. */
+  readonly name: string | null
+  readonly kind: "primary" | "brick" | "custom" | "published"
+  /** Null for a game port that isn't configured. */
+  readonly internalPort: number | null
+  /** Null until it has one: a game port pending a restart has none yet. */
+  readonly externalPort: number | null
+  readonly protocol: "tcp" | "udp" | "both" | null
+  /** Where players reach a game server's; null for an App's. */
+  readonly address: string | null
+  /**
+   * Open while it's published and running. A game port assigned while the
+   * game server ran opens when it next restarts; an App's saved since it
+   * last deployed waits for its next deploy (`pending-deploy`), and one
+   * whose Relay didn't say is `unknown`.
+   */
+  readonly status:
+    | "open"
+    | "stopped"
+    | "pending-restart"
+    | "not-configured"
+    | "pending-deploy"
+    | "unknown"
+}
+
+/**
+ * Reading an instance's ports, for someone who may read them. It holds
+ * nothing, so it isn't an operation.
+ */
+export type PortsRead<Kind extends InstanceLocation["kind"]> = (
+  asker: Asker,
+  target: Located<Kind>
+) => Effect.Effect<
+  { readonly ports: ReadonlyArray<InstancePort> },
+  unknown,
+  AppServices
+>
+
+/**
+ * A port to add. A game server's is named, and TCP unless a protocol is
+ * given, at the public port asked for or one its Relay picks. An App's has
+ * no name, is TCP or UDP, and is published on its internal port unless a
+ * public port is given. Each kind refuses what it doesn't take.
+ */
+export interface PortAddInput {
+  readonly name?: string | undefined
+  readonly internalPort: number
+  readonly protocol?: "tcp" | "udp" | "both" | undefined
+  readonly externalPort?: number | undefined
+}
+
+/** One port, named as its kind names it (`InstancePort.id`), and what changes. */
+export interface PortUpdateInput {
+  readonly port: string
+  readonly name?: string | undefined
+  readonly internalPort?: number | undefined
+  readonly protocol?: "tcp" | "udp" | "both" | undefined
+  readonly externalPort?: number | undefined
+}
+
+/** One port to remove, named as its kind names it. */
+export interface PortRemoveInput {
+  readonly port: string
+}
+
+/**
  * A kind's verbs. One it leaves out is one that kind doesn't have, as a
  * tunnel has no limits of its own.
  */
@@ -138,6 +214,10 @@ export interface InstanceVerbs<Kind extends InstanceLocation["kind"]> {
   readonly limits?: Verb<Kind, LimitsInput, unknown>
   readonly rename?: Verb<Kind, RenameInput, unknown>
   readonly delete?: DeleteVerb<Kind>
+  readonly ports?: PortsRead<Kind>
+  readonly addPort?: Verb<Kind, PortAddInput, unknown>
+  readonly updatePort?: Verb<Kind, PortUpdateInput, unknown>
+  readonly removePort?: Verb<Kind, PortRemoveInput, unknown>
 }
 
 /**

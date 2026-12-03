@@ -1,5 +1,6 @@
 import {
   CliPortName,
+  MAXIMUM_PORT_NAME_LENGTH,
   type CliPort,
   type CliPortChange,
 } from "@workspace/contracts"
@@ -21,7 +22,7 @@ const isPortName = Schema.is(CliPortName)
 // As its Relay keeps a port's name: trimmed, up to 32 characters.
 const isPortLabel = (value: string) => {
   const trimmed = value.trim()
-  return trimmed.length >= 1 && trimmed.length <= 32
+  return trimmed.length >= 1 && trimmed.length <= MAXIMUM_PORT_NAME_LENGTH
 }
 
 const portNumber = (value: number) =>
@@ -75,7 +76,7 @@ function describe(port: CliPort): string {
     port.externalPort === null
       ? ""
       : `, public ${port.externalPort}${port.address ? ` at ${port.address}` : ""}`
-  return `${port.name} (${port.id}): ${inside}${outside}`
+  return `${port.name === null ? port.id : `${port.name} (${port.id})`}: ${inside}${outside}`
 }
 
 // A change the running game server restarted for says so. The game port
@@ -87,7 +88,7 @@ function changeLines(
   change: CliPortChange
 ): Array<string> {
   return [
-    `${done}.${stateLine(change.server)}`,
+    `${done}.${stateLine(change.instance)}`,
     ...(change.restarting
       ? ["The game server is restarting to apply the change."]
       : []),
@@ -124,7 +125,7 @@ const list = Command.make(
           ],
           ports.map((each) => [
             each.id,
-            each.name,
+            each.name ?? "-",
             each.kind,
             each.internalPort === null ? "-" : String(each.internalPort),
             each.externalPort === null ? "-" : String(each.externalPort),

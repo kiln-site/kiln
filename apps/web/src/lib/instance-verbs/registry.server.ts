@@ -34,7 +34,16 @@ export const verbsOf = (
 
 // What each verb answers with, by kind: the instance as it is now, as far
 // as whoever changed it may see it.
-type AnswerOf<Name extends "power" | "deploy" | "limits" | "rename"> = {
+type AnswerOf<
+  Name extends
+    | "power"
+    | "deploy"
+    | "limits"
+    | "rename"
+    | "addPort"
+    | "updatePort"
+    | "removePort",
+> = {
   [Kind in VerbKind]: (typeof instanceVerbs)[Kind] extends Record<
     Name,
     (
@@ -53,3 +62,8 @@ export type InstancePowerAnswer = AnswerOf<"power">
 export type InstanceDeployAnswer = AnswerOf<"deploy">
 export type InstanceLimitsAnswer = AnswerOf<"limits">
 export type InstanceRenameAnswer = AnswerOf<"rename">
+/** One port added, changed or removed: the same answer for each. */
+export type InstancePortAnswer =
+  | AnswerOf<"addPort">
+  | AnswerOf<"updatePort">
+  | AnswerOf<"removePort">

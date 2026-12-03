@@ -55,7 +55,7 @@ Every kind gets these from the platform.
 | Domains     | Every kind, automatic for an App's web services | One table of addresses, one reconcile and one Routes table for game servers, Apps and databases, tunnel names included                                   |
 | Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                             |
 | Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                       |
-| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list on the Relay and one Port form. Each kind still saves its ports its own way                                     |
+| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list, one Port form, and one operation per port change by ID. Each page still saves its kind's list                  |
 | Networking  | One page for every kind                         | Done: one Routes table, one Add Route dialog and one rail of networks for game servers, Apps and databases. Each kind still saves its routes its own way |
 | Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                           |
 | Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                              |
@@ -130,9 +130,12 @@ Three patterns are in place. Follow them when a capability moves.
   limits, renaming and deleting are each one operation and one server
   function for every kind (`instance.power`, `instance.deploy`,
   `instance.limits.update`, `instance.rename`, `instance.delete`;
-  `apps/web/src/server/instances.ts`). Whoever asks names
-  the instance by its ID alone: the [instance directory](instance-ids.md)
-  says what it is and which Relay it is on, and its kind's verbs
+  `apps/web/src/server/instances.ts`). Adding, changing and removing one
+  port are too (`instance.port.add`, `instance.port.update`,
+  `instance.port.remove`), with the read that lists an instance's ports,
+  for the CLI's API so far; the Network pages still save a whole list.
+  Whoever asks names the instance by its ID alone: the
+  [instance directory](instance-ids.md) says what it is and which Relay it is on, and its kind's verbs
   (`apps/web/src/lib/instance-verbs`) say who may, what the change holds,
   and do it. The directory only says what an ID is; a verb learns from the
   instance's own record or its Relay whether it is still there. A page also
@@ -687,10 +690,10 @@ from a tag or an image name today.
     sent with it, with a new or existing database) and a database are
     created from it, from the Bricks it lists, and an App from its
     repository's Kiln file too; an instance's domains are listed, added,
-    removed and starred one at a time, and a game server's ports listed,
-    added, changed and removed one at a time; a database is connected to
-    and disconnected from a game server, an App or another database on its
-    Relay; an App's deploying of each push is turned on or off; and an
+    removed and starred one at a time, and a game server's or an App's
+    ports listed, added, changed and removed one at a time; a database is
+    connected to and disconnected from a game server, an App or another
+    database on its Relay; an App's deploying of each push is turned on or off; and an
     App's environment (by variable, names read and values never), what it
     runs, its start command, health check and ports, its repository, and
     whether it follows its Kiln file are changed. Not offered from the CLI

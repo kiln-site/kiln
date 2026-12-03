@@ -29,9 +29,11 @@ import {
   type InstanceLocation,
 } from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
+import type { InstancePort } from "@/lib/instance-verbs/kind.server"
 import type {
   InstanceDeployAnswer,
   InstanceLimitsAnswer,
+  InstancePortAnswer,
   InstancePowerAnswer,
 } from "@/lib/instance-verbs/registry.server"
 import { ResourceDeletionContinuesError } from "@/lib/resource-deletion.server"
@@ -109,11 +111,15 @@ import {
   readInstanceList,
 } from "@/server/instance-reads.server"
 import {
+  addInstancePort,
   deleteInstanceFor,
   instanceDeploy,
   instanceLimits,
   instancePower,
   instanceRename,
+  readInstancePorts,
+  removeInstancePort,
+  updateInstancePort,
 } from "@/server/instance-verbs.server"
 import {
   addInstanceDomainFor,
@@ -122,15 +128,6 @@ import {
   removeInstanceDomainFor,
   type InstanceDomain,
 } from "@/server/instance-domains.server"
-import {
-  addInstancePort,
-  portAddress,
-  readServerPorts,
-  removeInstancePort,
-  updateInstancePort,
-  type PortChange,
-  type ServerPort,
-} from "@/server/instance-ports.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
 import {
   readRelayDirectoryPage,
@@ -1728,96 +1725,97 @@ const domains = HttpApiBuilder.group(CliApi, "domains", (handlers) =>
     )
 )
 
-// A game server's own, refused by name for any other kind.
-const withPorts = (id: string) =>
-  gameServer(
-    id,
-    (subject) =>
-      `${subject} isn't a game server. Only a game server's ports can be listed or changed.`
-  )
-
-const cliPort = (publicHost: string | null, port: ServerPort) => ({
+const cliPort = (port: InstancePort) => ({
   id: port.id,
   name: port.name,
   kind: port.kind,
   internalPort: port.internalPort,
   externalPort: port.externalPort,
   protocol: port.protocol,
-  address: portAddress(publicHost, port),
+  address: port.address,
   status: port.status,
 })
 
-const portChange = ({
-  changed,
-  port,
-  restartRequired,
-  restarting,
-  server,
-}: PortChange) => ({
-  server: {
-    kind: "server" as const,
-    id: server.id,
-    name: server.name,
-    state: server.observedState,
-    desiredState: server.desiredState,
-  },
-  port: port ? cliPort(server.publicHost ?? null, port) : null,
-  restartRequired,
-  restarting,
-  changed,
-})
+// What a port change says of the instance, and what is left to do: a game
+// server's restart, or an App's deploy.
+const portChange = (id: string, answer: InstancePortAnswer) => {
+  const { changed, port } = answer
+  switch (answer.kind) {
+    case "server":
+      return {
+        instance: {
+          kind: "server" as const,
+          id,
+          name: answer.server.name,
+          state: answer.server.observedState,
+          desiredState: answer.server.desiredState,
+        },
+        port: port && cliPort(port),
+        restartRequired: answer.restartRequired,
+        restarting: answer.restarting,
+        deployRequired: false,
+        changed,
+      }
+    case "app":
+      return {
+        instance: {
+          kind: "app" as const,
+          id,
+          name: answer.name,
+          state: null,
+          desiredState: null,
+        },
+        port: port && cliPort(port),
+        restartRequired: false,
+        restarting: false,
+        deployRequired: answer.deployRequired,
+        changed,
+      }
+  }
+}
 
-// Each change reads the game server's ports once it holds their lane, so a
-// port someone else saved meanwhile is kept.
+// Any instance's, by its ID, through the read and operations Hearth's
+// pages use: a kind without ports of its own is refused by name there.
+// Each change reads the ports once it holds their lane, so a port someone
+// else saved meanwhile is kept.
 const ports = HttpApiBuilder.group(CliApi, "ports", (handlers) =>
   handlers
     .handle("list", ({ params }) =>
       Effect.gen(function* () {
-        const server = yield* withPorts(params.id)
-        const read = yield* readServerPorts(yield* person, server)
-        return {
-          ports: read.ports.map((port) => cliPort(read.publicHost, port)),
-        }
+        const target = yield* verbTarget(params.id)
+        const read = yield* readInstancePorts(yield* asker, target)
+        return { ports: read.ports.map(cliPort) }
       }).pipe(refusals)
     )
-    // TCP unless asked, as the page's dialog starts.
     .handle("add", ({ params, payload }) =>
       Effect.gen(function* () {
-        const server = yield* withPorts(params.id)
-        const change = yield* operationFor(addInstancePort, {
-          instanceId: server.id,
-          relayId: server.relayId,
-          name: payload.name,
-          internalPort: payload.internalPort,
-          protocol: payload.protocol ?? "tcp",
-          ...(payload.externalPort === undefined
-            ? {}
-            : { externalPort: payload.externalPort }),
+        const target = yield* verbTarget(params.id)
+        const answer = yield* operationFor(addInstancePort, {
+          ...target,
+          ...payload,
         })
-        return portChange(change)
+        return portChange(target.id, answer)
       }).pipe(refusals)
     )
     .handle("update", ({ params, payload }) =>
       Effect.gen(function* () {
-        const server = yield* withPorts(params.id)
-        const change = yield* operationFor(updateInstancePort, {
-          instanceId: server.id,
-          relayId: server.relayId,
-          port: params.port,
+        const target = yield* verbTarget(params.id)
+        const answer = yield* operationFor(updateInstancePort, {
+          ...target,
           ...payload,
+          port: params.port,
         })
-        return portChange(change)
+        return portChange(target.id, answer)
       }).pipe(refusals)
     )
     .handle("remove", ({ params }) =>
       Effect.gen(function* () {
-        const server = yield* withPorts(params.id)
-        const change = yield* operationFor(removeInstancePort, {
-          instanceId: server.id,
-          relayId: server.relayId,
+        const target = yield* verbTarget(params.id)
+        const answer = yield* operationFor(removeInstancePort, {
+          ...target,
           port: params.port,
         })
-        return portChange(change)
+        return portChange(target.id, answer)
       }).pipe(refusals)
     )
 )

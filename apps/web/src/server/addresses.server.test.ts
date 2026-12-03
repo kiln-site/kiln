@@ -3,6 +3,7 @@ import { relayInstanceSchema, type RelayInstance } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
+import { InstanceDirectory } from "@/effect/instance-ids"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { WebHostnameResource } from "@/effect/addresses"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -33,7 +34,7 @@ import {
   getResourceWebHostnamesHandler,
   releaseWebHostnameHandler,
 } from "./web-hostname-access.server"
-import { updateInstancePort } from "./instance-ports.server"
+import { updateInstancePort } from "./instance-verbs.server"
 import { saveWebRoutes } from "./web-routes.server"
 
 // How a game server's addresses, an App's address and the hostnames their
@@ -531,6 +532,8 @@ describeMysql("a game server's address when its game port moves", () => {
           yield* seed
           const cloudflare = fakeCloudflare()
           yield* runs(relayOne, gameServer(serverId))
+          const directory = yield* InstanceDirectory
+          yield* directory.claim("server", serverId, relayOne)
           yield* addAddress(relayOne, serverId, "arena")
           assert.include(
             cloudflare.records(),
@@ -561,7 +564,7 @@ describeMysql("a game server's address when its game port moves", () => {
               updateInstancePort,
               {
                 externalPort: 25_566,
-                instanceId: serverId,
+                id: serverId,
                 port: "primary",
                 relayId: relayOne,
               },
