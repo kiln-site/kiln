@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "@tanstack/react-router"
 import { Effect } from "effect"
 import { LoaderCircle, ServerOff, Wifi, WifiOff } from "lucide-react"
@@ -37,6 +37,7 @@ type ApplicationConnectionState =
 export const RelayConnectionToastMonitor = React.memo(
   function RelayConnectionToastMonitor() {
     const router = useRouter()
+    const queryClient = useQueryClient()
     // Reachability only: the toasts never need any Relay's workloads.
     const connectionQuery = useQuery(relayReachabilityQueryOptions())
     const relays = connectionQuery.data ?? emptyRelayStates
@@ -53,7 +54,6 @@ export const RelayConnectionToastMonitor = React.memo(
     const activeToastIds = React.useRef(new Set<string>())
     // Relays that dropped and are not yet away long enough for a toast.
     const graceTimers = React.useRef(new Map<string, number>())
-    const latestRelays = React.useRef(relays)
     const cleanupTimer = React.useRef<number | undefined>(undefined)
 
     React.useEffect(() => {
@@ -78,7 +78,6 @@ export const RelayConnectionToastMonitor = React.memo(
     }, [])
 
     React.useEffect(() => {
-      latestRelays.current = relays
       const cancelGrace = (relayId: string): boolean => {
         const timer = graceTimers.current.get(relayId)
         if (timer === undefined) return false
@@ -88,7 +87,6 @@ export const RelayConnectionToastMonitor = React.memo(
       }
       const showDisconnectToast = (relay: RelayReachability[number]) => {
         const disconnectToastId = relayDisconnectToastId(relay.id)
-        dismissToast(relayReconnectToastId(relay.id))
         activeToastIds.current.add(disconnectToastId)
         showToast({
           type: "warning",
@@ -104,6 +102,33 @@ export const RelayConnectionToastMonitor = React.memo(
             onClick: () => void router.navigate({ to: "/infra/relays" }),
           },
         })
+      }
+      const startGrace = (relayId: string) => {
+        graceTimers.current.set(
+          relayId,
+          window.setTimeout(() => {
+            graceTimers.current.delete(relayId)
+            // The cache, not this effect's last run: its subscribers hear
+            // of a push a tick after it lands.
+            const latest = queryClient
+              .getQueryData(relayReachabilityQueryOptions().queryKey)
+              ?.find((candidate) => candidate.id === relayId)
+            if (!latest) return
+            if (latest.status === "connected") {
+              // Back, and this effect has yet to see it: a later drop
+              // waits a grace period of its own.
+              startGrace(relayId)
+              return
+            }
+            if (latest.updating || isRelaySystemUpdateActive(relayId)) {
+              // An update began while it was away; its return is the
+              // update's, as when the drop is seen during one.
+              noteRelayDisconnectedDuringUpdate(relayId)
+              return
+            }
+            showDisconnectToast(latest)
+          }, relayDisconnectToastGraceMs)
+        )
       }
 
       const nextStatuses = new Map<
@@ -140,29 +165,13 @@ export const RelayConnectionToastMonitor = React.memo(
         ) {
           // Its reconnecting is told now, not taken as the update's.
           consumeRelayUpdateReconnect(relay.id)
+          dismissToast(reconnectToastId)
           // A drop seen as it happens waits out the grace period; a Relay
           // already away when first seen, or after its update, is told now.
           if (previousStatus !== "connected") {
             showDisconnectToast(relay)
           } else if (!graceTimers.current.has(relay.id)) {
-            const relayId = relay.id
-            graceTimers.current.set(
-              relayId,
-              window.setTimeout(() => {
-                graceTimers.current.delete(relayId)
-                const latest = latestRelays.current.find(
-                  (candidate) => candidate.id === relayId
-                )
-                if (
-                  latest?.status !== "unreachable" ||
-                  latest.updating ||
-                  isRelaySystemUpdateActive(relayId)
-                ) {
-                  return
-                }
-                showDisconnectToast(latest)
-              }, relayDisconnectToastGraceMs)
-            )
+            startGrace(relay.id)
           }
         } else if (
           relay.status === "connected" &&
@@ -198,7 +207,7 @@ export const RelayConnectionToastMonitor = React.memo(
 
       previousStatuses.current = nextStatuses
       previouslyUpdating.current = nextUpdating
-    }, [relays, router])
+    }, [queryClient, relays, router])
 
     return null
   }
