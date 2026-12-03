@@ -6,6 +6,7 @@ import {
 
 import { Effect } from "effect"
 
+import { InvalidRequestError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -52,7 +53,9 @@ export async function writeDatabaseConnection(
 ): Promise<RelayManagedDatabase> {
   const relay = await requiredRelay(input.relayId)
   if (input.member.kind === "database" && input.member.id === input.databaseId)
-    throw new Error("A database can't connect to itself")
+    throw new InvalidRequestError({
+      message: "A database can't connect to itself",
+    })
   await requireRelayPermission({
     databaseId: input.databaseId,
     permission: "database.network.write",

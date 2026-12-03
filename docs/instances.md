@@ -688,8 +688,10 @@ from a tag or an image name today.
     created from it, from the Bricks it lists, and an App from its
     repository's Kiln file too; an instance's domains are listed, added,
     removed and starred one at a time, and a game server's ports listed,
-    added, changed and removed one at a time; and an App's deploying of
-    each push is turned on or off. Not offered from the CLI yet: installing a group
-    Brick, changing the rest of an App's source or its settings once it is
-    made, creating a tunnel, renaming an address, and SFTP for anything but
-    a game server.
+    added, changed and removed one at a time; a database is connected to
+    and disconnected from a game server, an App or another database on its
+    Relay; and an App's deploying of each push is turned on or off. Not
+    offered from the CLI yet: installing a group Brick, changing the rest
+    of an App's source or its settings once it is made, creating a tunnel,
+    renaming an address, SFTP for anything but a game server, a database's
+    credentials, and its dump export and import.

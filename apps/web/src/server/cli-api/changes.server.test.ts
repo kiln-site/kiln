@@ -94,6 +94,8 @@ const relay = vi.hoisted(() => ({
     string,
     { claimed: boolean; instanceId: string; name: unknown }
   >(),
+  // What the database is connected to, as its Relay keeps it.
+  members: new Map<string, { id: string; kind: string }>(),
 }))
 const pushed = () => ({
   ...snapshot,
@@ -254,6 +256,7 @@ const seed = Effect.gen(function* () {
   relay.servers.clear()
   relay.servers.set(serverId, { ...server })
   relay.jobs.clear()
+  relay.members.clear()
   relay.rpc.mockImplementation(
     async (_relay, operation: string, payload: Record<string, unknown>) => {
       // Changes take their turn, as a Relay's do.
@@ -424,15 +427,55 @@ const seed = Effect.gen(function* () {
             recreated: true,
           }
         }
+        // A connection joins at once: the game server runs.
+        case "database.network.write": {
+          const member = payload.member as { id: string; kind: string }
+          if (payload.connected) relay.members.set(member.id, member)
+          else relay.members.delete(member.id)
+          return connectedDatabase()
+        }
+        // Only the database's own detail, which its connections are read
+        // from.
+        case "database.list":
+          return (payload.requests as Array<{ id: string; view: string }>)
+            .filter(({ id, view }) => id === databaseId && view === "detail")
+            .map(({ id, view }) => ({
+              id,
+              view,
+              observedState: "running",
+              database: connectedDatabase(),
+            }))
         case "tunnel.list":
         case "app.list":
-        case "database.list":
           return []
       }
       throw new Error(`Unexpected Relay request: ${operation}`)
     }
   )
   return { credentialId, tokens }
+})
+
+// The database as its Relay answers, with what it is connected to.
+const connectedDatabase = () => ({
+  containerId: "container",
+  createdAt: "2026-01-02T00:00:00.000Z",
+  databaseName: "site",
+  engine: "postgres",
+  hostname: `database-${databaseId}`,
+  id: databaseId,
+  image: "postgres:17",
+  internalPort: 5432,
+  members: [...relay.members.values()].map((member) => ({
+    ...member,
+    attached: true,
+    hostnames: [`server-${member.id}`],
+    pendingHostnames: [],
+    saved: true,
+  })),
+  name: "Site data",
+  observedState: "running",
+  status: "Ready",
+  supportsImportExport: true,
 })
 
 // Every endpoint that changes something, with what its path names filled
@@ -446,6 +489,7 @@ const changingEndpoints = Object.values(CliApi.groups).flatMap((group) =>
       path: endpoint.path
         .replace("/api/cli/v2", "")
         .replace(":id", serverId)
+        .replace(":memberId", serverId)
         .replace(":backupId", backupId),
     }))
 )
@@ -1142,6 +1186,192 @@ describeMysql("what the CLI API lets a caller change", () => {
           }
           assert.deepStrictEqual(changes(), [])
           assert.lengthOf(yield* selectRows("custom_brick"), 1)
+        })
+    )
+
+    // Connecting a database to something changes both, so the caller
+    // needs each one's network permission, and what they can't read is
+    // neither named to them nor connected for them.
+    it.effect(
+      "connects a database's members, naming only those the caller may read",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          const hiddenId = "b".repeat(12)
+          const directory = yield* InstanceDirectory
+          yield* directory.claim("server", hiddenId, relayId)
+          // Neither game server is in Hearth's directory of them yet, as
+          // one whose Relay hasn't sent its snapshot isn't: who sees a
+          // member is the permissions', never the directory's.
+          yield* insertInstance(relayId, hiddenId, { display_name: "Hidden" })
+          relay.servers.set(hiddenId, { ...server, id: hiddenId })
+          yield* insertUser("networker", verified)
+          yield* grant("networker", { id: databaseId, type: "database" }, [
+            "database.read",
+            "database.network.read",
+            "database.network.write",
+          ])
+          yield* grant("networker", { id: serverId, type: "instance" }, [
+            "instance.read",
+            "instance.network.write",
+          ])
+          const networker = (yield* insertCliCredential("networker")).token
+          const connections = (token: string) =>
+            askCliApi(`/instances/${databaseId}/connections`, { token })
+          const connect = (memberId: string, token: string) =>
+            askCliApi(`/instances/${databaseId}/connections/${memberId}`, {
+              method: "PUT",
+              token,
+            })
+
+          const none = yield* connections(networker)
+          assert.strictEqual(none.status, 200, none.text)
+          assert.deepStrictEqual(none.body?.connections, [])
+
+          const connected = yield* connect(serverId, networker)
+          assert.strictEqual(connected.status, 200, connected.text)
+          const survival = {
+            kind: "server",
+            id: serverId,
+            name: "Survival",
+            joined: true,
+          }
+          assert.deepStrictEqual(connected.body, {
+            id: databaseId,
+            name: "Site data",
+            connections: [survival],
+          })
+
+          // One they can't read is one that doesn't exist.
+          const hidden = yield* connect(hiddenId, networker)
+          const unknown = yield* connect("e".repeat(12), networker)
+          assert.strictEqual(hidden.status, 404, hidden.text)
+          assert.deepStrictEqual(
+            { ...hidden.body, requestId: null },
+            { ...unknown.body, requestId: null }
+          )
+          assert.deepStrictEqual([...relay.members.keys()], [serverId])
+
+          // Connected by someone who may read it, it isn't named to them.
+          const byAdmin = yield* connect(hiddenId, tokens.admin)
+          assert.strictEqual(byAdmin.status, 200, byAdmin.text)
+          assert.lengthOf(byAdmin.body?.connections as Array<unknown>, 2)
+          const seen = yield* connections(networker)
+          assert.deepStrictEqual(seen.body?.connections, [survival])
+
+          const disconnected = yield* askCliApi(
+            `/instances/${databaseId}/connections/${serverId}`,
+            { method: "DELETE", token: networker }
+          )
+          assert.strictEqual(disconnected.status, 200, disconnected.text)
+          assert.deepStrictEqual(disconnected.body?.connections, [])
+          // A reader without the database's network permission connects
+          // nothing.
+          const reader = yield* connect(serverId, tokens.reader)
+          assert.strictEqual(reader.status, 403, reader.text)
+          assert.deepStrictEqual([...relay.members.keys()], [hiddenId])
+
+          // Without the database's network permission, what it is
+          // connected to isn't theirs to know, rather than nothing.
+          const unlisted = yield* connections(tokens.reader)
+          assert.strictEqual(unlisted.status, 403, unlisted.text)
+          assert.strictEqual(unlisted.body?._tag, "CliForbidden")
+        })
+    )
+
+    it.effect(
+      "finds no database the caller can't read, on any of its connections' endpoints",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          // They may read and change the game server, never the database.
+          yield* insertUser("player", verified)
+          yield* grant("player", { id: serverId, type: "instance" }, [
+            "instance.read",
+            "instance.network.write",
+          ])
+          const player = (yield* insertCliCredential("player")).token
+          for (const [suffix, method] of [
+            ["", "GET"],
+            [`/${serverId}`, "PUT"],
+            [`/${serverId}`, "DELETE"],
+          ] as const) {
+            const hidden = yield* askCliApi(
+              `/instances/${databaseId}/connections${suffix}`,
+              { method, token: player }
+            )
+            const unknown = yield* askCliApi(
+              `/instances/${"e".repeat(12)}/connections${suffix}`,
+              { method, token: player }
+            )
+            assert.strictEqual(hidden.status, 404, `${method}: ${hidden.text}`)
+            assert.deepStrictEqual(
+              { ...hidden.body, requestId: null },
+              { ...unknown.body, requestId: null },
+              method
+            )
+          }
+          assert.deepStrictEqual([...relay.members.keys()], [])
+        })
+    )
+
+    // Connecting changes the member too, so seeing it isn't enough.
+    it.effect(
+      "connects no member the caller may read but not change, of any kind",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const appId = "c".repeat(12)
+          const otherDatabaseId = "f".repeat(12)
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "owner",
+            name: "Shop",
+            relayId,
+          })
+          yield* createManagedDatabaseRecordEffect({
+            brickId: "postgres",
+            brickSource: "https://bricks.example/postgres.yml",
+            createdBy: "owner",
+            databaseId: otherDatabaseId,
+            databaseName: "cache",
+            engine: "postgres",
+            internalPort: 5432,
+            name: "Cache",
+            password: "db-password-never-shown",
+            relayId,
+            username: "cache",
+          })
+          yield* insertUser("networker", verified)
+          yield* grant("networker", { id: databaseId, type: "database" }, [
+            "database.read",
+            "database.network.read",
+            "database.network.write",
+          ])
+          // Each member's own read, and its network permission's
+          // neighbours, but never its own.
+          yield* grant("networker", { id: serverId, type: "instance" }, [
+            "instance.read",
+            "instance.network.read",
+          ])
+          // An App is granted from its Relay.
+          yield* grant("networker", { id: relayId, type: "relay" }, [
+            "app.read",
+          ])
+          yield* grant("networker", { id: otherDatabaseId, type: "database" }, [
+            "database.read",
+            "database.network.read",
+          ])
+          const networker = (yield* insertCliCredential("networker")).token
+          for (const memberId of [serverId, appId, otherDatabaseId]) {
+            const refused = yield* askCliApi(
+              `/instances/${databaseId}/connections/${memberId}`,
+              { method: "PUT", token: networker }
+            )
+            assert.strictEqual(refused.status, 403, refused.text)
+            assert.strictEqual(refused.body?._tag, "CliForbidden")
+          }
+          assert.deepStrictEqual([...relay.members.keys()], [])
         })
     )
   })

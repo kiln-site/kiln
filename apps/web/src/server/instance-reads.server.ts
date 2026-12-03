@@ -1,14 +1,19 @@
 import {
   formatRelayInstanceStateReason,
+  instanceKind,
   type InstanceInventoryRequest,
   type InstanceInventoryResult,
+  type RelayManagedDatabase,
   type ResourceKind,
 } from "@workspace/contracts"
+import { logException } from "@workspace/telemetry"
 import { Effect } from "effect"
+import type { RowDataPacket } from "mysql2/promise"
 
-import type { Database } from "@/effect/database"
+import { Database } from "@/effect/database"
 import {
   PermissionDeniedError,
+  RelayUnavailableError,
   ResourceNotFoundError,
   type DatabaseError,
 } from "@/effect/errors"
@@ -20,6 +25,7 @@ import {
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
 import { getAppDirectoryHandler } from "@/server/app-access"
 import { readAppGitHubSource } from "@/server/app-deployments.server"
 import { readInfraServerDirectory } from "@/server/infra-directory.server"
@@ -389,3 +395,145 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
       return yield* notFound
   }
 })
+
+// Where each kind of member's name is kept, as its own pages name it.
+const memberNameColumns = {
+  instance: {
+    table: "instance",
+    id: "instance_id",
+    name: "COALESCE(display_name, source_name)",
+  },
+  app: { table: "app", id: "app_id", name: "name" },
+  database: { table: "database", id: "database_id", name: "name" },
+} as const satisfies Record<
+  RelayManagedDatabase["members"][number]["kind"],
+  { table: string; id: string; name: string }
+>
+
+interface MemberNameRow extends RowDataPacket {
+  id: string
+  name: string | null
+}
+
+// The names of the members asked for alone, from their own records on the
+// database's Relay. A name only names one: who sees it was decided before,
+// so one that can't be named is shown by its ID, and a failed read names
+// none rather than failing an answer, a change's included.
+const memberNames = Effect.fn("Databases.connections.names")(
+  function* (
+    relayId: string,
+    members: ReadonlyArray<{
+      readonly id: string
+      readonly kind: keyof typeof memberNameColumns
+    }>
+  ) {
+    const database = yield* Database
+    const found = yield* Effect.forEach(
+      Object.keys(memberNameColumns) as Array<keyof typeof memberNameColumns>,
+      (kind) => {
+        const ids = members
+          .filter((member) => member.kind === kind)
+          .map((member) => member.id)
+        if (ids.length === 0) return Effect.succeed([])
+        const column = memberNameColumns[kind]
+        return database
+          .queryRows<MemberNameRow>(
+            `databases.connections.names.${kind}`,
+            `SELECT ${column.id} AS id, ${column.name} AS name
+               FROM ${databaseTable(column.table)}
+              WHERE relay_id = ? AND ${column.id} IN (${ids.map(() => "?").join(", ")})`,
+            [relayId, ...ids]
+          )
+          .pipe(
+            Effect.map((rows) =>
+              rows.flatMap((row) =>
+                row.name ? [[`${kind}:${row.id}`, row.name] as const] : []
+              )
+            )
+          )
+      },
+      { concurrency: "unbounded" }
+    )
+    return new Map<string, string>(found.flat())
+  },
+  (effect, relayId) =>
+    Effect.catch(effect, (error) =>
+      logException(error, {
+        operation: "Databases.connections.names",
+        attributes: { "relay.id": relayId },
+      }).pipe(Effect.as(new Map<string, string>()))
+    )
+)
+
+/**
+ * What a database is connected to, as its Network page lists it: each game
+ * server, App or database its Relay keeps connected or holds on its
+ * network now, and whether it has joined. `database` is the database as
+ * its Relay answered, from a read or a change, already as the person may
+ * see it (`withVisibleDatabaseMembers`): every member left is shown, by its
+ * name, or by its ID when it has none, as the page shows it.
+ */
+export const databaseConnections = Effect.fn("Databases.connections")(
+  function* (
+    target: { readonly id: string; readonly relayId: string },
+    database: RelayManagedDatabase
+  ) {
+    const connected = database.members.filter(
+      (member) => member.saved || member.attached
+    )
+    const names = yield* memberNames(target.relayId, [
+      ...connected,
+      { id: target.id, kind: "database" },
+    ])
+    return {
+      id: target.id,
+      name: names.get(`database:${target.id}`) ?? database.name,
+      connections: connected.map((member) => ({
+        kind: instanceKind(member.kind),
+        id: member.id,
+        name: names.get(`${member.kind}:${member.id}`) ?? member.id,
+        // On its network under its name; until then it joins when it next
+        // deploys, starts or restarts.
+        joined: member.attached && member.hostnames.length > 0,
+      })),
+    }
+  }
+)
+
+/**
+ * What a database is connected to, for someone who may read its network,
+ * from its Relay, as its Network page reads it. Anyone else is refused,
+ * rather than told nothing is connected.
+ */
+export const readDatabaseConnections = Effect.fn("Databases.connections.read")(
+  function* (
+    user: AuthenticatedUser,
+    target: { readonly id: string; readonly relayId: string }
+  ) {
+    yield* requireRelayPermissionEffect({
+      user,
+      relayId: target.relayId,
+      permission: "database.network.read",
+      databaseId: target.id,
+    })
+    const detail = (yield* observe(user, [
+      {
+        reference: { kind: "database", relayId: target.relayId, id: target.id },
+        view: "detail",
+      },
+    ])).get(`database:${target.id}`)
+    const database =
+      detail &&
+      "value" in detail &&
+      detail.value.kind === "database" &&
+      detail.value.view === "detail"
+        ? detail.value.data
+        : null
+    if (!database) {
+      return yield* new RelayUnavailableError({
+        message: "The database's Relay didn't say what it is connected to.",
+      })
+    }
+    return yield* databaseConnections(target, database)
+  }
+)

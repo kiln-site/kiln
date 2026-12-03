@@ -10,6 +10,7 @@ import {
   instanceNouns,
   relaySaveFileInputSchema,
   ResourceKind,
+  scopeType,
   type CliInstanceChange,
   type CliLogEvent,
   type RelayConsoleResource,
@@ -65,6 +66,7 @@ import {
   createGameServerFor,
   saveCustom,
 } from "@/server/game-server-changes.server"
+import { connectDatabase } from "@/server/database-connections.server"
 import { createDatabaseFor } from "@/server/database-create.server"
 import { createDatabaseInputSchema } from "@/server/databases"
 import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
@@ -84,7 +86,9 @@ import {
 import { createKilnFileAppInputSchema } from "@/server/kiln-file"
 import { createAppFromKilnFile } from "@/server/kiln-file-install.server"
 import {
+  databaseConnections,
   locateReadableInstance,
+  readDatabaseConnections,
   readInstanceInfo,
   readInstanceList,
 } from "@/server/instance-reads.server"
@@ -825,37 +829,109 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
     )
 )
 
-const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
-  handlers.handle("create", ({ payload }) =>
-    Effect.gen(function* () {
-      const brick = yield* brickSource(
-        "database",
-        payload.brick,
-        payload.relayId
-      )
-      const input = yield* validated(createDatabaseInputSchema, {
-        brick,
-        ...(payload.databaseName === undefined
-          ? {}
-          : { databaseName: payload.databaseName }),
-        idempotencyKey: payload.idempotencyKey,
-        name: payload.name,
-        relayId: payload.relayId,
-        ...(payload.username === undefined
-          ? {}
-          : { username: payload.username }),
-        ...(payload.variables ? { variables: payload.variables } : {}),
-      })
-      const who = yield* caller
-      const created = yield* promiseEffect(() => createDatabaseFor(who, input))
-      return {
-        id: created.id,
-        name: created.name,
-        relayId: created.relayId,
-        state: created.observedState,
-      }
-    }).pipe(refusals)
+// A database, by its ID: its connections are its own, and anything else is
+// connected from a database's side.
+const databaseOf = (id: string) =>
+  Effect.flatMap(located(id), (target) =>
+    target.kind === "database"
+      ? Effect.succeed({ id: target.id, relayId: target.relayId })
+      : Effect.fail(
+          lacks(
+            target,
+            (subject) =>
+              `${subject} isn't a database; connect it from the database's side`
+          )
+        )
   )
+
+// What connects to a database, by its ID: a game server, an App or
+// another database on the database's Relay. Connecting it to itself is
+// refused by the operation.
+const memberOf = (database: { relayId: string }, id: string) =>
+  Effect.gen(function* () {
+    const target = yield* located(id)
+    if (
+      target.kind !== "server" &&
+      target.kind !== "app" &&
+      target.kind !== "database"
+    ) {
+      return yield* lacks(
+        target,
+        (subject) => `${subject} can't connect to a database`
+      )
+    }
+    if (target.relayId !== database.relayId) {
+      return yield* lacks(
+        target,
+        (subject) =>
+          `${subject} on another Relay can't connect to this database`
+      )
+    }
+    return { id: target.id, kind: scopeType(target.kind) }
+  })
+
+// Connects a member to the database or disconnects it, as its Network page
+// does, and answers with its connections after, as the Relay answered the
+// change and as the person may see them: naming them can't fail a change
+// already made.
+const connection = (
+  params: { readonly id: string; readonly memberId: string },
+  connected: boolean
+) =>
+  Effect.gen(function* () {
+    const database = yield* databaseOf(params.id)
+    const member = yield* memberOf(database, params.memberId)
+    const changed = yield* operationFor(connectDatabase, {
+      connected,
+      databaseId: database.id,
+      member,
+      relayId: database.relayId,
+    })
+    return yield* databaseConnections(database, changed)
+  }).pipe(refusals)
+
+const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
+  handlers
+    .handle("connections", ({ params }) =>
+      Effect.gen(function* () {
+        const database = yield* databaseOf(params.id)
+        return yield* readDatabaseConnections(yield* person, database)
+      }).pipe(refusals)
+    )
+    .handle("connect", ({ params }) => connection(params, true))
+    .handle("disconnect", ({ params }) => connection(params, false))
+    .handle("create", ({ payload }) =>
+      Effect.gen(function* () {
+        const brick = yield* brickSource(
+          "database",
+          payload.brick,
+          payload.relayId
+        )
+        const input = yield* validated(createDatabaseInputSchema, {
+          brick,
+          ...(payload.databaseName === undefined
+            ? {}
+            : { databaseName: payload.databaseName }),
+          idempotencyKey: payload.idempotencyKey,
+          name: payload.name,
+          relayId: payload.relayId,
+          ...(payload.username === undefined
+            ? {}
+            : { username: payload.username }),
+          ...(payload.variables ? { variables: payload.variables } : {}),
+        })
+        const who = yield* caller
+        const created = yield* promiseEffect(() =>
+          createDatabaseFor(who, input)
+        )
+        return {
+          id: created.id,
+          name: created.name,
+          relayId: created.relayId,
+          state: created.observedState,
+        }
+      }).pipe(refusals)
+    )
 )
 
 const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>

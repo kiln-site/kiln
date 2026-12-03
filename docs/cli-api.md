@@ -114,9 +114,10 @@ App runs after it (see below); `files.save` and `files.upload-url` for the
 files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
-`backup.delete` for backups; and `cli.credentials.revoke` for the
-credential that asks. Run for a credential, an operation's audit and the
-Relay's record the change as the CLI's (`cli/<credential>/<user>`).
+`backup.delete` for backups; `database.network.update` for a database's
+connections; and `cli.credentials.revoke` for the credential that asks.
+Run for a credential, an operation's audit and the Relay's record the
+change as the CLI's (`cli/<credential>/<user>`).
 
 An instance's domains (`/instances/:id/domains`) are a game server's, an
 App's and a database's, read, added, removed and starred one at a time
@@ -140,6 +141,26 @@ runs the operation that kind's Network page runs:
   database's name is added by `database.names.add`, under the same rule as
   a route: its first opens it at the port given, one left out is generated,
   and its last removed closes it. A database has no primary address.
+
+A database's connections (`/instances/:id/connections`) are read, and one
+member connected (`PUT .../connections/:memberId`) or disconnected
+(`DELETE`) at a time, from the database's side, by `database.network.update`
+as its Network page runs it, which takes the database's network permission
+and the member's own. The member is any instance's ID: a game server, an App
+or another database on the database's Relay. Another kind's ID as the
+database, a tunnel or a gateway as the member, and a member on another
+Relay are refused by name, the database itself by the operation, and a
+member the caller can't read is not found. Reading them takes the
+database's `database.network.read`, as its Network page does, and is
+refused (`CliForbidden`) without it rather than answered empty. They are
+read from the database's detail in the instance inventory, whose members
+are only those the caller may read (`withVisibleDatabaseMembers`); each
+change answers with them as the Relay answered it, filtered the same way.
+Every member left is listed, named from its own record on the Relay, or
+by its ID when it has no name there; naming never fails an answer. A game
+server's page disconnects a database through `instance.database.disconnect`
+too; the CLI has the database's side alone. A database's credentials,
+connection string, and dump export and import are the pages' alone.
 
 A hostname and a path, in a request to add one or naming one to remove or
 star, are taken as a web route's are saved: both trimmed, the hostname

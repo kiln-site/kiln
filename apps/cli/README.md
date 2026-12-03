@@ -188,6 +188,9 @@ kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-databas
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
 kiln app auto-deploy <app-id> off
 kiln databases create <relay-id> postgres --name app-db --variable version=16
+kiln database connections <database-id>
+kiln database connect <database-id> <app-id>
+kiln database disconnect <database-id> <server-id>
 kiln domains list <id>
 kiln domains add <server-id> play.example.com
 kiln domains add <app-id> shop.example.com --port 3000 --primary
@@ -238,6 +241,14 @@ A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`
 turns deploying each push to an App's branch on or off, and `kiln app info`
 shows which it is.
+
+`kiln database connections <id>` lists the game servers, Apps and other
+databases a database is connected to, among those you may see, and whether
+each has joined its network; it takes the database's network permission.
+`kiln database connect <id> <instance-id>` and `disconnect` change one, on
+the same Relay, as the database's Network page does: its containers join at
+once, and one without them yet joins when it next deploys or starts, as the
+command says.
 
 `kiln domains` lists, adds, removes and stars a game server's, an App's or a
 database's domains: a game server's join addresses (with `--port`, web

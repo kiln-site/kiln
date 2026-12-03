@@ -7,6 +7,7 @@ import { autoDeploy } from "./commands/apps.js"
 import { backup, backups } from "./commands/backups.js"
 import { bricks, sources } from "./commands/bricks.js"
 import { createApp, createDatabase } from "./commands/create.js"
+import { connect, connections, disconnect } from "./commands/databases.js"
 import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
 import { info, list } from "./commands/instances.js"
@@ -46,9 +47,10 @@ const verbs = (kind: InstanceKind) => [
   limits(kind),
   remove(kind),
   logs(kind),
-  // A game server's own, and an App's.
+  // A game server's own, an App's and a database's.
   ...(kind === "server" ? [consoleCommand(kind), brick, startup, ports] : []),
   ...(kind === "app" ? [autoDeploy] : []),
+  ...(kind === "database" ? [connections, connect, disconnect] : []),
 ]
 
 const kindNouns = instanceKinds.map((kind) =>
