@@ -16,6 +16,7 @@ import {
 import { Effect } from "effect"
 import { z } from "zod"
 
+import { appPortId } from "@/components/network/ports"
 import {
   InvalidRequestError,
   KilnFileError,
@@ -42,7 +43,7 @@ import {
   updateAppConfigHandler,
 } from "@/server/app-access"
 import { readRelayVolumes } from "@/server/app-backups.server"
-import { appPortId, type AppPortChange } from "@/server/app-ports.server"
+import type { AppPortChange } from "@/server/app-ports.server"
 
 import {
   askRelay,

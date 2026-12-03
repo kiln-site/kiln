@@ -78,8 +78,11 @@ export const createAppInputSchema = z.strictObject({
     .optional(),
   variables: brickVariableValuesSchema.optional(),
 })
+// What a page may change of an App's configuration. Its ports change one at
+// a time, as every kind's do (`saveInstancePort` and the rest), so a list of
+// them is refused here.
 const appConfigInputSchema = appInputSchema.extend({
-  config: appConfigPatchSchema,
+  config: appConfigPatchSchema.omit({ ports: true }),
 })
 const appNetworkInputSchema = appInputSchema.extend({
   connected: z.boolean(),

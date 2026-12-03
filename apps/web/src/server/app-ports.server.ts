@@ -1,15 +1,12 @@
 import { MAXIMUM_APP_PORTS, type AppPort } from "@workspace/contracts"
 
+import { appPortId } from "@/components/network/ports"
 import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 
 // One port an App publishes, added, changed or removed in the list its
-// configuration saves, by the rules its Network page's Port form keeps. An
-// App's port has no name or ID of its own, so it's named by its public port
-// and protocol.
-
-/** How one of an App's ports is named: `8080-tcp`. */
-export const appPortId = (port: Pick<AppPort, "hostPort" | "protocol">) =>
-  `${port.hostPort}-${port.protocol}`
+// configuration saves, for its Network page and the CLI alike. An App's
+// port has no name or ID of its own, so it's named by its public port and
+// protocol (`appPortId`).
 
 /** One port to add, change or remove, named as `appPortId` names it. */
 export type AppPortChange =
@@ -34,31 +31,46 @@ export interface AppPortsChanged {
 
 const refused = (message: string) => new InvalidRequestError({ message })
 
-// By its public port and protocol, or by its public port alone where only
-// one protocol publishes it.
-function namedAppPort(ports: ReadonlyArray<AppPort>, named: string): number {
+// Where it is in the list, by its public port and protocol, or by its
+// public port alone where only one protocol publishes it. Saved more than
+// once at one public port and protocol, which can't deploy, it's every
+// one of them; a change of one of them is refused, and removing it removes
+// them all.
+function namedAppPort(
+  ports: ReadonlyArray<AppPort>,
+  named: string
+): ReadonlyArray<number> {
   const exact = ports.flatMap((port, at) =>
     appPortId(port) === named ? [at] : []
   )
+  if (exact.length > 0) return exact
   const byHostPort = ports.flatMap((port, at) =>
     String(port.hostPort) === named ? [at] : []
   )
-  const found = exact.length > 0 ? exact : byHostPort
-  if (found.length > 1) {
+  if (byHostPort.length > 1) {
     throw refused(
-      exact.length > 0
-        ? `${named} is published more than once. Save its ports from its Network page.`
-        : `Port ${named} is published more than once. Name one: ${found
-            .map((at) => appPortId(ports[at]!))
-            .join(", ")}`
+      `Port ${named} is published more than once. Name one: ${byHostPort
+        .map((at) => appPortId(ports[at]!))
+        .join(", ")}`
     )
   }
-  const [at] = found
-  if (at !== undefined) return at
+  if (byHostPort.length === 1) return byHostPort
   throw new ResourceNotFoundError({
     message: `This App publishes no port ${named}`,
     resource: "port",
   })
+}
+
+// The one port a change names; one saved more than once is removed and
+// added again instead.
+function onlyOne(ports: ReadonlyArray<AppPort>, named: string): number {
+  const [at, ...others] = namedAppPort(ports, named)
+  if (others.length > 0) {
+    throw refused(
+      `${named} is published more than once, which can't deploy. Remove it and add it again.`
+    )
+  }
+  return at!
 }
 
 /**
@@ -71,14 +83,14 @@ export function changedAppPorts(
   change: AppPortChange
 ): AppPortsChanged {
   if (change.kind === "remove") {
-    const at = namedAppPort(ports, change.named)
+    const found = namedAppPort(ports, change.named)
     return {
-      ports: ports.filter((_port, index) => index !== at),
+      ports: ports.filter((_port, index) => !found.includes(index)),
       port: null,
       changed: true,
     }
   }
-  const at = change.kind === "add" ? null : namedAppPort(ports, change.named)
+  const at = change.kind === "add" ? null : onlyOne(ports, change.named)
   const before = at === null ? null : ports[at]!
   const port: AppPort =
     change.kind === "add"

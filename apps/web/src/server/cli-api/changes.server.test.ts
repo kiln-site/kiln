@@ -1685,6 +1685,48 @@ describeMysql("what the CLI API lets a caller change", () => {
         })
     )
 
+    // Saved twice at one public port and protocol, as an App made before
+    // the save refused it could be, it can't deploy; nothing names one of
+    // the two, so it's removed whole and added again.
+    it.effect("removes an App's port saved twice at one public port", () =>
+      Effect.gen(function* () {
+        const { tokens } = yield* seed
+        const appId = "8".repeat(12)
+        yield* createAppRecordEffect({
+          appId,
+          createdBy: "admin",
+          deploys: {
+            sourceType: "image",
+            image: "nginx:alpine",
+            ports: [
+              { hostPort: 8080, containerPort: 80, protocol: "tcp" },
+              { hostPort: 8080, containerPort: 81, protocol: "tcp" },
+              { hostPort: 9000, containerPort: 9000, protocol: "udp" },
+            ],
+          },
+          name: "Twice",
+          relayId,
+        })
+        const ask = (method: "PATCH" | "DELETE", body?: object) =>
+          askCliApi(`/instances/${appId}/ports/8080-tcp`, {
+            ...(body ? { body } : {}),
+            method,
+            token: tokens.admin,
+          })
+        const portsOf = loadAppConfigEffect(relayId, appId).pipe(
+          Effect.map((app) => app?.config.ports.map(({ hostPort }) => hostPort))
+        )
+
+        const changed = yield* ask("PATCH", { internalPort: 82 })
+        assert.strictEqual(changed.status, 400, changed.text)
+        assert.deepStrictEqual(yield* portsOf, [8080, 8080, 9000])
+
+        const removed = yield* ask("DELETE")
+        assert.strictEqual(removed.status, 200, removed.text)
+        assert.deepStrictEqual(yield* portsOf, [9000])
+      })
+    )
+
     it.effect(
       "refuses an App's port its Kiln file or its Compose file publishes, and the ports of a kind without its own",
       () =>
