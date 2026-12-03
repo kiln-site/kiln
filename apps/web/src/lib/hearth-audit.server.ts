@@ -194,7 +194,12 @@ export const recordRelayChangeStarted = Effect.fn(
 })
 
 /**
- * Gives a pending Relay change its outcome. Settled ones are kept as they are.
+ * Gives a pending Relay change its outcome. One its Relay answered,
+ * succeeded or failed, is kept as it is. One Hearth could only guess at,
+ * as not run or unknown, gives way to what is learned later: a durable
+ * step sends a change again, and the write for its first try, or a pass
+ * settling what was left pending, can land after the next has started. So
+ * not run gives way to unknown, and both to an answer.
  * A failure keeps only its code: error messages can repeat what was sent,
  * such as a password a database refused.
  */
@@ -211,15 +216,47 @@ export const recordRelayChangeFinished = Effect.fn(
     "audit.recordRelayChangeFinished",
     `UPDATE ${databaseTable("audit_event")}
         SET outcome = ?, finished_at = ?, error_code = ?
-      WHERE operation_id = ? AND outcome = 'pending'`,
+      WHERE operation_id = ?
+        AND (outcome = 'pending'
+             OR (outcome = 'not_run' AND ? IN ('unknown', 'succeeded', 'failed'))
+             OR (outcome = 'unknown' AND ? IN ('succeeded', 'failed')))`,
     [
       input.outcome,
       now,
       input.errorCode?.slice(0, 64) ?? null,
       input.operationId,
+      input.outcome,
+      input.outcome,
     ]
   )
 })
+
+/**
+ * Gives a Relay change the outcome its Relay's journal has for it, as a
+ * durable step learns it when it asks how an earlier send went and sends
+ * nothing again. Says nothing of one still running, or that the Relay
+ * doesn't know.
+ */
+export const recordRelayChangeLookedUp = Effect.fn(
+  "audit.recordRelayChangeLookedUp"
+)(function* (operationId: string, answer: RelayOperationLookup) {
+  const outcome = answeredOutcome(answer)
+  if (outcome) yield* recordRelayChangeFinished({ operationId, ...outcome })
+})
+
+// What a Relay's journal says became of a change, when it says: one it
+// withdrew before it ran didn't run.
+function answeredOutcome(answer: RelayOperationLookup): {
+  readonly errorCode?: string
+  readonly outcome: "failed" | "not_run" | "succeeded"
+} | null {
+  if (answer.status === "succeeded") return { outcome: "succeeded" }
+  if (answer.status !== "failed") return null
+  return {
+    errorCode: answer.code,
+    outcome: answer.code === "operation_withdrawn" ? "not_run" : "failed",
+  }
+}
 
 /**
  * Records a Hearth operation that ended: who ran it, on what, and how it
@@ -318,19 +355,10 @@ export const reconcilePendingRelayChanges = Effect.fn(
       const remembered = Number(row.occurred_at) > now - RELAY_REMEMBERS_MS
       yield* recordRelayChangeFinished({
         operationId: row.operation_id,
-        ...(outcome.status === "succeeded"
-          ? { outcome: "succeeded" as const }
-          : outcome.status === "failed"
-            ? {
-                errorCode: outcome.code,
-                outcome:
-                  outcome.code === "operation_withdrawn"
-                    ? ("not_run" as const)
-                    : ("failed" as const),
-              }
-            : outcome.status === "unknown" && remembered
-              ? { outcome: "not_run" as const }
-              : { outcome: "unknown" as const }),
+        ...(answeredOutcome(outcome) ??
+          (outcome.status === "unknown" && remembered
+            ? { outcome: "not_run" as const }
+            : { outcome: "unknown" as const })),
       })
     }
     const last = rows.at(-1)

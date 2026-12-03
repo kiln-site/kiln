@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import {
   listAuditEvents,
   recordRelayChangeFinished,
+  recordRelayChangeLookedUp,
   recordRelayChangeStarted,
 } from "@/lib/hearth-audit.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -72,6 +73,71 @@ describeMysql("Hearth audit", () => {
           target: { id: instanceId, kind: "instance" },
         })
       })
+    )
+
+    // A durable step sends a change again under its ID, and asks its Relay
+    // how an earlier send went. What Hearth wrote of the first try can
+    // land late, and says less than the Relay's answer does.
+    it.effect(
+      "keeps what its Relay answered over what Hearth could only guess",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          const outcomeOf = (operationId: string) =>
+            listAuditEvents({ limit: 10 }).pipe(
+              Effect.map(
+                (events) =>
+                  events.find((event) => event.operationId === operationId)
+                    ?.outcome
+              )
+            )
+          const start = (operationId: string) =>
+            recordRelayChangeStarted({
+              operation: "instance.delete",
+              operationId,
+              payload: { instanceId },
+              relayId,
+              subject: "user-1",
+            })
+
+          // Sent again before the first try's write landed: the second
+          // try's answer stands.
+          const resent = randomUUID()
+          yield* start(resent)
+          yield* start(resent)
+          yield* recordRelayChangeFinished({
+            operationId: resent,
+            outcome: "not_run",
+          })
+          yield* recordRelayChangeFinished({
+            operationId: resent,
+            outcome: "succeeded",
+          })
+          assert.strictEqual(yield* outcomeOf(resent), "succeeded")
+          // And nothing written late undoes it.
+          yield* recordRelayChangeFinished({
+            operationId: resent,
+            outcome: "unknown",
+          })
+          assert.strictEqual(yield* outcomeOf(resent), "succeeded")
+
+          // Its reply was lost, and its Relay's journal says how it went.
+          const lost = randomUUID()
+          yield* start(lost)
+          yield* recordRelayChangeFinished({
+            operationId: lost,
+            outcome: "unknown",
+          })
+          yield* recordRelayChangeLookedUp(lost, { status: "running" })
+          assert.strictEqual(yield* outcomeOf(lost), "unknown")
+          yield* recordRelayChangeLookedUp(lost, {
+            code: "operation_failed",
+            message: "The disk is full",
+            retryable: false,
+            status: "failed",
+          })
+          assert.strictEqual(yield* outcomeOf(lost), "failed")
+        })
     )
   })
 })

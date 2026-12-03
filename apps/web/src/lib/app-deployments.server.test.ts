@@ -613,20 +613,21 @@ describeMysql("App deployments", () => {
           // While that one builds, the CLI asks again and someone else's
           // ask from a page joins it: the deployment that follows is
           // theirs alone, with nothing of the credential it joined.
-          yield* askAppDeploymentEffect({
+          const waiting = yield* askAppDeploymentEffect({
             appId: throughCli,
             relayId,
             subject: cli,
             trigger: "manual",
             userId: "owner",
           })
-          yield* askAppDeploymentEffect({
+          const joined = yield* askAppDeploymentEffect({
             appId: throughCli,
             relayId,
             subject: "manager",
             trigger: "manual",
             userId: "manager",
           })
+          assert.strictEqual(joined, waiting)
           relay.deployments.set(throughCli, {
             ...relay.deployments.get(throughCli)!,
             state: "succeeded",

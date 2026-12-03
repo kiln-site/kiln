@@ -2,11 +2,21 @@ import { randomUUID } from "node:crypto"
 
 import type { RelayControlOperation } from "@workspace/contracts"
 import { RelayOperationLookupSchema } from "@workspace/contracts"
-import { Clock, Duration, Effect, Result, Schedule, Schema } from "effect"
+import {
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Result,
+  Schedule,
+  Schema,
+} from "effect"
 import { Activity } from "effect/workflow"
 
 import { RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
+import { runAppEffect } from "@/effect/runtime"
+import { recordRelayChangeLookedUp } from "@/lib/hearth-audit.server"
 import { relayJournal, relayRpc } from "@/lib/relay-connection"
 
 import { CurrentOperation } from "./current"
@@ -249,6 +259,25 @@ const settle = <A, R>(
     while (true) {
       const outcome = yield* lookup
       yield* Effect.annotateCurrentSpan("relay.command.lookup", outcome.status)
+      // How a send before this went, which Hearth's record of the change
+      // may not have: a reply lost to a timeout or a restart left it
+      // unknown, and nothing is sent again to settle it. Only a change
+      // that named who asked has a record.
+      if (options.subject) {
+        yield* promiseEffect(() =>
+          runAppEffect(
+            "relay.audit.lookedUp",
+            recordRelayChangeLookedUp(command.id, outcome)
+          )
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "Couldn't record how a Relay change went",
+              Cause.squash(cause)
+            )
+          )
+        )
+      }
       switch (outcome.status) {
         case "unknown": {
           const age = (yield* Clock.currentTimeMillis) - command.sentAt
