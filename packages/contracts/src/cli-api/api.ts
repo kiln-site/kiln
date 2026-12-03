@@ -31,6 +31,7 @@ import {
   CliCreatedApp,
   CliCreatedDatabase,
   CliCreatedServer,
+  CliDatabaseConnections,
   CliDeleteRequest,
   CliDeleted,
   CliDeployRequest,
@@ -204,10 +205,27 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
   }).middleware(CliChanges)
 ) {}
 
+/**
+ * Creating a database, and what it is connected to: a game server, an App
+ * or another database on its Relay, by the member's ID. Each change
+ * answers with its connections after it.
+ */
 export class CliDatabasesApi extends HttpApiGroup.make("databases").add(
   HttpApiEndpoint.post("create", "/databases", {
     payload: CliCreateDatabaseRequest,
     success: CliCreatedDatabase,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.get("connections", "/instances/:id/connections", {
+    params: instance,
+    success: CliDatabaseConnections,
+  }),
+  HttpApiEndpoint.put("connect", "/instances/:id/connections/:memberId", {
+    params: { ...instance, memberId: InstanceId },
+    success: CliDatabaseConnections,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("disconnect", "/instances/:id/connections/:memberId", {
+    params: { ...instance, memberId: InstanceId },
+    success: CliDatabaseConnections,
   }).middleware(CliChanges)
 ) {}
 

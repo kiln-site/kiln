@@ -746,6 +746,26 @@ export const CliCreatedDatabase = Schema.Struct({
 })
 
 /**
+ * What a database is connected to: each game server, App or other
+ * database on its Relay that reaches it, among those the caller may read.
+ * One that hasn't joined yet does when it next deploys (an App), or starts
+ * or restarts (a game server or a database).
+ */
+export const CliDatabaseConnections = Schema.Struct({
+  id: InstanceId,
+  name: Name,
+  connections: Schema.Array(
+    Schema.Struct({
+      kind: ResourceKind,
+      id: InstanceId,
+      name: Name,
+      joined: Schema.Boolean,
+    })
+  ),
+})
+export type CliDatabaseConnections = typeof CliDatabaseConnections.Type
+
+/**
  * A game server's startup: another Brick, which starts from its defaults
  * plus the variables given, or variables merged into the ones it has.
  * Limits are changed on their own (`PATCH /instances/:id/limits`).

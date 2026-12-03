@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, list, add, change or remove a game server's ports, list, add, remove or star an instance's domains, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -13,7 +13,7 @@ available; do not stop at providing command examples.
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
   startup changes, adding, changing or removing ports, adding, removing or
-  starring domains, power actions,
+  starring domains, connecting or disconnecting a database, power actions,
   console commands, file writes, uploads, and backup restores or deletions
   as remote mutations. Verify an ambiguous
   target or destination before running them. An explicit user request
@@ -205,7 +205,8 @@ are the same verbs with the kind checked: `kiln server info <id>`,
 kind is refused (`not_found`), saying what it is. `kiln servers create`,
 `kiln apps create` and `kiln databases create` make one of each kind. A
 game server has commands no other kind has: `kiln server brick`,
-`kiln server startup`, `kiln server console` and `kiln server ports`.
+`kiln server startup`, `kiln server console` and `kiln server ports`; a
+database has `kiln database connections`, `connect` and `disconnect`.
 `kiln domains` takes any instance's ID that has domains: a game server's,
 an App's or a database's.
 
@@ -899,6 +900,49 @@ else saved meanwhile is kept; if they change between its read and its save,
 as while an earlier change is still being saved, it reads them again and
 makes the change again, a few times, then refuses (`CliConflict`) saying
 they kept changing. List them and retry.
+
+## Database connections
+
+A database reaches what it is connected to over its Relay's private
+network: a game server, an App or another database on the same Relay.
+They're changed from the database's side, by the database's ID and the
+other instance's ID.
+
+```sh
+kiln database connections <database-id>
+kiln database connect <database-id> <instance-id>
+kiln database disconnect <database-id> <instance-id>
+```
+
+`connections` shows each one's kind, ID and name, and whether it has
+joined the database's network yet. It takes the database's
+`database.network.read`, as its Network page does; without it the command
+is refused (`forbidden`), not answered empty. Only instances you may read
+are listed; one you can't is left out, as it is in Hearth, so "No visible
+connections." says nothing of those. One with no name yet is shown by its
+ID. `--json` gives each kind as `server`, `app` or `database`.
+
+```text
+KIND         ID            NAME      JOINED
+game server  a7c39f204bd1  Survival  yes
+App          3e1f0b9c2d47  Shop      no, joins on its next deploy
+```
+
+`connect` runs what the database's Network page runs. Its containers join
+the database's network at once; one without containers yet joins when it
+next deploys (an App) or starts or restarts (a game server or a database),
+and the command says which. `disconnect` asks nothing: the instance leaves
+the database's private network at once, though a public name or a tunnel
+may still reach the database. Both answer with the database's connections
+after the change, as `connections` does (`--json` included).
+
+Hearth refuses a tunnel, a gateway, the database itself and an instance on
+another Relay; an ID you can't read is `not_found`, and a Relay's ID too.
+Connecting needs a full-access credential, the database's
+`database.network.write` and the other instance's own:
+`instance.network.write` for a game server, `app.manage` for an App,
+`database.network.write` for a database. The database's credentials and
+connection string, and dump export and import, are Hearth's pages' alone.
 
 ## Diagnose failures
 

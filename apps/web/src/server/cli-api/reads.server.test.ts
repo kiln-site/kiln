@@ -244,6 +244,8 @@ const grant = (
 
 // The gateways each Relay lists, once a test adds a tunnel.
 const listedGateways: Record<string, ReadonlyArray<string>> = {}
+// What the database is connected to, as its Relay answers it.
+const databaseMembers: Array<(typeof database.members)[number]> = []
 
 // What the Relay answers for these paths: refusals it words for whoever
 // asked, and a failure of its own whose text names its paths.
@@ -285,6 +287,7 @@ const verified = { emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)) }
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   for (const id of Object.keys(listedGateways)) delete listedGateways[id]
+  databaseMembers.length = 0
   yield* insertRelay(relayId, { enabled: 1, name: "Relay" })
   yield* insertRelay(otherRelayId, { enabled: 1, name: "Other" })
   const directory = yield* InstanceDirectory
@@ -362,7 +365,9 @@ const seed = Effect.gen(function* () {
           id,
           view,
           observedState: "running",
-          ...(operation === "app.list" ? { app } : { database }),
+          ...(operation === "app.list"
+            ? { app }
+            : { database: { ...database, members: databaseMembers } }),
         }))
       }
       if (operation === "instance.files.read") {
@@ -720,6 +725,104 @@ describeMysql("what the CLI API lets a caller read", () => {
           })
           assert.notInclude(broken.text, "/srv/kiln")
           assert.notInclude(broken.text, "EIO")
+        })
+    )
+
+    // As its Network page lists them: every member the caller may read,
+    // whether or not Hearth's directory has it yet, and only to someone
+    // who may read the database's network.
+    it.effect(
+      "lists a database's connections to whoever may read its network",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          // A game server whose Relay hasn't filled in its directory row
+          // yet, and one with no name at all.
+          const creativeId = "b".repeat(12)
+          const unnamedId = "5".repeat(12)
+          const directory = yield* InstanceDirectory
+          for (const id of [creativeId, unnamedId])
+            yield* directory.claim("server", id, relayId)
+          yield* insertInstance(relayId, creativeId, {
+            display_name: "Creative",
+          })
+          yield* insertInstance(relayId, unnamedId)
+          const member = (
+            id: string,
+            kind: "app" | "instance",
+            attached: boolean
+          ) => ({
+            attached,
+            hostnames: attached ? [`server-${id}`] : [],
+            id,
+            kind,
+            pendingHostnames: attached ? [] : [`server-${id}`],
+            saved: true,
+          })
+          databaseMembers.push(
+            member(serverId, "instance", true),
+            member(creativeId, "instance", false),
+            member(unnamedId, "instance", true),
+            member(appId, "app", true)
+          )
+          for (const id of ["networker", "db-reader"])
+            yield* insertUser(id, verified)
+          yield* grant("networker", { id: databaseId, type: "database" }, [
+            "database.read",
+            "database.network.read",
+          ])
+          for (const id of [serverId, creativeId, unnamedId])
+            yield* grant("networker", { id, type: "instance" }, [
+              "instance.read",
+            ])
+          yield* grant("db-reader", { id: databaseId, type: "database" }, [
+            "database.read",
+          ])
+          const token = (id: string) =>
+            insertCliCredential(id, { mode: "read_only" }).pipe(
+              Effect.map((credential) => credential.token)
+            )
+          const connections = (as: string, id = databaseId) =>
+            askCliApi(`/instances/${id}/connections`, { token: as })
+
+          const seen = yield* connections(yield* token("networker"))
+          assert.strictEqual(seen.status, 200, seen.text)
+          assert.deepStrictEqual(seen.body, {
+            id: databaseId,
+            name: "Site data",
+            connections: [
+              { kind: "server", id: serverId, name: "Survival", joined: true },
+              {
+                kind: "server",
+                id: creativeId,
+                name: "Creative",
+                joined: false,
+              },
+              { kind: "server", id: unnamedId, name: unnamedId, joined: true },
+            ],
+          })
+          const all = yield* connections(tokens.admin)
+          const listed = (all.body?.connections ?? []) as Array<{ id: string }>
+          assert.sameMembers(
+            listed.map(({ id }) => id),
+            [serverId, creativeId, unnamedId, appId]
+          )
+
+          // Reading the database isn't reading its network.
+          const refused = yield* connections(yield* token("db-reader"))
+          assert.strictEqual(refused.status, 403, refused.text)
+          assert.strictEqual(refused.body?._tag, "CliForbidden")
+          // And one they can't read at all isn't there.
+          const hidden = yield* connections(tokens["server-reader"])
+          const unknown = yield* connections(
+            tokens["server-reader"],
+            "e".repeat(12)
+          )
+          assert.strictEqual(hidden.status, 404, hidden.text)
+          assert.deepStrictEqual(
+            { ...hidden.body, requestId: null },
+            { ...unknown.body, requestId: null }
+          )
         })
     )
 
