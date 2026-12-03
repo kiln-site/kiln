@@ -507,7 +507,8 @@ async function withLease<A>(
   subject: string,
   save: (lease: PortLease) => Promise<A>
 ) {
-  if (input.lease) return save(input.lease)
+  if (input.lease)
+    return save(await heldLease(user, input, input.lease, subject))
   const lease = await reserveInstancePortHandler(
     user,
     {
@@ -542,6 +543,72 @@ async function withLease<A>(
     // However the save ends without taking it, an interruption too.
     promiseEffect(() => save(lease)).pipe(Effect.onError(() => release))
   )
+}
+
+// A reservation someone hands over, as its Relay holds it. A Relay asked
+// to save with one it doesn't hold, lapsed or never made, reserves the port
+// it names instead, which would let whoever names one choose a public port
+// without the permission that takes. So for anyone who may not choose one
+// it's asked for again by its ID alone first: the Relay renews one it
+// holds, at the port it has, and answers anything else with another, which
+// is given back and refused. Someone who may choose one is naming a port
+// they could have asked for outright.
+async function heldLease(
+  user: AuthenticatedUser,
+  input: ServerInput & { readonly protocol: RelayInstancePortProtocol },
+  held: PortLease,
+  subject: string
+): Promise<PortLease> {
+  const mayChoose = await runAppEffect(
+    "Servers.ports.lease.mayChoose",
+    requireRelayPermissionEffect({
+      user,
+      relayId: input.relayId,
+      permission: "instance.network.public-port.write",
+      instanceId: input.instanceId,
+    }).pipe(
+      Effect.as(true),
+      Effect.catchTag("PermissionDeniedError", () => Effect.succeed(false))
+    )
+  )
+  if (mayChoose) return held
+  const renewed = await reserveInstancePortHandler(
+    user,
+    {
+      instanceId: input.instanceId,
+      leaseId: held.id,
+      protocol: input.protocol,
+      relayId: input.relayId,
+    },
+    subject
+  )
+  if (renewed.id === held.id && renewed.externalPort === held.externalPort) {
+    return held
+  }
+  await runAppEffect(
+    "Servers.ports.lease.stray",
+    promiseEffect(() =>
+      releaseInstancePortHandler(
+        {
+          instanceId: input.instanceId,
+          leaseId: renewed.id,
+          relayId: input.relayId,
+        },
+        subject
+      )
+    ).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          `Port ${renewed.externalPort} reserved for game server ${input.instanceId} could not be given back; it lapses on its own`,
+          cause
+        )
+      )
+    )
+  )
+  throw StateConflictError.make({
+    message:
+      "That public port is no longer reserved for this port. Close this and open it again to reserve another.",
+  })
 }
 
 // How many times one port's change reads the ports and saves, while a save
