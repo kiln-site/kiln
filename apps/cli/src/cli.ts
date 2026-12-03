@@ -48,8 +48,12 @@ const verbs = (kind: InstanceKind) => [
   remove(kind),
   logs(kind),
   // A game server's own, an App's and a database's.
-  ...(kind === "server" ? [consoleCommand(kind), brick, startup, ports] : []),
-  ...(kind === "app" ? [env, config, source, autoDeploy, kilnFile] : []),
+  ...(kind === "server"
+    ? [consoleCommand(kind), brick, startup, ports(kind)]
+    : []),
+  ...(kind === "app"
+    ? [ports(kind), env, config, source, autoDeploy, kilnFile]
+    : []),
   ...(kind === "database" ? [connections, connect, disconnect] : []),
 ]
 
@@ -97,6 +101,7 @@ export const kiln = Command.make("kiln").pipe(
         consoleCommand(),
         files,
         domains,
+        ports(),
       ],
     },
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },

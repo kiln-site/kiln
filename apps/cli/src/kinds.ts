@@ -43,26 +43,37 @@ export function aNoun(kind: InfoKind): string {
   return `${/^[aeiou]/iu.test(noun(kind)) ? "an" : "a"} ${noun(kind)}`
 }
 
-/** What only `kiln server` offers, as no other kind has it. */
-const gameServerVerbs = new Set(["brick", "console", "startup"])
+/**
+ * What only some kinds' nouns offer, by the kinds whose noun offers it: a
+ * game server's own, and ports, which a game server and an App have.
+ */
+const offeredBy: Partial<Record<string, ReadonlyArray<InstanceKind>>> = {
+  brick: ["server"],
+  console: ["server"],
+  startup: ["server"],
+  ports: ["server", "app"],
+}
 
 /**
  * Refuses an instance of another kind than the command's noun names,
- * saying what it is and what to run instead.
+ * saying what it is and what to run instead. `verb` is the command after
+ * the noun, as `ports list`.
  */
 export function wrongKind(
   info: { readonly id: string; readonly kind: InfoKind },
   expected: InstanceKind,
   verb: string
 ) {
-  const own = instanceKinds.find((kind) => kind === info.kind)
+  const offering = offeredBy[verb.split(" ")[0] ?? verb] ?? instanceKinds
+  const own = offering.find((kind) => kind === info.kind)
   return commandError({
     code: "not_found",
     message: `${info.id} is ${aNoun(info.kind)}, not ${aNoun(expected)}.`,
-    detail: gameServerVerbs.has(verb)
-      ? `Only a game server has \`${verb}\`.`
-      : own
-        ? `Run \`kiln ${own} ${verb} ${info.id}\` or \`kiln ${verb} ${info.id}\`.`
-        : `Run \`kiln ${verb} ${info.id}\`.`,
+    detail:
+      offering.length === 1 && offering[0] === "server"
+        ? `Only a game server has \`${verb}\`.`
+        : own
+          ? `Run \`kiln ${own} ${verb} ${info.id}\` or \`kiln ${verb} ${info.id}\`.`
+          : `Run \`kiln ${verb} ${info.id}\`.`,
   })
 }

@@ -26,7 +26,7 @@ import { instanceId } from "../params.js"
 // is the one its pages make, and what waits for its next deployment says
 // so.
 
-const deployHint = (id: string) =>
+export const deployHint = (id: string) =>
   `It takes effect when the App next deploys: kiln deploy ${id}`
 
 /** `kiln app auto-deploy <id> <on|off>`. */
@@ -297,35 +297,6 @@ export const env = Command.make("env").pipe(
 const tooLarge = (what: string, most: number) =>
   `${what} sent from here is at most ${most.toLocaleString("en-US")} characters. Deploy a larger one from a repository: kiln app source.`
 
-const portExpectation =
-  "host:container, with /tcp or /udp after it when it isn't TCP, such as 8080:80 or 27015:27015/udp"
-
-type Port = CliAppConfig["ports"][number]
-
-// `8080:80`, `8080:80/udp`: as Docker's -p writes one, without an address.
-class PortRefused extends Error {}
-function parsePorts(values: ReadonlyArray<string>): Array<Port> {
-  return values.map((value) => {
-    const match = /^(\d{1,5}):(\d{1,5})(?:\/(tcp|udp))?$/iu.exec(value.trim())
-    const hostPort = Number(match?.[1])
-    const containerPort = Number(match?.[2])
-    if (
-      !match ||
-      hostPort < 1 ||
-      hostPort > 65_535 ||
-      containerPort < 1 ||
-      containerPort > 65_535
-    ) {
-      throw new PortRefused(portExpectation)
-    }
-    return {
-      hostPort,
-      containerPort,
-      protocol: (match[3]?.toLowerCase() ?? "tcp") as Port["protocol"],
-    }
-  })
-}
-
 const sourceTypes: Record<CliAppConfig["sourceType"], string> = {
   compose: "a Compose file",
   dockerfile: "a Dockerfile",
@@ -425,19 +396,22 @@ export const config = Command.make(
       "no-health-check",
       "Check it with the image's own health check, if it has one"
     ),
-    publish: Flag.String("publish").pipe(
-      Flag.withDescription(
-        "Publish a port on its Relay, host:container[/udp], repeatable; replaces the ports it publishes"
-      ),
-      Flag.atLeast(0),
-      Flag.mapTryCatch(parsePorts, (error) =>
-        error instanceof PortRefused ? error.message : portExpectation
-      )
+    // An App's ports are changed one at a time, with `kiln ports`; these
+    // are kept out of its help only to say so to a hand used to them.
+    publish: Flag.String("publish").pipe(Flag.withHidden, Flag.atLeast(0)),
+    noPublish: Flag.Boolean("no-publish").pipe(
+      Flag.withHidden,
+      Flag.withoutNegation,
+      Flag.withDefault(false)
     ),
-    noPublish: switchFlag("no-publish", "Publish no ports on its Relay"),
   },
   asking((input) =>
     Effect.gen(function* () {
+      if (input.publish.length > 0 || input.noPublish) {
+        return yield* usageError(
+          `An App's ports are added, changed and removed one at a time: kiln ports list ${input.id}, then kiln ports add|update|remove ${input.id}.`
+        )
+      }
       const runs = [
         ...(Option.isSome(input.image) ? ["--image"] : []),
         ...(Option.isSome(input.compose) ? ["--compose"] : []),
@@ -460,12 +434,6 @@ export const config = Command.make(
           input.noHealthCheck,
           "--health-check",
           "--no-health-check",
-        ],
-        [
-          input.publish.length > 0,
-          input.noPublish,
-          "--publish",
-          "--no-publish",
         ],
       ] as const) {
         if (given && clears) {
@@ -534,11 +502,6 @@ export const config = Command.make(
           : input.noHealthCheck
             ? { healthCheck: null }
             : {}),
-        ...(input.publish.length > 0
-          ? { ports: input.publish }
-          : input.noPublish
-            ? { ports: [] }
-            : {}),
       }
       const { api } = yield* Hearth
       if (Object.keys(payload).length === 0) {
@@ -555,7 +518,6 @@ export const config = Command.make(
         lines([
           "Saved.",
           ...configLines(shown),
-          // Ports too: they are published as it deploys.
           ...(unused ? [] : [deployHint(input.id)]),
         ])
       )
@@ -564,7 +526,7 @@ export const config = Command.make(
 ).pipe(
   Command.withShortDescription("Show or change what an App runs and how"),
   Command.withDescription(
-    "Show what an App runs and how, or change it. With no flags it shows its configuration: what it deploys, its image, start command, health check and published ports, and how long its saved Compose file and Dockerfile are; never its environment (`kiln app env`) or the files it mounts. --image, --compose and --dockerfile each make it run that, keeping the others saved. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
+    "Show what an App runs and how, or change it. With no flags it shows its configuration: what it deploys, its image, start command, health check and published ports, and how long its saved Compose file and Dockerfile are; never its environment (`kiln app env`) or the files it mounts. Its ports are changed with `kiln ports`. --image, --compose and --dockerfile each make it run that, keeping the others saved. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
   ),
   Command.withExamples([
     {
@@ -572,9 +534,8 @@ export const config = Command.make(
       description: "Show its configuration",
     },
     {
-      command:
-        "kiln app config <id> --image nginx:1.27-alpine --publish 8080:80",
-      description: "Run another image, published on port 8080",
+      command: "kiln app config <id> --image nginx:1.27-alpine",
+      description: "Run another image",
     },
     {
       command: "kiln app config <id> --compose ./compose.yaml",

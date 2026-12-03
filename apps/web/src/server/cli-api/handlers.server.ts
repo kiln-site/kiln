@@ -966,8 +966,8 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         refusals
       )
     )
-    // What the Source dialog, the editors and the Network page's ports
-    // save, as one patch of `app.config.update`.
+    // What the Source dialog and the editors save, as one patch of
+    // `app.config.update`. Its ports are the ports group's.
     .handle("configure", ({ params, payload }) =>
       Effect.gen(function* () {
         const app = yield* anApp(params.id, noConfiguration)
@@ -983,7 +983,6 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           ...(payload.command === undefined
             ? {}
             : { command: payload.command }),
-          ...(payload.ports === undefined ? {} : { ports: payload.ports }),
           ...(payload.healthCheck === undefined
             ? {}
             : {

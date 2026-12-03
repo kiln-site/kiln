@@ -1503,14 +1503,12 @@ describeMysql("what the CLI API lets a caller change", () => {
           const changed = yield* configure(appId, {
             runs: { image: "nginx:1.27-alpine" },
             command: "nginx -g 'daemon off;'",
-            ports: [{ hostPort: 8080, containerPort: 80, protocol: "tcp" }],
           })
           assert.strictEqual(changed.status, 200, changed.text)
           const saved = yield* savedOf(appId)
           assert.deepInclude(saved, {
             command: "nginx -g 'daemon off;'",
             image: "nginx:1.27-alpine",
-            ports: [{ containerPort: 80, hostPort: 8080, protocol: "tcp" }],
             sourceType: "image",
           })
 
@@ -1522,15 +1520,6 @@ describeMysql("what the CLI API lets a caller change", () => {
             tokens.reader
           )
           assert.strictEqual(forbidden.status, 403, forbidden.text)
-          // Nor can a host port be published twice, which couldn't deploy.
-          const twice = yield* configure(appId, {
-            ports: [
-              { hostPort: 8080, containerPort: 80, protocol: "tcp" },
-              { hostPort: 8080, containerPort: 81, protocol: "tcp" },
-            ],
-          })
-          assert.strictEqual(twice.status, 400, twice.text)
-          assert.strictEqual(twice.body?._tag, "CliInvalid")
           assert.deepStrictEqual(yield* savedOf(appId), saved)
 
           // What its Kiln file set is changed in its repository.
@@ -1550,22 +1539,6 @@ describeMysql("what the CLI API lets a caller change", () => {
           for (const [path, body] of [
             ["config", { command: "other" }],
             ["config", { healthCheck: "curl -f localhost" }],
-            [
-              "config",
-              {
-                ports: [{ hostPort: 8081, containerPort: 80, protocol: "tcp" }],
-              },
-            ],
-            // Another entry for its port, at another host port.
-            [
-              "config",
-              {
-                ports: [
-                  ...(before?.ports ?? []),
-                  { hostPort: 8082, containerPort: 80, protocol: "tcp" },
-                ],
-              },
-            ],
             [
               "environment",
               { set: [{ name: "SECRET_KEY", value: "mine" }], unset: [] },

@@ -175,10 +175,6 @@ kiln server info <server-id>
 kiln server startup <server-id> --memory 6GiB --java-version 25
 kiln server brick <server-id> fabric --game-version 1.21.11
 kiln server console <server-id> "say deploy complete"
-kiln server ports list <server-id>
-kiln server ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
-kiln server ports update <server-id> primary --public 25566
-kiln server ports remove <server-id> "Voice chat"
 kiln bricks list --kind app
 kiln sources list
 kiln sources repos <source-id>
@@ -190,7 +186,7 @@ kiln app auto-deploy <app-id> off
 kiln app env list <app-id>
 kiln app env set <app-id> --file - < secrets.env
 kiln app env unset <app-id> OLD_FLAG
-kiln app config <app-id> --image nginx:1.27-alpine --publish 8080:80
+kiln app config <app-id> --image nginx:1.27-alpine
 kiln app source <app-id> --repo owner/site --branch main --deploy
 kiln app kiln-file follow <app-id>
 kiln databases create <relay-id> postgres --name app-db --variable version=16
@@ -203,6 +199,11 @@ kiln domains add <app-id> shop.example.com --port 3000 --primary
 kiln domains add <database-id> --port 5432
 kiln domains remove <id> <hostname>
 kiln domains primary <id> <hostname>
+kiln ports list <id>
+kiln ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
+kiln ports update <server-id> primary --public 25566
+kiln ports remove <server-id> "Voice chat"
+kiln ports add <app-id> --internal 80 --public 8080
 kiln files list <id> .
 kiln files read <id> server.properties
 kiln files write <id> server.properties ./server.properties
@@ -222,12 +223,12 @@ kiln backup delete <backup-id> --confirm <backup-id>
 
 Every instance is addressed by its 12-character ID alone. The generic verbs
 (`list`, `info`, `power`, `deploy`, `rename`, `limits`, `delete`, `logs`,
-`console`, `files`) take any kind; the kind nouns (`kiln servers list`,
+`console`, `files`, `ports`) take any kind; the kind nouns (`kiln servers list`,
 `kiln app deploy <id>`, `kiln database limits <id>`) are the same with the
 kind checked. A kind without a verb, such as a tunnel's limits, is refused by
 Hearth with its reason. Files are a game server's and an App's; a database
-has none to browse. A game server's Brick and startup, its console and its
-ports are a game server's alone.
+has none to browse. Ports are a game server's and an App's. A game server's
+Brick and startup and its console are a game server's alone.
 
 `kiln servers create`, `kiln apps create` and `kiln databases create` make
 an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
@@ -251,10 +252,11 @@ environment one variable at a time and lists the names, never a value; a
 value given on the command line lands in shell history, so `--file -`
 reads `KEY=VALUE` lines from standard input. Each says which names it set,
 removed, found already that value or not set, and a change that changes
-nothing saves nothing. `kiln app config` shows or changes what an App runs
-(`--image`, `--compose`, `--dockerfile`), its start command, health check
-and published ports, saying when an App that runs a Compose file doesn't
-use the last three. `kiln app source` makes a GitHub repository its
+nothing saves nothing. `kiln app config` shows what an App runs, its start
+command, health check and published ports, and changes what it runs
+(`--image`, `--compose`, `--dockerfile`), its start command and health check,
+saying when an App that runs a Compose file doesn't use its start command,
+health check and ports; its ports change with `kiln ports`. `kiln app source` makes a GitHub repository its
 source, and `kiln app kiln-file follow|unfollow` has it follow the Kiln
 file there or stop. Each waits for the App's next deployment (`kiln deploy
 <id>`), except following a Kiln file, which deploys.
@@ -275,14 +277,21 @@ nothing; a database's last public name closes it to the internet. Where
 several web routes share a hostname, `--path` names one (`none` for the
 route with no path).
 
-`kiln server ports` lists, adds, changes and removes a game server's ports,
-each named by its ID or, where only one has it, its name. A port added gets
-the public port `--public` asks for, or one the Relay picks. Only the game
-port's public port moves; only a port added to the server is removed. A
-running game server restarts to apply a change, which the command says
-(`restarting` in `--json`), except a game port given to a running server
-that has none, which opens when it next restarts (`restartRequired`). An
-update that leaves the port as it is restarts nothing.
+`kiln ports` lists, adds, changes and removes a game server's or an App's
+ports, one at a time (`kiln server ports` and `kiln app ports` with the kind
+checked); Hearth decides what each kind's port takes and refuses the rest.
+A game server's port is named by its ID or, where only one has it, its
+name, and needs `--name` when added; it gets the public port `--public`
+asks for, or one the Relay picks. Only the game port's public port moves;
+only a port added to the server is removed. A running game server restarts
+to apply a change, which the command says (`restarting` in `--json`),
+except a game port given to a running server that has none, which opens
+when it next restarts (`restartRequired`). An App's port has no name: it is
+named by its public port and protocol (`8080-tcp`) or its public port
+alone, is TCP or UDP, and is published on `--public` or its internal port.
+An App's change takes effect when it next deploys (`deployRequired`), which
+the command says with what to run. An update that leaves the port as it is
+saves nothing.
 
 Deleting asks for the instance's exact name with `--confirm` and your account
 password, prompted for in a terminal or piped with `--password-stdin` (which

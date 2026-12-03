@@ -402,14 +402,12 @@ takes both:
 - The rest of an App's configuration (`GET` and `PATCH` on
   `/instances/{id}/config`) is the same operation's patch: what it runs (an
   image, a Compose file or a Dockerfile, which becomes what it deploys, as
-  the Source dialog switches it), its start command, its health check (null
-  removes it) and the ports it publishes, which replace its list as the
-  Network page saves it; one port at a time is changed through its ports
-  (above). A host port published twice for one protocol is
-  refused by the operation's patch schema, as the Network page refuses it.
-  Its answer is what the page's read gives, field by field: of its Compose
-  file and Dockerfile only their length, and nothing of its environment or
-  mounts. `containerSettingsApply` says whether its start command, health
+  the Source dialog switches it), its start command and its health check
+  (null removes it). It takes no ports: those are changed one at a time
+  through its ports (above), as its Network page changes them. Its answer
+  is what the page's read gives, field by field, the ports it publishes
+  included: of its Compose file and Dockerfile only their length, and
+  nothing of its environment or mounts. `containerSettingsApply` says whether its start command, health
   check and ports are used by what it runs: not while it runs a Compose
   file, saved or from its repository; they stay saved, as on the page.
   What its Brick or its Kiln file holds is refused as the page refuses it
@@ -435,7 +433,9 @@ takes both:
   `CliConflict`. Stopping on an App that follows none answers
   `changed: false` and runs nothing, unless another stopped it meanwhile.
 - Not offered from the CLI: installing a group Brick, an App's mounts,
-  detaching an App from its Brick, and creating a tunnel.
+  replacing an App's published ports as a whole list (they change one at a
+  time, through its ports), detaching an App from its Brick, and creating
+  a tunnel.
 - Saving a file creates it when nothing is at its path yet, in a folder
   that must already be there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
