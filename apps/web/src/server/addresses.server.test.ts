@@ -5,7 +5,10 @@ import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
 import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
-import type { WebHostnameResource } from "@/effect/addresses"
+import {
+  markAddressesRemovingEffect,
+  type WebHostnameResource,
+} from "@/effect/addresses"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { reconcileDueDnsEffect } from "@/lib/dns-worker.server"
 import { betterAuthSecrets } from "@/lib/environment"
@@ -570,6 +573,51 @@ describeMysql("a game server's address and its web routes", () => {
         })
         assert.deepEqual(cloudflare.records(), records)
       })
+    )
+
+    // An address whose record Cloudflare wouldn't delete is still there, on
+    // its way out. A proxied website renamed onto it, the switch left
+    // alone, saves: the name players joined at takes no proxy with it.
+    it.effect(
+      "moves a proxied route onto an address on its way out, the switch left alone",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          fakeCloudflare()
+          yield* runs(relayOne, gameServer(serverId))
+          yield* addAddress(relayOne, serverId, "arena")
+          assert.isNull(
+            yield* changed(() =>
+              runOperationPromise(
+                addWebRoute,
+                {
+                  ...routesOf(server),
+                  proxied: true,
+                  route: { ...route, hostname: "site.kiln.test" },
+                },
+                { user }
+              )
+            )
+          )
+          yield* markAddressesRemovingEffect([yield* addressId("arena")])
+
+          assert.isNull(
+            yield* changed(() =>
+              runOperationPromise(
+                updateWebRoute,
+                {
+                  ...routesOf(server),
+                  change: { hostname: "arena.kiln.test" },
+                  route: { hostname: "site.kiln.test" },
+                },
+                { user }
+              )
+            )
+          )
+          assert.deepInclude(relays.routes[serverId]?.[0], {
+            hostname: "arena.kiln.test",
+          })
+        })
     )
   })
 })

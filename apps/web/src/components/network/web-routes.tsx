@@ -602,7 +602,12 @@ export function DomainPane({
   onCancel: () => void
   onDone: () => void
 }) {
-  const saved = web.saved ?? noRoutes
+  // Its routes as they were when the form opened: what it offers to
+  // redirect to, and what an edit is compared against, don't move under the
+  // person while they fill it in.
+  const [opened, setOpened] = React.useState(web.saved)
+  if (opened === undefined && web.saved !== undefined) setOpened(web.saved)
+  const saved = opened ?? noRoutes
   const others = React.useMemo(
     () => saved.filter((route) => route.id !== editing?.id),
     [editing?.id, saved]
@@ -675,12 +680,17 @@ export function DomainPane({
   const redirect = draft.join
     ? undefined
     : redirectTargets.find(({ id }) => id === draft.redirectId)
-  // How its names go through Cloudflare's proxy unless it's switched: as
-  // the name Kiln keeps a record for, and a route's names follow the name
-  // it had through the proxy, as its save carries the switch.
-  const carried = editing ? hostnameProxied(editing.hostname, web.names) : null
-  const knownProxied =
-    carried === true ? true : hostnameProxied(hostname, web.names)
+  // How its name goes through Cloudflare's proxy unless it's switched, as
+  // its save leaves it: a name its instance holds stays as it is, and a
+  // new one follows the name the route had through the proxy.
+  const held = web.names?.hostnames.some(
+    (row) => row.hostname === hostname && row.status !== "removing"
+  )
+  const knownProxied = held
+    ? hostnameProxied(hostname, web.names)
+    : editing && hostnameProxied(editing.hostname, web.names) === true
+      ? true
+      : null
   // Kiln keeps no record for a name that's staying as it is, so it has no
   // proxy to switch.
   const unmanaged =
@@ -745,13 +755,16 @@ export function DomainPane({
   const submitWebsite = async () => {
     // One change at a time, so the table shows each as it saves.
     if (web.saving) return "Another change is still saving."
-    const to = redirect
+    const chosen = redirect
       ? redirect.id === elsewhere
         ? editing?.redirect?.to
         : others
             .filter((route) => route.id === redirect.id)
             .map((route) => webRouteUrl(route))[0]
       : undefined
+    // The place it already led stays written as it was saved.
+    const led = editing?.redirect?.to
+    const to = chosen && led && sameUrl(chosen, led) ? led : chosen
     // Said before it's sent; the save refuses it all the same.
     if (kind === "app" && typedService && !redirect && !draft.service?.trim())
       return "Enter the service this domain reaches."
@@ -792,12 +805,9 @@ export function DomainPane({
     }
     if (!redirect && parsed.data.targetPort === null)
       return "Enter the port the domain serves."
-    // Only a switch the person turned is asked for: left alone, the save
-    // carries the route's as it is, and never refuses it.
-    const switched =
-      draft.proxyChosen && draft.proxied !== (knownProxied ?? false)
-        ? draft.proxied
-        : undefined
+    // Only a switch the person turned is asked for, as they left it: left
+    // alone, the save carries the route's as it is, and never refuses it.
+    const switched = draft.proxyChosen ? draft.proxied : undefined
     if (!editing) {
       await web.change({
         kind: "add",
@@ -956,22 +966,37 @@ function routeEdit(
   after: RelayInstanceWebRouteInput,
   proxied: boolean | undefined
 ): RouteEdit {
+  const changed = <Key extends string, Value>(
+    key: Key,
+    value: Value | undefined,
+    was: unknown
+  ) => (value === undefined || value === was ? {} : { [key]: value })
+  // A redirect it already was changes by what changed of it, as the save
+  // merges it; one it becomes is sent whole.
+  const redirects =
+    after.redirect && before.redirect
+      ? {
+          ...changed("to", after.redirect.to, before.redirect.to),
+          ...changed(
+            "permanent",
+            after.redirect.permanent,
+            before.redirect.permanent
+          ),
+          ...changed(
+            "preservePath",
+            after.redirect.preservePath,
+            before.redirect.preservePath
+          ),
+        }
+      : after.redirect
   const redirect =
-    after.redirect === null
+    redirects === null
       ? before.redirect === null
         ? undefined
         : null
-      : before.redirect !== null &&
-          before.redirect.to === after.redirect.to &&
-          before.redirect.permanent === after.redirect.permanent &&
-          before.redirect.preservePath === after.redirect.preservePath
+      : Object.keys(redirects).length === 0
         ? undefined
-        : after.redirect
-  const changed = <Key extends keyof RouteEdit>(
-    key: Key,
-    value: RouteEdit[Key],
-    was: unknown
-  ) => (value === undefined || value === was ? {} : { [key]: value })
+        : redirects
   return {
     ...changed("hostname", after.hostname, before.hostname),
     ...changed("path", after.path, before.path),

@@ -437,11 +437,11 @@ async function carriedProxy(
   )
   const was = rows.find((row) => !row.game && row.hostname === from)
   if (!was || keptRecordProxied(was) !== true) return {}
-  // A game server's own address, which players reach directly, is one it
-  // holds too.
+  // A game server's own address, which players reach directly, never
+  // goes through it, on its way out or not.
   const held = new Set(
     rows
-      .filter((row) => row.status !== "removing")
+      .filter((row) => row.game || row.status !== "removing")
       .flatMap((row) => addressHostnames(row))
   )
   const hostnames = webRouteHostnames(route).filter((name) => !held.has(name))
