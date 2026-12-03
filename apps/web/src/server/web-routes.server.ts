@@ -317,7 +317,7 @@ export const addWebRoute = operation<
     /**
      * Puts its names through Cloudflare's proxy, or not, as the dialog's
      * switch does. Switched on, a name Kiln keeps no record of is refused.
-     * Left out, its www name follows its hostname (`carriedProxy`).
+     * Left out, a www name it brings follows its hostname (`carriedProxy`).
      */
     proxied?: boolean
     /**
@@ -418,12 +418,13 @@ const proxyOf = (
     : { proxy: { hostnames: webRouteHostnames(route), proxied } }
 
 /**
- * The switch a route's names take when no one switched it: on, where the
- * name it answered on goes through Cloudflare's proxy on a record Kiln
+ * The switch a route's new names take when no one switched it: on, where
+ * the name it answered on goes through Cloudflare's proxy on a record Kiln
  * keeps, so a www name it starts serving, or a name it's renamed to, goes
- * through it as that one did. Taken where Kiln can, so it never refuses a
- * change: a name Kiln keeps no record of stays as it is, and a game
- * server's own address, which players reach directly, is left out.
+ * through it as that one did. Only a name its instance didn't hold: one it
+ * holds keeps its switch until someone turns it, whatever route comes to
+ * answer on it. Taken where Kiln can, so it never refuses a change: a name
+ * Kiln keeps no record of stays as it is.
  */
 async function carriedProxy(
   resource: WebHostnameResource,
@@ -436,10 +437,14 @@ async function carriedProxy(
   )
   const was = rows.find((row) => !row.game && row.hostname === from)
   if (!was || keptRecordProxied(was) !== true) return {}
-  const joins = new Set(
-    rows.filter((row) => row.game).flatMap((row) => addressHostnames(row))
+  // A game server's own address, which players reach directly, is one it
+  // holds too.
+  const held = new Set(
+    rows
+      .filter((row) => row.status !== "removing")
+      .flatMap((row) => addressHostnames(row))
   )
-  const hostnames = webRouteHostnames(route).filter((name) => !joins.has(name))
+  const hostnames = webRouteHostnames(route).filter((name) => !held.has(name))
   return hostnames.length > 0 ? { proxy: { hostnames, proxied: true } } : {}
 }
 
@@ -475,8 +480,8 @@ export interface WebRouteChange {
     | undefined
   /**
    * Puts its names through Cloudflare's proxy, or takes them out, as the
-   * dialog's switch does. Left out, they follow the name it answered on
-   * (`carriedProxy`).
+   * dialog's switch does. Left out, the names it has stay as they are, and
+   * a name it gains follows the one it answered on (`carriedProxy`).
    */
   proxied?: boolean | undefined
 }

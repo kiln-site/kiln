@@ -165,9 +165,10 @@ Each web route hostname Kiln keeps a record for is DNS-only or proxied
 switch sets it for the route's hostname and its `www` counterpart, and the
 save marks a record that changes for the next sync, like a new one. The
 dialog sends the switch only when the person turns it. A change that
-leaves it alone has the route's names follow the name it answered on: a
-`www` name it starts serving, or a name it's renamed to, goes through the
-proxy where that one did, wherever Kiln keeps the name's record. A name
+leaves it alone leaves the names its instance holds as they are, and has a
+name the route gains follow the name it answered on: a `www` name it starts
+serving, or a new name it's renamed to, goes through the proxy where that
+one did, wherever Kiln keeps the name's record. A name
 Kiln keeps no record for (one managed elsewhere, in no connected zone, or
 whose record Cloudflare already had) has no proxy to switch: the dialog
 turns the switch off for a route on one, and turning it on for one, from

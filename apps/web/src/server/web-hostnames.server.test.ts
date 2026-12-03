@@ -1012,6 +1012,58 @@ describeMysql("web route hostnames", () => {
           assert.isTrue(yield* proxied("www.store.owner.example"))
           assert.notProperty(cloudflare.dns(), "shop.owner.example")
 
+          // A name the App holds keeps its switch, whatever route comes to
+          // answer on it: a proxied route moved onto a DNS-only name, with
+          // the switch left alone, leaves that name DNS-only.
+          const add = (hostname: string, switched?: boolean) =>
+            page(() =>
+              runOperationPromise(
+                addWebRoute,
+                {
+                  ...app,
+                  ...(switched === undefined ? {} : { proxied: switched }),
+                  route: {
+                    hostname,
+                    httpsRedirect: true,
+                    name: "",
+                    path: null,
+                    redirect: null,
+                    service: "app",
+                    stripPrefix: true,
+                    targetPort: 3000,
+                    www: "none",
+                  },
+                },
+                { user }
+              )
+            )
+          assert.isNull(yield* add("plain.owner.example"))
+          assert.isNull(yield* add("fast.owner.example", true))
+          assert.isFalse(yield* proxied("plain.owner.example"))
+          assert.isTrue(yield* proxied("fast.owner.example"))
+          assert.isNull(
+            yield* page(() =>
+              runOperationPromise(
+                updateWebRoute,
+                {
+                  ...app,
+                  change: { hostname: "plain.owner.example", path: "/fast" },
+                  route: { id: "00000002" },
+                },
+                { user }
+              )
+            )
+          )
+          assert.deepStrictEqual(
+            routes().map((route) => route.hostname),
+            [
+              "store.owner.example",
+              "plain.owner.example",
+              "plain.owner.example",
+            ]
+          )
+          assert.isFalse(yield* proxied("plain.owner.example"))
+
           // A name another instance holds is refused, and nothing changes.
           const before = routes()
           assert.include(
