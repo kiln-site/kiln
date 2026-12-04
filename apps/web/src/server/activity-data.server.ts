@@ -220,23 +220,27 @@ export async function getActivityForUser(
       run && run.relayId === relay.id && sameTarget(record, run.target)
     )
   }
-  // A Relay's audit newest first up to the limit, as the person may see it.
-  // What Hearth's records stand for takes none of the limit: a full page
-  // some of which they replace is followed by a few more, from where it
-  // stopped, for as many as they replaced. Where it still stopped short,
-  // nothing older is known complete (`cut`).
+  // A Relay's audit newest first up to the limit, of what the person is
+  // shown of it (`shows`). What Hearth's records stand for takes none of the
+  // limit: a full page some of which they replace is followed by a few
+  // more, from where it stopped, for as many as they replaced. Where it
+  // still stopped short, nothing older is known complete (`cut`). Within
+  // the time it's given (`budget`): a page after the first that fails or
+  // runs out of it leaves what was read, cut where it stopped.
   const readRelayAudit = async (
     relay: PersistedRelay,
-    query: { readonly limit: number; readonly to?: number }
+    query: {
+      readonly instanceIds?: ReadonlyArray<string>
+      readonly limit: number
+      readonly to?: number
+    },
+    shows: (record: RelayAuditRecord) => boolean,
+    budget: AbortSignal
   ) => {
-    const scope = scopes.get(relay.id)
     const records: Array<RelayAuditRecord> = []
     const seen = new Set<string>()
     let page = query
     let cut: number | null = null
-    // Within one request's time in all. A page after the first that fails
-    // or runs out of it leaves what was read, cut where it stopped.
-    const budget = AbortSignal.timeout(10_000)
     for (let turn = 0; turn < 4; turn += 1) {
       const read = () => listAudits(relay, page, budget)
       const batch =
@@ -251,9 +255,7 @@ export async function getActivityForUser(
         break
       }
       cut = last.occurredAt
-      const shown = scope
-        ? fresh.filter((record) => scopeAllowsAudit(scope, record))
-        : []
+      const shown = fresh.filter(shows)
       await lookUpRuns(shown)
       const standIns = shown.filter((record) => replaced(relay, record)).length
       if (standIns === 0) break
@@ -278,7 +280,12 @@ export async function getActivityForUser(
             ? { ...baseQuery, instanceIds: [...scope.instanceIds] }
             : baseQuery
         const [auditResult, snapshotResult] = await Promise.allSettled([
-          readRelayAudit(relay, query),
+          readRelayAudit(
+            relay,
+            query,
+            (record) => Boolean(scope && scopeAllowsAudit(scope, record)),
+            AbortSignal.timeout(10_000)
+          ),
           relayRpc(relay, "relay.snapshot", {}, 5_000).then((value) =>
             relaySnapshotSchema.parse(value)
           ),
@@ -291,6 +298,7 @@ export async function getActivityForUser(
         const relay = relayById.get(relayId)
         const answered: Array<{
           copies: Array<InheritedActivity["copies"][number]>
+          cut: number | null
           instanceId: string
           records: Array<RelayAuditRecord> | null
           relay: PersistedRelay
@@ -303,25 +311,27 @@ export async function getActivityForUser(
         const budget = AbortSignal.timeout(10_000)
         let reachable = true
         for (const query of queries.values()) {
-          const [records] =
+          const [read] =
             reachable && !budget.aborted
               ? await Promise.allSettled([
-                  listAudits(
+                  readRelayAudit(
                     relay,
                     {
                       ...baseQuery,
                       instanceIds: [query.instanceId],
                       to: Math.min(baseQuery.to ?? query.until, query.until),
                     },
+                    (record) => auditInstanceId(record) === query.instanceId,
                     budget
                   ),
                 ])
               : [null]
-          if (records?.status !== "fulfilled") reachable = false
+          if (read?.status !== "fulfilled") reachable = false
           answered.push({
             copies: query.copies,
+            cut: read?.status === "fulfilled" ? read.value.cut : null,
             instanceId: query.instanceId,
-            records: records?.status === "fulfilled" ? records.value : null,
+            records: read?.status === "fulfilled" ? read.value.records : null,
             relay,
             until: query.until,
           })
@@ -418,35 +428,10 @@ export async function getActivityForUser(
       }
     }
   }
-  // A change Hearth's record stands for shows at the latest either side
-  // recorded it: never before its Relay records in view, whatever the two
-  // machines' clocks say, so it stands where they would have.
-  const recordedAt = new Map<string, number>()
   const fromRelay = (
     relay: PersistedRelay,
     records: ReadonlyArray<RelayAuditRecord>
-  ) =>
-    records
-      .filter((record) => {
-        if (!replaced(relay, record)) return true
-        const run = instanceKey(
-          relay.id,
-          record.details.hearthOperationId as string
-        )
-        recordedAt.set(
-          run,
-          Math.max(recordedAt.get(run) ?? record.occurredAt, record.occurredAt)
-        )
-        return false
-      })
-      .map(relayItem)
-  const fromHearth = (event: ActivityAuditEvent) =>
-    hearthItem(
-      event,
-      event.operationId
-        ? recordedAt.get(instanceKey(event.relayId, event.operationId))
-        : undefined
-    )
+  ) => records.filter((record) => !replaced(relay, record)).map(relayItem)
 
   // Each source is read newest first up to the limit, a Relay's and each
   // copy's history apart, so where one was cut short what's older than
@@ -483,7 +468,7 @@ export async function getActivityForUser(
     ),
     ...hearthEvents.flatMap(({ events, relay }) =>
       events
-        .map(fromHearth)
+        .map(hearthItem)
         .filter(
           (item) =>
             item.occurredAt >=
@@ -523,8 +508,8 @@ export async function getActivityForUser(
   )
   for (const {
     copies,
+    cut: relayCut,
     instanceId,
-    records,
     relay,
     shown,
     until,
@@ -532,8 +517,8 @@ export async function getActivityForUser(
     const relayRecords = fromRelay(relay, shown)
     const hearthRecords =
       inheritedHearth.get(`${relay.id}:${instanceId}:${until}`) ?? []
-    const cut = since(oldest(records ?? []), oldest(hearthRecords))
-    for (const item of [...relayRecords, ...hearthRecords.map(fromHearth)]) {
+    const cut = since(relayCut, oldest(hearthRecords))
+    for (const item of [...relayRecords, ...hearthRecords.map(hearthItem)]) {
       if (item.occurredAt < cut) continue
       for (const copy of copies) {
         if (item.occurredAt <= copy.until) {
@@ -752,19 +737,16 @@ function sameTarget(record: RelayAuditRecord, target: AuditTarget): boolean {
 }
 
 // Its target as the Relay's records of the requests it sent name it, at
-// the latest it or they were recorded (`recordedAt`). It names no
+// when its operation ended, whatever range it's read in. It names no
 // permission a Relay checked: Hearth checked who may.
-function hearthItem(
-  event: ActivityAuditEvent,
-  recordedAt: number | undefined
-): ActivityItem {
+function hearthItem(event: ActivityAuditEvent): ActivityItem {
   const kind = Schema.is(ResourceType)(event.target.kind)
     ? instanceKind(event.target.kind)
     : null
   const shown = activityForOperation(event.action, kind ?? "server")
   return {
     key: `hearth:${event.id}`,
-    occurredAt: Math.max(event.occurredAt, recordedAt ?? event.occurredAt),
+    occurredAt: event.occurredAt,
     instanceId: kind === "server" ? event.target.id : null,
     appId: kind === "app" ? event.target.id : null,
     databaseId: kind === "database" ? event.target.id : null,

@@ -513,17 +513,17 @@ the newest on that Relay in the range and stops at the limit: one per Relay
 shown and one per copied server's history, as the Relays' audit is asked,
 and the runs the Relay records in view name are looked up 500 at a time.
 
-Each Relay's two sources are read newest first up to the same limit. A
-Relay record that Hearth's stands for takes none of it: a full page some
-of which is replaced is followed by up to three more, from where it
-stopped, for as many as were replaced, all within one request's time; one
-of those that fails leaves what was read. What's older than where either
-source still stopped short is left out of the other, and that Relay is
-marked as having reached the limit. A change Hearth's record stands for
-shows at the latest either side recorded it, so its own Relay records in
-view never set a cut above it, whatever the two machines' clocks say. The
-history a copy carries is read and cut the same way, without the further
-pages.
+Each Relay's two sources are read newest first up to the same limit, and
+so is each copied server's history. A Relay record that Hearth's stands
+for takes none of it: a full page some of which is replaced is followed by
+up to three more, from where it stopped, for as many as were replaced, all
+within one request's time; one of those that fails leaves what was read.
+What's older than where either source still stopped short is left out of
+the other, and that Relay is marked as having reached the limit, so what's
+shown is everything since then. Hearth's record shows at when its
+operation ended, whatever range it's read in: a change that ended before
+where a source stopped is beyond what's shown, like any older record, and
+narrowing the range shows it.
 
 ## Paused Relays
 

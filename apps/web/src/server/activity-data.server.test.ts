@@ -535,8 +535,6 @@ describeMysql("Activity permission boundary", () => {
             targetKind: "app",
             targetId: "app-a",
           })
-          // Its Relay's record of it, then one of the Relay's own between
-          // the two, which is where its audit is read to.
           const audit = [
             {
               id: "volumes-for-newest-port",
@@ -548,16 +546,6 @@ describeMysql("Activity permission boundary", () => {
                 subject: "actor-a",
               },
               occurredAt: 110,
-            },
-            {
-              id: "rename-between",
-              details: { instanceId: "server-b", operation: "instance.rename" },
-              occurredAt: 107,
-            },
-            {
-              id: "rename-older",
-              details: { instanceId: "server-b", operation: "instance.rename" },
-              occurredAt: 106,
             },
           ].map((record) => ({
             ...record,
@@ -578,14 +566,10 @@ describeMysql("Activity permission boundary", () => {
 
           const { entries } = yield* activityFor(user, { limit: 1 })
 
-          // It stands where its Relay recorded it, and nothing since the
-          // Relay's audit was read to is left out.
+          // At when Hearth's operation ended, whatever its Relay's clock.
           assert.deepEqual(
             entries.map((entry) => [entry.id, entry.occurredAt]),
-            [
-              ["relay-a:hearth:newest-port", 110],
-              ["relay-a:rename-between", 107],
-            ]
+            [["relay-a:hearth:newest-port", 105]]
           )
         })
     )
@@ -704,7 +688,7 @@ describeMysql("Activity permission boundary", () => {
               throw new Error("Snapshot unavailable")
             }
             if (relay.id !== "relay-a") return []
-            const { limit } = query as { limit: number }
+            const { limit, to } = query as { limit: number; to?: number }
             return [
               {
                 id: "ports-for-skewed-run",
@@ -720,7 +704,9 @@ describeMysql("Activity permission boundary", () => {
                 occurredAt: 110,
                 requestId: null,
               },
-            ].slice(0, limit)
+            ]
+              .filter(({ occurredAt }) => to === undefined || occurredAt <= to)
+              .slice(0, limit)
           })
 
           const { entries } = yield* activityFor(user, { limit: 1 })
