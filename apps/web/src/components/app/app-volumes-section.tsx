@@ -1,10 +1,6 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import {
-  appMountFileName,
-  type AppMount,
-  type RelayVolume,
-} from "@workspace/contracts"
+import type { AppMount, RelayVolume } from "@workspace/contracts"
 import { sortFn_basic } from "@tanstack/react-table"
 import {
   Archive,
@@ -30,7 +26,7 @@ import {
   type EditableAppConfig,
 } from "@/components/app/app-config-dialogs"
 import { AppGitHubFileDialog } from "@/components/app/app-github-file-dialog"
-import { useAppHeld, type AppHeld } from "@/components/app/app-held"
+import { useAppHeld } from "@/components/app/app-held"
 import {
   appContainers,
   appRelayAvailable,
@@ -68,12 +64,12 @@ import {
   VolumeTag,
   type VolumeLink,
 } from "@/components/volumes/volume-parts"
+import type { WantedMount } from "@/lib/app-mount-drift"
 import {
-  mountAwaitsDeploy,
-  mountedSource,
-  mountsLeftBehind,
-  type WantedMount,
-} from "@/lib/app-mount-drift"
+  describeAppStorage,
+  type AppStorageKept,
+  type AppStorageMount,
+} from "@/lib/app-storage"
 import type { ComposeMount } from "@/lib/compose-mounts"
 import {
   createDataTableColumnHelper,
@@ -179,7 +175,7 @@ const KEPT = {
       "Its contents are written again from this App's settings on each deploy, so changes the App makes to it are lost then.",
     label: "Changes not kept",
   },
-} as const satisfies Record<string, MountKept>
+} as const satisfies Record<AppStorageKept, MountKept>
 
 type Dialog =
   // The Compose file, at a mount's definition if it's opened for one.
@@ -297,15 +293,33 @@ export function AppVolumesSection({
     ...appBackupsQueryOptions(app.relayId, app.id),
     enabled: Boolean(usesVolumes),
   })
+  const deploying = app.deployment?.state === "running"
+  const storage = React.useMemo(
+    () =>
+      describeAppStorage({
+        compose: composeFile && {
+          editable: composeFile.editable,
+          mounts: composeFile.mounts,
+        },
+        containers: appContainers(app),
+        deploying,
+        held,
+        mounts,
+        referencesKnown: appVolumes?.referencesKnown ?? false,
+        runsCompose: compose,
+        unkept: appVolumes?.unkept ?? noUnkept,
+        volumes: appVolumes?.volumes,
+        withFileContents: app.permissions.includes("app.manage"),
+      }),
+    [app, appVolumes, compose, composeFile, deploying, held, mounts]
+  )
   const rows = React.useMemo((): Array<MountRow> => {
     const context: RowContext = {
       app,
-      containers: appContainers(app),
       canReadFiles,
       canReadHost,
       composeFile,
       filesAvailable: appVolumes?.filesAvailable ?? false,
-      held,
       readable: (id) =>
         id &&
         capabilities &&
@@ -318,37 +332,18 @@ export function AppVolumesSection({
           ? id
           : null,
       appId: app.id,
-      referencesKnown: appVolumes?.referencesKnown ?? false,
-      volumes: appVolumes?.volumes,
     }
-    return [
-      ...mounts.map((mount) => configRow(context, mount)),
-      ...(composeFile?.mounts ?? []).map((mount) => composeRow(context, mount)),
-    ]
+    return storage.mounts.map((mount) => storageRow(context, mount))
   }, [
     app,
     canReadFiles,
     canReadHost,
     capabilities,
-    appVolumes,
+    appVolumes?.filesAvailable,
     composeFile,
-    held,
-    mounts,
+    storage,
   ])
-  // Where its image writes that no row keeps: a Compose file's own anonymous
-  // volumes are rows already.
-  const unkept = React.useMemo(
-    () =>
-      (appVolumes?.unkept ?? []).filter(
-        (mount) =>
-          !rows.some(
-            (row) =>
-              row.target === mount.path &&
-              (row.service === null || row.service === mount.service)
-          )
-      ),
-    [appVolumes?.unkept, rows]
-  )
+  const { pending, unkept } = storage
   const empty = rows.length === 0 && unkept.length === 0
   // What a row warns isn't kept or backed up, or the image writes with
   // nothing mounted there.
@@ -367,31 +362,15 @@ export function AppVolumesSection({
     () => rows.filter((row) => row.entry.kind === "compose"),
     [rows]
   )
-  const deploying = app.deployment?.state === "running"
-  // A deployment under way is what would apply them.
-  const running = React.useMemo(() => appContainers(app), [app])
   const awaiting = React.useMemo(
     () =>
       new Set(
-        deploying
-          ? []
-          : rows.flatMap((row) =>
-              mountAwaitsDeploy(running, row.wanted) ? [row.id] : []
-            )
+        storage.mounts.flatMap((mount) =>
+          mount.awaitsDeploy ? [mount.id] : []
+        )
       ),
-    [deploying, rows, running]
+    [storage]
   )
-  // A Compose file not read yet can't say what's no longer wanted.
-  const composeKnown = !composeFile || composeFile.mounts !== null
-  const pending =
-    awaiting.size > 0 ||
-    (!deploying &&
-      composeKnown &&
-      mountsLeftBehind(
-        running,
-        rows.map((row) => row.wanted),
-        { compose }
-      ))
   const close = React.useCallback((open: boolean) => {
     if (!open) setDialog(null)
   }, [])
@@ -919,19 +898,12 @@ function MountActions({
 
 interface RowContext {
   app: App
-  // What its containers mount now.
-  containers: ReturnType<typeof appContainers>
   canReadFiles: boolean
   canReadHost: boolean
   composeFile: AppComposeMounts | null
   filesAvailable: boolean
-  // What the Kiln file it follows set, if it follows one.
-  held: AppHeld | null
   readable: (id: string | null | undefined) => string | null
-  // Whether a configured volume that isn't listed is really gone.
-  referencesKnown: boolean
   appId: string
-  volumes: ReadonlyArray<MountVolume> | undefined
 }
 
 function volumeFilesLink({ appId }: RowContext, volumeId: string): VolumeLink {
@@ -974,178 +946,75 @@ function volumeBackups(context: RowContext, id: string | null | undefined) {
   return volume ? { volume } : null
 }
 
-function configRow(context: RowContext, mount: AppMount): MountRow {
-  const { source } = mount
-  const wanted = (shown: Pick<WantedMount, "readOnly" | "source">) => ({
-    ...shown,
-    service: mount.service,
-    target: mount.target,
-  })
-  const base = {
-    composeBrick: null,
-    composeEditable: false,
-    composeFile: null,
-    entry: { kind: "config", mount } as const,
-    held: mountHeld(context.held, mount),
-    id: `config:${mount.id}`,
-    missing: false,
-    readOnly: mount.readOnly,
-    service: mount.service,
-    target: mount.target,
-  }
-  switch (source.type) {
-    case "volume": {
-      const volume = context.volumes?.find(
-        (candidate) => candidate.id === source.volumeId
-      )
-      const missing =
-        context.volumes !== undefined && context.referencesKnown && !volume
-      return {
-        ...base,
-        ...volumeFiles(context, missing ? null : source.volumeId),
-        backups: volumeBackups(context, source.volumeId),
-        icon: "volume",
-        kept: null,
-        missing,
-        name: missing
-          ? "Volume deleted"
-          : (volume?.name ?? `Volume ${source.volumeId.slice(0, 8)}`),
-        sizeBytes: volume?.sizeBytes ?? null,
-        wanted: wanted({
-          readOnly: mount.readOnly,
-          source: volume?.dockerName ?? null,
-        }),
-      }
+// A row of what the App mounts, as the page shows it: what it's called,
+// and its way into its files and backups.
+function storageRow(context: RowContext, mount: AppStorageMount): MountRow {
+  const { origin, source } = mount
+  const compose = origin.kind === "compose"
+  const files = ((): Pick<MountRow, "filesLink" | "filesUnavailable"> => {
+    switch (source.type) {
+      case "volume":
+        return volumeFiles(context, source.missing ? null : source.volumeId)
+      case "host":
+        return {
+          filesLink: hostFilesLink(context, source.path),
+          filesUnavailable: null,
+        }
+      case "app-folder":
+        return {
+          filesLink: appFolderLink(context, source.path),
+          filesUnavailable: null,
+        }
+      default:
+        return { filesLink: null, filesUnavailable: null }
     }
-    case "host":
-      return {
-        ...base,
-        backups: null,
-        filesLink: hostFilesLink(context, source.path),
-        filesUnavailable: null,
-        icon: "folder",
-        kept: KEPT.node,
-        name: source.path,
-        sizeBytes: null,
-        wanted: wanted({ readOnly: mount.readOnly, source: source.path }),
-      }
-    case "file":
-      return {
-        ...base,
-        backups: null,
-        filesLink: null,
-        filesUnavailable: null,
-        icon: "file",
-        kept: mount.readOnly ? null : KEPT.writableFile,
-        name: fileName(mount.target),
-        sizeBytes: null,
-        // Kept on the node under its deployment, so its name is what shows.
-        wanted: {
-          ...wanted({ readOnly: mount.readOnly, source: null }),
-          // Those who can't manage the app get its files without their
-          // contents, so there's nothing of theirs to compare.
-          ...(context.app.permissions.includes("app.manage") && {
-            sourceFile: appMountFileName(mount.id, source.content),
-          }),
-        },
-      }
-  }
-}
-
-// A mount its Kiln file set is the file's whole: where it is, what it
-// mounts and whether it is read-only.
-function mountHeld(held: AppHeld | null, mount: AppMount): MountRow["held"] {
-  return held?.mounts.includes(`${mount.service ?? ""}:${mount.target}`)
-    ? held.by
-    : null
-}
-
-function composeRow(context: RowContext, mount: ComposeMount): MountRow {
-  const relative = mount.kind === "bind" && mount.source.startsWith(".")
-  const file = context.composeFile?.path ?? "compose.yaml"
-  // A named volume is a Kiln volume when Kiln keeps it for the file, found
-  // by what the service's container mounts there, or when the file names
-  // one itself.
-  const dockerName =
-    mount.kind === "volume" && mount.source
-      ? (mount.dockerName ?? mountedSource(context.containers, mount))
-      : null
-  const volume =
-    dockerName === null
-      ? undefined
-      : context.volumes?.find(
-          (candidate) => candidate.dockerName === dockerName
-        )
-  const volumeId = volume?.id
-  const files =
-    mount.kind === "volume"
-      ? volumeFiles(context, volumeId)
-      : mount.kind === "bind"
-        ? {
-            filesLink: relative
-              ? appFolderLink(context, mount.source)
-              : hostFilesLink(context, mount.source),
-            filesUnavailable: null,
-          }
-        : { filesLink: null, filesUnavailable: null }
+  })()
   return {
     ...files,
     // Only a volume has backups.
-    backups: mount.kind === "volume" ? volumeBackups(context, volumeId) : null,
-    composeBrick: context.composeFile?.brick ?? null,
-    composeEditable: context.composeFile?.editable ?? false,
-    composeFile: file,
-    entry: { kind: "compose", mount },
-    held: null,
+    backups:
+      source.type === "volume" ? volumeBackups(context, source.volumeId) : null,
+    composeBrick: compose ? (context.composeFile?.brick ?? null) : null,
+    composeEditable: compose ? (context.composeFile?.editable ?? false) : false,
+    composeFile: compose ? (context.composeFile?.path ?? "compose.yaml") : null,
+    entry:
+      origin.kind === "config"
+        ? { kind: "config", mount: origin.mount }
+        : { kind: "compose", mount: origin.mount },
+    held: mount.held,
     icon:
-      mount.kind === "volume"
+      source.type === "volume" || source.type === "anonymous"
         ? "volume"
-        : mount.kind === "bind"
+        : source.type === "host" || source.type === "app-folder"
           ? "folder"
           : "file",
-    id: `compose:${mount.key}`,
-    kept:
-      mount.kind === "volume"
-        ? !mount.source
-          ? KEPT.anonymous
-          : // Kiln keeps it for the file, or the file names a Kiln volume.
-            mount.dockerName === null || volume
-            ? null
-            : KEPT.unmanaged
-        : mount.kind === "bind"
-          ? !relative
-            ? KEPT.node
-            : // A file written in Hearth keeps its paths beside it on the
-              // node; a repository's are in its checkout.
-              (context.composeFile?.editable ?? false)
-              ? KEPT.beside
-              : KEPT.checkout
-          : null,
-    missing: false,
-    name:
-      mount.kind === "volume"
-        ? mount.source || "Anonymous volume"
-        : mount.source,
+    id: mount.id,
+    kept: mount.kept && KEPT[mount.kept],
+    missing: source.type === "volume" && source.missing,
+    name: storageName(mount),
     readOnly: mount.readOnly,
     service: mount.service,
-    sizeBytes: volume?.sizeBytes ?? null,
+    sizeBytes: source.type === "volume" ? source.sizeBytes : null,
     target: mount.target,
-    wanted: {
-      // A config's or secret's access is its own, and a relative path is
-      // the node's by then.
-      readOnly:
-        mount.kind === "volume" || mount.kind === "bind"
-          ? mount.readOnly
-          : null,
-      service: mount.service,
-      source:
-        mount.kind === "volume"
-          ? (mount.dockerName ?? volume?.dockerName ?? null)
-          : mount.kind === "bind" && mount.source.startsWith("/")
-            ? mount.source
-            : null,
-      target: mount.target,
-    },
+    wanted: mount.wanted,
+  }
+}
+
+function storageName({ origin, source, target }: AppStorageMount): string {
+  switch (source.type) {
+    case "volume":
+      if (origin.kind === "compose") return origin.mount.source
+      if (source.missing) return "Volume deleted"
+      return source.name ?? `Volume ${source.volumeId?.slice(0, 8) ?? ""}`
+    case "anonymous":
+      return "Anonymous volume"
+    case "host":
+    case "app-folder":
+      return source.path
+    case "file":
+      return fileName(target)
+    case "compose-file":
+      return source.name
   }
 }
 
@@ -1159,6 +1028,8 @@ function appFolderLink({ appId }: RowContext, source: string): VolumeLink {
 }
 
 type MountVolume = Pick<RelayVolume, "dockerName" | "id" | "name" | "sizeBytes">
+
+const noUnkept: ReadonlyArray<{ path: string; service: string }> = []
 
 // Only what the rows show, so anything else about a volume can't repaint them.
 function mountVolumeDetails(data: {
