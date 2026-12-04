@@ -87,6 +87,8 @@ type RouteChange =
       position?: number
       proxied?: boolean
       route: RelayInstanceWebRouteInput
+      /** Whether the route Undo puts back went through Cloudflare's proxy. */
+      wasProxied?: boolean
     }
   | {
       change: RouteEdit
@@ -251,6 +253,9 @@ export function useWebRoutes(
               ...(change.proxied === undefined
                 ? {}
                 : { proxied: change.proxied }),
+              ...(change.wasProxied === undefined
+                ? {}
+                : { wasProxied: change.wasProxied }),
             },
           })
         case "update":
@@ -467,12 +472,15 @@ export function useWebRoutes(
   }, [])
   // No question asked: the toast that follows puts it back where it was,
   // added again with its ID, so an App's primary address is the one it was,
-  // named or the first that serves.
+  // named or the first that serves, and saying whether it was proxied, since
+  // its DNS record may be gone by then. Its operation decides what of that
+  // it takes.
   const remove = React.useCallback(
     (rowId: string) => {
       const route = findRoute(rowId)
       if (!saved || !route) return
       const position = saved.indexOf(route)
+      const wasProxied = hostnameProxied(route.hostname, names.data) === true
       const { kilnFile: _mark, ...restored } = route
       const restore = () => {
         const current = latest.current
@@ -486,7 +494,7 @@ export function useWebRoutes(
         if (current.saved?.some((candidate) => candidate.id === route.id))
           return
         changeRoutes(
-          { kind: "add", position, route: restored },
+          { kind: "add", position, route: restored, wasProxied },
           {
             onError: (cause) =>
               showToast({
@@ -526,7 +534,7 @@ export function useWebRoutes(
         }
       )
     },
-    [changeRoutes, findRoute, saved]
+    [changeRoutes, findRoute, names.data, saved]
   )
   return {
     canChange: names.data?.canChange ?? false,

@@ -137,6 +137,8 @@ const createWebRouteInputSchema = webRoutesResourceSchema.extend({
   position: z.number().int().min(0).max(1024).optional(),
   /** The dialog's switch, when the person switched it. */
   proxied: z.boolean().optional(),
+  /** Whether the route Undo puts back went through Cloudflare's proxy. */
+  wasProxied: z.boolean().optional(),
   route: relayInstanceWebRouteInputSchema.omit({ kilnFile: true }),
 })
 
