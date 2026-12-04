@@ -118,14 +118,17 @@ const read = Command.make(
   )
 ).pipe(Command.withDescription("Print a file"))
 
-// A path as it can be pasted after a command: quoted when a shell would
-// otherwise split or expand it, and after `--` when it would read as a flag.
-const shellArgument = (value: string) => {
-  const quoted = /^[A-Za-z0-9._/-]+$/u.test(value)
+// A value as it can be pasted: quoted when a shell would otherwise split or
+// expand it.
+const shellQuoted = (value: string) =>
+  /^[A-Za-z0-9._/-]+$/u.test(value)
     ? value
     : `'${value.replaceAll("'", "'\\''")}'`
-  return value.startsWith("-") ? `-- ${quoted}` : quoted
-}
+
+// A path as it can be pasted after a command's options: after `--` when it
+// would read as a flag.
+const shellArgument = (value: string) =>
+  value.startsWith("-") ? `-- ${shellQuoted(value)}` : shellQuoted(value)
 
 // The Relay hands over a file whole only up to what its editor opens; a
 // larger one is downloaded instead.
@@ -137,7 +140,7 @@ const tooLargeToRead = (
 ) =>
   commandError({
     code: "invalid_request",
-    message: `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id}${Option.match(volume, { onNone: () => "", onSome: (name) => ` --volume ${shellArgument(name)}` })} ${shellArgument(path)}\`.`,
+    message: `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id}${Option.match(volume, { onNone: () => "", onSome: (name) => ` --volume=${shellQuoted(name)}` })} ${shellArgument(path)}\`.`,
     ...(refusal.requestId === undefined
       ? {}
       : { requestId: refusal.requestId }),
