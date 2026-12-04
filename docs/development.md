@@ -248,6 +248,14 @@ pinned and validate upgrades against the package checks. TypeScript remains
 installed for editor support and declaration builds. Ordinary `vp check` still
 runs type-aware lint rules without a second compiler check.
 
+The typecheck runs tsrs through `@effect/tsgo`, which adds Effect's diagnostics,
+such as an Effect that is built but never run. They are configured once, in the
+root `tsconfig.json` that every package using Effect extends; errors and
+warnings fail the task, suggestions stay out of its output. Keep tsrs on a version the installed
+`@effect/tsgo` lists as supported, and update the two together. Silence a
+justified exception with `// @effect-diagnostics-next-line <rule>:off` and a
+comment saying why.
+
 ## Marketing site
 
 `apps/marketing` is the public site at kiln.site, a separate TanStack Start app

@@ -1,12 +1,16 @@
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
-const tsrs = fileURLToPath(
-  new URL("bin/tsrs", import.meta.resolve("tsrs/package.json"))
+// @effect/tsgo runs its Effect-patched build of the installed tsrs version.
+const effectTsgo = fileURLToPath(
+  new URL(
+    "dist/effect-tsgo.cjs",
+    import.meta.resolve("@effect/tsgo/package.json")
+  )
 )
 const result = spawnSync(
   process.execPath,
-  [tsrs, "--noEmit", "--checkers", "2"],
+  [effectTsgo, "tsrs", "--noEmit", "--checkers", "2"],
   { stdio: "inherit" }
 )
 

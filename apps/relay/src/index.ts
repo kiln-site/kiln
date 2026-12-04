@@ -2273,7 +2273,7 @@ function shutdownRelay(signal: NodeJS.Signals): Promise<void> {
       if (kilnRestoreFiber) yield* Fiber.await(kilnRestoreFiber)
       // Disposing the runtime also flushes pending telemetry.
       yield* cleanupOperation("Effect runtime", disposeRelayRuntime)
-      yield* Effect.sync(() => process.exit(0))
+      return yield* Effect.sync(() => process.exit(0))
     })
   )
 }
