@@ -183,13 +183,23 @@ which runs the operation that kind's Network page runs:
   options and never goes through Cloudflare's proxy, and asking for either
   is refused saying so.
 
-Each domain is answered with whether its record goes through Cloudflare's
-proxy (`proxied`, false for DNS only), by the rule its row in the Routes
-table follows: null where Kiln keeps no record of its own for it. A web
-route's label (`name`, empty when it has none), `www`, `httpsRedirect`,
-`stripPrefix` and `redirect` come with it, and are null for anything else:
-a join address, a database's name, or an App's own address nothing routes
-yet.
+Each domain is answered with its use: `join`, `web`, `database`, or
+`unrouted` for an App's own generated address that no route answers on yet
+("Not routed" on its Network page), found as the page finds it: a name
+Kiln generated that none of the routes its Relay has serves, `www` names
+included. Its DNS `status` is null where Hearth has no DNS record for its
+name, as for one under no domain connected to Kiln. Whether
+its record goes through Cloudflare's proxy (`proxied`, false for DNS only)
+follows the rule its row in the Routes table does: null where Kiln keeps no
+record of its own for it.
+
+A web route's fields are named as a Kiln file's `routes` name them, so one
+read can be written into the file: `targetPort` (null for a redirect),
+`service` (null for a redirect, whatever its Relay kept from before it was
+one), `path`, its label as `name` (empty when it has none), `www`,
+`httpsRedirect`, `stripPrefix` and `redirect`. Each is null for anything
+else. A database's public port is `port`, null for anything else. Requests
+still say `port`, as the CLI's `--port` does, for either.
 
 A database's connections (`/instances/:id/connections`) are read, and one
 member connected (`PUT .../connections/:memberId`) or disconnected

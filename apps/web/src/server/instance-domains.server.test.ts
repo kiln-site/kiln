@@ -461,6 +461,97 @@ describeMysql("one of an instance's domains, added or removed", () => {
     )
 
     it.effect(
+      "lists an App's redirect with no service, and its unrouted address as no route",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertRelay(relayId)
+          yield* insertUser("admin", { role: "admin" })
+          yield* createAppRecordEffect({
+            appId,
+            createdBy: "admin",
+            deploys: { sourceType: "image", image: "nginx" },
+            name: "Shop",
+            relayId,
+          })
+          // A route made a redirect keeps the service it reached before.
+          relay.routes.set(appId, [
+            { ...route("shop.example.test", null, "00000001"), service: "app" },
+            {
+              ...route("old.example.test", null, "00000002"),
+              redirect: {
+                permanent: true,
+                preservePath: true,
+                to: "https://shop.example.test",
+              },
+              service: "app",
+              targetPort: null,
+            },
+            {
+              ...route("busy-heron.apps.example", null, "00000003"),
+              service: "app",
+            },
+          ])
+          // Addresses Kiln made the App: one no route answers on yet, and
+          // one a route serves though its row hasn't caught up, which the
+          // Network page lists as the route alone.
+          const generated = (id: string, hostname: string) =>
+            insertRows("instance_address", {
+              id,
+              hostname,
+              relay_id: relayId,
+              resource_type: "app",
+              resource_id: appId,
+              integration_id: "cloudflare",
+              is_generated: 1,
+              routed: 0,
+              status: "active",
+              created_at: 0,
+              updated_at: 0,
+            })
+          yield* generated(
+            "00000000-0000-4000-8000-000000000001",
+            "quiet-otter.apps.example"
+          )
+          yield* generated(
+            "00000000-0000-4000-8000-000000000002",
+            "busy-heron.apps.example"
+          )
+
+          const listed = yield* run(instanceDomains(asker, app))
+          assert.strictEqual(listed.length, 4)
+          const by = Object.fromEntries(
+            listed.map(({ hostname, use, targetPort, service }) => [
+              hostname,
+              { service, targetPort, use },
+            ])
+          )
+          assert.deepStrictEqual(by, {
+            "shop.example.test": {
+              service: "app",
+              targetPort: 8080,
+              use: "web",
+            },
+            "old.example.test": {
+              service: null,
+              targetPort: null,
+              use: "web",
+            },
+            "busy-heron.apps.example": {
+              service: "app",
+              targetPort: 8080,
+              use: "web",
+            },
+            "quiet-otter.apps.example": {
+              service: null,
+              targetPort: null,
+              use: "unrouted",
+            },
+          })
+        })
+    )
+
+    it.effect(
       "refuses Cloudflare's proxy for a name Kiln keeps no record of, saving nothing",
       () =>
         Effect.gen(function* () {

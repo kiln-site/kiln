@@ -1670,6 +1670,7 @@ const cliDomain = (domain: InstanceDomain) => ({
   use: domain.use,
   primary: domain.primary,
   status: domain.status,
+  targetPort: domain.targetPort,
   port: domain.port,
   service: domain.service,
   path: domain.path,

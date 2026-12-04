@@ -29,6 +29,7 @@ const uses: Record<Domain["use"], string> = {
   join: "join address",
   web: "web route",
   database: "public name",
+  unrouted: "unrouted address",
 }
 
 const isHostname = Schema.is(CliDomainHostname)
@@ -90,13 +91,16 @@ function describe(domain: Domain): string {
   const at = `${domain.hostname}${domain.path ?? ""}`
   const target = domain.redirect
     ? ` redirecting to ${domain.redirect.to}`
-    : domain.use === "join" || domain.port === null
-      ? ""
-      : domain.use === "database"
-        ? ` on port ${domain.port}`
-        : ` to port ${domain.port}${domain.service ? ` of ${domain.service}` : ""}`
+    : domain.port !== null
+      ? ` on port ${domain.port}`
+      : domain.targetPort !== null
+        ? ` to port ${domain.targetPort}${domain.service ? ` of ${domain.service}` : ""}`
+        : ""
   return `${uses[domain.use]} ${at}${target}`
 }
+
+// The port it reaches or is reached at, whichever it has.
+const portOf = (domain: Domain) => domain.targetPort ?? domain.port
 
 // Whether Cloudflare proxies its record; "-" where Kiln keeps none.
 const proxyOf = (domain: Domain) =>
@@ -303,8 +307,17 @@ const list = Command.make(
     Effect.gen(function* () {
       const { api } = yield* Hearth
       const found = yield* api.domains.list({ params: { id } })
-      return answer(found, ({ domains }) =>
-        tableOr(
+      return answer(found, ({ domains }) => {
+        // A name Hearth has no DNS record for has neither proxy nor status:
+        // say so once, rather than leave the dashes to guesswork.
+        const outside = [
+          ...new Set(
+            domains
+              .filter((domain) => domain.status === null)
+              .map((domain) => domain.hostname)
+          ),
+        ]
+        const listed = tableOr(
           "No domains.",
           [
             "HOSTNAME",
@@ -324,7 +337,7 @@ const list = Command.make(
               domain.hostname,
               domain.use,
               domain.primary ? "*" : "",
-              domain.port === null ? "-" : String(domain.port),
+              portOf(domain) === null ? "-" : String(portOf(domain)),
               domain.service ?? "-",
               domain.path ?? "-",
               proxyOf(domain),
@@ -337,7 +350,16 @@ const list = Command.make(
             ]
           })
         )
-      )
+        return outside.length === 0
+          ? listed
+          : listed +
+              line() +
+              line(
+                `Hearth has no DNS record for ${outside.join(", ")}, so Kiln doesn't manage ${
+                  outside.length === 1 ? "its" : "their"
+                } DNS.`
+              )
+      })
     })
   )
 ).pipe(Command.withDescription("List an instance's domains"))

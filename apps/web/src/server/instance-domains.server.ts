@@ -7,6 +7,7 @@ import {
   type RelayInstanceWebRoute,
   type ResourceKind,
   type WebRouteWww,
+  webRouteHostnames,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { z } from "zod"
@@ -69,16 +70,22 @@ export interface InstanceDomain {
   readonly hostname: string
   /**
    * A game server's join address, a web route of a game server or an App,
-   * or a database's public name.
+   * a database's public name, or an App's own generated address that no
+   * web route answers on yet ("Not routed" on its Network page).
    */
-  readonly use: "join" | "web" | "database"
+  readonly use: "join" | "web" | "database" | "unrouted"
   /** Its instance's primary address (★); a database has none. */
   readonly primary: boolean
-  /** How its DNS stands, where Hearth keeps that for it. */
+  /**
+   * How its DNS stands; null where Hearth has no DNS record for its name,
+   * as for one under no domain connected to Kiln.
+   */
   readonly status: string | null
-  /** A web route's target port, or a database's public port. */
+  /** The port a web route reaches; null for a redirect. */
+  readonly targetPort: number | null
+  /** The port a database's public names are reached at. */
   readonly port: number | null
-  /** The service an App's web route reaches. */
+  /** The service an App's web route reaches; null for a redirect. */
   readonly service: string | null
   /** The path a web route answers on; null for every path. */
   readonly path: string | null
@@ -278,6 +285,7 @@ const joinDomain = (row: Address): InstanceDomain => ({
   use: "join",
   primary: row.primary,
   status: row.status,
+  targetPort: null,
   port: null,
   service: null,
   path: null,
@@ -297,8 +305,10 @@ const webDomain = (
     use: "web",
     primary,
     status: row ? nameStatus(row) : null,
-    port: route.targetPort,
-    service: route.service ?? null,
+    targetPort: route.targetPort,
+    port: null,
+    // A redirect reaches no service, whatever its Relay kept from before.
+    service: route.redirect ? null : (route.service ?? null),
     path: route.path,
     error: row?.lastError ?? null,
     proxied: proxiedOf(row),
@@ -320,9 +330,10 @@ const webDomain = (
 // address is until a route points it somewhere.
 const unroutedDomain = (row: Address): InstanceDomain => ({
   hostname: row.hostname,
-  use: "web",
+  use: "unrouted",
   primary: false,
   status: nameStatus(row),
+  targetPort: null,
   port: null,
   service: null,
   path: null,
@@ -567,6 +578,7 @@ const serverDomains: DomainKind = {
             use: "join" as const,
             primary: input.primary ?? false,
             status: added.status,
+            targetPort: null,
             port: null,
             service: null,
             path: null,
@@ -637,12 +649,20 @@ const appDomains: DomainKind = {
       const rows = yield* listResourceWebHostnamesEffect(resource)
       const names = new Map(rows.map((row) => [row.hostname, row]))
       const primary = primaryRouteId(state)
+      // Its own generated address that no route serves, as the Network
+      // page finds it: by the routes its Relay has, `www` names included.
+      const served = new Set(state.routes.flatMap(webRouteHostnames))
       return [
         ...state.routes.map((route) =>
           webDomain(route, names, route.id === primary)
         ),
         ...rows
-          .filter((row) => row.generated && !row.routed)
+          .filter(
+            (row) =>
+              row.generated &&
+              row.status !== "removing" &&
+              !served.has(row.hostname)
+          )
           .map(unroutedDomain),
       ]
     }),
@@ -693,6 +713,7 @@ const databaseDomain = Effect.fnUntraced(function* (
     use: "database" as const,
     primary: false,
     status: row ? nameStatus(row) : null,
+    targetPort: null,
     port: name.port,
     service: null,
     path: null,
@@ -719,6 +740,7 @@ const databaseDomains: DomainKind = {
         use: "database",
         primary: false,
         status: nameStatus(row),
+        targetPort: null,
         port,
         service: null,
         path: null,
