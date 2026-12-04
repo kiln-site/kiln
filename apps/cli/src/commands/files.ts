@@ -1,8 +1,12 @@
 import { basename } from "node:path"
 
-import type { CliDirectory, CliInvalid } from "@workspace/contracts"
-import { Effect, Option } from "effect"
-import { Argument, Command } from "effect/cli"
+import {
+  CliVolumeName,
+  type CliDirectory,
+  type CliInvalid,
+} from "@workspace/contracts"
+import { Effect, Option, Schema } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { forceFlag, refuseToReplace } from "../downloads.js"
@@ -18,8 +22,23 @@ import {
 import { downloadSftpFileEffect, uploadSftpFileEffect } from "../sftp.js"
 
 // `kiln files ...`: an instance's files, by its ID. Listing and reading go
-// through the CLI API; a transfer goes over the Relay's SFTP, which serves a
-// game server's files only.
+// through the CLI API, in one of an App's or a Relay's volumes with
+// --volume; a transfer goes over the Relay's SFTP, which serves a game
+// server's files only.
+
+// One of an App's or a Relay's volumes, read in place of its own files.
+const volumeFlag = Flag.String("volume").pipe(
+  Flag.withDescription(
+    "Read one of an App's volumes, or a Relay's, by its ID or name, rather than its own files"
+  ),
+  Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
+  Flag.optional
+)
+const inVolume = (volume: Option.Option<string>) =>
+  Option.match(volume, {
+    onNone: () => ({}),
+    onSome: (name) => ({ volume: name }),
+  })
 
 type Entry = (typeof CliDirectory.Type)["entries"][number]
 
@@ -40,8 +59,8 @@ const compareNames = (left: string, right: string) => {
 
 const list = Command.make(
   "list",
-  { id: instanceId, path: directoryPath },
-  asking(({ id, path }) =>
+  { id: instanceId, path: directoryPath, volume: volumeFlag },
+  asking(({ id, path, volume }) =>
     Effect.gen(function* () {
       const { api } = yield* Hearth
       // Every page of the directory, as one.
@@ -51,7 +70,7 @@ const list = Command.make(
       do {
         const page: typeof CliDirectory.Type = yield* api.files.list({
           params: { id },
-          query: { path, ...(cursor ? { cursor } : {}) },
+          query: { path, ...(cursor ? { cursor } : {}), ...inVolume(volume) },
         })
         entries.push(...page.entries)
         directory = page.path
@@ -76,17 +95,23 @@ const list = Command.make(
 
 const read = Command.make(
   "read",
-  { id: instanceId, path: remotePath },
-  asking(({ id, path }) =>
+  { id: instanceId, path: remotePath, volume: volumeFlag },
+  asking(({ id, path, volume }) =>
     Effect.gen(function* () {
       const { api } = yield* Hearth
       const file = yield* api.files
-        .read({ params: { id }, query: { path } })
+        .read({ params: { id }, query: { path, ...inVolume(volume) } })
         .pipe(
           Effect.catchIf(
             (refusal): refusal is CliInvalid =>
               refusal._tag === "CliInvalid" && refusal.reason === "too_large",
-            (refusal) => tooLargeToRead(id, path, refusal)
+            (refusal) =>
+              Option.isSome(volume)
+                ? commandError({
+                    code: "invalid_request",
+                    message: `${path} is too large to print with \`kiln files read\`.`,
+                  })
+                : tooLargeToRead(id, path, refusal)
           )
         )
       return answer(file, ({ content }) => content)

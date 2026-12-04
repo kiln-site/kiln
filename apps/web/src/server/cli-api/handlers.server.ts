@@ -8,6 +8,8 @@ import {
   type CliMountSourceRequest,
   appEnvironmentVariables,
   appFileRootId,
+  appVolumeFileRootId,
+  relayFileRootId,
   relaySubject,
   aNoun,
   instanceNouns,
@@ -1326,39 +1328,103 @@ const filesOf = (id: string) =>
         (subject) => `${subject} has no files of its own`
       )
     }
-    return { relayId: target.relayId, root }
+    return { relayId: target.relayId, root, within: "" }
   })
+
+// One volume's files, among an App's or a Relay's, to read: an App's
+// opens as that App's, for its readers' file permissions; a Relay's opens
+// at its mountpoint in the Relay's own files, as its Volumes page opens
+// it, for theirs. `within` is where that is in the files it opens in.
+const volumeFilesOf = (id: string, name: string) =>
+  Effect.gen(function* () {
+    const { filesAvailable, holder, relayId, volume } = yield* volumeAmong(
+      id,
+      name
+    )
+    // Only a Relay's readers are told where it's mounted.
+    const mountpoint = holder === "relay" ? volume.mountpoint : ""
+    if (!filesAvailable || mountpoint === null) {
+      return yield* new CliConflict({
+        message:
+          "Its Relay can't read volumes' files: its host files aren't mounted.",
+        retryable: false,
+      })
+    }
+    if (holder === "relay") {
+      return {
+        relayId,
+        root: relayFileRootId(relayId),
+        within: mountpoint.replace(/^\/+/u, ""),
+      }
+    }
+    if (volume.id === null) {
+      return yield* new CliInvalid({
+        message: "The Relay's own data volume isn't an App's. Name its Relay.",
+        retryable: false,
+      })
+    }
+    return { relayId, root: appVolumeFileRootId(id, volume.id), within: "" }
+  })
+
+// A path in a volume as its files are opened, and back.
+const inside = (within: string, path: string) =>
+  within === "" ? path : path === "" ? within : `${within}/${path}`
+const outside = (within: string, path: string) => {
+  if (within === "") return path
+  const relative = path.replace(/^\/+/u, "")
+  return relative === within
+    ? ""
+    : relative.startsWith(`${within}/`)
+      ? relative.slice(within.length + 1)
+      : relative
+}
+
+const readableFiles = (id: string, volume: string | undefined) =>
+  volume === undefined ? filesOf(id) : volumeFilesOf(id, volume)
 
 const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
   handlers
     .handle("list", ({ params, query }) =>
       Effect.gen(function* () {
-        const { relayId, root } = yield* filesOf(params.id)
+        const { relayId, root, within } = yield* readableFiles(
+          params.id,
+          query.volume
+        )
         const user = yield* person
         const page = yield* promiseEffect(() =>
           readRelayDirectoryPage(user, {
             ...(query.cursor ? { cursor: query.cursor } : {}),
             instanceId: root,
-            path: query.path,
+            path: inside(within, query.path),
             relayId,
           })
         )
         return {
-          path: page.directory,
-          entries: page.entries,
+          path: outside(within, page.directory),
+          entries: page.entries.map((entry) => ({
+            ...entry,
+            path: outside(within, entry.path),
+          })),
           cursor: page.cursor,
         }
       }).pipe(refusals)
     )
     .handle("read", ({ params, query }) =>
       Effect.gen(function* () {
-        const { relayId, root } = yield* filesOf(params.id)
+        const { relayId, root, within } = yield* readableFiles(
+          params.id,
+          query.volume
+        )
         const user = yield* person
         const file = yield* promiseEffect(() =>
-          readRelayFile(user, { instanceId: root, path: query.path, relayId })
+          readRelayFile(user, {
+            instanceId: root,
+            path: inside(within, query.path),
+            relayId,
+          })
         )
         return {
-          path: file.path,
+          path: outside(within, file.path),
           content: file.content,
           encoding: file.encoding,
           size: file.size,
@@ -2122,6 +2188,7 @@ const volumesAmong = (id: string) =>
     // too few.
     const read = yield* promiseEffect(
       async (): Promise<{
+        filesAvailable: boolean
         measuring: boolean
         referencesKnown: boolean
         volumes: ReadonlyArray<RelayVolumeRead>
@@ -2137,6 +2204,8 @@ const volumesAmong = (id: string) =>
       }
     )
     return {
+      filesAvailable: read.filesAvailable,
+      holder: holder.kind === "relay" ? ("relay" as const) : ("app" as const),
       measuring: read.measuring,
       referencesKnown: read.referencesKnown,
       // A name not found among an App's then isn't known to be gone.

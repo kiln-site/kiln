@@ -933,6 +933,18 @@ kiln files list <id> plugins
 The table lists folders first, then files, each by name whatever its case;
 `--json` keeps the order Hearth answered in.
 
+`list` and `read` take `--volume <volume-id-or-name>` to read one volume
+rather than the instance's own files: with an App's ID, one of the volumes
+it uses, as that App's files (`instance.files.read`); with a Relay's ID,
+any of its volumes, through the Relay's own files (`relay.files.read`).
+Paths stay relative to the volume. A Relay without host files mounted
+refuses it (`conflict`).
+
+```sh
+kiln files list <app-id> . --volume uploads
+kiln files read <relay-id> config/app.json --volume <volume-id>
+```
+
 Read text to stdout:
 
 ```sh

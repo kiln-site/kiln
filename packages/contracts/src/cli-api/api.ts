@@ -307,12 +307,16 @@ export class CliFilesApi extends HttpApiGroup.make("files").add(
     query: {
       path: CliFilePath.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
       cursor: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
+      volume: Schema.optionalKey(CliVolumeName),
     },
     success: CliDirectory,
   }),
   HttpApiEndpoint.get("read", "/instances/:id/files/content", {
     params: instance,
-    query: { path: CliFilePath.check(Schema.isMinLength(1)) },
+    query: {
+      path: CliFilePath.check(Schema.isMinLength(1)),
+      volume: Schema.optionalKey(CliVolumeName),
+    },
     success: CliFile,
   }),
   HttpApiEndpoint.put("write", "/instances/:id/files/content", {

@@ -99,7 +99,13 @@ one; another kind's log is followed instead.
 
 Files (`/instances/:id/files`) are a game server's and an App's. A
 database has none to browse, and is refused by name: its data is reached
-through its backups.
+through its backups. With `?volume=`, listing and reading open one volume
+instead, named among an App's or a Relay's as the Volumes endpoints name
+it, through the file roots its pages open: an App's as that App's volume
+root, for the App's file permissions, and a Relay's at its mountpoint in
+the Relay's own files (`relay:<id>`), for `relay.files.read`, with paths
+answered relative to the volume. Its Relay must have host files mounted.
+Writing stays with an instance's own files.
 
 ## Changing things
 
