@@ -1,0 +1,321 @@
+# Grafana, with Loki for logs, Tempo for traces and Prometheus for metrics,
+# behind one OpenTelemetry Collector that takes OTLP over HTTP on port 4318
+# with a bearer token. Each keeps its data in a volume of its own, and reads
+# its settings from the configs at the end of this file.
+services:
+  grafana:
+    image: grafana/grafana:13.2.4
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      # Grafana ignores this while it is blank. Set GRAFANA_URL in the App's
+      # environment to the address Grafana is opened at, for its links.
+      GF_SERVER_ROOT_URL: ${GRAFANA_URL:-}
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_ADMIN_USER: admin
+      # Read only when Grafana first starts. Change it in Grafana after that.
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in the App's environment}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_LOG_LEVEL: warn
+    configs:
+      - source: grafana-datasources
+        target: /etc/grafana/provisioning/datasources/stack.yaml
+      - source: grafana-dashboards
+        target: /etc/grafana/provisioning/dashboards/kiln.yaml
+      - source: grafana-dashboard-relays
+        target: /etc/grafana/provisioning/dashboards/kiln-relays.json
+    volumes:
+      - grafana:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 60s
+    depends_on: [loki, tempo, prometheus]
+
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.163.1
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol/config.yaml"]
+    mem_limit: 256m
+    environment:
+      GOMEMLIMIT: 200MiB
+      OTLP_AUTH_TOKEN: ${OTLP_AUTH_TOKEN:?Set OTLP_AUTH_TOKEN in the App's environment}
+    configs:
+      - source: collector
+        target: /etc/otelcol/config.yaml
+    depends_on: [loki, tempo, prometheus]
+
+  loki:
+    image: grafana/loki:3.7.8
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/stack.yaml"]
+    mem_limit: 768m
+    environment:
+      GOMEMLIMIT: 600MiB
+    configs:
+      - source: loki
+        target: /etc/loki/stack.yaml
+    volumes:
+      - loki:/loki
+
+  tempo:
+    image: grafana/tempo:3.1.0
+    restart: unless-stopped
+    command: ["-target=all", "-config.file=/etc/tempo/stack.yaml"]
+    mem_limit: 1536m
+    environment:
+      GOMEMLIMIT: 1200MiB
+    configs:
+      - source: tempo
+        target: /etc/tempo/stack.yaml
+    volumes:
+      - tempo:/var/tempo
+
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/stack.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${RETENTION_HOURS:-2160}h
+      - --web.enable-otlp-receiver
+    mem_limit: 512m
+    environment:
+      GOMEMLIMIT: 400MiB
+    configs:
+      - source: prometheus
+        target: /etc/prometheus/stack.yaml
+    volumes:
+      - prometheus:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9090/-/ready"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 60s
+
+# Each image already owns the folder its volume is mounted at.
+volumes:
+  grafana:
+  loki:
+  tempo:
+  prometheus:
+
+# Compose fills ${...} in these, so a $ that is the file's own is written $$.
+configs:
+  collector:
+    content: |
+      extensions:
+        bearertokenauth:
+          token: $${env:OTLP_AUTH_TOKEN}
+      receivers:
+        otlp:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4318
+              auth:
+                authenticator: bearertokenauth
+      processors:
+        memory_limiter:
+          check_interval: 1s
+          limit_mib: 192
+          spike_limit_mib: 48
+        batch:
+          timeout: 1s
+          send_batch_size: 512
+          send_batch_max_size: 1024
+      # While a store is down, what it misses waits in memory and is sent
+      # once it's back, for as long as the collector keeps running.
+      exporters:
+        otlp_http/tempo:
+          endpoint: http://tempo:4318
+          sending_queue:
+            queue_size: 256
+          retry_on_failure:
+            max_elapsed_time: 0s
+        otlp_http/loki:
+          endpoint: http://loki:3100/otlp
+          sending_queue:
+            queue_size: 256
+          retry_on_failure:
+            max_elapsed_time: 0s
+        otlp_http/prometheus:
+          metrics_endpoint: http://prometheus:9090/api/v1/otlp/v1/metrics
+          sending_queue:
+            queue_size: 256
+          retry_on_failure:
+            max_elapsed_time: 0s
+      service:
+        extensions: [bearertokenauth]
+        telemetry:
+          logs:
+            level: warn
+        pipelines:
+          traces:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [otlp_http/tempo]
+          logs:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [otlp_http/loki]
+          metrics:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [otlp_http/prometheus]
+
+  loki:
+    content: |
+      auth_enabled: false
+      server:
+        http_listen_port: 3100
+      common:
+        instance_addr: 127.0.0.1
+        path_prefix: /loki
+        storage:
+          filesystem:
+            chunks_directory: /loki/chunks
+            rules_directory: /loki/rules
+        replication_factor: 1
+        ring:
+          kvstore:
+            store: inmemory
+      schema_config:
+        configs:
+          - from: "2024-01-01"
+            store: tsdb
+            object_store: filesystem
+            schema: v13
+            index:
+              prefix: index_
+              period: 24h
+      compactor:
+        working_directory: /loki/compactor
+        retention_enabled: true
+        retention_delete_delay: 2h
+        delete_request_store: filesystem
+      limits_config:
+        retention_period: ${RETENTION_HOURS:-2160}h
+        max_query_lookback: ${RETENTION_HOURS:-2160}h
+        allow_structured_metadata: true
+        discover_log_levels: true
+        ingestion_rate_mb: 8
+        ingestion_burst_size_mb: 16
+        # A Relay sends its ID as service.instance.id, which Loki indexes,
+        # and its name as kiln.relay.name, indexed too so a Relay's logs can
+        # be picked by name.
+        otlp_config:
+          resource_attributes:
+            attributes_config:
+              - action: index_label
+                attributes:
+                  - kiln.relay.name
+      analytics:
+        reporting_enabled: false
+
+  tempo:
+    content: |
+      stream_over_http_enabled: true
+      server:
+        http_listen_port: 3200
+      distributor:
+        receivers:
+          otlp:
+            protocols:
+              http:
+                endpoint: 0.0.0.0:4318
+      storage:
+        trace:
+          backend: local
+          wal:
+            path: /var/tempo/wal
+          local:
+            path: /var/tempo/blocks
+      overrides:
+        defaults:
+          compaction:
+            block_retention: ${RETENTION_HOURS:-2160}h
+      usage_report:
+        reporting_enabled: false
+
+  # service.instance.id, each Relay's ID, becomes the instance label; the
+  # promoted attributes are labels on every series that carries them.
+  prometheus:
+    content: |
+      global:
+        scrape_interval: 30s
+      otlp:
+        promote_resource_attributes:
+          - service.version
+          - deployment.environment.name
+          - kiln.installation_id
+          - kiln.relay.name
+      storage:
+        tsdb:
+          out_of_order_time_window: 30m
+
+  grafana-datasources:
+    content: |
+      apiVersion: 1
+      prune: true
+      datasources:
+        - name: Loki
+          uid: loki
+          type: loki
+          access: proxy
+          url: http://loki:3100
+          isDefault: true
+          editable: false
+          jsonData:
+            maxLines: 1000
+            derivedFields:
+              - name: TraceID
+                matcherType: label
+                matcherRegex: trace_id
+                datasourceUid: tempo
+                url: '$${__value.raw}'
+                urlDisplayLabel: View trace
+        - name: Tempo
+          uid: tempo
+          type: tempo
+          access: proxy
+          url: http://tempo:3200
+          editable: false
+          jsonData:
+            tracesToLogsV2:
+              datasourceUid: loki
+              spanStartTimeShift: "-2m"
+              spanEndTimeShift: "2m"
+              tags:
+                - key: service.name
+                  value: service_name
+              customQuery: true
+              query: '{$${__tags}} | trace_id = "$${__trace.traceId}"'
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus:9090
+          editable: false
+          jsonData:
+            httpMethod: POST
+            prometheusType: Prometheus
+
+  grafana-dashboards:
+    content: |
+      apiVersion: 1
+      providers:
+        - name: kiln
+          folder: Kiln
+          type: file
+          disableDeletion: true
+          allowUiUpdates: false
+          options:
+            path: /etc/grafana/provisioning/dashboards
+
+  grafana-dashboard-relays:
+    content: |
+      {"uid":"kiln-relays","title":"Kiln Relays","tags":["kiln"],"timezone":"browser","refresh":"1m","time":{"from":"now-24h","to":"now"},"schemaVersion":41,"templating":{"list":[{"name":"relay","label":"Relay","type":"query","datasource":{"type":"prometheus","uid":"prometheus"},"query":{"query":"label_values(relay_memory_rss_bytes, kiln_relay_name)","refId":"relay"},"refresh":2,"multi":true,"includeAll":true,"current":{"text":"All","value":"$$__all"},"sort":1}]},"panels":[{"id":1,"type":"timeseries","title":"Process memory (RSS)","gridPos":{"x":0,"y":0,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"bytes"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_memory_rss_bytes{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":2,"type":"timeseries","title":"V8 heap in use","gridPos":{"x":8,"y":0,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"bytes"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_memory_heap_used_bytes{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":3,"type":"timeseries","title":"Memory outside V8","gridPos":{"x":16,"y":0,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"bytes"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_memory_external_bytes{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":4,"type":"timeseries","title":"Container memory used","gridPos":{"x":0,"y":8,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"bytes"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_memory_container_used_bytes{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":5,"type":"timeseries","title":"Container anonymous memory","gridPos":{"x":8,"y":8,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"bytes"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_memory_container_anon_bytes{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":6,"type":"timeseries","title":"Container page cache","gridPos":{"x":16,"y":8,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"bytes"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_memory_container_file_bytes{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":7,"type":"timeseries","title":"Control requests in flight","gridPos":{"x":0,"y":16,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_control_requests_in_flight{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":8,"type":"timeseries","title":"Resource sample duration (p95)","gridPos":{"x":8,"y":16,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"s"},"overrides":[]},"targets":[{"refId":"A","expr":"histogram_quantile(0.95, sum by (le, kiln_relay_name) (rate(relay_resources_sample_duration_seconds_bucket{kiln_relay_name=~\"$$relay\"}[$$__rate_interval])))","legendFormat":"{{kiln_relay_name}}"}]},{"id":9,"type":"timeseries","title":"Terminal sessions","gridPos":{"x":16,"y":16,"w":8,"h":8},"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"unit":"short"},"overrides":[]},"targets":[{"refId":"A","expr":"max by (kiln_relay_name) (relay_terminals_sessions{kiln_relay_name=~\"$$relay\"})","legendFormat":"{{kiln_relay_name}}"}]},{"id":10,"type":"logs","title":"Relay errors","gridPos":{"x":0,"y":24,"w":24,"h":10},"datasource":{"type":"loki","uid":"loki"},"targets":[{"refId":"A","expr":"{service_name=\"relay\", kiln_relay_name=~\"$$relay\"} | detected_level=\"error\""}]}]}
