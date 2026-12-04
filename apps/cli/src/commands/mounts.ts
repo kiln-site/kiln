@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 
 import {
   APP_MOUNT_FILE_MAX_LENGTH,
+  CliMountId,
   CliMountRequest,
   CliVolumeName,
   CliVolumeRequest,
@@ -22,10 +23,12 @@ import { expectKind } from "./instances.js"
 
 // `kiln mounts list|add|update|remove <app-id>`, and `kiln app mounts`:
 // what an App mounts, as its page shows and changes it. Its settings'
-// mounts change one at a time, each named by where it's mounted, and apply
-// when it next deploys; what its Compose file mounts is changed there.
+// mounts change one at a time, each named by where it's mounted or by its
+// ID, and apply when it next deploys; what its Compose file mounts is
+// changed there.
 
 const isPath = Schema.is(CliMountRequest.fields.target)
+const isMountId = Schema.is(CliMountId)
 const isService = Schema.is(CliMountRequest.fields.service.schema)
 const isVolume = Schema.is(CliVolumeName)
 const isVolumeName = Schema.is(CliVolumeRequest.fields.name)
@@ -36,6 +39,31 @@ const target = Argument.String("path").pipe(
   ),
   Argument.filter(isPath, () => "an absolute path in the container")
 )
+
+// One of its settings' mounts: by its path, or by its ID where its path
+// names two, one in every service and one in a service.
+const mountArgument = Argument.String("mount").pipe(
+  Argument.withDescription(
+    "Where it's mounted in the container, such as /data, or its ID from `kiln mounts list`"
+  ),
+  Argument.filter(
+    (value) => isPath(value) || isMountId(value),
+    () => "an absolute path in the container, or a mount's ID"
+  )
+)
+
+const mountNamed = (mount: string, service: Option.Option<string>) =>
+  isPath(mount)
+    ? Effect.succeed({
+        target: mount,
+        ...Option.match(service, {
+          onNone: () => ({}),
+          onSome: (name) => ({ service: name }),
+        }),
+      })
+    : Option.isSome(service)
+      ? usageError("A mount named by its ID needs no --service.")
+      : Effect.succeed({ id: mount })
 
 const serviceFlag = (description: string) =>
   Flag.String("service").pipe(
@@ -162,6 +190,7 @@ function sourceName(mount: CliMount): string {
 
 function describeList(listed: CliMounts): string {
   const rows = listed.mounts.map((mount) => [
+    mount.id,
     mount.target,
     mount.service ?? "-",
     sourceName(mount),
@@ -183,7 +212,7 @@ function describeList(listed: CliMounts): string {
       listed.composeKnown
         ? "Nothing is mounted."
         : "Its settings mount nothing.",
-      ["PATH", "SERVICE", "MOUNTS", "ACCESS", "SIZE", "FROM", "NOTE"],
+      ["ID", "PATH", "SERVICE", "MOUNTS", "ACCESS", "SIZE", "FROM", "NOTE"],
       rows
     ),
     lines([
@@ -305,7 +334,7 @@ const update = (app: boolean) =>
     "update",
     {
       id: instanceId,
-      path: target,
+      mount: mountArgument,
       ...sourceFlags,
       readOnly: Flag.Boolean("read-only").pipe(
         Flag.withDescription("Mount it read-only, or --no-read-only writable"),
@@ -330,30 +359,25 @@ const update = (app: boolean) =>
             `Pass ${sourceFlagNames}, or --read-only or --no-read-only.`
           )
         }
+        const query = yield* mountNamed(input.mount, input.service)
         yield* expectKind(input.id, app ? "app" : undefined, "mounts update")
         const { api } = yield* Hearth
         const updated = yield* api.mounts
-          .update({
-            params: { id: input.id },
-            query: {
-              target: input.path,
-              ...Option.match(input.service, {
-                onNone: () => ({}),
-                onSome: (service) => ({ service }),
-              }),
-            },
-            payload,
-          })
+          .update({ params: { id: input.id }, query, payload })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
         return answer(updated, (change) =>
-          changeLines(input.id, `Changed the mount at ${input.path}.`, change)
+          changeLines(
+            input.id,
+            `Changed the mount at ${change.mount?.target ?? input.mount}.`,
+            change
+          )
         )
       })
     )
   ).pipe(
     Command.withShortDescription("Change one of an App's mounts"),
     Command.withDescription(
-      "Change what one of an App's settings' mounts mounts, or whether it's read-only, keeping what isn't given. It's named by its path, and by --service where the same path is mounted in more than one. It applies when the App next deploys; a volume it no longer mounts stays, with its data."
+      "Change what one of an App's settings' mounts mounts, or whether it's read-only, keeping what isn't given. It's named by its path, and by --service where the same path is mounted in more than one, or by its ID. It applies when the App next deploys; a volume it no longer mounts stays, with its data."
     )
   )
 
@@ -362,36 +386,32 @@ const remove = (app: boolean) =>
     "remove",
     {
       id: instanceId,
-      path: target,
+      mount: mountArgument,
       service: serviceFlag(
         "Its Compose service, where the same path is mounted in more than one"
       ),
     },
     asking((input) =>
       Effect.gen(function* () {
+        const query = yield* mountNamed(input.mount, input.service)
         yield* expectKind(input.id, app ? "app" : undefined, "mounts remove")
         const { api } = yield* Hearth
         const removed = yield* api.mounts
-          .remove({
-            params: { id: input.id },
-            query: {
-              target: input.path,
-              ...Option.match(input.service, {
-                onNone: () => ({}),
-                onSome: (service) => ({ service }),
-              }),
-            },
-          })
+          .remove({ params: { id: input.id }, query })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
         return answer(removed, (change) =>
-          changeLines(input.id, `Unmounted ${input.path}.`, change)
+          changeLines(
+            input.id,
+            `Unmounted ${isPath(input.mount) ? input.mount : `mount ${input.mount}`}.`,
+            change
+          )
         )
       })
     )
   ).pipe(
     Command.withShortDescription("Remove one of an App's mounts"),
     Command.withDescription(
-      "Remove one of an App's settings' mounts, when it next deploys. A volume it mounted stays, with its data: delete it with `kiln volumes delete`."
+      "Remove one of an App's settings' mounts, named by its path (and --service where the same path is mounted in more than one) or by its ID, when it next deploys. A volume it mounted stays, with its data: delete it with `kiln volumes delete`."
     )
   )
 
