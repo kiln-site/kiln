@@ -5,6 +5,7 @@ import {
   CliForbidden,
   CliInvalid,
   CliNotFound,
+  type CliMountSourceRequest,
   appEnvironmentVariables,
   appFileRootId,
   relaySubject,
@@ -13,6 +14,7 @@ import {
   relaySaveFileInputSchema,
   ResourceKind,
   scopeType,
+  CliVolumeId,
   type CliAppConfig,
   type CliInstanceChange,
   type CliLogEvent,
@@ -59,10 +61,15 @@ import {
 import {
   appConfigPatchSchema,
   changeAppConfig,
+  changeAppMounts,
   changedAppEnvironment,
   getAppConfigHandler,
 } from "@/server/app-access"
 import { createAppInputSchema } from "@/server/apps"
+import { readAppStorage } from "@/server/app-storage.server"
+import { appMountChangesSchema } from "@/lib/app-mount-changes"
+import type { AppStorageMount } from "@/lib/app-storage"
+import type { AuthenticatedUser } from "@/lib/auth-session"
 import { getActivityForUser } from "@/server/activity-data.server"
 import {
   backUpTargets,
@@ -2144,6 +2151,185 @@ const volumes = HttpApiBuilder.group(CliApi, "volumes", (handlers) =>
     )
 )
 
+// The App whose mounts an ID names: only an App has mounts of its own here.
+const mountsOwner = (id: string) =>
+  Effect.gen(function* () {
+    const target = yield* located(id)
+    if (target.kind !== "app") {
+      return yield* lacks(
+        target,
+        (subject) => `${subject} has no mounts of its own; only an App has`
+      )
+    }
+    return { appId: target.id, relayId: target.relayId }
+  })
+
+const cliMount = (mount: AppStorageMount) => ({
+  id:
+    mount.origin.kind === "config"
+      ? mount.origin.mount.id
+      : mount.origin.mount.key,
+  origin:
+    mount.origin.kind === "config"
+      ? ("settings" as const)
+      : ("compose" as const),
+  service: mount.service,
+  target: mount.target,
+  readOnly: mount.readOnly,
+  source: mount.source,
+  notKept: mount.kept,
+  heldBy: mount.held,
+  awaitsDeploy: mount.awaitsDeploy,
+})
+
+// What a change asks a mount to mount, as its page's save takes it: a
+// volume named by its name is found among its Relay's, for someone who may
+// read them, or else among those the App uses.
+const mountSource = (
+  user: AuthenticatedUser,
+  app: { appId: string; relayId: string },
+  source: typeof CliMountSourceRequest.Type
+) =>
+  Effect.gen(function* () {
+    switch (source.type) {
+      case "new-volume":
+        return {
+          key: source.key,
+          name: source.name,
+          type: "new-volume" as const,
+        }
+      case "host":
+        return { path: source.path, type: "host" as const }
+      case "file":
+        return { content: source.content, type: "file" as const }
+      case "volume": {
+        if (Schema.is(CliVolumeId)(source.volume)) {
+          return { type: "volume" as const, volumeId: source.volume }
+        }
+        const { volumes } = yield* promiseEffect(() =>
+          relayVolumesFor(user, app.relayId)
+        ).pipe(
+          Effect.catchIf(Schema.is(PermissionDeniedError), () =>
+            promiseEffect(() => appVolumesFor(user, app))
+          )
+        )
+        const volume = yield* namedVolume(volumes, source.volume)
+        if (volume.id === null) {
+          return yield* new CliInvalid({
+            message: "The Relay's own data volume can't be mounted.",
+            retryable: false,
+          })
+        }
+        return { type: "volume" as const, volumeId: volume.id }
+      }
+    }
+  })
+
+// One change to what an App mounts, run as its page's save runs it, and
+// the mount it leaves where it was asked for, without a file's contents.
+const changeMounts = (
+  app: { appId: string; relayId: string },
+  change: unknown,
+  at: { readonly service?: string | null; readonly target: string } | null
+) =>
+  Effect.gen(function* () {
+    const changes = yield* validated(appMountChangesSchema, [change])
+    const { changed, mounts } = yield* operationFor(changeAppMounts, {
+      ...app,
+      changes,
+    })
+    const target = at?.target.replace(/(?<=.)\/+$/u, "")
+    const mount =
+      at === null
+        ? undefined
+        : mounts.find(
+            (candidate) =>
+              candidate.target === target &&
+              (at.service === undefined || candidate.service === at.service)
+          )
+    return {
+      changed,
+      mount: mount
+        ? {
+            id: mount.id,
+            service: mount.service,
+            target: mount.target,
+            readOnly: mount.readOnly,
+            source:
+              mount.source.type === "file"
+                ? { type: "file" as const }
+                : mount.source,
+          }
+        : null,
+      deployRequired: changed,
+    }
+  })
+
+const mounts = HttpApiBuilder.group(CliApi, "mounts", (handlers) =>
+  handlers
+    .handle("list", ({ params }) =>
+      Effect.gen(function* () {
+        const app = yield* mountsOwner(params.id)
+        const storage = yield* readAppStorage(yield* person, app)
+        return {
+          mounts: storage.mounts.map(cliMount),
+          unkept: storage.unkept,
+          pending: storage.pending,
+          composeKnown: storage.composeKnown,
+          volumesKnown: storage.volumesKnown,
+          measuring: storage.measuring,
+        }
+      }).pipe(refusals)
+    )
+    .handle("add", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const app = yield* mountsOwner(params.id)
+        const source = yield* mountSource(yield* person, app, payload.source)
+        const service = payload.service ?? null
+        return yield* changeMounts(
+          app,
+          {
+            kind: "add",
+            mount: {
+              readOnly: payload.readOnly,
+              service,
+              source,
+              target: payload.target,
+            },
+          },
+          { service, target: payload.target }
+        )
+      }).pipe(refusals)
+    )
+    .handle("update", ({ params, payload, query }) =>
+      Effect.gen(function* () {
+        const app = yield* mountsOwner(params.id)
+        const source =
+          payload.source === undefined
+            ? undefined
+            : yield* mountSource(yield* person, app, payload.source)
+        return yield* changeMounts(
+          app,
+          {
+            kind: "update",
+            named: query,
+            ...(payload.readOnly === undefined
+              ? {}
+              : { readOnly: payload.readOnly }),
+            ...(source === undefined ? {} : { source }),
+          },
+          query
+        )
+      }).pipe(refusals)
+    )
+    .handle("remove", ({ params, query }) =>
+      Effect.gen(function* () {
+        const app = yield* mountsOwner(params.id)
+        return yield* changeMounts(app, { kind: "remove", named: query }, null)
+      }).pipe(refusals)
+    )
+)
+
 /** Every endpoint's handler. */
 export const CliApiHandlersLive = Layer.mergeAll(
   account,
@@ -2160,5 +2346,6 @@ export const CliApiHandlersLive = Layer.mergeAll(
   activity,
   domains,
   ports,
-  volumes
+  volumes,
+  mounts
 )

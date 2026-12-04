@@ -83,6 +83,11 @@ import {
   CliSources,
   CliStartupRequest,
   CliUploadUrlRequest,
+  CliMountChange,
+  CliMountName,
+  CliMountRequest,
+  CliMountUpdateRequest,
+  CliMounts,
   CliVolumeInfo,
   CliVolumeName,
   CliVolumeRequest,
@@ -452,6 +457,35 @@ export class CliVolumesApi extends HttpApiGroup.make("volumes").add(
   }).middleware(CliChanges)
 ) {}
 
+/**
+ * What an App mounts, by its ID: its settings' mounts, which change one at a
+ * time as its page changes them, and what its Compose file mounts itself,
+ * which is changed in the file. One to change or remove is named as
+ * `CliMountName` says. A change applies when the App next deploys.
+ */
+export class CliMountsApi extends HttpApiGroup.make("mounts").add(
+  HttpApiEndpoint.get("list", "/instances/:id/mounts", {
+    params: instance,
+    success: CliMounts,
+  }),
+  HttpApiEndpoint.post("add", "/instances/:id/mounts", {
+    params: instance,
+    payload: CliMountRequest,
+    success: CliMountChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("update", "/instances/:id/mounts", {
+    params: instance,
+    query: CliMountName,
+    payload: CliMountUpdateRequest,
+    success: CliMountChange,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("remove", "/instances/:id/mounts", {
+    params: instance,
+    query: CliMountName,
+    success: CliMountChange,
+  }).middleware(CliChanges)
+) {}
+
 export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
@@ -468,6 +502,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliDomainsApi)
   .add(CliPortsApi)
   .add(CliVolumesApi)
+  .add(CliMountsApi)
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}

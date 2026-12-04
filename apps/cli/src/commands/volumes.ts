@@ -183,9 +183,10 @@ const create = Command.make(
         .create({ params: { id }, payload: { name } })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
       return answer(made, (saved) =>
-        line(
-          `Created volume ${saved.name} (${saved.id}) on Relay ${saved.relayId}.`
-        )
+        lines([
+          `Created volume ${saved.name} (${saved.id}) on Relay ${saved.relayId}.`,
+          `Mount it in an App: kiln mounts add <app-id> <path> --volume ${saved.id}`,
+        ])
       )
     })
   )

@@ -12,6 +12,7 @@ import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
+import { mounts } from "./commands/mounts.js"
 import { ports } from "./commands/ports.js"
 import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
@@ -53,7 +54,7 @@ const verbs = (kind: InstanceKind) => [
     ? [consoleCommand(kind), brick, startup, ports(kind)]
     : []),
   ...(kind === "app"
-    ? [ports(kind), env, config, source, autoDeploy, kilnFile]
+    ? [ports(kind), mounts(true), env, config, source, autoDeploy, kilnFile]
     : []),
   ...(kind === "database" ? [connections, connect, disconnect] : []),
 ]
@@ -103,6 +104,7 @@ export const kiln = Command.make("kiln").pipe(
         files,
         domains,
         ports(),
+        mounts(),
       ],
     },
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },

@@ -609,11 +609,11 @@ export async function getAppDeploymentSummaryHandler(data: {
  * head, for anyone who can read the app. Only that file: the path comes
  * from the app's source, never the request.
  */
-export async function getAppGitHubSourceFileHandler(data: {
-  appId: string
-  relayId: string
-}) {
-  const { app } = await authorizedApp(data, "app.read")
+export async function getAppGitHubSourceFileHandler(
+  user: AuthenticatedUser,
+  data: { appId: string; relayId: string }
+) {
+  const { app } = await authorizedAppFor(user, data, "app.read")
   const source =
     app.config.sourceType === "github"
       ? await runAppEffect(
