@@ -370,9 +370,9 @@ export interface ActivityAuditEvent {
   readonly actor: AuditActor
   readonly id: string
   /**
-   * When its operation ended: after every request it sent ran, so never
-   * older than its Relay's records of them, and never before a change it
-   * made happened.
+   * When its operation ended, by Hearth's clock: after every request it
+   * sent ran and every change it made happened. A Relay's clock may say
+   * otherwise of its records of those requests.
    */
   readonly occurredAt: number
   /** The run of its operation, which the requests it sent name. */
