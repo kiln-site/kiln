@@ -309,11 +309,20 @@ const list = Command.make(
       const found = yield* api.domains.list({ params: { id } })
       return answer(found, ({ domains }) => {
         // A name Hearth has no DNS record for has neither proxy nor status:
-        // say so once, rather than leave the dashes to guesswork.
+        // say so once, rather than leave the dashes to guesswork. A name
+        // another row shows the DNS of, as a join address, isn't one.
+        const recorded = new Set(
+          domains
+            .filter((domain) => domain.status !== null)
+            .map((domain) => domain.hostname)
+        )
         const outside = [
           ...new Set(
             domains
-              .filter((domain) => domain.status === null)
+              .filter(
+                (domain) =>
+                  domain.status === null && !recorded.has(domain.hostname)
+              )
               .map((domain) => domain.hostname)
           ),
         ]

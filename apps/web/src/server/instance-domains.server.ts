@@ -2,6 +2,7 @@ import {
   instanceNouns,
   NO_ROUTE_PATH,
   primaryWebRoute,
+  relaySubject,
   relayInstanceWebRouteInputSchema,
   scopeType,
   type RelayInstanceWebRoute,
@@ -326,6 +327,11 @@ const webDomain = (
   }
 }
 
+// Whether a route answers on a name, its `www` name included: how the
+// Network page tells an App's own generated address that nothing routes.
+const served = (route: RelayInstanceWebRoute, hostname: string) =>
+  webRouteHostnames(route).includes(hostname)
+
 // A name an App holds that nothing routes yet, as its own generated
 // address is until a route points it somewhere.
 const unroutedDomain = (row: Address): InstanceDomain => ({
@@ -649,9 +655,6 @@ const appDomains: DomainKind = {
       const rows = yield* listResourceWebHostnamesEffect(resource)
       const names = new Map(rows.map((row) => [row.hostname, row]))
       const primary = primaryRouteId(state)
-      // Its own generated address that no route serves, as the Network
-      // page finds it: by the routes its Relay has, `www` names included.
-      const served = new Set(state.routes.flatMap(webRouteHostnames))
       return [
         ...state.routes.map((route) =>
           webDomain(route, names, route.id === primary)
@@ -661,7 +664,7 @@ const appDomains: DomainKind = {
             (row) =>
               row.generated &&
               row.status !== "removing" &&
-              !served.has(row.hostname)
+              !state.routes.some((route) => served(route, row.hostname))
           )
           .map(unroutedDomain),
       ]
@@ -670,20 +673,33 @@ const appDomains: DomainKind = {
     addRoute(caller, { ...target, kind: "app" }, input),
   update: (caller, target, update) =>
     updateRoute(caller, { ...target, kind: "app" }, update),
-  // Its own generated address that nothing routes goes with its record;
-  // anything else is the web route there.
+  // Its own generated address that no route serves, found as listing
+  // finds it, goes with its record; anything else is the web route there.
+  // Asking the routes first means a route whose name's row hasn't caught
+  // up is removed rather than its name released from under it.
   remove: (caller, target, at) =>
     Effect.gen(function* () {
+      const resource = resourceOf(target)
       const unrouted =
         at.path === undefined
-          ? (yield* listResourceWebHostnamesEffect(resourceOf(target))).find(
+          ? (yield* listResourceWebHostnamesEffect(resource)).find(
               (row) =>
-                row.generated && !row.routed && row.hostname === at.hostname
+                row.generated &&
+                row.status !== "removing" &&
+                row.hostname === at.hostname
             )
           : undefined
       if (unrouted) {
-        yield* runOperation(releaseHostname, { id: unrouted.id }, caller)
-        return
+        const state = yield* promiseEffect(() =>
+          getWebRoutesHandler(
+            { person: caller.user, subject: relaySubject(caller) },
+            resource
+          )
+        )
+        if (!state.routes.some((route) => served(route, at.hostname))) {
+          yield* runOperation(releaseHostname, { id: unrouted.id }, caller)
+          return
+        }
       }
       yield* removeRoute(caller, { ...target, kind: "app" }, at)
     }),
