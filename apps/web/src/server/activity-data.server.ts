@@ -13,6 +13,7 @@ import { Effect, Schema } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
+import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import {
   activityForOperation,
@@ -233,8 +234,14 @@ export async function getActivityForUser(
     const seen = new Set<string>()
     let page = query
     let cut: number | null = null
+    // Within one request's time in all. A page after the first that fails
+    // or runs out of it leaves what was read, cut where it stopped.
+    const budget = AbortSignal.timeout(10_000)
     for (let turn = 0; turn < 4; turn += 1) {
-      const batch = await listAudits(relay, page)
+      const read = () => listAudits(relay, page, budget)
+      const batch =
+        turn === 0 ? await read() : await recoverPromise(read, () => null)
+      if (!batch) break
       const fresh = batch.filter((record) => !seen.has(record.id))
       for (const record of fresh) seen.add(record.id)
       records.push(...fresh)
@@ -411,9 +418,10 @@ export async function getActivityForUser(
       }
     }
   }
-  // The runs whose Relay records are in view: their change is, whatever
-  // the two machines' clocks say of when each was recorded.
-  const inView = new Set<string>()
+  // A change Hearth's record stands for shows at the latest either side
+  // recorded it: never before its Relay records in view, whatever the two
+  // machines' clocks say, so it stands where they would have.
+  const recordedAt = new Map<string, number>()
   const fromRelay = (
     relay: PersistedRelay,
     records: ReadonlyArray<RelayAuditRecord>
@@ -421,10 +429,24 @@ export async function getActivityForUser(
     records
       .filter((record) => {
         if (!replaced(relay, record)) return true
-        inView.add(record.details.hearthOperationId as string)
+        const run = instanceKey(
+          relay.id,
+          record.details.hearthOperationId as string
+        )
+        recordedAt.set(
+          run,
+          Math.max(recordedAt.get(run) ?? record.occurredAt, record.occurredAt)
+        )
         return false
       })
       .map(relayItem)
+  const fromHearth = (event: ActivityAuditEvent) =>
+    hearthItem(
+      event,
+      event.operationId
+        ? recordedAt.get(instanceKey(event.relayId, event.operationId))
+        : undefined
+    )
 
   // Each source is read newest first up to the limit, a Relay's and each
   // copy's history apart, so where one was cut short what's older than
@@ -461,20 +483,13 @@ export async function getActivityForUser(
     ),
     ...hearthEvents.flatMap(({ events, relay }) =>
       events
+        .map(fromHearth)
         .filter(
-          (event) =>
-            event.occurredAt >=
-              since(relayCuts.get(relay.id), hearthCuts.get(relay.id)) ||
-            (event.operationId !== null &&
-              inView.has(event.operationId) &&
-              event.occurredAt >= since(hearthCuts.get(relay.id)))
+          (item) =>
+            item.occurredAt >=
+            since(relayCuts.get(relay.id), hearthCuts.get(relay.id))
         )
-        .map((event) => ({
-          copy: null,
-          heirs: [],
-          item: hearthItem(event),
-          relay,
-        }))
+        .map((item) => ({ copy: null, heirs: [], item, relay }))
     ),
   ]
   // An event of a server someone can see is shown once, as its, with each
@@ -518,7 +533,7 @@ export async function getActivityForUser(
     const hearthRecords =
       inheritedHearth.get(`${relay.id}:${instanceId}:${until}`) ?? []
     const cut = since(oldest(records ?? []), oldest(hearthRecords))
-    for (const item of [...relayRecords, ...hearthRecords.map(hearthItem)]) {
+    for (const item of [...relayRecords, ...hearthRecords.map(fromHearth)]) {
       if (item.occurredAt < cut) continue
       for (const copy of copies) {
         if (item.occurredAt <= copy.until) {
@@ -736,16 +751,20 @@ function sameTarget(record: RelayAuditRecord, target: AuditTarget): boolean {
   return id === target.id
 }
 
-// Its target as the Relay's records of the requests it sent name it. It
-// names no permission a Relay checked: Hearth checked who may.
-function hearthItem(event: ActivityAuditEvent): ActivityItem {
+// Its target as the Relay's records of the requests it sent name it, at
+// the latest it or they were recorded (`recordedAt`). It names no
+// permission a Relay checked: Hearth checked who may.
+function hearthItem(
+  event: ActivityAuditEvent,
+  recordedAt: number | undefined
+): ActivityItem {
   const kind = Schema.is(ResourceType)(event.target.kind)
     ? instanceKind(event.target.kind)
     : null
   const shown = activityForOperation(event.action, kind ?? "server")
   return {
     key: `hearth:${event.id}`,
-    occurredAt: event.occurredAt,
+    occurredAt: Math.max(event.occurredAt, recordedAt ?? event.occurredAt),
     instanceId: kind === "server" ? event.target.id : null,
     appId: kind === "app" ? event.target.id : null,
     databaseId: kind === "database" ? event.target.id : null,
