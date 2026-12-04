@@ -86,6 +86,14 @@ Every run goes through the same steps, in one `Operations.<name>` span:
    audit or publish is logged and never turns a change that went through
    into an error.
 
+Every request it sends a Relay names it (`parent`), and the Relay keeps
+its name in that request's audit record (`hearthOperation`). Activity,
+which lists the Relays' audit, names a change by the operation that made
+it where it has a name for it (`apps/web/src/lib/activity.ts`), so one
+operation reads the same for every kind whatever request carried it: an
+App's port change reaches its Relay only as the volumes its configuration
+names (`app.volumes.write`), a game server's as its port allocations.
+
 Errors keep their type for the caller. A refusal is `OperationBusyError`,
 whose message is what the person sees.
 

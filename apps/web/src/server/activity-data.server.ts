@@ -11,6 +11,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
 import {
+  activityChangeId,
   activityLabelForAudit,
   activityPermissionForAudit,
   activitySourceForAudit,
@@ -369,7 +370,7 @@ export async function getActivityForUser(
     return null
   }
 
-  const entries = visibleAudits
+  const entries = oneRowPerChange(visibleAudits)
     .map(({ copy, heirs, record, relay: recordedRelay }) => {
       // An event of the server a copy came from, shown as the copy's.
       const relay = copy
@@ -440,6 +441,35 @@ interface LineageRow extends RowDataPacket {
   finished_at: number | string
   source_instance_id: string
   source_relay_id: string
+}
+
+// A change named by the Hearth operation that made it is one row, however
+// many requests carried it to its Relay: the one that says which
+// permission its Relay checked, if any does.
+function oneRowPerChange(
+  audits: ReadonlyArray<VisibleAudit>
+): Array<VisibleAudit> {
+  const shown = new Map<string, VisibleAudit>()
+  const rows: Array<VisibleAudit | string> = []
+  for (const audit of audits) {
+    const change = activityChangeId(audit.record)
+    if (change === null) {
+      rows.push(audit)
+      continue
+    }
+    const key = [
+      audit.relay.id,
+      change,
+      audit.copy?.relayId ?? "",
+      audit.copy?.instanceId ?? "",
+    ].join(":")
+    const kept = shown.get(key)
+    if (!kept) rows.push(key)
+    if (!kept || typeof kept.record.details.permission !== "string") {
+      shown.set(key, audit)
+    }
+  }
+  return rows.map((row) => (typeof row === "string" ? shown.get(row)! : row))
 }
 
 interface VisibleAudit {

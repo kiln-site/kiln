@@ -994,6 +994,7 @@ function authenticateSocket(
         ...(request.parent
           ? {
               "kiln.operation.id": request.parent.operationId,
+              "kiln.operation.name": request.parent.name,
               "kiln.operation.step": request.parent.step,
             }
           : {}),
@@ -1448,7 +1449,11 @@ function auditDetailsForRequest(
   result: unknown
 ): Readonly<Record<string, unknown>> {
   const details: Record<string, unknown> = { operation: request.operation }
+  // What was asked of Hearth, which Activity names the change by: an App's
+  // port change reaches its Relay only as the volumes its configuration
+  // names (`app.volumes.write`).
   if (request.parent) {
+    details.hearthOperation = request.parent.name
     details.hearthOperationId = request.parent.operationId
     details.hearthOperationStep = request.parent.step
   }

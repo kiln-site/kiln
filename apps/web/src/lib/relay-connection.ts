@@ -76,6 +76,7 @@ import type { RelayConnectionCredentials } from "@/lib/relay-registry"
 import { resolveSftpAuthorization } from "@/lib/sftp-authorization"
 import { relayControlFailureError } from "@/lib/relay-control-errors"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { CurrentOperation } from "@/operations/current"
 import { relayPausedError } from "@/lib/relay-availability"
 import {
   countHearthRefusal,
@@ -155,11 +156,9 @@ export interface RelayRequestFrame {
   readonly journal?: RelayJournal | undefined
   /**
    * The Hearth operation it's a step of, and which step, for the Relay's
-   * traces and audit.
+   * traces and audit. Left out, it's the operation it's sent in, if any.
    */
-  readonly parent?:
-    | { readonly operationId: string; readonly step: string }
-    | undefined
+  readonly parent?: RelayControlRequest["parent"]
 }
 
 /**
@@ -1157,8 +1156,8 @@ class RelayConnection {
     { journal, parent }: Omit<RelayRequestFrame, "operationId"> = {}
   ) {
     return this.#connectEffect().pipe(
-      Effect.andThen(relayTraceparent),
-      Effect.flatMap((traceparent) => {
+      Effect.andThen(Effect.all([relayTraceparent, CurrentOperation])),
+      Effect.flatMap(([traceparent, running]) => {
         if (operation === "relay.snapshot" && this.#hasPushedSnapshot) {
           const snapshot = this.#pushedSnapshot
           this.#hasPushedSnapshot = false
@@ -1187,6 +1186,17 @@ class RelayConnection {
             )
           )
         }
+        // The Relay's audit names the change by what was asked of Hearth;
+        // an operation that isn't durable is its own one step.
+        const sentFor =
+          parent ??
+          (running
+            ? {
+                name: running.name,
+                operationId: running.id,
+                step: running.name,
+              }
+            : null)
         const id = randomUUID()
         const duration = Math.min(
           Math.max(timeoutMs, 1),
@@ -1201,7 +1211,7 @@ class RelayConnection {
           ...(journal ? { journalId: journal.journalId } : {}),
           operation,
           ...(operationId ? { operationId } : {}),
-          ...(parent ? { parent } : {}),
+          ...(sentFor ? { parent: sentFor } : {}),
           payload,
           ...(subject ? { subject } : {}),
           timeoutMs: duration,

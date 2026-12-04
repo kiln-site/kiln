@@ -225,7 +225,7 @@ const settle = <A, R>(
     const relay = yield* promiseEffect(() => activeRelay(options.relayId))
     const operation = yield* CurrentOperation
     const parent = operation
-      ? { operationId: operation.id, step: options.name }
+      ? { name: operation.name, operationId: operation.id, step: options.name }
       : undefined
     const send = Effect.all([
       options.sendPayload ?? Effect.succeed(options.payload),
