@@ -8,6 +8,7 @@ import {
   isRelayFileRoot,
   parseCliRelaySubject,
   relayOperationRetentionMs,
+  scopeType,
 } from "@workspace/contracts"
 import type {
   RelayControlOperation,
@@ -319,10 +320,13 @@ function answeredOutcome(answer: RelayOperationLookup): {
 /**
  * Records a Hearth operation that ended: who ran it, on what, and how it
  * went. A failure keeps only its error's tag, as a Relay change's does.
+ * One that's Activity's record of its change (`activity`) is shown there
+ * in place of the Relay records of the requests it sent.
  */
 export const recordOperationAudit = Effect.fn("audit.recordOperation")(
   function* (input: {
     readonly action: string
+    readonly activity: boolean
     readonly actor: AuditActor
     readonly errorCode?: string | undefined
     readonly finishedAt: number
@@ -338,8 +342,8 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
       `INSERT INTO ${databaseTable("audit_event")}
          (id, occurred_at, finished_at, actor_kind, actor_user_id,
           actor_credential_id, action, target_kind, target_id, relay_id,
-          operation_id, outcome, error_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          operation_id, outcome, error_code, activity)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         randomUUID(),
         input.occurredAt,
@@ -354,10 +358,152 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
         input.operationId,
         input.outcome,
         input.errorCode?.slice(0, 64) ?? null,
+        input.activity,
       ]
     )
   }
 )
+
+/** One of Hearth's audit records that Activity shows (`activity`). */
+export interface ActivityAuditEvent {
+  readonly action: string
+  readonly actor: AuditActor
+  readonly id: string
+  /**
+   * When its operation ended, by Hearth's clock: after every request it
+   * sent ran and every change it made happened. A Relay's clock may say
+   * otherwise of its records of those requests.
+   */
+  readonly occurredAt: number
+  /** The run of its operation, which the requests it sent name. */
+  readonly operationId: string | null
+  readonly relayId: string
+  readonly target: AuditTarget
+}
+
+/**
+ * Which of those records on one Relay someone's Activity reads, as it reads
+ * that Relay's audit: everything there, every game server's, or those of
+ * the game servers named.
+ */
+export interface ActivityAuditQuery {
+  readonly from?: number | undefined
+  readonly to?: number | undefined
+  readonly limit: number
+  readonly relayId: string
+  readonly reach:
+    | { readonly kind: "relay" }
+    | { readonly kind: "servers" }
+    | { readonly kind: "server"; readonly ids: ReadonlyArray<string> }
+}
+
+interface ActivityAuditRow extends RowDataPacket {
+  action: string
+  actor_credential_id: string | null
+  actor_kind: AuditActor["kind"]
+  actor_user_id: string | null
+  finished_at: number | string
+  id: string
+  operation_id: string | null
+  relay_id: string
+  target_id: string
+  target_kind: string
+}
+
+/**
+ * The newest records Activity shows that a query reaches on its Relay, by
+ * when each operation ended, newest first: one statement that walks
+ * `audit_event_activity_idx` back from the newest on that Relay and stops
+ * at the limit.
+ */
+export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
+  function* (query: ActivityAuditQuery) {
+    const { reach } = query
+    if (reach.kind === "server" && reach.ids.length === 0) return []
+    const database = yield* Database
+    const rows = yield* database.queryRows<ActivityAuditRow>(
+      "audit.listActivity",
+      `SELECT id, finished_at, actor_kind, actor_user_id,
+              actor_credential_id, action, target_kind, target_id, relay_id,
+              operation_id
+         FROM ${databaseTable("audit_event")}
+        WHERE activity = 1 AND relay_id = ?
+          ${query.from === undefined ? "" : "AND finished_at >= ?"}
+          ${query.to === undefined ? "" : "AND finished_at <= ?"}
+          ${reach.kind === "relay" ? "" : "AND target_kind = ?"}
+          ${
+            reach.kind === "server"
+              ? `AND target_id IN (${reach.ids.map(() => "?").join(", ")})`
+              : ""
+          }
+        ORDER BY finished_at DESC, id DESC
+        LIMIT ?`,
+      [
+        query.relayId,
+        ...(query.from === undefined ? [] : [query.from]),
+        ...(query.to === undefined ? [] : [query.to]),
+        ...(reach.kind === "relay" ? [] : [scopeType("server")]),
+        ...(reach.kind === "server" ? reach.ids : []),
+        Math.max(query.limit, 1),
+      ]
+    )
+    return rows.map((row): ActivityAuditEvent => ({
+      action: row.action,
+      actor: {
+        credentialId: row.actor_credential_id,
+        kind: row.actor_kind,
+        userId: row.actor_user_id,
+      },
+      id: row.id,
+      occurredAt: Number(row.finished_at),
+      operationId: row.operation_id,
+      relayId: row.relay_id,
+      target: { id: row.target_id, kind: row.target_kind },
+    }))
+  }
+)
+
+interface ActivityRunRow extends RowDataPacket {
+  operation_id: string
+  relay_id: string
+  target_id: string
+  target_kind: string
+}
+
+/**
+ * Of some operation runs, those Activity shows by Hearth's record, with
+ * the Relay and the target each was on, whenever it happened: a Relay's
+ * record of a request one of them sent is left out wherever it falls, as
+ * the run is shown once by Hearth's. By `audit_event_operation_unique`.
+ */
+export const findActivityRuns = Effect.fn("audit.findActivityRuns")(function* (
+  operationIds: ReadonlyArray<string>
+) {
+  const database = yield* Database
+  const runs = new Map<
+    string,
+    { readonly relayId: string; readonly target: AuditTarget }
+  >()
+  const unique = [...new Set(operationIds)]
+  for (let start = 0; start < unique.length; start += 500) {
+    const batch = unique.slice(start, start + 500)
+    const rows = yield* database.queryRows<ActivityRunRow>(
+      "audit.findActivityRuns",
+      `SELECT operation_id, relay_id, target_kind, target_id
+           FROM ${databaseTable("audit_event")}
+          WHERE operation_id IN (${batch.map(() => "?").join(", ")})
+            AND activity = 1 AND relay_id IS NOT NULL`,
+      batch
+    )
+    for (const row of rows) {
+      runs.set(row.operation_id, {
+        relayId: row.relay_id,
+        target: { id: row.target_id, kind: row.target_kind },
+      })
+    }
+  }
+  return runs
+})
 
 interface PendingRow extends RowDataPacket {
   id: string

@@ -642,6 +642,44 @@ describe("Relay control socket", () => {
     }
   })
 
+  it("keeps in its audit the Hearth operation run a change was sent for", async () => {
+    const relay = await startRelay()
+    const hearth = await relay.pair()
+    const { inbox, socket } = await relay.connect(hearth)
+    const appId = "b".repeat(12)
+
+    // An App's port change reaches its Relay only as the volumes its
+    // configuration names; Activity shows Hearth's record of the run in
+    // its place.
+    const run = randomUUID()
+    const id = sendRequest(
+      socket,
+      "app.volumes.write",
+      { appId, volumeIds: [] },
+      {
+        operationId: randomUUID(),
+        parent: {
+          name: "instance.port.add",
+          operationId: run,
+          step: "instance.port.add",
+        },
+      }
+    )
+    expect(((await inbox.next()) as { replyTo?: string }).replyTo).toBe(id)
+
+    const recorded = async () =>
+      (await relay.run(relay.state.listAudits({ limit: 200 }))).find(
+        (record) => record.details.appId === appId
+      )
+    await until(async () => (await recorded()) !== undefined)
+    expect((await recorded())?.details).toMatchObject({
+      appId,
+      hearthOperation: "instance.port.add",
+      hearthOperationId: run,
+      operation: "app.volumes.write",
+    })
+  })
+
   it("closes a session on its next request once the client is revoked in state", async () => {
     const relay = await startRelay()
     const hearth = await relay.pair()
@@ -1114,6 +1152,11 @@ function sendRequest(
   payload: unknown,
   overrides: {
     readonly operationId?: string
+    readonly parent?: {
+      readonly name: string
+      readonly operationId: string
+      readonly step: string
+    }
   } = {}
 ): string {
   const id = randomBytes(12).toString("hex")

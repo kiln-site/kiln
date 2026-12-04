@@ -76,6 +76,9 @@ import type { RelayConnectionCredentials } from "@/lib/relay-registry"
 import { resolveSftpAuthorization } from "@/lib/sftp-authorization"
 import { relayControlFailureError } from "@/lib/relay-control-errors"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { CurrentOperation } from "@/operations/current"
+import { shownInActivity } from "@/lib/activity"
+import { publishActivity } from "@/lib/activity-realtime.server"
 import { relayPausedError } from "@/lib/relay-availability"
 import {
   countHearthRefusal,
@@ -155,11 +158,9 @@ export interface RelayRequestFrame {
   readonly journal?: RelayJournal | undefined
   /**
    * The Hearth operation it's a step of, and which step, for the Relay's
-   * traces and audit.
+   * traces and audit. Left out, it's the operation it's sent in, if any.
    */
-  readonly parent?:
-    | { readonly operationId: string; readonly step: string }
-    | undefined
+  readonly parent?: RelayControlRequest["parent"]
 }
 
 /**
@@ -369,25 +370,29 @@ async function relaySend(
   frame: RelayRequestFrame
 ): Promise<unknown> {
   const connection = connectionFor(relay)
-  const result = await runAppEffect(
+  const { result, sentFor } = await runAppEffect(
     `relay.rpc.${operation}`,
-    connection.request(
-      operation,
-      payload,
-      timeoutMs,
-      subject,
-      frame.operationId,
-      frame
-    ),
+    Effect.all({
+      result: connection.request(
+        operation,
+        payload,
+        timeoutMs,
+        subject,
+        frame.operationId,
+        frame
+      ),
+      sentFor: CurrentOperation,
+    }),
     { signal }
   )
-  if (subject && isAuditedRelayControlOperation(operation)) {
-    publishRealtimeChange({
-      audience: { kind: "relays", relayIds: [relay.id] },
-      scope: { relayId: relay.id },
-      topics: ["activity"],
-      type: "hearth.invalidate",
-    })
+  // A change Activity shows by Hearth's record of it is told of once that
+  // is written, so a page never shows the request alone meanwhile.
+  if (
+    subject &&
+    isAuditedRelayControlOperation(operation) &&
+    !(sentFor && shownInActivity(sentFor.name))
+  ) {
+    publishActivity(relay.id)
   }
   return result
 }
@@ -1157,8 +1162,8 @@ class RelayConnection {
     { journal, parent }: Omit<RelayRequestFrame, "operationId"> = {}
   ) {
     return this.#connectEffect().pipe(
-      Effect.andThen(relayTraceparent),
-      Effect.flatMap((traceparent) => {
+      Effect.andThen(Effect.all([relayTraceparent, CurrentOperation])),
+      Effect.flatMap(([traceparent, running]) => {
         if (operation === "relay.snapshot" && this.#hasPushedSnapshot) {
           const snapshot = this.#pushedSnapshot
           this.#hasPushedSnapshot = false
@@ -1187,6 +1192,18 @@ class RelayConnection {
             )
           )
         }
+        // The operation run it's sent for, which the Relay's audit keeps
+        // for Activity to match Hearth's record of the change by; one that
+        // isn't durable is its own one step.
+        const sentFor =
+          parent ??
+          (running
+            ? {
+                name: running.name,
+                operationId: running.id,
+                step: running.name,
+              }
+            : null)
         const id = randomUUID()
         const duration = Math.min(
           Math.max(timeoutMs, 1),
@@ -1201,7 +1218,7 @@ class RelayConnection {
           ...(journal ? { journalId: journal.journalId } : {}),
           operation,
           ...(operationId ? { operationId } : {}),
-          ...(parent ? { parent } : {}),
+          ...(sentFor ? { parent: sentFor } : {}),
           payload,
           ...(subject ? { subject } : {}),
           timeoutMs: duration,

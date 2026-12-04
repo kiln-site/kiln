@@ -6,7 +6,7 @@ import {
   type RelayPowerAction,
   type ResourceType,
 } from "@workspace/contracts"
-import { Effect, Schema } from "effect"
+import { Effect, Predicate, Schema } from "effect"
 
 import { InvalidRequestError } from "@/effect/errors"
 import {
@@ -149,6 +149,13 @@ const instanceVerb = <Input extends InstanceTarget, Answer>(verb: {
       }),
     locks: ({ context }) => context.prepared.locks,
     run: ({ context }) => context.prepared.run,
+    // A kind whose verb says it changed nothing, as an App's port saved as
+    // it already stood, made no change to show.
+    changed: (answer) =>
+      !(
+        Predicate.isObject(answer) &&
+        (answer as { readonly changed?: unknown }).changed === false
+      ),
     audit: ({ context: { target } }) => auditOf(target),
   })
 

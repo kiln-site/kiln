@@ -463,6 +463,68 @@ on its own, such as backup reconciliation, aren't audited here; the Relay's
 journal and audit still record them. `listAuditEvents` reads the audit,
 newest first, optionally for one resource.
 
+### What Activity shows
+
+Activity reads two sources and shows each change once:
+
+- **Hearth's record of a change it owns.** Each Hearth operation records
+  itself in `kiln_audit_event` once it ends (see
+  [Hearth operations](hearth-operations.md)). Where the operation is one
+  Activity names (`activityForOperation` in
+  [`activity.ts`](../apps/web/src/lib/activity.ts)) and it succeeded and
+  changed something (`changed`), its row is marked `activity` and is
+  Activity's record of the change, shown at when the operation ended, after
+  every request it sent ran, and named
+  the same for every kind: a port added to a game server or an App, a
+  limit changed on any instance, an App's configuration or source saved,
+  its Brick detached or its Kiln file let go. It shows even when the
+  change never reached a Relay, as an App's saved port whose Relay
+  couldn't be told.
+- **The Relays' audit,** for everything else: what only a Relay sees, and
+  changes not yet named by a Hearth operation.
+
+Every request Hearth sends inside an operation names it (`parent`: its
+name, its run's ID and, for a durable one, its step). The Relay keeps those
+in the request's audit record (`hearthOperation`, `hearthOperationId`,
+`hearthOperationStep`). A Relay record is left out when Hearth's record
+stands for its run (`findActivityRuns`, by the run's ID, whatever range is
+shown and whatever Activity names now) and it's about the same Relay and
+instance; one about another instance is a change of its own and stays.
+The Relays' audit is read first, then the runs it names are looked up,
+then Hearth's records, whose runs are matched too, so one written meanwhile
+is shown once. Hearth's row names no permission a Relay checked, since
+Hearth checked who may. A row written before its operation was one
+Activity names isn't marked, so its change still shows by its Relay's
+records, as before.
+
+Like the rest of Hearth's audit, the record is written after the change,
+off its path, and best effort: if it can't be written the change still
+stands, and shows by whatever its Relay recorded. An operation that
+succeeded is taken to have made its change, unless its `changed` says
+from its answer that it made none.
+
+`listActivityAuditEvents` reads one Relay's records the way that Relay's
+audit would be read for the person: everything there if they may read its
+audit, every game server's if they read every game server on it, or those
+of the game servers they may read. An App's or a database's shows only to
+whoever reads its Relay's audit. Each is one statement that walks
+`audit_event_activity_idx` (`activity`, `relay_id`, `finished_at`) back from
+the newest on that Relay in the range and stops at the limit: one per Relay
+shown and one per copied server's history, as the Relays' audit is asked,
+and the runs the Relay records in view name are looked up 500 at a time.
+
+Each Relay's two sources are read newest first up to the same limit, and
+so is each copied server's history. A Relay record that Hearth's stands
+for takes none of it: a full page some of which is replaced is followed by
+up to three more, from where it stopped, for as many as were replaced, all
+within one request's time; one of those that fails leaves what was read.
+What's older than where either source still stopped short is left out of
+the other, and that Relay is marked as having reached the limit, so what's
+shown is everything since then. Hearth's record shows at when its
+operation ended, whatever range it's read in: a change that ended before
+where a source stopped is beyond what's shown, like any older record, and
+narrowing the range shows it.
+
 ## Paused Relays
 
 Pausing a Relay freezes it. Its game servers keep running, but nothing on it

@@ -211,6 +211,8 @@ const unfollowKilnFile = resourceOperation({
     publishAppChange(relay.id, false)
     return { changed: true }
   },
+  // One already let go of by the time its lane was held changed nothing.
+  changed: ({ changed }) => changed,
 })
 
 /**

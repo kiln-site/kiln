@@ -86,6 +86,18 @@ Every run goes through the same steps, in one `Operations.<name>` span:
    audit or publish is logged and never turns a change that went through
    into an error.
 
+Every request it sends a Relay names it (`parent`), and the Relay keeps
+that in the request's audit record. An operation that Activity names
+(`activityForOperation` in `apps/web/src/lib/activity.ts`) is shown there
+by its own audit record once it succeeds, unless its `changed` says from
+its answer that it changed nothing, and its Relay requests aren't
+shown beside it, so it reads the same for every kind whatever requests
+carried it: an App's port change reaches its Relay only as the volumes its
+configuration names, a game server's as its port allocations. Its record
+tells an open Activity page once it's written. To name another, add it
+there. See
+[What Activity shows](relay-operations.md#what-activity-shows).
+
 Errors keep their type for the caller. A refusal is `OperationBusyError`,
 whose message is what the person sees.
 

@@ -16,6 +16,8 @@ import { Cause, Clock, Duration, Effect, Exit, Metric, Schema } from "effect"
 
 import { Database } from "@/effect/database"
 import { runAppEffect } from "@/effect/runtime"
+import { shownInActivity } from "@/lib/activity"
+import { publishActivity } from "@/lib/activity-realtime.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   recordOperationAudit,
@@ -113,6 +115,12 @@ export interface Operation<Input, Context, A, E, R> {
       readonly operationId: string
     }
   ) => Effect.Effect<A, E, R>
+  /**
+   * Whether a run that succeeded changed anything, from what it answered,
+   * for one Activity shows by its audit: one that changed nothing isn't
+   * shown. Left out, every run that succeeded did.
+   */
+  readonly changed?: (result: A) => boolean
   /** What the audit records it changed, if anything worth recording. */
   readonly audit?: (
     args: OperationArgs<Input> & { readonly context: Context }
@@ -681,11 +689,21 @@ const afterRun = <Input, Context, A, E>(
     const errorCode = Exit.isFailure(exit)
       ? errorTag(Cause.squash(exit.cause))
       : undefined
+    // A change it made, by an operation Activity names, is shown there by
+    // this record once it's written, and an open Activity page is told
+    // then, as it's told of the requests it sent only now: one that failed
+    // shows those as they are.
+    const shown = shownInActivity(definition.name)
     yield* Effect.try(() => audit({ ...args, context })).pipe(
       Effect.flatMap((target) =>
         target
           ? recordOperationAudit({
               action: definition.name,
+              activity:
+                shown &&
+                Exit.isSuccess(exit) &&
+                (definition.changed?.(exit.value) ?? true) &&
+                Boolean(target.relayId),
               actor: args.actor,
               errorCode,
               finishedAt: timing.finishedAt,
@@ -694,7 +712,13 @@ const afterRun = <Input, Context, A, E>(
               outcome: Exit.isSuccess(exit) ? "succeeded" : "failed",
               relayId: target.relayId ?? null,
               target: { id: target.id, kind: target.kind },
-            })
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (shown && target.relayId) publishActivity(target.relayId)
+                })
+              )
+            )
           : Effect.void
       ),
       Effect.catchCause((cause) =>
