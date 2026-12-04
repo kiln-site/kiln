@@ -50,7 +50,7 @@ import {
   brickVolumeLocks,
   brickVolumeMounts,
   brickVolumes,
-  makeBrickVolumes,
+  makeKilnVolumes,
   type BrickVolume,
 } from "@/server/app-brick-volumes.server"
 import { appBrickFolders, installedAppBrick } from "@/server/app-bricks.server"
@@ -535,7 +535,7 @@ export async function provisionConfiguredApp(
 ) {
   const { id, volumes } = app
   const subject = relaySubject(caller)
-  await makeBrickVolumes(subject, relay, volumes)
+  await makeKilnVolumes(subject, relay, volumes)
   const cancel = () =>
     databaseRpc(
       relay,

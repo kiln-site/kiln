@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import {
   appMountsSchema,
   relayVolumeNameSchema,
@@ -37,15 +37,10 @@ import { Switch } from "@workspace/ui/components/switch"
 import { Textarea } from "@workspace/ui/components/textarea"
 
 import {
-  useAppConfigSave,
-  type EditableAppConfig,
+  useAppMountsSave,
   type SaveNext,
 } from "@/components/app/app-config-dialogs"
-import {
-  withMadeVolume,
-  type DraftSource,
-  type MountDraft,
-} from "@/components/app/app-mount-drafts"
+import type { DraftSource, MountDraft } from "@/components/app/app-mount-drafts"
 import { appServices, type App } from "@/components/app/app-presentation"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { VolumeCard, volumeCardMeta } from "@/components/volumes/volume-card"
@@ -57,9 +52,12 @@ import {
   VolumeSpecProblems,
 } from "@/components/volumes/volume-field"
 import { recoverPromise } from "@/effect/promise"
-import { queryKeys, relayVolumesQueryOptions } from "@/lib/query-options"
+import type {
+  AppMountChange,
+  AppMountSourceInput,
+} from "@/lib/app-mount-changes"
+import { relayVolumesQueryOptions } from "@/lib/query-options"
 import type { ParsedVolumeSpec, VolumeSpec } from "@/lib/volume-spec"
-import { createRelayVolume } from "@/server/relay-volumes"
 
 // Every service, for a Compose app's mounts.
 const ALL_SERVICES = "*"
@@ -90,7 +88,7 @@ function mountDraft(mount: AppMount, name: string): MountDraft {
   }
 }
 
-function draftMount(draft: MountDraft, volumeId?: string): AppMount {
+function draftMount(draft: MountDraft): AppMount {
   const { source } = draft
   return {
     ...draft,
@@ -98,7 +96,7 @@ function draftMount(draft: MountDraft, volumeId?: string): AppMount {
       source.type === "volume"
         ? {
             type: "volume",
-            volumeId: volumeId ?? source.volumeId ?? PENDING_VOLUME_ID,
+            volumeId: source.volumeId ?? PENDING_VOLUME_ID,
           }
         : source,
   }
@@ -133,16 +131,14 @@ function useMountDrafts({
     [volumes.data?.volumes]
   )
   const canCreate = useRelayPermission(app.relayId, "relay.configure")
-  const save = useAppConfigSave(app)
-  const queryClient = useQueryClient()
-  const create = useMutation({
-    mutationFn: (name: string) =>
-      createRelayVolume({ data: { name, relayId: app.relayId } }),
-  })
+  const save = useAppMountsSave(app)
+  // The key each new volume is made under, by its name: drafts naming the
+  // same new volume mean the same volume, and saving again after a failure
+  // finds the one the first try made.
+  const volumeKeys = React.useRef(new Map<string, string>())
   const others = saved.filter((mount) => mount.id !== editing?.id)
   const problem = mountsProblem(others, drafts)
-  // Set while volumes are made and the config saved, as one step.
-  const [pending, setPending] = React.useState<SaveNext | null>(null)
+  const pending = save.isPending ? save.variables.next : null
   const update = (id: string, change: (draft: MountDraft) => MountDraft) =>
     setDrafts((current) =>
       current.map((draft) => (draft.id === id ? change(draft) : draft))
@@ -160,53 +156,37 @@ function useMountDrafts({
         : volumeSource(spec.name),
       { readOnly, target }
     )
+  const sourceInput = ({ source }: MountDraft): AppMountSourceInput => {
+    if (source.type !== "volume") return source
+    if (source.volumeId) return { type: "volume", volumeId: source.volumeId }
+    const name = source.name.trim()
+    const key = volumeKeys.current.get(name) ?? newMountId()
+    volumeKeys.current.set(name, key)
+    return { key, name, type: "new-volume" }
+  }
   const submit = async (next: SaveNext) => {
     if (problem !== null) return
-    setPending(next)
+    // Editing, the first draft is the mount edited and any more are added.
+    const changes: Array<AppMountChange> = drafts.map((draft, index) => {
+      const fields = {
+        readOnly: draft.readOnly,
+        service: draft.service,
+        source: sourceInput(draft),
+        target: draft.target,
+      }
+      return editing && index === 0
+        ? { kind: "update", named: { id: editing.id }, ...fields }
+        : { kind: "add", mount: { id: draft.id, ...fields } }
+    })
     const done = await recoverPromise(
-      async () => {
-        const made = new Map<string, string>()
-        const resolved: Array<AppMount> = []
-        for (const draft of drafts) {
-          const { source } = draft
-          if (source.type !== "volume" || source.volumeId) {
-            resolved.push(draftMount(draft))
-            continue
-          }
-          const name = source.name.trim()
-          const volumeId =
-            made.get(name) ?? (await create.mutateAsync(name)).id ?? ""
-          made.set(name, volumeId)
-          // Saving again after a failure uses what this already made.
-          setDrafts((current) => withMadeVolume(current, name, volumeId))
-          resolved.push(draftMount(draft, volumeId))
-        }
-        if (made.size > 0) {
-          await queryClient.invalidateQueries({
-            queryKey: queryKeys.relayVolumes(app.relayId),
-          })
-        }
-        await save.mutateAsync({
-          config: {
-            mounts: editing
-              ? saved.flatMap((mount) =>
-                  mount.id === editing.id ? resolved : [mount]
-                )
-              : [...saved, ...resolved],
-          },
-          next,
-        })
-        return true
-      },
+      () => save.mutateAsync({ changes, next }).then(() => true),
       () => false
     )
-    setPending(null)
     if (done) onDone()
   }
   return {
     canCreate,
     choices,
-    createError: create.error,
     drafts,
     fromSpec,
     pending,
@@ -334,11 +314,7 @@ export function AppVolumeAddPanel({
           )
         })}
         <VolumeSpecProblems results={skipped} />
-        {mounts.createError ? (
-          <p className="text-xs text-destructive">
-            {mounts.createError.message}
-          </p>
-        ) : problem ? (
+        {problem ? (
           <p className="text-xs text-muted-foreground">{problem}</p>
         ) : null}
       </div>
@@ -489,11 +465,7 @@ export function AppVolumeDialog({
               {mounts.volumes.error.message}
             </p>
           ) : null}
-          {mounts.createError ? (
-            <p className="text-xs text-destructive">
-              {mounts.createError.message}
-            </p>
-          ) : problem ? (
+          {problem ? (
             <p className="text-xs text-muted-foreground">{problem}</p>
           ) : null}
           <DialogFooter>
@@ -775,24 +747,25 @@ function ServiceSelect({
 // asking for the confirmation deleting takes.
 export function AppVolumeRemoveDialog({
   app,
-  config,
   deploying,
   description,
+  mount,
   name,
   onOpenChange,
 }: {
   app: App
-  config: Partial<EditableAppConfig>
   deploying: boolean
   description: string
+  mount: AppMount
   name: string
   onOpenChange: (open: boolean) => void
 }) {
-  const save = useAppConfigSave(app)
+  const save = useAppMountsSave(app)
   const pending = save.isPending ? save.variables.next : null
   const submit = async (next: SaveNext) => {
+    const changes = [{ kind: "remove", named: { id: mount.id } }] as const
     const done = await recoverPromise(
-      () => save.mutateAsync({ config, next }).then(() => true),
+      () => save.mutateAsync({ changes, next }).then(() => true),
       () => false
     )
     if (done) onOpenChange(false)

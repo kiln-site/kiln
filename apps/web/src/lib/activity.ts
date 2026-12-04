@@ -123,6 +123,10 @@ const operationActivity: Readonly<
     label: () => "Changed an App’s configuration",
     type: "server",
   },
+  "app.mounts.change": {
+    label: () => "Changed what an App mounts",
+    type: "server",
+  },
   "app.source.save": {
     label: () => "Changed an App’s source",
     type: "server",

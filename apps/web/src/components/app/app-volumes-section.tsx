@@ -495,9 +495,7 @@ export function AppVolumesSection({
         {dialog?.kind === "remove" ? (
           <AppVolumeRemoveDialog
             app={app}
-            config={{
-              mounts: mounts.filter((mount) => mount.id !== dialog.mount.id),
-            }}
+            mount={dialog.mount}
             deploying={deploying}
             description={
               dialog.mount.source.type === "file"
@@ -533,13 +531,15 @@ export function AppVolumesSection({
         <AppCodeDialog
           app={app}
           canManage={!dialog.readOnly}
-          configFor={(draft) => ({
-            mounts: mounts.map((entry) =>
-              entry.id === dialog.entry.id
-                ? { ...entry, source: { content: draft, type: "file" } }
-                : entry
-            ),
-          })}
+          saveAs={{
+            mounts: (draft) => [
+              {
+                kind: "update",
+                named: { id: dialog.entry.id },
+                source: { content: draft, type: "file" },
+              },
+            ],
+          }}
           deploying={deploying}
           document={{
             hint: `Mounted at ${dialog.entry.target}.`,

@@ -18,11 +18,13 @@ import { z } from "zod"
 
 import { detachAppBrickEffect } from "@/effect/managed-apps"
 import { runAppEffect } from "@/effect/runtime"
+import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AccessPermission } from "@/lib/permissions"
 import {
   appConfigPatchSchema,
   authorizedAppFor,
   changeAppConfig,
+  changeAppMounts,
   getAppConfigHandler,
   getAppDirectoryHandler,
   getAppOwnerHandler,
@@ -83,6 +85,9 @@ export const createAppInputSchema = z.strictObject({
 // them is refused here.
 const appConfigInputSchema = appInputSchema.extend({
   config: appConfigPatchSchema.omit({ ports: true }),
+})
+const appMountsInputSchema = appInputSchema.extend({
+  changes: appMountChangesSchema,
 })
 const appNetworkInputSchema = appInputSchema.extend({
   connected: z.boolean(),
@@ -146,6 +151,16 @@ export const updateAppConfig = createServerFn({ method: "POST" })
   .validator(appConfigInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(changeAppConfig, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+// Adds, changes or removes what the App mounts, a mount at a time, in the
+// mounts saved now; changes apply on its next deploy.
+export const updateAppMounts = createServerFn({ method: "POST" })
+  .validator(appMountsInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(changeAppMounts, data, {
       user: await requireEligibleResourceUser(),
     })
   )
