@@ -12,6 +12,7 @@ import {
   listTargetBackupsEffect,
   type BackupCatalogRecord,
 } from "@/effect/backups"
+import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
@@ -145,6 +146,44 @@ export async function scheduledAppTargets(
     missing: missingAppVolumes(appId, configured, listing),
     targets: appTargets(appId, listing, configured),
   }
+}
+
+/**
+ * What backing up an App now takes, as its scheduled backup would: each
+ * volume it uses, as its Relay lists them now. Refused rather than run
+ * short while its Relay doesn't know yet which volumes its Apps use, or a
+ * volume it mounts is missing there; one that uses none has nothing to
+ * back up.
+ */
+export async function appBackupTargetsNow(
+  user: AuthenticatedUser,
+  app: { appId: string; relayId: string }
+): Promise<Array<{ id: string; kind: "volume"; relayId: string }>> {
+  const relay = await activeRelay(app.relayId)
+  const listing = await readRelayVolumes(relay, user.id)
+  if (!listing.protection.ready) {
+    throw new StateConflictError({
+      message:
+        "Its Relay doesn't know yet which volumes this App uses. Try again once it has caught up.",
+    })
+  }
+  const { missing, targets } = await scheduledAppTargets(
+    relay.id,
+    app.appId,
+    listing
+  )
+  const [gone] = missing
+  if (gone !== undefined) {
+    throw new StateConflictError({
+      message: `A volume this App mounts is missing on its Relay (${gone.slice(0, 8)}), so its backup would leave that data out.`,
+    })
+  }
+  if (targets.length === 0) {
+    throw new InvalidRequestError({
+      message: "This App uses no volumes, so it has nothing to back up.",
+    })
+  }
+  return targets.map(({ id }) => ({ id, kind: "volume", relayId: relay.id }))
 }
 
 /**

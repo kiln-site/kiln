@@ -1093,7 +1093,7 @@ describeMysql("what the CLI API lets a caller change", () => {
           ])
           const { token } = yield* insertCliCredential("backer")
           const backUp = askCliApi("/backups", {
-            body: { storageId, targetId: serverId },
+            body: { kind: "server", storageId, targetId: serverId },
             method: "POST",
             token,
           })
@@ -1235,8 +1235,13 @@ describeMysql("what the CLI API lets a caller change", () => {
             }))
           )
         assert.deepStrictEqual(
-          yield* answer("/backups", { storageId: null, targetId: relayId }),
           yield* answer("/backups", {
+            kind: "platform",
+            storageId: null,
+            targetId: relayId,
+          }),
+          yield* answer("/backups", {
+            kind: "platform",
             storageId: null,
             targetId: "e".repeat(12),
           })

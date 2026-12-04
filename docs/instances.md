@@ -47,19 +47,19 @@ Cloudflare Tunnel) may follow. See [Tunnels](#tunnels).
 
 Every kind gets these from the platform.
 
-| Capability  | Target                                          | Today                                                                                                                                                    |
-| ----------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Power       | Start, stop, restart and kill, for every kind   | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                                 |
-| Deployments | One redeploy for every kind                     | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                                 |
-| Limits      | One request and one permission for every kind   | Done for game servers, databases and Apps: one Relay request and one permission                                                                          |
-| Domains     | Every kind, automatic for an App's web services | One table of addresses, one reconcile and one Routes table for game servers, Apps and databases, tunnel names included                                   |
-| Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                             |
-| Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                       |
-| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list, one Port form, and one operation per port change by ID, which both pages and the CLI run, one port at a time |
+| Capability  | Target                                          | Today                                                                                                                                                                                                                                              |
+| ----------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Power       | Start, stop, restart and kill, for every kind   | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                                                                                                                           |
+| Deployments | One redeploy for every kind                     | Done for game servers, databases, Apps and tunnels: one Relay request and one permission                                                                                                                                                           |
+| Limits      | One request and one permission for every kind   | Done for game servers, databases and Apps: one Relay request and one permission                                                                                                                                                                    |
+| Domains     | Every kind, automatic for an App's web services | One table of addresses, one reconcile and one Routes table for game servers, Apps and databases, tunnel names included                                                                                                                             |
+| Terminal    | A shell in every kind, on one path              | Done for game servers, databases, Apps and tunnels: one set of Relay requests, one stream and one permission                                                                                                                                       |
+| Logs        | One Logs page, one log store and one permission | Done for game servers, databases, Apps and tunnels                                                                                                                                                                                                 |
+| Ports       | One list of taken ports and one Port form       | Done for game servers and Apps: one list, one Port form, and one operation per port change by ID, which both pages and the CLI run, one port at a time                                                                                             |
 | Networking  | One page for every kind                         | Done: one Routes table, one Add Route dialog and one rail of networks for game servers, Apps and databases. A game server's and an App's ports and web routes, and a database's public names, change one at a time, by the operations the CLI runs |
-| Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                           |
-| Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                              |
-| Move        | Move and duplicate every kind but a tunnel      | Done for game servers, databases, Apps and volumes: one operation, dialog, toast and notification ([Moving and duplicating](resource-migrations.md))     |
+| Files       | One file browser and one permission             | Done for game servers and Apps                                                                                                                                                                                                                     |
+| Info page   | One page shell                                  | One profile and container section for every kind; a Relay's page is its own                                                                                                                                                                        |
+| Move        | Move and duplicate every kind but a tunnel      | Done for game servers, databases, Apps and volumes: one operation, dialog, toast and notification ([Moving and duplicating](resource-migrations.md))                                                                                               |
 
 A Relay implements each in its own way: it can only be restarted, its
 deployments are its updates, and its files and its shell are the host's.
@@ -700,7 +700,9 @@ from a tag or an image name today.
     read, created, renamed and deleted (`kiln volumes`), and those an App
     uses listed; what an App mounts is listed, and its settings' mounts
     added, changed and removed one at a time (`kiln mounts`), by the
-    operation its page runs; an App's deploying of each push is turned on or off; and an App's environment (by variable, names read
+    operation its page runs; backups are listed as the Backups page
+    narrows them, and a volume, or an App as each volume it uses, backed
+    up by the run it starts; an App's deploying of each push is turned on or off; and an App's environment (by variable, names read
     and values never), what it runs, its start command and health check,
     its repository, and whether it follows its Kiln file are changed. Not offered from the CLI
     yet: installing a group Brick, detaching an App from

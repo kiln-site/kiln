@@ -591,6 +591,15 @@ only a volume it uses counts.
 A kind lists every backup of that kind and stands alone; a status and text
 narrow any list.
 
+A backup request names the kind it backs up, and Hearth refuses an ID of
+another kind. All of them run `backup.run.create`, the operation the
+Backups page runs, which checks permission to back up each target. A volume
+is named as the Volumes endpoints name one. An App is each volume it uses,
+as its scheduled backup takes them (`appBackupTargetsNow`), refused while
+its Relay doesn't know yet which volumes its Apps use or a volume it mounts
+is missing, so its backup never leaves data out without saying; the answer
+lists every backup it started.
+
 ## Adding an endpoint
 
 1. Add it to its group in `packages/contracts/src/cli-api/api.ts`, with an

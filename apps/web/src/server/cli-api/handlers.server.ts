@@ -14,9 +14,11 @@ import {
   relaySaveFileInputSchema,
   ResourceKind,
   scopeType,
+  instanceKind,
   CliVolumeId,
   type CliAppConfig,
   type CliBackupKind,
+  type CliBackupRequest,
   type CliInstanceChange,
   type CliLogEvent,
   type RelayConsoleResource,
@@ -82,6 +84,7 @@ import {
   restoreResource,
   syncBackups,
 } from "@/server/backup-operations.server"
+import { appBackupTargetsNow } from "@/server/app-backups.server"
 import { readBackupTargets } from "@/server/backup-targets.server"
 import {
   getBackupRunForQueryHandler,
@@ -1434,7 +1437,8 @@ const backupSummary = (backup: BackupRun) => ({
 // What a backup of an ID backs up, as `GET /backups/targets` names them:
 // a game server, a database, or for a Relay's ID its Kiln platform.
 // Each is found only as the caller may see it, a Relay as its list shows
-// Relays, so one they can't see answers just as an unknown ID.
+// Relays, so one they can't see answers just as an unknown ID. An App is
+// backed up as its volumes, by `requestedTargets`.
 const backupTarget = (id: string) =>
   Effect.gen(function* () {
     const where = yield* locateInstanceEffect(id)
@@ -1462,11 +1466,92 @@ const backupTarget = (id: string) =>
         }
       case "app":
         return yield* new CliInvalid({
-          message: "An App is backed up through its volumes, from its page",
+          message:
+            "That ID is an App's: back it up as app, each volume it uses.",
           retryable: false,
         })
       default:
         return yield* lacks(target, (subject) => `${subject} isn't backed up`)
+    }
+  })
+
+// What each kind a backup request names is called.
+const requestNouns = {
+  app: "an App",
+  database: "a database",
+  platform: "a Relay's Kiln platform",
+  server: "a game server",
+  volume: "a volume",
+} as const
+
+// What a backup request backs up: the target of the kind it names, refused
+// where its ID is another kind's. A volume is named among a Relay's or an
+// App's volumes; an App is each volume it uses, as its scheduled backup
+// would take them now.
+const requestedTargets = (request: typeof CliBackupRequest.Type) =>
+  Effect.gen(function* () {
+    const refuse = (message: string) =>
+      new CliInvalid({ message, retryable: false })
+    if (request.volume !== undefined && request.kind !== "volume") {
+      return yield* refuse("Only a volume's backup names a volume.")
+    }
+    if (
+      request.consistency === "stopped" &&
+      request.kind !== "volume" &&
+      request.kind !== "app"
+    ) {
+      return yield* refuse(
+        "Only volumes, and so Apps, are backed up with what uses them stopped."
+      )
+    }
+    switch (request.kind) {
+      case "volume": {
+        if (request.volume === undefined) {
+          return yield* refuse("Name the volume to back up.")
+        }
+        const { relayId, volume } = yield* volumeAmong(
+          request.targetId,
+          request.volume
+        )
+        if (volume.id === null) {
+          return yield* refuse("The Relay's own data volume isn't backed up.")
+        }
+        return [{ id: volume.id, kind: "volume" as const, relayId }]
+      }
+      case "app": {
+        const where = yield* locateInstanceEffect(request.targetId)
+        if (where.kind === "relay") {
+          // Not found, unless the caller may see the Relay.
+          yield* backupTarget(request.targetId)
+          return yield* refuse(
+            "That ID is a Relay's: back up its Kiln platform as platform, or a volume on it as volume."
+          )
+        }
+        const app = yield* located(request.targetId)
+        if (app.kind !== "app") {
+          return yield* lacks(
+            app,
+            (subject) => `${subject} isn't backed up as an App`
+          )
+        }
+        const user = yield* person
+        return yield* promiseEffect(() =>
+          appBackupTargetsNow(user, { appId: app.id, relayId: app.relayId })
+        )
+      }
+      default: {
+        const target = yield* backupTarget(request.targetId)
+        const asked =
+          request.kind === "platform" ? request.kind : scopeType(request.kind)
+        if (target.kind !== asked) {
+          const is =
+            target.kind === "platform" ? target.kind : instanceKind(target.kind)
+          return yield* refuse(
+            `That ID is ${requestNouns[is]}'s, not ${requestNouns[request.kind]}'s: back it up as ${is}.`
+          )
+        }
+        return [target]
+      }
     }
   })
 
@@ -1649,19 +1734,23 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
     )
     .handle("create", ({ payload }) =>
       Effect.gen(function* () {
-        const target = yield* backupTarget(payload.targetId)
+        const targets = yield* requestedTargets(payload)
         const run = yield* operationFor(backUpTargets, {
-          consistency: "live",
+          consistency: payload.consistency ?? "live",
           ...(payload.mode ? { mode: payload.mode } : {}),
           name: payload.name,
           storageIds: [payload.storageId],
-          targets: [target],
+          targets,
         })
         const [backupId] = run.backupIds
         if (!backupId) {
           return yield* Effect.die(new Error("A backup run reserved nothing"))
         }
-        return { backupId, relayAccepted: run.relayAccepted }
+        return {
+          backupId,
+          backupIds: run.backupIds,
+          relayAccepted: run.relayAccepted,
+        }
       }).pipe(refusals)
     )
     .handle("sync", () =>

@@ -223,6 +223,8 @@ kiln backups list <relay-id> --volume uploads
 kiln backups create server <server-id> --storage local --name "Before update"
 kiln backups create database <database-id> --storage <destination-id>
 kiln backups create server <server-id> --storage local --mode full
+kiln backups create volume <relay-id> uploads --storage local
+kiln backups create app <app-id> --storage local --stopped
 kiln backups sync
 kiln backup restore <backup-id>
 kiln backup download <backup-id>
