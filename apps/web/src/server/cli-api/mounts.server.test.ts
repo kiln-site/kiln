@@ -204,5 +204,31 @@ describeMysql("changing an App's mounts from the CLI", () => {
         }),
       60_000
     )
+
+    it.effect(
+      "adds no third mount at a path two already share",
+      () =>
+        Effect.gen(function* () {
+          // Spelled apart when saved, the same path once compared.
+          const token = yield* seed([
+            everywhere,
+            { ...inWeb, target: "/shared/" },
+          ])
+          const third = yield* askCliApi(`/instances/${appId}/mounts`, {
+            body: {
+              readOnly: false,
+              service: "web",
+              source: { content: "web again", type: "file" },
+              target: "/shared",
+            },
+            method: "POST",
+            token,
+          })
+          assert.strictEqual(third.status, 400, third.text)
+          assert.include(third.text, "mounted more than once")
+          assert.strictEqual((yield* savedMounts).length, 2)
+        }),
+      60_000
+    )
   })
 })

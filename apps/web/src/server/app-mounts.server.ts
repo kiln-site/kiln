@@ -193,9 +193,16 @@ export function changedAppMounts(
   }
   // Settings saved before such a mount was refused may already have one;
   // a change may keep it, so another of its mounts can still be changed,
-  // but never add one.
-  const before = new Set(collidingMounts(mounts).map(({ key }) => key))
-  const added = collidingMounts(next).find(({ key }) => !before.has(key))
+  // but never add one, even at a path that already had two.
+  const allowed = new Map<string, number>()
+  for (const { key } of collidingMounts(mounts)) {
+    allowed.set(key, (allowed.get(key) ?? 0) + 1)
+  }
+  const added = collidingMounts(next).find(({ key }) => {
+    const left = allowed.get(key) ?? 0
+    allowed.set(key, left - 1)
+    return left <= 0
+  })
   if (added) {
     throw refused(
       added.mount.service === null
