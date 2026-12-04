@@ -484,21 +484,31 @@ Activity reads two sources and shows each change once:
 Every request Hearth sends inside an operation names it (`parent`: its
 name, its run's ID and, for a durable one, its step). The Relay keeps those
 in the request's audit record (`hearthOperation`, `hearthOperationId`,
-`hearthOperationStep`), and Activity leaves out a Relay record whose run
-Hearth's record stands for, taking from it only the permission the Relay
-checked. A row written before its operation was one Activity names isn't
-marked, so its change still shows by its Relay's records, as before.
+`hearthOperationStep`). A Relay record is left out when Hearth's record
+stands for its run (`findActivityRuns`, by the run's ID, whatever range is
+shown) and it's about the same Relay and instance; one about another
+instance is a change of its own and stays. The records in view give
+Hearth's row the permission their Relay checked. A row written before its
+operation was one Activity names isn't marked, so its change still shows
+by its Relay's records, as before.
 
-`listActivityAuditEvents` reads what a person may see the way their Relays'
-audit would show it: everything on a Relay whose audit they may read, a game
-server's records where they may read that game server, or every game server
-on a Relay they read in full. An App's or a database's shows only to whoever
-reads its Relay's audit. One statement walks `audit_event_activity_idx`
-back from the newest in the range and stops at the limit, beside one for
-the history a copy carries of a server the person can't see. Each source is
-read newest first up to the same limit, so what's older than where either
-was cut short is left out of the other, and the Relay is marked as having
-reached the limit.
+Like the rest of Hearth's audit, the record is written after the change,
+off its path, and best effort: if it can't be written the change still
+stands, and shows by whatever its Relay recorded. An operation that
+succeeded is taken to have made its change.
+
+`listActivityAuditEvents` reads one Relay's records the way that Relay's
+audit would be read for the person: everything there if they may read its
+audit, every game server's if they read every game server on it, or those
+of the game servers they may read. An App's or a database's shows only to
+whoever reads its Relay's audit. Each is one statement that walks
+`audit_event_activity_idx` (`activity`, `relay_id`, `occurred_at`) back from
+the newest on that Relay in the range and stops at the limit: one per Relay
+shown, one per copied server's history, as the Relays' audit is asked, and
+one lookup of the runs the Relay records in view name. Each Relay's two
+sources are read newest first up to the same limit, so what's older than
+where either was cut short is left out of the other, and that Relay is
+marked as having reached the limit.
 
 ## Paused Relays
 

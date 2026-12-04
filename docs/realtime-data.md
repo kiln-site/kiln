@@ -93,7 +93,8 @@ offline, but it does not become the authority for that intent.
   simpler without adding background Activity polling. A request sent by an
   operation that Activity shows by Hearth's record publishes none of its
   own; the operation publishes one once that record is written, so a page
-  never shows the request alone meanwhile.
+  normally finds the change already named by it. A page refetched in
+  between for another reason can show the request alone until then.
 - Mutation fan-out is currently process-local. Kiln's supported Compose image
   runs one Hearth application process; horizontally replicated Hearth workers
   require a shared pubsub transport before they are supported. Periodic session

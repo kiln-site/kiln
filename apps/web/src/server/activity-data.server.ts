@@ -9,7 +9,7 @@ import {
   ResourceType,
 } from "@workspace/contracts"
 import type { RelayAuditRecord } from "@workspace/contracts"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
@@ -25,6 +25,7 @@ import {
   auditInstanceId,
   auditUserId,
   scopeAllowsAudit,
+  shownInActivity,
 } from "@/lib/activity"
 import type {
   ActivityScope,
@@ -37,8 +38,11 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databasePool } from "@/lib/database"
 import { databaseTable } from "@/lib/database-config"
 import {
+  findActivityRuns,
   listActivityAuditEvents,
   type ActivityAuditEvent,
+  type ActivityAuditQuery,
+  type AuditTarget,
 } from "@/lib/hearth-audit.server"
 import { grantHasPermission } from "@/lib/permissions"
 import { listPersistedRelays, type PersistedRelay } from "@/lib/relay-registry"
@@ -174,21 +178,16 @@ export async function getActivityForUser(
     }
     inheritedQueries.set(source.relayId, queries)
   }
-  // Hearth's own records of the changes it owns, as each Relay's audit is
-  // read: what the person may see there, in the same range, and the
-  // history a copy they can see carries of a server they can't.
-  const hearthQuery = {
-    from: baseQuery.from,
-    limit: baseQuery.limit,
-    to: baseQuery.to,
+  // Hearth's own records of the changes it owns, read as each Relay's
+  // audit is: what the person may see on each Relay, in the same range and
+  // up to the same limit, and the history a copy they can see carries of a
+  // server they can't, one server and cutoff at a time.
+  const hearthReach = (relayId: string): ActivityAuditQuery["reach"] => {
+    const scope = scopes.get(relayId)
+    if (scope?.relayAudit) return { kind: "relay" }
+    if (scope?.allInstances) return { kind: "servers" }
+    return { kind: "server", ids: [...(scope?.instanceIds ?? [])] }
   }
-  const inheritedServers = [...inheritedQueries].flatMap(([relayId, queries]) =>
-    [...queries.values()].map((query) => ({
-      id: query.instanceId,
-      relayId,
-      until: Math.min(baseQuery.to ?? query.until, query.until),
-    }))
-  )
   const [results, inheritedResults, hearthEvents, inheritedHearthEvents] =
     await Promise.all([
       Promise.all(
@@ -252,36 +251,33 @@ export async function getActivityForUser(
       ).then((answers) => answers.flat()),
       runAppEffect(
         "activity.hearth",
-        listActivityAuditEvents({
-          ...hearthQuery,
-          relays: visibleRelays.flatMap((relay) =>
-            scopes.get(relay.id)?.relayAudit ? [relay.id] : []
-          ),
-          serverRelays: visibleRelays.flatMap((relay) => {
-            const scope = scopes.get(relay.id)
-            return scope && !scope.relayAudit && scope.allInstances
-              ? [relay.id]
-              : []
-          }),
-          servers: visibleRelays.flatMap((relay) => {
-            const scope = scopes.get(relay.id)
-            return scope && !scope.allInstances
-              ? [...scope.instanceIds].map((id) => ({ id, relayId: relay.id }))
-              : []
-          }),
-        })
-      ),
-      inheritedServers.length === 0
-        ? Promise.resolve([])
-        : runAppEffect(
-            "activity.hearth.inherited",
+        Effect.forEach(
+          visibleRelays,
+          (relay) =>
             listActivityAuditEvents({
-              ...hearthQuery,
-              relays: [],
-              serverRelays: [],
-              servers: inheritedServers,
-            })
+              ...baseQuery,
+              reach: hearthReach(relay.id),
+              relayId: relay.id,
+            }).pipe(Effect.map((events) => ({ events, relay }))),
+          { concurrency: "unbounded" }
+        )
+      ),
+      runAppEffect(
+        "activity.hearth.inherited",
+        Effect.forEach(
+          [...inheritedQueries].flatMap(([relayId, queries]) =>
+            [...queries.values()].map((query) => ({ query, relayId }))
           ),
+          ({ query, relayId }) =>
+            listActivityAuditEvents({
+              ...baseQuery,
+              reach: { kind: "server", ids: [query.instanceId] },
+              relayId,
+              to: Math.min(baseQuery.to ?? query.until, query.until),
+            }).pipe(Effect.map((events) => ({ events, query, relayId }))),
+          { concurrency: "unbounded" }
+        )
+      ),
     ])
   const available = results.flatMap((result) =>
     result.auditResult.status === "fulfilled"
@@ -311,22 +307,38 @@ export async function getActivityForUser(
         : []
   )
 
-  // A change Hearth's record stands for is shown by it alone: the Relay
-  // records of the requests its operation sent name that run, and give it
-  // the permission its Relay checked, if one did.
-  const causedBy = new Map<string, string | null>()
-  for (const event of [...hearthEvents, ...inheritedHearthEvents]) {
-    if (event.operationId) {
-      causedBy.set(instanceKey(event.relayId, event.operationId), null)
-    }
-  }
+  // A change Hearth's record stands for is shown by it alone, wherever
+  // its Relay's records of the requests its run sent fall: those name the
+  // run, and are left out where they're about the same Relay and target.
+  // The ones in view give its row the permission their Relay checked.
+  const allRelayRecords = [
+    ...available.flatMap(({ records }) => records),
+    ...inheritedResults.flatMap(({ records }) => records ?? []),
+  ]
+  const runs = await runAppEffect(
+    "activity.hearth.runs",
+    findActivityRuns(
+      allRelayRecords.flatMap((record) => {
+        const { hearthOperation, hearthOperationId } = record.details
+        return typeof hearthOperationId === "string" &&
+          typeof hearthOperation === "string" &&
+          shownInActivity(hearthOperation)
+          ? [hearthOperationId]
+          : []
+      })
+    )
+  )
+  const runPermissions = new Map<string, string>()
   const standsFor = (relay: PersistedRelay, record: RelayAuditRecord) => {
-    const run = record.details.hearthOperationId
-    if (typeof run !== "string") return false
-    const key = instanceKey(relay.id, run)
-    if (!causedBy.has(key)) return false
+    const runId = record.details.hearthOperationId
+    const run = typeof runId === "string" ? runs.get(runId) : undefined
+    if (!run || run.relayId !== relay.id || !sameTarget(record, run.target)) {
+      return false
+    }
     const permission = activityPermissionForAudit(record)
-    if (permission && causedBy.get(key) === null) causedBy.set(key, permission)
+    if (permission && !runPermissions.has(runId as string)) {
+      runPermissions.set(runId as string, permission)
+    }
     return true
   }
   const fromRelay = (
@@ -336,31 +348,33 @@ export async function getActivityForUser(
   const fromHearth = (event: ActivityAuditEvent) =>
     hearthItem(
       event,
-      event.operationId
-        ? (causedBy.get(instanceKey(event.relayId, event.operationId)) ?? null)
-        : null
+      event.operationId ? (runPermissions.get(event.operationId) ?? null) : null
     )
 
-  // Each source is read newest first up to the limit, so where one was cut
-  // short, what's older than where it stopped is left out of the other
-  // too: what's shown is everything since then, with no gap.
+  // Each source is read newest first up to the limit, a Relay's and each
+  // copy's history apart, so where one was cut short what's older than
+  // where it stopped is left out of the other too: what's shown of each
+  // is everything since then, with no gap.
   const oldest = (
     items: ReadonlyArray<{ readonly occurredAt: number }>
   ): number | null =>
     items.length >= baseQuery.limit ? (items.at(-1)?.occurredAt ?? null) : null
-  const hearthCut = oldest(hearthEvents)
-  const inheritedHearthCut = oldest(inheritedHearthEvents)
+  const since = (...cuts: Array<number | null | undefined>) =>
+    Math.max(...cuts.map((cut) => cut ?? Number.NEGATIVE_INFINITY))
   const relayCuts = new Map(
     available.map(({ records, relay }) => [relay.id, oldest(records)])
   )
-  const inheritedCuts = new Map(
-    inheritedResults.map(({ instanceId, records, relay, until }) => [
-      `${relay.id}:${instanceId}:${until}`,
-      oldest(records ?? []),
-    ])
+  const hearthCuts = new Map(
+    hearthEvents.map(({ events, relay }) => [relay.id, oldest(events)])
   )
-  const since = (...cuts: Array<number | null | undefined>) =>
-    Math.max(...cuts.map((cut) => cut ?? Number.NEGATIVE_INFINITY))
+  const cutRelayIds = new Set(
+    visibleRelays.flatMap((relay) =>
+      since(relayCuts.get(relay.id), hearthCuts.get(relay.id)) >
+      Number.NEGATIVE_INFINITY
+        ? [relay.id]
+        : []
+    )
+  )
 
   const visibleAudits: Array<VisibleAudit> = [
     ...available.flatMap(({ records, relay }) => {
@@ -372,15 +386,18 @@ export async function getActivityForUser(
           ).map((item) => ({ copy: null, heirs: [], item, relay }))
         : []
     }),
-    ...hearthEvents.flatMap((event) => {
-      const relay = relayById.get(event.relayId)
-      return relay
-        ? [{ copy: null, heirs: [], item: fromHearth(event), relay }]
-        : []
-    }),
+    ...hearthEvents.flatMap(({ events, relay }) =>
+      events.map((event) => ({
+        copy: null,
+        heirs: [],
+        item: fromHearth(event),
+        relay,
+      }))
+    ),
   ].filter(
     ({ item, relay }) =>
-      item.occurredAt >= since(hearthCut, relayCuts.get(relay.id))
+      item.occurredAt >=
+      since(relayCuts.get(relay.id), hearthCuts.get(relay.id))
   )
   // An event of a server someone can see is shown once, as its, with each
   // copy it's history of.
@@ -403,46 +420,38 @@ export async function getActivityForUser(
       }
     }
   }
-  // One of a server they can't see is shown once for each copy, as its.
-  const inheritedItems = [
-    ...inheritedResults.flatMap(
-      ({ copies, instanceId, records, relay, until }) =>
-        fromRelay(
-          relay,
-          (records ?? []).filter(
-            (record) => auditInstanceId(record) === instanceId
-          )
-        ).map((item) => ({ copies, instanceId, item, relay, until }))
-    ),
-    ...inheritedHearthEvents.flatMap((event) => {
-      const relay = relayById.get(event.relayId)
-      if (!relay) return []
-      const item = fromHearth(event)
-      return [...(inheritedQueries.get(relay.id)?.values() ?? [])]
-        .filter(
-          (query) =>
-            query.instanceId === event.target.id &&
-            event.occurredAt <= query.until
-        )
-        .map(({ copies, instanceId, until }) => ({
-          copies,
-          instanceId,
-          item,
-          relay,
-          until,
-        }))
-    }),
-  ]
-  for (const { copies, instanceId, item, relay, until } of inheritedItems) {
-    const cut = since(
-      inheritedHearthCut,
-      inheritedCuts.get(`${relay.id}:${instanceId}:${until}`)
+  // One of a server they can't see is shown once for each copy, as its,
+  // each server and cutoff's two sources cut where either stopped.
+  const inheritedHearth = new Map(
+    inheritedHearthEvents.map(({ events, query, relayId }) => [
+      `${relayId}:${query.instanceId}:${query.until}`,
+      events,
+    ])
+  )
+  for (const {
+    copies,
+    instanceId,
+    records,
+    relay,
+    until,
+  } of inheritedResults) {
+    const relayRecords = fromRelay(
+      relay,
+      (records ?? []).filter((record) => auditInstanceId(record) === instanceId)
     )
-    if (item.occurredAt < cut) continue
-    for (const copy of copies) {
-      if (item.occurredAt <= copy.until) {
-        visibleAudits.push({ copy: copy.copy, heirs: [], item, relay })
+    const hearthRecords =
+      inheritedHearth.get(`${relay.id}:${instanceId}:${until}`) ?? []
+    const cut = since(oldest(records ?? []), oldest(hearthRecords))
+    for (const item of [...relayRecords, ...hearthRecords.map(fromHearth)]) {
+      if (item.occurredAt < cut) continue
+      for (const copy of copies) {
+        if (item.occurredAt <= copy.until) {
+          visibleAudits.push({ copy: copy.copy, heirs: [], item, relay })
+        }
       }
+    }
+    if (cut > Number.NEGATIVE_INFINITY) {
+      for (const copy of copies) cutRelayIds.add(copy.copy.relayId)
     }
   }
 
@@ -579,11 +588,8 @@ export async function getActivityForUser(
       name: relay.name,
       unavailable: unavailableRelayIds.has(relay.id),
     })),
-    truncatedRelayIds: visibleRelayIds.filter(
-      (relayId) =>
-        (relayCuts.get(relayId) ?? null) !== null ||
-        (hearthCut !== null &&
-          hearthEvents.some((event) => event.relayId === relayId))
+    truncatedRelayIds: visibleRelayIds.filter((relayId) =>
+      cutRelayIds.has(relayId)
     ),
   }
 }
@@ -639,6 +645,19 @@ function relayItem(record: RelayAuditRecord): ActivityItem {
     permission: activityPermissionForAudit(record),
     rawEvent: record.event,
   }
+}
+
+// Whether a Relay's record is about the instance Hearth's record is.
+function sameTarget(record: RelayAuditRecord, target: AuditTarget): boolean {
+  if (!Schema.is(ResourceType)(target.kind)) return false
+  const kind = instanceKind(target.kind)
+  const id =
+    kind === "server"
+      ? auditInstanceId(record)
+      : kind === "app"
+        ? auditAppId(record)
+        : auditDatabaseId(record)
+  return id === target.id
 }
 
 // Its target as the Relay's records of the requests it sent name it, and
