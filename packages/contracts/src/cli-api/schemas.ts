@@ -327,6 +327,21 @@ export const CliBackup = Schema.Struct({
 
 export const CliBackups = Schema.Struct({ backups: Schema.Array(CliBackup) })
 
+/** What `GET /backups` narrows to, each as the Backups page filters. */
+export const CliBackupKind = Schema.Literals([
+  "server",
+  "database",
+  "platform",
+  "volume",
+])
+export const CliBackupStatus = Schema.Literals([
+  "active",
+  "available",
+  "failed",
+])
+// What Hearth's Backups page searches: names, IDs and Relay names.
+export const CliBackupSearch = Schema.Trim.check(Schema.isMaxLength(200))
+
 /** What the caller may back up, as `POST /backups` names it. */
 export const CliBackupTarget = Schema.Struct({
   kind: Schema.Literals(["server", "database", "platform"]),

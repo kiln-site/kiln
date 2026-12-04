@@ -218,6 +218,8 @@ kiln files download <server-id> logs/latest.log ./latest.log
 kiln files upload <server-id> ./plugins/example.jar plugins/example.jar
 kiln files upload <id> https://example.com/example.jar plugins/example.jar
 kiln backups list --limit 200
+kiln backups list <server-id> --status available
+kiln backups list <relay-id> --volume uploads
 kiln backups create server <server-id> --storage local --name "Before update"
 kiln backups create database <database-id> --storage <destination-id>
 kiln backups create server <server-id> --storage local --mode full

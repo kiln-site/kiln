@@ -576,6 +576,21 @@ uses. A new volume is made once for the key the CLI sends with it, however
 often the change is sent. What its Compose file mounts is changed in the
 file. A change applies when the App next deploys.
 
+## Backups
+
+Backups (`/backups`) are listed as the Backups page lists them, newest
+first, through `getBackupRunsPageHandler`, so the same permissions decide
+which the caller sees and the same filters narrow them. An instance's ID
+becomes the page's scope for that target, as `POST /backups` names targets
+(`backupTarget`: a game server, a database, or a Relay's Kiln platform), or
+for an App its filter for the volumes it uses. A volume is named among a
+Relay's or an App's as the Volumes endpoints resolve it. An ID none of
+them has now is taken as it is, so a deleted volume's backups are still
+found among a Relay's; among an App's, the App's filter still applies, so
+only a volume it uses counts.
+A kind lists every backup of that kind and stands alone; a status and text
+narrow any list.
+
 ## Adding an endpoint
 
 1. Add it to its group in `packages/contracts/src/cli-api/api.ts`, with an

@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, create, sync, restore, download, or delete them, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -758,10 +758,24 @@ can back up:
 kiln backups targets
 ```
 
-List visible backups and copy the complete UUID from the `ID` column:
+List visible backups, newest first, and copy the complete UUID from the
+`ID` column. Narrow the list as the Backups page does: an ID lists a game
+server's or database's backups, a Relay's lists its Kiln platform's, and an
+App's lists those of the volumes it uses. `--volume` with a Relay's or an
+App's ID lists one volume's, named by its ID or by a name only one of its
+volumes has. With a Relay's ID, a volume's ID also finds a deleted volume's
+backups; with an App's, only a volume it uses counts.
+`--kind server|database|platform|volume` lists every backup of a kind, and
+can't be given with an ID. `--status active|available|failed` and `--search <text>` (a
+backup's name or ID, its target's name or ID, or its Relay's) narrow any of
+them. `--limit` caps how many are read, 50 by default and at most 1,000.
 
 ```sh
 kiln backups list --limit 200
+kiln backups list <server-id> --status available
+kiln backups list <app-id>
+kiln backups list <relay-id> --volume uploads
+kiln backups list --kind database --status failed
 ```
 
 The `TARGET` column is `kind:id`: `instance`, `database`, `platform`, `app`
