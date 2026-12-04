@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import type { AppConfig } from "@workspace/contracts"
 
 import { carriedBy, type App } from "@/components/app/app-presentation"
+import { composeProjectOf, runningComposeMount } from "@/lib/app-storage"
 import type { ComposeMount } from "@/lib/compose-mounts"
 import type { AppGitHubSourceView } from "@/server/app-deployments.server"
 import {
@@ -60,13 +61,13 @@ export function useAppComposeMounts(
     enabled: pasted || github !== null,
     staleTime: Infinity,
   })
-  const project = composeProject(app)
+  const project = composeProjectOf(app.id, app.containers)
   const mounts = React.useMemo(() => {
     if (!module || text === null) return null
     return (
       module
         .composeMounts(text, project)
-        ?.map((mount) => runningMount(app.containers, mount)) ?? null
+        ?.map((mount) => runningComposeMount(app.containers, mount)) ?? null
     )
   }, [app.containers, module, project, text])
   if (!pasted && github === null) return null
@@ -77,40 +78,4 @@ export function useAppComposeMounts(
     mounts,
     path: pasted ? "compose.yaml" : (github?.path ?? "compose.yaml"),
   }
-}
-
-// The project the Relay runs the file as, which names its volumes. A
-// project rolled over beside the last carries its deployment's ID, but
-// one with volumes is never rolled.
-function composeProject(app: App): string {
-  const label = app.containers.find(
-    (container) => container.labels["com.docker.compose.project"]
-  )?.labels["com.docker.compose.project"]
-  return label?.replace(/-\d{14}$/u, "") ?? `kiln-app-${app.id}`
-}
-
-// What a variable in the file made a mount, as the service's running
-// container has it: whether it's a volume, and the volume's name. A mount
-// the file names itself is as the file says, which may be ahead of what's
-// deployed: a volume renamed there is a new one, though the container
-// still has the old.
-function runningMount(
-  containers: App["containers"],
-  mount: ComposeMount
-): ComposeMount {
-  if (mount.kind !== "bind" && mount.kind !== "volume") return mount
-  // A variable in its source, or in the name it's declared with.
-  if (!mount.source.includes("$") && !mount.dockerName?.includes("$")) {
-    return mount
-  }
-  const running = containers
-    .find((container) => container.service === mount.service)
-    ?.mounts.find((candidate) => candidate.destination === mount.target)
-  if (running?.type === "volume") {
-    return { ...mount, dockerName: running.source, kind: "volume" }
-  }
-  if (running?.type === "bind") {
-    return { ...mount, dockerName: null, kind: "bind" }
-  }
-  return mount
 }
