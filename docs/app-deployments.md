@@ -328,6 +328,17 @@ owes them again. A Hearth paired since owes them before deletion works
 again; a revoked one no longer counts, nor does what it sent. The volumes
 page says what the Relay waits for.
 
+An app's mounts change one at a time, each in the mounts saved when it
+is, from its page and the CLI alike, and each takes `app.manage`. Mounting
+anew what reaches past the app takes more. A path on the node takes the
+Relay's `relay.files.write`. A new volume made for a mount takes
+`relay.configure`. A volume already on the Relay holds what the apps that
+use it keep, so mounting it takes what restoring into it takes: the
+permission that writes each other app's files (`instance.files.write`).
+One no other app uses, kept from an app since deleted or made empty on
+the Volumes page, is the Relay's, and takes `relay.configure`. Changing a
+mount the app already has asks nothing more.
+
 Deleting an app never removes a volume. The volumes it used stay, with
 their data, and are deleted from Volumes by whoever decides to; the Relay
 forgets that the app named them, so nothing keeps one from being deleted

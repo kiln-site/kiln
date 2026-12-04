@@ -28,7 +28,7 @@ import { currentActingUser } from "@/operations/acting-user"
 import { exclusive } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
-import { makeBrickVolumes } from "@/server/app-brick-volumes.server"
+import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
 import { requireKilnSettings } from "@/server/kiln-file-install.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { usable } from "@/server/kiln-file.server"
@@ -133,7 +133,7 @@ const applyKilnFile = resourceOperation({
     await runAppEffect(
       "kilnFile.volumes.make",
       promiseEffect(() =>
-        makeBrickVolumes(subject, relay, planned.volumes)
+        makeKilnVolumes(subject, relay, planned.volumes)
       ).pipe(
         Effect.mapError((cause) =>
           kilnFileFailure(

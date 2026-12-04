@@ -4,15 +4,10 @@ import {
   appConfigSchema,
   appEnvironmentHolds,
   appEnvironmentReserved,
-  appMountsSchema,
   changeAppEnvironment,
   permissionRelayReach,
 } from "@workspace/contracts"
-import type {
-  AppConfig,
-  AppEnvironmentChange,
-  AppMount,
-} from "@workspace/contracts"
+import type { AppConfig, AppEnvironmentChange } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { z } from "zod"
 
@@ -23,7 +18,8 @@ import {
   type AppBrickRecord,
   type AppKilnFile,
 } from "@/effect/managed-apps"
-import { InvalidRequestError } from "@/effect/errors"
+import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
+import { promiseEffect } from "@/effect/promise"
 import { ownerDisplayName } from "@/effect/relay-owners"
 import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
 import { runAppEffect } from "@/effect/runtime"
@@ -31,8 +27,10 @@ import {
   isPlatformAdmin,
   listUserGrants,
   requireRelayPermission,
+  requireRelayPermissionEffect,
 } from "@/lib/access-control"
 import type { AccessGrant } from "@/lib/access-control"
+import type { AppMountChange } from "@/lib/app-mount-changes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { databasePool } from "@/lib/database"
@@ -46,9 +44,23 @@ import {
   type AppPortChange,
   type AppPortsChanged,
 } from "@/server/app-ports.server"
+import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
+import {
+  requireAppsPermission,
+  volumeUsersOf,
+} from "@/server/backup-target-access.server"
+import {
+  changedAppMounts,
+  changedMountVolumeIds,
+  mountsNewHostPath,
+  newlyMountedVolumes,
+  newMountVolumes,
+  type AppMountsChanged,
+} from "@/server/app-mounts.server"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { requiredRelay } from "@/server/managed-database-access"
 import { resourceOperation } from "@/server/resource-operation.server"
+import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
 
 // Server-only helpers for app requests, kept apart from the server functions
 // in apps.ts so their server imports stay out of the client bundle. App
@@ -82,15 +94,14 @@ export async function authorizedAppFor(
 }
 
 // What an edit may change. Limits change through their own update, which
-// applies them to running containers, and databases through the network,
-// which the Relay keeps; everything else waits for the next deployment.
-// Mounts have no default, so an edit that leaves them out keeps them. A
-// host port is published once for each protocol: a second couldn't deploy.
+// applies them to running containers, databases through the network,
+// which the Relay keeps, and mounts one at a time (`AppMountChange`);
+// everything else waits for the next deployment. A host port is published
+// once for each protocol: a second couldn't deploy.
 export const appConfigPatchSchema = appConfigSchema
-  .omit({ serviceLimits: true })
+  .omit({ mounts: true, serviceLimits: true })
   .partial()
   .extend({
-    mounts: appMountsSchema.optional(),
     ports: appConfigSchema.shape.ports
       .superRefine((ports, context) => {
         const seen = new Set<string>()
@@ -239,18 +250,20 @@ export function changedAppEnvironment(
 }
 
 /**
- * Saves only the fields an edit changes, into the config saved now. A path
- * on the node reaches anything on it, so mounting a new one takes the
- * permission that edits the host's files. Variables named in `variables`
- * are changed in the environment saved then, and the one port `ports`
- * names in the ports saved then, so one someone else saved meanwhile is
- * kept.
+ * Saves only the fields an edit changes, into the config saved now.
+ * Variables named in `variables` are changed in the environment saved
+ * then, the one port `ports` names in the ports saved then, and the mounts
+ * `mounts` changes in the mounts saved then, so one someone else saved
+ * meanwhile is kept. A path on the node reaches anything on it, so
+ * mounting a new one takes the permission that edits the host's files,
+ * and a new volume the one that makes volumes on the Relay.
  */
 export async function updateAppConfigHandler(
   user: AuthenticatedUser,
   data: {
     appId: string
     config: unknown
+    mounts?: ReadonlyArray<AppMountChange>
     ports?: AppPortChange
     relayId: string
     variables?: AppVariablesChange
@@ -278,10 +291,12 @@ export async function updateAppConfigHandler(
       message: "Change its list of ports or one port, not both",
     })
   }
-  const { app } = await authorizedAppFor(user, data, "app.manage")
-  if (patch.mounts && mountsNewHostPath(app.config, patch.mounts)) {
+  const { app, relay } = await authorizedAppFor(user, data, "app.manage")
+  const { mounts } = data
+  if (mounts && newMountVolumes(data.appId, mounts).length > 0) {
     await requireRelayPermission({
-      permission: "relay.files.write",
+      appId: data.appId,
+      permission: "relay.configure",
       relayId: data.relayId,
       user,
     })
@@ -292,14 +307,18 @@ export async function updateAppConfigHandler(
     const { environment: _text, ...named } = change
     return named
   }
-  if (Object.keys(patch).length === 0 && (variables || ports)) {
+  if (Object.keys(patch).length === 0 && (variables || ports || mounts)) {
     const change = variables
       ? changedAppEnvironment(app.config.environment, variables)
       : null
     const port = ports ? changedAppPorts(app.config.ports, ports) : null
+    const mounted = mounts
+      ? changedAppMounts(data.appId, app.config.mounts, mounts)
+      : null
     if (
       (!change || (change.set.length === 0 && change.removed.length === 0)) &&
-      (!port || !port.changed)
+      (!port || !port.changed) &&
+      (!mounted || !mounted.changed)
     ) {
       return {
         changed: false,
@@ -312,8 +331,9 @@ export async function updateAppConfigHandler(
   // As the save found it, holding the App's row.
   const saved: {
     change: AppEnvironmentChange | null
+    mounts: AppMountsChanged | null
     ports: AppPortsChanged | null
-  } = { change: null, ports: null }
+  } = { change: null, mounts: null, ports: null }
   const config = await runAppEffect(
     "apps.config.save",
     updateAppConfigEffect(
@@ -325,14 +345,79 @@ export async function updateAppConfigHandler(
           : null
         saved.change = change
         saved.ports = ports ? changedAppPorts(current.ports, ports) : null
+        saved.mounts = mounts
+          ? changedAppMounts(data.appId, current.mounts, mounts)
+          : null
         return appConfigSchema.parse({
           ...current,
           ...patch,
           ...(change ? { environment: change.environment } : {}),
           ...(saved.ports ? { ports: saved.ports.ports } : {}),
+          ...(saved.mounts ? { mounts: saved.mounts.mounts } : {}),
         })
       },
-      subject
+      subject,
+      (before, next) =>
+        Effect.gen(function* () {
+          if (mountsNewHostPath(before.mounts, next.mounts)) {
+            yield* requireRelayPermissionEffect({
+              permission: "relay.files.write",
+              relayId: data.relayId,
+              user,
+            })
+          }
+          // Made before the config names them, so its Relay knows them
+          // when it's told which volumes the config mounts.
+          const volumes = saved.mounts?.volumes ?? []
+          // A volume already on its Relay holds the files of the Apps that
+          // use it, which mounting it reaches, as restoring into it would:
+          // it takes the permission that writes each one's files, and one
+          // no other App uses, kept from one deleted or made empty, is the
+          // Relay's. One made now is new only while its Relay doesn't have
+          // it: an earlier try may have made it, and other Apps use it since.
+          const mounted = newlyMountedVolumes(before.mounts, next.mounts)
+          const usersOf =
+            mounted.length > 0 || volumes.length > 0
+              ? yield* promiseEffect(() => volumeUsersOf(relay, user.id))
+              : null
+          for (const volumeId of mounted) {
+            const made = volumes.some((volume) => volume.id === volumeId)
+            const users = usersOf?.(volumeId) ?? null
+            if (users === null) {
+              if (made) continue
+              return yield* ResourceNotFoundError.make({
+                message: "Volume not found on this Relay",
+                resource: "volume",
+              })
+            }
+            const others = users.filter((appId) => appId !== data.appId)
+            if (others.length > 0) {
+              yield* promiseEffect(() =>
+                requireAppsPermission(
+                  user,
+                  data.relayId,
+                  others,
+                  "instance.files.write",
+                  "Other Apps keep their files on this volume; mounting it takes permission to change each one's files"
+                )
+              )
+            } else if (!made) {
+              // Making a volume took this already.
+              yield* requireRelayPermissionEffect({
+                permission: "relay.configure",
+                relayId: data.relayId,
+                user,
+              })
+            }
+          }
+          // One an earlier try made is kept as it is now, renamed or not.
+          const absent = volumes.filter(
+            (volume) => (usersOf?.(volume.id) ?? null) === null
+          )
+          if (absent.length > 0) {
+            yield* promiseEffect(() => makeKilnVolumes(subject, relay, absent))
+          }
+        })
     )
   )
   return {
@@ -341,28 +426,6 @@ export async function updateAppConfigHandler(
     ports: saved.ports,
     variables: saved.change && what(saved.change),
   }
-}
-
-// Whether mounts mount a path on the node the saved config doesn't, in the
-// same place and as read-only.
-function mountsNewHostPath(
-  saved: AppConfig,
-  mounts: ReadonlyArray<AppMount>
-): boolean {
-  const key = (mount: AppMount) =>
-    mount.source.type === "host"
-      ? JSON.stringify([
-          mount.service,
-          mount.target,
-          mount.source.path,
-          mount.readOnly,
-        ])
-      : null
-  const existing = new Set(saved.mounts.map(key))
-  return mounts.some((mount) => {
-    const mounted = key(mount)
-    return mounted !== null && !existing.has(mounted)
-  })
 }
 
 /**
@@ -582,8 +645,55 @@ export const changeAppConfig = resourceOperation({
       subject
     )
     publishAppChange(data.relayId, false)
-    // Which volumes the app uses shows on the Relay's Volumes page.
-    if (data.config.mounts) {
+    return { changed, config, variables }
+  },
+  // Variables named as they already stand save nothing, and change nothing.
+  changed: ({ changed }) => changed,
+})
+
+// What the App mounts, changed one mount at a time, from its page and the
+// CLI alike. A new volume it mounts is made as part of the change, under
+// the ID its key gives it, holding that volume and its Relay; one made for
+// a change that then can't be saved stays, empty, and the same change
+// tried again uses it.
+export const changeAppMounts = resourceOperation({
+  kind: "app",
+  id: (input: {
+    appId: string
+    changes: ReadonlyArray<AppMountChange>
+    relayId: string
+  }) => input.appId,
+  name: "app.mounts.change",
+  lock: { part: "config" },
+  // Each volume it mounts, made now or already there, so which Apps use
+  // one can't change between deciding who may mount it and saving.
+  alsoLocks: (input) => {
+    const volumeIds = changedMountVolumeIds(input.appId, input.changes)
+    return volumeIds.length === 0
+      ? []
+      : [
+          shared(relayKey(input.relayId)),
+          ...volumeIds.map((id) =>
+            exclusive(resourceKey("volume", input.relayId, id))
+          ),
+        ]
+  },
+  doing: "Changing what this App mounts",
+  permission: () => "app.manage",
+  run: async (user, data, subject) => {
+    const { changed, config } = await updateAppConfigHandler(
+      user,
+      {
+        appId: data.appId,
+        config: {},
+        mounts: data.changes,
+        relayId: data.relayId,
+      },
+      subject
+    )
+    if (changed) {
+      publishAppChange(data.relayId, false)
+      // Which volumes the App uses shows on the Relay's Volumes page.
       publishRealtimeChange({
         audience: { kind: "relays", relayIds: [data.relayId] },
         scope: { relayId: data.relayId },
@@ -591,8 +701,8 @@ export const changeAppConfig = resourceOperation({
         type: "hearth.invalidate",
       })
     }
-    return { changed, config, variables }
+    return { changed, mounts: config.mounts }
   },
-  // Variables named as they already stand save nothing, and change nothing.
+  // Mounts named as they already stand save nothing, and change nothing.
   changed: ({ changed }) => changed,
 })

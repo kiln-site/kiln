@@ -367,11 +367,17 @@ export const listRelayAppConfigsEffect = Effect.fn("apps.configs")(function* (
  * connects to the Relay. Its Relay is told those as whoever asked for the
  * save (`subject`), or as no one's for one that is Kiln's own.
  */
-export const updateAppConfigEffect = (
+export const updateAppConfigEffect = <E = never, R = never>(
   relayId: string,
   appId: string,
   update: (config: AppConfig) => AppConfig,
-  subject?: string
+  subject?: string,
+  /**
+   * What must happen before a change its Brick and Kiln file allow is
+   * saved, holding the App's row: a check of the saved and the new config,
+   * or a volume it mounts made. Failing, nothing is saved.
+   */
+  settle?: (saved: AppConfig, next: AppConfig) => Effect.Effect<void, E, R>
 ) =>
   changeAppEffect(
     relayId,
@@ -380,7 +386,7 @@ export const updateAppConfigEffect = (
       brick,
       config,
       kilnFile,
-    }): Effect.Effect<AppChange, KilnFileError | StateConflictError> => {
+    }): Effect.Effect<AppChange, E | KilnFileError | StateConflictError, R> => {
       const next = update(config)
       // What its Brick set stays as the Brick set it, for as long as the App
       // follows the Brick: the next revision would put it back anyway.
@@ -395,13 +401,17 @@ export const updateAppConfigEffect = (
       // And what its Kiln file set, for as long as it follows the file: the
       // next deployment would put it back.
       const filed = kilnFile ? heldByKilnFile(config, next, kilnFile) : null
-      return filed === null || kilnFile === null
-        ? Effect.succeed({ brick, config: next })
-        : Effect.fail(
-            new KilnFileError({
-              message: heldByKilnFileMessage(filed, kilnFile),
-            })
-          )
+      if (filed !== null && kilnFile !== null) {
+        return Effect.fail(
+          new KilnFileError({
+            message: heldByKilnFileMessage(filed, kilnFile),
+          })
+        )
+      }
+      const changed: AppChange = { brick, config: next }
+      return settle
+        ? settle(config, next).pipe(Effect.as(changed))
+        : Effect.succeed(changed)
     },
     subject
   ).pipe(Effect.map(({ config }) => config))

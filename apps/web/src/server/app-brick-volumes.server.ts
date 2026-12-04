@@ -68,13 +68,15 @@ export const brickVolumeMounts = (
   }))
 
 /**
- * Has the Relay make them. Asked again, it answers with those already
- * made. One made for an App that then couldn't be stays, empty, on its
- * Relay's volumes: the same install tried again uses it.
+ * Has the Relay make volumes an App will mount, each by the ID it was
+ * given: a Brick's folders, a Kiln file's volumes, or a mount's new volume.
+ * Asked again, it answers with those already made. One made for an App
+ * that then couldn't be saved stays, empty, on its Relay's volumes: the
+ * same try again uses it.
  */
-export async function makeBrickVolumes(
+export async function makeKilnVolumes(
   /** How the Relay is told who asked (`relaySubject`). */
-  subject: string,
+  subject: string | undefined,
   relay: PersistedRelay,
   volumes: ReadonlyArray<Pick<BrickVolume, "id" | "name">>
 ): Promise<void> {

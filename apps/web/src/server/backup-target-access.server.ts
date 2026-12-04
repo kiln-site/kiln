@@ -63,21 +63,38 @@ export async function backupTargetUsers(
   target: BackupTarget & { kind: "volume" },
   userId: string
 ): Promise<Array<string>> {
-  const { protection, volumes } = relayVolumesSchema.parse(
-    await relayRpc(relay, "relay.volumes.read", {}, 30_000, userId)
-  )
-  const volume = volumes.find((candidate) => candidate.id === target.id)
-  if (!volume)
+  const users = (await volumeUsersOf(relay, userId))(target.id)
+  if (!users)
     throw ResourceNotFoundError.make({
       message: "Volume not found on this Relay",
       resource: "volume",
     })
-  if (!protection.ready) {
-    throw new StateConflictError({
-      message: `The Relay doesn't know yet which Apps use this volume${protection.reason ? `: ${protection.reason}` : ""}`,
-    })
+  return users
+}
+
+/**
+ * Who uses each of a Relay's volumes, asked of it once: the Apps whose
+ * configuration or containers mount one, or null for a volume it doesn't
+ * have. Asking of one it has fails while the Relay can't tell, rather than
+ * answering too few.
+ */
+export async function volumeUsersOf(
+  relay: PersistedRelay,
+  userId: string
+): Promise<(volumeId: string) => Array<string> | null> {
+  const { protection, volumes } = relayVolumesSchema.parse(
+    await relayRpc(relay, "relay.volumes.read", {}, 30_000, userId)
+  )
+  return (volumeId) => {
+    const volume = volumes.find((candidate) => candidate.id === volumeId)
+    if (!volume) return null
+    if (!protection.ready) {
+      throw new StateConflictError({
+        message: `The Relay doesn't know yet which Apps use this volume${protection.reason ? `: ${protection.reason}` : ""}`,
+      })
+    }
+    return [...new Set(volume.users.map((user) => user.appId))]
   }
-  return [...new Set(volume.users.map((user) => user.appId))]
 }
 
 /**
