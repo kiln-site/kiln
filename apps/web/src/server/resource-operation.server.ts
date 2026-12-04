@@ -40,6 +40,8 @@ export const resourceOperation = <
     subject: string,
     caller: PersonCaller
   ) => Promise<A>
+  /** Whether a run that succeeded changed anything (`Operation.changed`). */
+  readonly changed?: (result: A) => boolean
 }) =>
   operation<Input>()({
     name: definition.name,
@@ -73,6 +75,7 @@ export const resourceOperation = <
           user: person,
         })
       ),
+    ...(definition.changed ? { changed: definition.changed } : {}),
     audit: ({ input }) => ({
       id: definition.id(input),
       kind: definition.kind,

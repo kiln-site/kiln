@@ -89,7 +89,8 @@ Every run goes through the same steps, in one `Operations.<name>` span:
 Every request it sends a Relay names it (`parent`), and the Relay keeps
 that in the request's audit record. An operation that Activity names
 (`activityForOperation` in `apps/web/src/lib/activity.ts`) is shown there
-by its own audit record once it succeeds, and its Relay requests aren't
+by its own audit record once it succeeds, unless its `changed` says from
+its answer that it changed nothing, and its Relay requests aren't
 shown beside it, so it reads the same for every kind whatever requests
 carried it: an App's port change reaches its Relay only as the volumes its
 configuration names, a game server's as its port allocations. Its record

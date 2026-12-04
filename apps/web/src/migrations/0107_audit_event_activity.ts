@@ -10,7 +10,7 @@ import { databaseTableName } from "@/lib/database-config"
 // (`activityForOperation`). Each is marked as it is written, so one written
 // before is never shown: its change still shows through its Relay's records,
 // which name no Hearth operation to be matched by. Activity reads each
-// Relay's newest first. Safe to run again.
+// Relay's newest first, by when each operation ended. Safe to run again.
 export const auditEventActivity: Migration = {
   id: 107,
   name: "audit_event_activity",
@@ -37,7 +37,7 @@ export const auditEventActivity: Migration = {
     if (!indexed) {
       yield* sql.unsafe(
         `ALTER TABLE \`${table}\`
-           ADD KEY \`${index}\` (\`activity\`, \`relay_id\`, \`occurred_at\`)`
+           ADD KEY \`${index}\` (\`activity\`, \`relay_id\`, \`finished_at\`)`
       )
     }
   }),

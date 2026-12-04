@@ -471,8 +471,10 @@ Activity reads two sources and shows each change once:
   itself in `kiln_audit_event` once it ends (see
   [Hearth operations](hearth-operations.md)). Where the operation is one
   Activity names (`activityForOperation` in
-  [`activity.ts`](../apps/web/src/lib/activity.ts)) and it succeeded, its
-  row is marked `activity` and is Activity's record of the change, named
+  [`activity.ts`](../apps/web/src/lib/activity.ts)) and it succeeded and
+  changed something (`changed`), its row is marked `activity` and is
+  Activity's record of the change, shown at when the operation ended, after
+  every request it sent ran, and named
   the same for every kind: a port added to a game server or an App, a
   limit changed on any instance, an App's configuration or source saved,
   its Brick detached or its Kiln file let go. It shows even when the
@@ -486,8 +488,10 @@ name, its run's ID and, for a durable one, its step). The Relay keeps those
 in the request's audit record (`hearthOperation`, `hearthOperationId`,
 `hearthOperationStep`). A Relay record is left out when Hearth's record
 stands for its run (`findActivityRuns`, by the run's ID, whatever range is
-shown) and it's about the same Relay and instance; one about another
-instance is a change of its own and stays. The records in view give
+shown and whatever Activity names now) and it's about the same Relay and
+instance; one about another instance is a change of its own and stays.
+The Relays' audit is read first, then the runs it names are looked up,
+then Hearth's records, so one written meanwhile is shown, not just matched. The records in view give
 Hearth's row the permission their Relay checked. A row written before its
 operation was one Activity names isn't marked, so its change still shows
 by its Relay's records, as before.

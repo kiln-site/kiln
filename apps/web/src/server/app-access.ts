@@ -258,6 +258,8 @@ export async function updateAppConfigHandler(
   /** How its Relay is told who asked, as their operation has it. */
   subject?: string
 ): Promise<{
+  /** False when a change by name found everything as asked, and saved nothing. */
+  changed: boolean
   config: AppConfig
   /** What changing one port did; null when none was named. */
   ports: AppPortsChanged | null
@@ -300,6 +302,7 @@ export async function updateAppConfigHandler(
       (!port || !port.changed)
     ) {
       return {
+        changed: false,
         config: app.config,
         ports: port,
         variables: change && what(change),
@@ -333,6 +336,7 @@ export async function updateAppConfigHandler(
     )
   )
   return {
+    changed: true,
     config,
     ports: saved.ports,
     variables: saved.change && what(saved.change),
@@ -572,7 +576,7 @@ export const changeAppConfig = resourceOperation({
   doing: "Changing this App's configuration",
   permission: () => "app.manage",
   run: async (user, data, subject) => {
-    const { config, variables } = await updateAppConfigHandler(
+    const { changed, config, variables } = await updateAppConfigHandler(
       user,
       data,
       subject
@@ -587,6 +591,8 @@ export const changeAppConfig = resourceOperation({
         type: "hearth.invalidate",
       })
     }
-    return { config, variables }
+    return { changed, config, variables }
   },
+  // Variables named as they already stand save nothing, and change nothing.
+  changed: ({ changed }) => changed,
 })

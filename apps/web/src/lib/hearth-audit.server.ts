@@ -369,6 +369,11 @@ export interface ActivityAuditEvent {
   readonly action: string
   readonly actor: AuditActor
   readonly id: string
+  /**
+   * When its operation ended: after every request it sent ran, so never
+   * older than its Relay's records of them, and never before a change it
+   * made happened.
+   */
   readonly occurredAt: number
   /** The run of its operation, which the requests it sent name. */
   readonly operationId: string | null
@@ -397,8 +402,8 @@ interface ActivityAuditRow extends RowDataPacket {
   actor_credential_id: string | null
   actor_kind: AuditActor["kind"]
   actor_user_id: string | null
+  finished_at: number | string
   id: string
-  occurred_at: number | string
   operation_id: string | null
   relay_id: string
   target_id: string
@@ -406,9 +411,10 @@ interface ActivityAuditRow extends RowDataPacket {
 }
 
 /**
- * The newest records Activity shows that a query reaches on its Relay,
- * newest first: one statement that walks `audit_event_activity_idx` back
- * from the newest on that Relay and stops at the limit.
+ * The newest records Activity shows that a query reaches on its Relay, by
+ * when each operation ended, newest first: one statement that walks
+ * `audit_event_activity_idx` back from the newest on that Relay and stops
+ * at the limit.
  */
 export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
   function* (query: ActivityAuditQuery) {
@@ -417,20 +423,20 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
     const database = yield* Database
     const rows = yield* database.queryRows<ActivityAuditRow>(
       "audit.listActivity",
-      `SELECT id, occurred_at, actor_kind, actor_user_id,
+      `SELECT id, finished_at, actor_kind, actor_user_id,
               actor_credential_id, action, target_kind, target_id, relay_id,
               operation_id
          FROM ${databaseTable("audit_event")}
         WHERE activity = 1 AND relay_id = ?
-          ${query.from === undefined ? "" : "AND occurred_at >= ?"}
-          ${query.to === undefined ? "" : "AND occurred_at <= ?"}
+          ${query.from === undefined ? "" : "AND finished_at >= ?"}
+          ${query.to === undefined ? "" : "AND finished_at <= ?"}
           ${reach.kind === "relay" ? "" : "AND target_kind = ?"}
           ${
             reach.kind === "server"
               ? `AND target_id IN (${reach.ids.map(() => "?").join(", ")})`
               : ""
           }
-        ORDER BY occurred_at DESC, id DESC
+        ORDER BY finished_at DESC, id DESC
         LIMIT ?`,
       [
         query.relayId,
@@ -449,7 +455,7 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
         userId: row.actor_user_id,
       },
       id: row.id,
-      occurredAt: Number(row.occurred_at),
+      occurredAt: Number(row.finished_at),
       operationId: row.operation_id,
       relayId: row.relay_id,
       target: { id: row.target_id, kind: row.target_kind },

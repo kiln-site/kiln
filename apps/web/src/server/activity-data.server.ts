@@ -25,7 +25,6 @@ import {
   auditInstanceId,
   auditUserId,
   scopeAllowsAudit,
-  shownInActivity,
 } from "@/lib/activity"
 import type {
   ActivityScope,
@@ -188,97 +187,67 @@ export async function getActivityForUser(
     if (scope?.allInstances) return { kind: "servers" }
     return { kind: "server", ids: [...(scope?.instanceIds ?? [])] }
   }
-  const [results, inheritedResults, hearthEvents, inheritedHearthEvents] =
-    await Promise.all([
-      Promise.all(
-        visibleRelays.map(async (relay) => {
-          const scope = scopes.get(relay.id)
-          const query =
-            scope?.allInstances === false
-              ? { ...baseQuery, instanceIds: [...scope.instanceIds] }
-              : baseQuery
-          const [auditResult, snapshotResult] = await Promise.allSettled([
-            listAudits(relay, query),
-            relayRpc(relay, "relay.snapshot", {}, 5_000).then((value) =>
-              relaySnapshotSchema.parse(value)
-            ),
-          ])
-          return { auditResult, relay, snapshotResult }
-        })
-      ),
-      Promise.all(
-        [...inheritedQueries].map(async ([relayId, queries]) => {
-          const relay = relayById.get(relayId)
-          const answered: Array<{
-            copies: Array<InheritedActivity["copies"][number]>
-            instanceId: string
-            records: Array<RelayAuditRecord> | null
-            relay: PersistedRelay
-            until: number
-          }> = []
-          if (!relay) return answered
-          // Within one request's time in all, connecting included: once a
-          // Relay fails or the time is up, the rest count as unavailable
-          // rather than holding up the whole answer.
-          const budget = AbortSignal.timeout(10_000)
-          let reachable = true
-          for (const query of queries.values()) {
-            const [records] =
-              reachable && !budget.aborted
-                ? await Promise.allSettled([
-                    listAudits(
-                      relay,
-                      {
-                        ...baseQuery,
-                        instanceIds: [query.instanceId],
-                        to: Math.min(baseQuery.to ?? query.until, query.until),
-                      },
-                      budget
-                    ),
-                  ])
-                : [null]
-            if (records?.status !== "fulfilled") reachable = false
-            answered.push({
-              copies: query.copies,
-              instanceId: query.instanceId,
-              records: records?.status === "fulfilled" ? records.value : null,
-              relay,
-              until: query.until,
-            })
-          }
-          return answered
-        })
-      ).then((answers) => answers.flat()),
-      runAppEffect(
-        "activity.hearth",
-        Effect.forEach(
-          visibleRelays,
-          (relay) =>
-            listActivityAuditEvents({
-              ...baseQuery,
-              reach: hearthReach(relay.id),
-              relayId: relay.id,
-            }).pipe(Effect.map((events) => ({ events, relay }))),
-          { concurrency: "unbounded" }
-        )
-      ),
-      runAppEffect(
-        "activity.hearth.inherited",
-        Effect.forEach(
-          [...inheritedQueries].flatMap(([relayId, queries]) =>
-            [...queries.values()].map((query) => ({ query, relayId }))
+  const [results, inheritedResults] = await Promise.all([
+    Promise.all(
+      visibleRelays.map(async (relay) => {
+        const scope = scopes.get(relay.id)
+        const query =
+          scope?.allInstances === false
+            ? { ...baseQuery, instanceIds: [...scope.instanceIds] }
+            : baseQuery
+        const [auditResult, snapshotResult] = await Promise.allSettled([
+          listAudits(relay, query),
+          relayRpc(relay, "relay.snapshot", {}, 5_000).then((value) =>
+            relaySnapshotSchema.parse(value)
           ),
-          ({ query, relayId }) =>
-            listActivityAuditEvents({
-              ...baseQuery,
-              reach: { kind: "server", ids: [query.instanceId] },
-              relayId,
-              to: Math.min(baseQuery.to ?? query.until, query.until),
-            }).pipe(Effect.map((events) => ({ events, query, relayId }))),
-          { concurrency: "unbounded" }
-        )
-      ),
-    ])
+        ])
+        return { auditResult, relay, snapshotResult }
+      })
+    ),
+    Promise.all(
+      [...inheritedQueries].map(async ([relayId, queries]) => {
+        const relay = relayById.get(relayId)
+        const answered: Array<{
+          copies: Array<InheritedActivity["copies"][number]>
+          instanceId: string
+          records: Array<RelayAuditRecord> | null
+          relay: PersistedRelay
+          until: number
+        }> = []
+        if (!relay) return answered
+        // Within one request's time in all, connecting included: once a
+        // Relay fails or the time is up, the rest count as unavailable
+        // rather than holding up the whole answer.
+        const budget = AbortSignal.timeout(10_000)
+        let reachable = true
+        for (const query of queries.values()) {
+          const [records] =
+            reachable && !budget.aborted
+              ? await Promise.allSettled([
+                  listAudits(
+                    relay,
+                    {
+                      ...baseQuery,
+                      instanceIds: [query.instanceId],
+                      to: Math.min(baseQuery.to ?? query.until, query.until),
+                    },
+                    budget
+                  ),
+                ])
+              : [null]
+          if (records?.status !== "fulfilled") reachable = false
+          answered.push({
+            copies: query.copies,
+            instanceId: query.instanceId,
+            records: records?.status === "fulfilled" ? records.value : null,
+            relay,
+            until: query.until,
+          })
+        }
+        return answered
+      })
+    ).then((answers) => answers.flat()),
+  ])
   const available = results.flatMap((result) =>
     result.auditResult.status === "fulfilled"
       ? [{ records: result.auditResult.value, relay: result.relay }]
@@ -310,24 +279,68 @@ export async function getActivityForUser(
   // A change Hearth's record stands for is shown by it alone, wherever
   // its Relay's records of the requests its run sent fall: those name the
   // run, and are left out where they're about the same Relay and target.
-  // The ones in view give its row the permission their Relay checked.
-  const allRelayRecords = [
-    ...available.flatMap(({ records }) => records),
-    ...inheritedResults.flatMap(({ records }) => records ?? []),
-  ]
+  // The ones in view give its row the permission their Relay checked. The
+  // runs looked up are those the records the person may see name, whatever
+  // Activity names now; Hearth's histories are read only after, so a record
+  // of a run written meanwhile is in them too, not just in the lookup.
+  const visibleRelayRecords = available.map(({ records, relay }) => {
+    const scope = scopes.get(relay.id)
+    return {
+      records: scope
+        ? records.filter((record) => scopeAllowsAudit(scope, record))
+        : [],
+      relay,
+    }
+  })
+  const inheritedRelayRecords = inheritedResults.map((result) => ({
+    ...result,
+    shown: (result.records ?? []).filter(
+      (record) => auditInstanceId(record) === result.instanceId
+    ),
+  }))
   const runs = await runAppEffect(
     "activity.hearth.runs",
     findActivityRuns(
-      allRelayRecords.flatMap((record) => {
-        const { hearthOperation, hearthOperationId } = record.details
-        return typeof hearthOperationId === "string" &&
-          typeof hearthOperation === "string" &&
-          shownInActivity(hearthOperation)
-          ? [hearthOperationId]
-          : []
+      [
+        ...visibleRelayRecords.flatMap(({ records }) => records),
+        ...inheritedRelayRecords.flatMap(({ shown }) => shown),
+      ].flatMap((record) => {
+        const runId = record.details.hearthOperationId
+        return typeof runId === "string" ? [runId] : []
       })
     )
   )
+  const [hearthEvents, inheritedHearthEvents] = await Promise.all([
+    runAppEffect(
+      "activity.hearth",
+      Effect.forEach(
+        visibleRelays,
+        (relay) =>
+          listActivityAuditEvents({
+            ...baseQuery,
+            reach: hearthReach(relay.id),
+            relayId: relay.id,
+          }).pipe(Effect.map((events) => ({ events, relay }))),
+        { concurrency: "unbounded" }
+      )
+    ),
+    runAppEffect(
+      "activity.hearth.inherited",
+      Effect.forEach(
+        [...inheritedQueries].flatMap(([relayId, queries]) =>
+          [...queries.values()].map((query) => ({ query, relayId }))
+        ),
+        ({ query, relayId }) =>
+          listActivityAuditEvents({
+            ...baseQuery,
+            reach: { kind: "server", ids: [query.instanceId] },
+            relayId,
+            to: Math.min(baseQuery.to ?? query.until, query.until),
+          }).pipe(Effect.map((events) => ({ events, query, relayId }))),
+        { concurrency: "unbounded" }
+      )
+    ),
+  ])
   const runPermissions = new Map<string, string>()
   const standsFor = (relay: PersistedRelay, record: RelayAuditRecord) => {
     const runId = record.details.hearthOperationId
@@ -377,15 +390,14 @@ export async function getActivityForUser(
   )
 
   const visibleAudits: Array<VisibleAudit> = [
-    ...available.flatMap(({ records, relay }) => {
-      const scope = scopes.get(relay.id)
-      return scope
-        ? fromRelay(
-            relay,
-            records.filter((record) => scopeAllowsAudit(scope, record))
-          ).map((item) => ({ copy: null, heirs: [], item, relay }))
-        : []
-    }),
+    ...visibleRelayRecords.flatMap(({ records, relay }) =>
+      fromRelay(relay, records).map((item) => ({
+        copy: null,
+        heirs: [],
+        item,
+        relay,
+      }))
+    ),
     ...hearthEvents.flatMap(({ events, relay }) =>
       events.map((event) => ({
         copy: null,
@@ -433,12 +445,10 @@ export async function getActivityForUser(
     instanceId,
     records,
     relay,
+    shown,
     until,
-  } of inheritedResults) {
-    const relayRecords = fromRelay(
-      relay,
-      (records ?? []).filter((record) => auditInstanceId(record) === instanceId)
-    )
+  } of inheritedRelayRecords) {
+    const relayRecords = fromRelay(relay, shown)
     const hearthRecords =
       inheritedHearth.get(`${relay.id}:${instanceId}:${until}`) ?? []
     const cut = since(oldest(records ?? []), oldest(hearthRecords))
