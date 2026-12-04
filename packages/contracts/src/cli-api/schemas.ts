@@ -1270,10 +1270,20 @@ export const CliFileUploaded = Schema.Struct({
  * or a database's ID, or a Relay's for its Kiln platform, to a destination
  * or, with `storageId` null, the Relay's own disk.
  */
+/**
+ * What one backup request backs up, by the kind the CLI names: a game
+ * server, a database or a Relay's Kiln platform by its ID; a volume by its
+ * Relay's or App's ID and `volume`; or an App, which is each volume it
+ * uses, a backup of its own.
+ */
 export const CliBackupRequest = Schema.Struct({
+  kind: Schema.Literals(["server", "database", "platform", "volume", "app"]),
   targetId: InstanceId,
+  volume: Schema.optionalKey(CliVolumeName),
   storageId: Schema.NullOr(InstanceId),
   mode: Schema.optionalKey(Schema.Literals(["full", "incremental"])),
+  // For volumes: live, or with every App that uses one stopped meanwhile.
+  consistency: Schema.optionalKey(Schema.Literals(["live", "stopped"])),
   name: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(120)
@@ -1281,7 +1291,11 @@ export const CliBackupRequest = Schema.Struct({
 })
 
 export const CliBackupStarted = Schema.Struct({
+  // The first, which stands for them; `backupIds` has every one.
   backupId: Schema.String,
+  // Each backup the request started: one, or one for each of an App's
+  // volumes.
+  backupIds: Schema.Array(Schema.String),
   // False when the Relay is away: it takes the backup once it's back.
   relayAccepted: Schema.Boolean,
 })

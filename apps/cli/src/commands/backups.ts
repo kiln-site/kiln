@@ -2,9 +2,9 @@ import { basename } from "node:path"
 
 import {
   CliBackupKind,
+  CliBackupRequest,
   CliBackupSearch,
   CliBackupStatus,
-  CliBackupTarget,
   CliDownloadRequest,
   CliVolumeName,
   isInstanceId,
@@ -215,28 +215,27 @@ const targets = Command.make(
   )
 ).pipe(Command.withDescription("List what you can back up"))
 
-type TargetKind = (typeof CliBackupTarget.Type)["kind"]
-
-const targetNouns: Record<TargetKind, string> = {
-  server: "a game server",
-  database: "a database",
-  platform: "a Relay's Kiln platform",
-}
-
 const create = Command.make(
   "create",
   {
-    kind: Argument.Literals("kind", CliBackupTarget.fields.kind.literals).pipe(
-      Argument.withDescription("server, database or platform")
+    kind: Argument.Literals("kind", CliBackupRequest.fields.kind.literals).pipe(
+      Argument.withDescription("server, database, platform, volume or app")
     ),
     id: Argument.String("id").pipe(
       Argument.withDescription(
-        "The game server's or database's ID, or for the platform its Relay's"
+        "The game server's, database's or App's ID; for the platform its Relay's; for a volume its Relay's or an App's"
       ),
       Argument.filter(
         (value: string) => isInstanceId(value),
         () => "a full 12-character ID. Run `kiln backups targets` to find it"
       )
+    ),
+    volume: Argument.String("volume").pipe(
+      Argument.withDescription(
+        "For a volume: its 40-character ID, or its name where only one has it"
+      ),
+      Argument.filter(isVolumeName, () => "a volume's ID or name"),
+      Argument.optional
     ),
     storage: storageFlag,
     mode: Flag.Literals("mode", ["full", "incremental"]).pipe(
@@ -244,6 +243,13 @@ const create = Command.make(
         "full for a portable archive, incremental for a snapshot; the target's usual when left out"
       ),
       Flag.optional
+    ),
+    stopped: Flag.Boolean("stopped").pipe(
+      Flag.withDescription(
+        "For a volume or an App: stop every App that uses what's backed up while it's read, then start them again"
+      ),
+      Flag.withoutNegation,
+      Flag.withDefault(false)
     ),
     name: Flag.String("name").pipe(
       Flag.withDescription("Name the backup; CLI backup when left out"),
@@ -268,46 +274,72 @@ const create = Command.make(
       ) {
         return yield* usageError("Kiln's own backups are always full.")
       }
-      const { api } = yield* Hearth
-      // Hearth backs up whatever the ID is, so an ID of another kind than
-      // the command names is refused here. One that isn't a target at all
-      // is sent on, for Hearth to say why it can't be backed up.
-      const { targets } = yield* api.backups.targets()
-      const other = targets.find(
-        (target) => target.id === input.id && target.kind !== input.kind
-      )
-      if (other) {
-        return yield* commandError({
-          code: "not_found",
-          message: `${input.id} is ${targetNouns[other.kind]}, not ${targetNouns[input.kind]}.`,
-          detail: `Run \`kiln backups create ${other.kind} ${input.id}\`.`,
-        })
+      if (input.kind === "volume" && Option.isNone(input.volume)) {
+        return yield* usageError(
+          "Name the volume: kiln backups create volume <relay-or-app-id> <volume>."
+        )
       }
+      if (input.kind !== "volume" && Option.isSome(input.volume)) {
+        return yield* usageError("Only a volume's backup names a volume.")
+      }
+      if (input.stopped && input.kind !== "volume" && input.kind !== "app") {
+        return yield* usageError(
+          "Only volumes and Apps are backed up with --stopped."
+        )
+      }
+      const { api } = yield* Hearth
+      // Hearth refuses an ID of another kind than the command names.
       const started = yield* api.backups
         .create({
           payload: {
+            kind: input.kind,
             targetId: input.id,
+            ...optional("volume", input.volume),
             storageId: input.storage.value,
-            ...Option.match(input.mode, {
-              onNone: () => ({}),
-              onSome: (mode) => ({ mode }),
-            }),
+            ...optional("mode", input.mode),
+            ...(input.stopped ? { consistency: "stopped" as const } : {}),
             // The client takes the request as Hearth reads it, default
             // included.
             name: Option.getOrElse(input.name, () => "CLI backup"),
           },
         })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
-      return answer(started, (result) =>
-        line(
+      return answer(started, (result) => {
+        const queued =
+          result.backupIds.length === 1
+            ? `backup ${result.backupId}`
+            : `${result.backupIds.length} backups, one for each volume: ${result.backupIds.join(", ")}`
+        return line(
           result.relayAccepted
-            ? `Queued backup ${result.backupId}.`
-            : `Saved backup ${result.backupId}; Relay will resume it when connected.`
+            ? `Queued ${queued}.`
+            : `Saved ${queued}; Relay will resume when connected.`
         )
-      )
+      })
     })
   )
-).pipe(Command.withDescription("Back up a game server, a database or Kiln"))
+).pipe(
+  Command.withShortDescription(
+    "Back up a game server, a database, Kiln, a volume or an App"
+  ),
+  Command.withDescription(
+    "Back up a game server, a database, a Relay's Kiln platform, one volume, or an App, which is a backup of each volume it uses, as its scheduled backup takes them. Hearth refuses an ID of another kind than the one named, and an App while a volume it mounts is missing."
+  ),
+  Command.withExamples([
+    {
+      command:
+        'kiln backups create server <server-id> --storage local --name "Before update"',
+      description: "A game server",
+    },
+    {
+      command: "kiln backups create volume <relay-id> uploads --storage local",
+      description: "One volume, by its name",
+    },
+    {
+      command: "kiln backups create app <app-id> --storage local --stopped",
+      description: "Each volume an App uses, with what uses them stopped",
+    },
+  ])
+)
 
 const sync = Command.make(
   "sync",
@@ -330,7 +362,9 @@ const sync = Command.make(
 )
 
 export const backups = Command.make("backups").pipe(
-  Command.withDescription("Backups of game servers, databases and Kiln itself"),
+  Command.withDescription(
+    "Backups of game servers, databases, volumes, Apps and Kiln itself"
+  ),
   Command.withSubcommands([list, targets, create, sync])
 )
 

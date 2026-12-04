@@ -1032,7 +1032,10 @@ the target).
 ## CLI
 
 The CLI uses the same authorization and task APIs: `kiln backups list`,
-`targets`, `create`, `download`, `restore` and `delete`. See
+`targets`, `create`, `download`, `restore` and `delete`. Its list narrows as
+the Backups page does. It backs up a volume, and an App as each volume it
+uses, through the same run, deciding an App's volumes as its scheduled
+backup does and refusing one while a volume it mounts is missing. See
 [the CLI's README](../apps/cli/README.md) and
 [its agent skill](../.agents/skills/kiln-cli/SKILL.md#backups) for usage.
 

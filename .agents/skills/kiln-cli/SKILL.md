@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, create, sync, restore, download, or delete them, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -758,6 +758,9 @@ can back up:
 kiln backups targets
 ```
 
+Volumes and Apps aren't listed there; `kiln volumes list <relay-id>` and
+`kiln apps list` name them.
+
 List visible backups, newest first, and copy the complete UUID from the
 `ID` column. Narrow the list as the Backups page does: an ID lists a game
 server's or database's backups, a Relay's lists its Kiln platform's, and an
@@ -781,10 +784,7 @@ kiln backups list --kind database --status failed
 The `TARGET` column is `kind:id`: `instance`, `database`, `platform`, `app`
 (an App's folder), or `volume`, whose ID is a Kiln volume's or
 `<App ID>/<name>` for one an App's Compose project declares, up to 200
-characters. The CLI lists App and volume backups and restores volume
-backups, but doesn't create them: an App is backed up through its volumes,
-from its page in Hearth, and `backups create` with an App's ID is refused
-with a message saying so.
+characters.
 
 The `DEST` column consolidates the logical backup's destinations, such as
 `local+s3`; it does not repeat a backup once per destination. The `MODE`
@@ -802,8 +802,19 @@ servers and databases, stored on the Relay or an S3 destination. Pass
 `--mode full` for a portable zip, or a database's gzipped dump. The
 platform's backups are always full. `--storage` is required, and takes
 `local` for the Relay or a destination's 12-character ID. A backup without
-`--name` is named `CLI backup`. An ID of another kind than the command names
-is refused before the backup is asked for.
+`--name` is named `CLI backup`. Hearth refuses an ID of another kind than
+the command names, saying which kind it is.
+
+A volume is backed up by its Relay's ID, or an App's that uses it, and its
+ID or name, as `kiln volumes list` shows them. An App is backed up as each
+volume it uses, a backup of its own, as its scheduled backup takes them;
+the answer lists every backup ID. Hearth refuses an App's backup while its
+Relay doesn't know yet which volumes it uses, or while a volume its
+settings mount is missing on its Relay, rather than leave that data out.
+`--stopped`, for a volume or an App, stops every App that uses what's
+backed up while it's read and starts them again; it needs permission to
+stop each. Without it, a volume is read live. Neither backs up an App's
+settings, which stay in Hearth.
 
 ```sh
 kiln backups create server <instance-id> --storage local --name "Before update"
@@ -811,6 +822,8 @@ kiln backups create server <instance-id> --storage <destination-id>
 kiln backups create server <instance-id> --mode full --storage local
 kiln backups create database <database-id> --storage local --name "Before migration"
 kiln backups create platform <relay-id> --storage local --name "Before Hearth update"
+kiln backups create volume <relay-id> uploads --storage local
+kiln backups create app <app-id> --storage local --stopped
 ```
 
 Hearth reconciles its backup list with a Relay when it connects. To do it

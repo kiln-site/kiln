@@ -13,8 +13,8 @@ import { readManagedDatabaseDirectory } from "@/server/managed-database-access"
  * What a person may back up, as one backup names it: game servers and
  * databases they may back up, a database only where its engine dumps
  * logically, and for a platform administrator each enabled Relay's Kiln
- * platform. A volume is backed up from its App's page, where its Relay's
- * volumes are listed.
+ * platform. Volumes and Apps aren't listed: naming them takes each
+ * Relay's volumes, which their own lists read.
  */
 export const readBackupTargets = Effect.fn("Backups.targets")(function* (
   user: AuthenticatedUser
