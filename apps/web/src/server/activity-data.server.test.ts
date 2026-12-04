@@ -525,43 +525,126 @@ describeMysql("Activity permission boundary", () => {
       () =>
         Effect.gen(function* () {
           yield* seed([{ permissions: ["relay.audit.read"] }])
-          // Admitted before the request it sent ran, ended after it.
+          // Ended after the request it sent ran, by a clock behind its
+          // Relay's.
           yield* hearthRecord({
             admittedAt: 100,
             id: "newest-port",
-            occurredAt: 115,
+            occurredAt: 105,
             operationId: "newest-run",
             targetKind: "app",
             targetId: "app-a",
           })
-          relayRpc.mockImplementation(async (relay, operation) => {
+          // Its Relay's record of it, then one of the Relay's own between
+          // the two, which is where its audit is read to.
+          const audit = [
+            {
+              id: "volumes-for-newest-port",
+              details: {
+                appId: "app-a",
+                hearthOperation: "instance.port.add",
+                hearthOperationId: "newest-run",
+                operation: "app.volumes.write",
+                subject: "actor-a",
+              },
+              occurredAt: 110,
+            },
+            {
+              id: "rename-between",
+              details: { instanceId: "server-b", operation: "instance.rename" },
+              occurredAt: 107,
+            },
+          ].map((record) => ({
+            ...record,
+            clientId: null,
+            event: "control.mutation",
+            requestId: null,
+          }))
+          relayRpc.mockImplementation(async (relay, operation, query) => {
             if (operation !== "relay.audit.list") {
               throw new Error("Snapshot unavailable")
             }
             if (relay.id !== "relay-a") return []
-            return [
-              {
-                id: "volumes-for-newest-port",
-                clientId: null,
-                details: {
-                  appId: "app-a",
-                  hearthOperation: "instance.port.add",
-                  hearthOperationId: "newest-run",
-                  operation: "app.volumes.write",
-                  subject: "actor-a",
-                },
-                event: "control.mutation",
-                occurredAt: 110,
-                requestId: null,
-              },
-            ]
+            const { limit, to } = query as { limit: number; to?: number }
+            return audit
+              .filter(({ occurredAt }) => to === undefined || occurredAt <= to)
+              .slice(0, limit)
           })
 
           const { entries } = yield* activityFor(user, { limit: 1 })
 
           assert.deepEqual(
             entries.map((entry) => entry.id),
-            ["relay-a:hearth:newest-port"]
+            ["relay-a:rename-between", "relay-a:hearth:newest-port"]
+          )
+        })
+    )
+
+    it.effect(
+      "reads further into a Relay's audit for the records Hearth's replace",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([{ permissions: ["relay.audit.read"] }])
+          yield* hearthRecord({
+            action: "instance.limits.update",
+            id: "limits",
+            occurredAt: 115,
+            operationId: "limits-run",
+            targetKind: "app",
+            targetId: "app-a",
+          })
+          const record = (
+            id: string,
+            occurredAt: number,
+            details: Record<string, unknown>
+          ) => ({
+            id,
+            clientId: null,
+            details: { subject: "actor-a", ...details },
+            event: "control.mutation",
+            occurredAt,
+            requestId: null,
+          })
+          // An App's limits saved and set: two requests of one run, then
+          // two changes of its Relay's own.
+          const audit = [
+            record("limits-volumes", 110, {
+              appId: "app-a",
+              hearthOperation: "instance.limits.update",
+              hearthOperationId: "limits-run",
+              operation: "app.volumes.write",
+            }),
+            record("limits-write", 108, {
+              appId: "app-a",
+              hearthOperation: "instance.limits.update",
+              hearthOperationId: "limits-run",
+              operation: "instance.limits.write",
+            }),
+            record("rename-b", 100, {
+              instanceId: "server-b",
+              operation: "instance.rename",
+            }),
+            record("rename-a", 95, {
+              instanceId: "server-a",
+              operation: "instance.rename",
+            }),
+          ]
+          relayRpc.mockImplementation(async (relay, operation, query) => {
+            if (operation !== "relay.audit.list") {
+              throw new Error("Snapshot unavailable")
+            }
+            if (relay.id !== "relay-a") return []
+            const { limit, to } = query as { limit: number; to?: number }
+            return audit
+              .filter(({ occurredAt }) => to === undefined || occurredAt <= to)
+              .slice(0, limit)
+          })
+
+          const { entries } = yield* activityFor(user, { limit: 2 })
+
+          assert.deepEqual(
+            entries.map((entry) => entry.id),
+            ["relay-a:hearth:limits", "relay-a:rename-b", "relay-a:rename-a"]
           )
         })
     )

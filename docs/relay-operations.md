@@ -491,28 +491,36 @@ stands for its run (`findActivityRuns`, by the run's ID, whatever range is
 shown and whatever Activity names now) and it's about the same Relay and
 instance; one about another instance is a change of its own and stays.
 The Relays' audit is read first, then the runs it names are looked up,
-then Hearth's records, so one written meanwhile is shown, not just matched. The records in view give
-Hearth's row the permission their Relay checked. A row written before its
-operation was one Activity names isn't marked, so its change still shows
-by its Relay's records, as before.
+then Hearth's records, whose runs are matched too, so one written meanwhile
+is shown once. Hearth's row names no permission a Relay checked, since
+Hearth checked who may. A row written before its operation was one
+Activity names isn't marked, so its change still shows by its Relay's
+records, as before.
 
 Like the rest of Hearth's audit, the record is written after the change,
 off its path, and best effort: if it can't be written the change still
 stands, and shows by whatever its Relay recorded. An operation that
-succeeded is taken to have made its change.
+succeeded is taken to have made its change, unless its `changed` says
+from its answer that it made none.
 
 `listActivityAuditEvents` reads one Relay's records the way that Relay's
 audit would be read for the person: everything there if they may read its
 audit, every game server's if they read every game server on it, or those
 of the game servers they may read. An App's or a database's shows only to
 whoever reads its Relay's audit. Each is one statement that walks
-`audit_event_activity_idx` (`activity`, `relay_id`, `occurred_at`) back from
+`audit_event_activity_idx` (`activity`, `relay_id`, `finished_at`) back from
 the newest on that Relay in the range and stops at the limit: one per Relay
-shown, one per copied server's history, as the Relays' audit is asked, and
-one lookup of the runs the Relay records in view name. Each Relay's two
-sources are read newest first up to the same limit, so what's older than
-where either was cut short is left out of the other, and that Relay is
-marked as having reached the limit.
+shown and one per copied server's history, as the Relays' audit is asked,
+and the runs the Relay records in view name are looked up 500 at a time.
+
+Each Relay's two sources are read newest first up to the same limit. A
+Relay record that Hearth's stands for takes none of it: a full page some
+of which is replaced is followed by up to three more, from where it
+stopped, for as many as were replaced. What's older than where either
+source still stopped short is left out of the other, and that Relay is
+marked as having reached the limit; a change whose Relay records are in
+view stays, whatever the two machines' clocks say of when each was
+recorded.
 
 ## Paused Relays
 
