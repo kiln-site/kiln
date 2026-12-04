@@ -79,6 +79,10 @@ Before editing files for a substantial task:
   names stable and put IDs in attributes. Give long-lived loops and workers no
   span of their own, span each unit of work instead, and use metrics, not
   spans, for hot paths.
+- `vp run typecheck` also reports Effect's diagnostics (`@effect/tsgo`,
+  configured in the root `tsconfig.json`). Fix what it reports; silence a
+  justified exception with `// @effect-diagnostics-next-line <rule>:off` and
+  a comment saying why.
 - Avoid patching framework/library internals unless explicitly given permission.
 - Use Sonner for transient feedback and shared tooltips
 - Every change the Relay makes to a game server, App, database, or shared

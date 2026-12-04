@@ -1,4 +1,5 @@
 {
+  "extends": "../../tsconfig.json",
   "include": ["**/*.ts", "**/*.tsx", "vite.config.ts"],
   "compilerOptions": {
     "target": "ES2022",
