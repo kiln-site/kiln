@@ -172,7 +172,10 @@ which runs the operation that kind's Network page runs:
   reconciled: its route is saved without the proxy, and its answer says
   `proxied: null` with the status `external`.
 - An App's own generated address, while nothing routes it, and a
-  database's public names are removed by `webHostname.release`. A
+  database's public names are removed by `webHostname.release`. Whether
+  nothing routes an App's address is asked of its Relay's routes, as
+  listing does, so removing one needs its Relay reachable; a route on it
+  is removed instead. A
   database's name is added by `database.names.add`, under the same rule as
   a route: its first opens it at the port given, one left out is generated,
   and its last removed closes it. A database has no primary address. A
