@@ -28,6 +28,7 @@ import {
   brickSourceSchema,
 } from "./brick-recipe.js"
 import { instanceIdSchema } from "./instance-id.js"
+import { RELAY_VOLUME_NAME_MAX_LENGTH } from "./relay-volume-name.js"
 import { relayInstanceLifecycleEventSchema } from "./instance-lifecycle.js"
 import {
   NO_RESOURCE_LIMITS,
@@ -82,6 +83,7 @@ export * from "./brick-conversion.js"
 export * from "./cli.js"
 export * from "./relay-subject.js"
 export * from "./cli-api/index.js"
+export { RELAY_VOLUME_NAME_MAX_LENGTH } from "./relay-volume-name.js"
 export * from "./instance-limits.js"
 export * from "./resource-limits.js"
 export * from "./database-login.js"
@@ -752,7 +754,6 @@ export const relayDesktopDetachSchema = z.object({
 // has no ID.
 export const relayVolumeIdSchema = z.string().regex(/^[a-f0-9]{40}$/u)
 const volumeAppIdSchema = instanceIdSchema
-export const RELAY_VOLUME_NAME_MAX_LENGTH = 64
 export const relayVolumeNameSchema = z
   .string()
   .trim()

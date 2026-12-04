@@ -1,6 +1,7 @@
 import {
   CliApi,
   CliBrickId,
+  CliConflict,
   CliForbidden,
   CliInvalid,
   CliNotFound,
@@ -22,13 +23,19 @@ import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { z } from "zod"
 
-import { getBackupCatalogRecordEffect } from "@/effect/backups"
+import {
+  getBackupCatalogRecordEffect,
+  listTargetBackupsEffect,
+  type BackupCatalogRecord,
+} from "@/effect/backups"
 import {
   InstanceNotFoundError,
   locateInstanceEffect,
   type InstanceLocation,
 } from "@/effect/instance-ids"
+import { PermissionDeniedError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { InstancePort } from "@/lib/instance-verbs/kind.server"
 import type {
   InstanceDeployAnswer,
@@ -129,7 +136,15 @@ import {
   updateInstanceDomainFor,
   type InstanceDomain,
 } from "@/server/instance-domains.server"
+import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
+import {
+  appVolumesFor,
+  createVolume,
+  deleteVolumeFor,
+  relayVolumesFor,
+  renameVolume,
+} from "@/server/relay-volumes.server"
 import {
   readRelayDirectoryPage,
   readRelayFile,
@@ -1844,6 +1859,291 @@ const ports = HttpApiBuilder.group(CliApi, "ports", (handlers) =>
     )
 )
 
+type RelayVolumeRead = Awaited<
+  ReturnType<typeof relayVolumesFor>
+>["volumes"][number]
+
+const cliVolume = (volume: RelayVolumeRead) => ({
+  id: volume.id,
+  name: volume.name,
+  kind: volume.kind,
+  dockerName: volume.dockerName,
+  sizeBytes: volume.sizeBytes,
+  createdAt: volume.createdAt,
+  apps: volume.users.map((user) => ({
+    id: user.appId,
+    configured: user.configured,
+    mounted: user.mounted,
+  })),
+  mounts: volume.mounts.map((mount) => ({
+    kind: mount.kind,
+    resourceId: mount.resourceId,
+    destination: mount.destination,
+    readOnly: mount.readOnly,
+    running: mount.running,
+  })),
+})
+
+// What holds the volumes an ID asks among: a Relay, read as one, or an App.
+// One the caller may not read is not found, as one that doesn't exist.
+const volumeHolder = (id: string) =>
+  Effect.gen(function* () {
+    const user = yield* person
+    const target = yield* locateInstanceEffect(id)
+    if (target.kind !== "relay") {
+      const readable = yield* locateReadableInstance(user, id)
+      if (readable.kind === "app") return readable
+      return yield* lacks(
+        readable,
+        (subject) =>
+          `${subject} isn't asked for volumes. Name its Relay, or an App`
+      )
+    }
+    yield* requireRelayPermissionEffect({
+      permission: "relay.read",
+      relayId: target.relayId,
+      user,
+    }).pipe(
+      Effect.catchTag("PermissionDeniedError", () =>
+        Effect.fail(new InstanceNotFoundError({ id }))
+      )
+    )
+    return target
+  })
+
+// The volumes an ID asks among, read as its page reads them: a Relay's
+// every volume, or those an App uses, as that App's readers see them.
+const volumesAmong = (id: string) =>
+  Effect.gen(function* () {
+    const user = yield* person
+    const holder = yield* volumeHolder(id)
+    // Until its Relay knows which volumes Apps' settings name, an App's
+    // may lack one it names and doesn't mount, and a volume's Apps may be
+    // too few.
+    const read = yield* promiseEffect(
+      async (): Promise<{
+        measuring: boolean
+        referencesKnown: boolean
+        volumes: ReadonlyArray<RelayVolumeRead>
+      }> => {
+        if (holder.kind !== "relay") {
+          return appVolumesFor(user, {
+            appId: holder.id,
+            relayId: holder.relayId,
+          })
+        }
+        const relay = await relayVolumesFor(user, holder.relayId)
+        return { ...relay, referencesKnown: relay.protection.ready }
+      }
+    )
+    return {
+      measuring: read.measuring,
+      referencesKnown: read.referencesKnown,
+      // A name not found among an App's then isn't known to be gone.
+      partial: holder.kind !== "relay" && !read.referencesKnown,
+      relayId: holder.relayId,
+      volumes: read.volumes,
+    }
+  })
+
+// One of the volumes an ID asks among, by its ID or name. Until its Relay
+// knows which volumes Apps' settings name, what an App uses may be too
+// few, or stale, as after Hearth was restored: a name not found isn't
+// known to be gone, and one found isn't known to be the App's, so nothing
+// is changed through the App meanwhile.
+const volumeAmong = (
+  id: string,
+  name: string,
+  options: { readonly changing?: boolean } = {}
+) =>
+  Effect.gen(function* () {
+    const among = yield* volumesAmong(id)
+    const unsure = new CliConflict({
+      message:
+        "Its Relay doesn't know yet which volumes its Apps use. Try again shortly, or name the volume among its Relay's.",
+      retryable: true,
+    })
+    if (among.partial && options.changing) return yield* unsure
+    const volume = yield* namedVolume(among.volumes, name).pipe(
+      Effect.mapError((error) =>
+        error._tag === "CliNotFound" && among.partial ? unsure : error
+      )
+    )
+    return { ...among, volume }
+  })
+
+// One of them, by its ID, or its name where only one has it. A name can
+// look like an ID, so one that's another volume's ID too names neither.
+const namedVolume = (
+  volumes: ReadonlyArray<RelayVolumeRead>,
+  name: string
+): Effect.Effect<RelayVolumeRead, CliNotFound | CliInvalid> => {
+  const wanted = name.trim()
+  const [first, ...others] = volumes.filter(
+    (volume) => volume.id === name || volume.name === wanted
+  )
+  if (!first) {
+    return Effect.fail(
+      new CliNotFound({ message: "Volume not found.", retryable: false })
+    )
+  }
+  if (others.length === 0) return Effect.succeed(first)
+  return Effect.fail(
+    new CliInvalid({
+      message: [first, ...others].some((volume) => volume.id === name)
+        ? `${wanted} is one volume's ID and another's name. Rename the one named ${wanted} in Hearth to tell them apart.`
+        : `${others.length + 1} volumes are named ${wanted}. Name one by its ID.`,
+      retryable: false,
+      detail: [first, ...others]
+        .map((volume) => volume.id ?? volume.dockerName)
+        .join(", ")
+        .slice(0, 240),
+    })
+  )
+}
+
+// A volume to change: a Kiln volume, which has an ID; the Relay's own data
+// volume is the Relay's.
+const changedVolume = (id: string, name: string) =>
+  Effect.gen(function* () {
+    const { relayId, volume } = yield* volumeAmong(id, name, {
+      changing: true,
+    })
+    if (volume.id === null) {
+      return yield* new CliInvalid({
+        message: "The Relay's own data volume can't be changed.",
+        retryable: false,
+      })
+    }
+    return { relayId, volume, volumeId: volume.id }
+  })
+
+const volumeBackup = (record: BackupCatalogRecord | undefined) =>
+  record
+    ? {
+        id: record.id,
+        status: record.status,
+        bytes: record.bytes,
+        createdAt: record.createdAt,
+        completedAt: record.completedAt,
+      }
+    : null
+
+// Its newest backup and newest it can be restored from, for someone who may
+// read its backups.
+const volumeBackups = (relayId: string, volumeId: string | null) =>
+  Effect.gen(function* () {
+    if (volumeId === null) return null
+    const user = yield* person
+    const target = { id: volumeId, kind: "volume" as const }
+    const readable = yield* promiseEffect(() =>
+      requireBackupTargetPermission(user, relayId, target, "backup.read")
+    ).pipe(
+      Effect.as(true),
+      Effect.catchIf(Schema.is(PermissionDeniedError), () =>
+        Effect.succeed(false)
+      )
+    )
+    if (!readable) return null
+    const { available, latest } = yield* listTargetBackupsEffect(relayId, [
+      target,
+    ])
+    return {
+      latest: volumeBackup(latest[0]),
+      available: volumeBackup(available[0]),
+    }
+  })
+
+const volumes = HttpApiBuilder.group(CliApi, "volumes", (handlers) =>
+  handlers
+    .handle("list", ({ params }) =>
+      volumesAmong(params.id).pipe(
+        Effect.map((read) => ({
+          relayId: read.relayId,
+          volumes: read.volumes.map(cliVolume),
+          measuring: read.measuring,
+          referencesKnown: read.referencesKnown,
+        })),
+        refusals
+      )
+    )
+    .handle("info", ({ params }) =>
+      Effect.gen(function* () {
+        const { referencesKnown, relayId, volume } = yield* volumeAmong(
+          params.id,
+          params.volume
+        )
+        return {
+          relayId,
+          volume: cliVolume(volume),
+          referencesKnown,
+          backups: yield* volumeBackups(relayId, volume.id),
+        }
+      }).pipe(refusals)
+    )
+    // On a Relay: an App's new volume is made by the mount that names it.
+    .handle("create", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* volumeHolder(params.id)
+        if (target.kind !== "relay") {
+          return yield* lacks(
+            target,
+            (subject) =>
+              `${subject} doesn't hold volumes. Name the Relay to make one on`
+          )
+        }
+        const made = yield* operationFor(createVolume, {
+          name: payload.name,
+          relayId: target.relayId,
+        })
+        // A Kiln volume always has the ID it was made with.
+        if (made.id === null) {
+          return yield* Effect.die(new Error("A new volume has no ID"))
+        }
+        return { relayId: target.relayId, id: made.id, name: made.name }
+      }).pipe(refusals)
+    )
+    .handle("rename", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, volumeId } = yield* changedVolume(
+          params.id,
+          params.volume
+        )
+        yield* operationFor(renameVolume, {
+          name: payload.name,
+          relayId,
+          volumeId,
+        })
+        return { relayId, id: volumeId, name: payload.name }
+      }).pipe(refusals)
+    )
+    .handle("delete", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, volumeId } = yield* changedVolume(
+          params.id,
+          params.volume
+        )
+        const who = yield* caller
+        return yield* promiseEffect(() =>
+          deleteVolumeFor(who, {
+            confirmation: payload.confirmation,
+            createBackup: payload.finalBackup,
+            password: payload.password,
+            relayId,
+            storageId: payload.finalBackup ? payload.storageId : null,
+            volumeId,
+          })
+        ).pipe(
+          Effect.as({ deleted: true, continuing: false }),
+          // One that outlasts Hearth's wait goes on in the background.
+          Effect.catchIf(Schema.is(ResourceDeletionContinuesError), () =>
+            Effect.succeed({ deleted: false, continuing: true })
+          )
+        )
+      }).pipe(refusals)
+    )
+)
+
 /** Every endpoint's handler. */
 export const CliApiHandlersLive = Layer.mergeAll(
   account,
@@ -1859,5 +2159,6 @@ export const CliApiHandlersLive = Layer.mergeAll(
   backups,
   activity,
   domains,
-  ports
+  ports,
+  volumes
 )

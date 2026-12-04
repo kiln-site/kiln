@@ -205,6 +205,9 @@ kiln ports add <server-id> --name "Voice chat" --internal 24454 --protocol udp
 kiln ports update <server-id> primary --public 25566
 kiln ports remove <server-id> "Voice chat"
 kiln ports add <app-id> --internal 80 --public 8080
+kiln volumes list <relay-id>
+kiln volumes info <relay-id> uploads
+kiln volumes create <relay-id> uploads
 kiln files list <id> .
 kiln files read <id> server.properties
 kiln files write <id> server.properties ./server.properties

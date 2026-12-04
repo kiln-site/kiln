@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -230,6 +230,45 @@ kiln relay info <relay-id>
 
 The account must have Relay-level read access. An instance-only grant does not
 grant access to node metadata.
+
+## Volumes
+
+A Relay's Docker named volumes keep Apps' data. List them by the Relay's ID,
+or the volumes one App uses by the App's ID:
+
+```sh
+kiln volumes list <relay-id>
+kiln volumes list <app-id>
+kiln volumes info <relay-or-app-id> <volume>
+```
+
+A volume is named by its 40-character ID or by its name where only one of
+those asked among has it; an ambiguous name is refused (`invalid`) with the
+IDs in the error's detail. Listing a Relay's takes Relay read access; an
+App's takes only App read access, and shows only what of each volume that
+App uses. Docker measures sizes, so a list can take a while and says when
+some are still unmeasured. Just after a Relay connects, it may not know yet
+which volumes Apps' settings name: lists say so, a name not found among an
+App's volumes is a retryable `conflict`, and renaming or deleting through
+an App's ID is refused (`conflict`, retryable) until it does. `info` shows the Apps that use a volume, the
+containers that mount it now, and, for someone who may read its backups,
+its newest backup and the newest it can be restored from. The Relay's own
+data volume is listed without an ID and can't be changed.
+
+Creating, renaming and deleting need permission to configure the Relay:
+
+```sh
+kiln volumes create <relay-id> uploads
+kiln volumes rename <relay-or-app-id> <volume> media
+kiln volumes delete <relay-or-app-id> <volume> --confirm <name> --storage local
+kiln volumes delete <relay-or-app-id> <volume> --confirm <name> --no-backup
+```
+
+Deleting asks the volume's name and the account password, as `kiln delete`
+does (`--password-stdin` to pipe it, required with `--json`), and takes a
+final backup to `--storage` unless `--no-backup` is given. Hearth refuses
+to delete one an App's settings name or a container mounts (`conflict`):
+remove the mount first.
 
 Read recent activity visible through the account's Relay and instance grants:
 

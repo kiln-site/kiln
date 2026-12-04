@@ -696,8 +696,9 @@ from a tag or an image name today.
     (`kiln ports`, for a game server or an App) listed, added, changed and
     removed one at a time, the only way an App's ports change from the
     CLI; a database is connected to and disconnected from a game server, an
-    App or another database on its Relay; an App's deploying of each push
-    is turned on or off; and an App's environment (by variable, names read
+    App or another database on its Relay; a Relay's volumes are listed,
+    read, created, renamed and deleted (`kiln volumes`), and those an App
+    uses listed; an App's deploying of each push is turned on or off; and an App's environment (by variable, names read
     and values never), what it runs, its start command and health check,
     its repository, and whether it follows its Kiln file are changed. Not offered from the CLI
     yet: installing a group Brick, an App's mounts, detaching an App from
