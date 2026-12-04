@@ -81,8 +81,12 @@ both callers get them. Only an App's Kiln file saves the whole list
 instance they belong to.
 
 Removing a route on the page offers Undo, which adds it back with its ID:
-an App's primary address that named it names it again, and it goes after
-the routes the instance has by then.
+an App's primary address that named it names it again, and it goes back
+where it was among the routes the instance has by then. Its record is
+usually deleted, and its name let go, before Undo is clicked, so Undo says
+whether the route went through Cloudflare's proxy, and `webRoutes.add` puts
+its names back through it where Kiln keeps their records, never refusing
+the Undo over it (below).
 
 Saving a game server's or app's web routes brings its DNS records in line,
 for every hostname a route answers on, its `www` counterpart included:
@@ -174,7 +178,8 @@ dialog sends the switch only when the person turns it. A change that
 leaves it alone leaves the names its instance holds as they are, and has a
 name the route gains follow the name it answered on: a `www` name it starts
 serving, or a new name it's renamed to, goes through the proxy where that
-one did, wherever Kiln keeps the name's record. A name
+one did, wherever Kiln keeps the name's record. A route Undo puts back
+follows what it was when it was removed the same way. A name
 Kiln keeps no record for (one managed elsewhere, in no connected zone, or
 whose record Cloudflare already had) has no proxy to switch: the dialog
 turns the switch off for a route on one, and turning it on for one, from

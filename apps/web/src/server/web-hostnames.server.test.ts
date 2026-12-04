@@ -1108,6 +1108,8 @@ describeMysql("web route hostnames", () => {
 
           // Removed and put back as Undo does, it is where it was: first,
           // so an App whose primary address is its first route keeps it.
+          // Said to have been proxied, on a name Kiln keeps no record of,
+          // it is put back without the proxy rather than refused.
           assert.isNull(
             yield* page(() =>
               runOperationPromise(
@@ -1124,6 +1126,7 @@ describeMysql("web route hostnames", () => {
                 {
                   ...app,
                   position: 0,
+                  wasProxied: true,
                   route: {
                     hostname: "shop.elsewhere.example",
                     httpsRedirect: true,
@@ -1147,6 +1150,74 @@ describeMysql("web route hostnames", () => {
               "plain.owner.example",
               "plain.owner.example",
             ]
+          )
+          assert.isNull(yield* proxied("shop.elsewhere.example"))
+          relay.reads = false
+        })
+    )
+
+    // Removing a route deletes its record and lets its name go before
+    // Undo can be clicked, so Undo says whether it was proxied.
+    it.effect(
+      "puts a proxied route back through the proxy once its record is gone",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          access.canManage = true
+          relay.routes.length = 0
+          relay.reads = true
+          const cloudflare = fakeCloudflare([ownerZone, platformZone])
+          const user = { id: owner.id, role: "user" } as AuthenticatedUser
+          const route = {
+            hostname: "shop.owner.example",
+            httpsRedirect: true,
+            name: "",
+            path: null,
+            redirect: null,
+            service: "app",
+            stripPrefix: true,
+            targetPort: 3000,
+            www: "serve" as const,
+          }
+          const add = (input: object) =>
+            Effect.promise(() =>
+              runOperationPromise(
+                addWebRoute,
+                { ...app, route, ...input },
+                { user }
+              )
+            )
+          yield* add({ proxied: true })
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              removeWebRoute,
+              { ...app, route: { hostname: route.hostname } },
+              { user }
+            )
+          )
+          assert.deepStrictEqual(cloudflare.records(), [])
+          assert.deepStrictEqual(yield* claimedNames, [])
+
+          yield* add({ position: 0, wasProxied: true })
+          assert.deepStrictEqual(
+            cloudflare.records().map((record) => record.split(" ").at(-1)),
+            ["(proxied)", "(proxied)"]
+          )
+
+          // A plain add of a name nothing held starts DNS-only, as before.
+          yield* Effect.promise(() =>
+            runOperationPromise(
+              removeWebRoute,
+              { ...app, route: { hostname: route.hostname } },
+              { user }
+            )
+          )
+          yield* add({})
+          assert.deepStrictEqual(
+            cloudflare
+              .records()
+              .filter((record) => record.endsWith("(proxied)")),
+            []
           )
           relay.reads = false
         })

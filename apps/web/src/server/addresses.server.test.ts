@@ -575,6 +575,34 @@ describeMysql("a game server's address and its web routes", () => {
       })
     )
 
+    // Undo saying the route on the name players join at was proxied puts
+    // it back, never through Cloudflare's proxy.
+    it.effect("puts a route back on the address without proxying it", () =>
+      Effect.gen(function* () {
+        const cloudflare = yield* routedAddress
+        const records = cloudflare.records()
+
+        assert.isNull(yield* removeRoute(server, "arena.kiln.test"))
+        assert.isNull(
+          yield* changed(() =>
+            runOperationPromise(
+              addWebRoute,
+              {
+                ...routesOf(server),
+                wasProxied: true,
+                route: { ...route, hostname: "arena.kiln.test" },
+              },
+              { user }
+            )
+          )
+        )
+        assert.deepInclude(relays.routes[serverId]?.[0], {
+          hostname: "arena.kiln.test",
+        })
+        assert.deepEqual(cloudflare.records(), records)
+      })
+    )
+
     // An address whose record Cloudflare wouldn't delete is still there, on
     // its way out. A proxied website renamed onto it, the switch left
     // alone, saves: the name players joined at takes no proxy with it.

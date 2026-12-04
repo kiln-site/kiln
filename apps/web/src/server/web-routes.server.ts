@@ -321,6 +321,14 @@ export const addWebRoute = operation<
      */
     proxied?: boolean
     /**
+     * Whether its hostname went through Cloudflare's proxy when it was
+     * removed, as Undo says of the route it puts back. Its names go through
+     * it again where Kiln keeps their records (`carriedProxy`), whether or
+     * not the old record is gone yet, and never refuse it. The switch,
+     * when given, decides instead.
+     */
+    wasProxied?: boolean
+    /**
      * Where it goes among its routes, as Undo puts a removed route back
      * where it was, so the first that serves is the one it was. After them
      * all when left out, or when fewer are left.
@@ -338,7 +346,14 @@ export const addWebRoute = operation<
   name: "webRoutes.add",
   run: ({
     context: user,
-    input: { position, primary, proxied, route: asked, ...resource },
+    input: {
+      position,
+      primary,
+      proxied,
+      route: asked,
+      wasProxied,
+      ...resource
+    },
     subject,
   }) =>
     promiseEffect(async () => {
@@ -373,7 +388,13 @@ export const addWebRoute = operation<
         {
           ...resource,
           ...(proxied === undefined
-            ? await carriedProxy(resource, route.hostname, route)
+            ? await carriedProxy(
+                resource,
+                wasProxied === undefined
+                  ? route.hostname
+                  : { proxied: wasProxied },
+                route
+              )
             : proxyOf(route, proxied)),
           ...(proxied ? { proxyAsked: [route.hostname] } : {}),
           routes: changedRoutes(resource, [
@@ -432,22 +453,32 @@ const proxyOf = (
  * The switch a route's new names take when no one switched it: on, where
  * the name it answered on goes through Cloudflare's proxy on a record Kiln
  * keeps, so a www name it starts serving, or a name it's renamed to, goes
- * through it as that one did. Only a name its instance didn't hold: one it
- * holds keeps its switch until someone turns it, whatever route comes to
- * answer on it. Taken where Kiln can, so it never refuses a change: a name
- * Kiln keeps no record of stays as it is.
+ * through it as that one did. A route Undo puts back says instead whether
+ * it went through it when it was removed, since its record may be gone by
+ * then. Only a name its instance didn't hold: one it holds keeps its
+ * switch until someone turns it, whatever route comes to answer on it.
+ * Taken where Kiln can, so it never refuses a change: a name Kiln keeps no
+ * record of stays as it is.
  */
 async function carriedProxy(
   resource: WebHostnameResource,
-  from: string,
+  from: string | { proxied: boolean },
   route: RelayInstanceWebRouteInput
 ): Promise<{ proxy?: WebHostnameProxyChange }> {
   const rows = await runAppEffect(
     "addresses.resource",
     listResourceAddressesEffect(resource)
   )
-  const was = rows.find((row) => !row.game && row.hostname === from)
-  if (!was || keptRecordProxied(was) !== true) return {}
+  const carried =
+    typeof from === "string"
+      ? rows.some(
+          (row) =>
+            !row.game &&
+            row.hostname === from &&
+            keptRecordProxied(row) === true
+        )
+      : from.proxied
+  if (!carried) return {}
   // A game server's own address, which players reach directly, never
   // goes through it, on its way out or not.
   const held = new Set(
