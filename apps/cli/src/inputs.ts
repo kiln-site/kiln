@@ -283,8 +283,20 @@ const boundedText = (
       chunks.push(chunk)
       return Effect.void
     })
-    return Buffer.concat(chunks).toString("utf8")
+    // Refused rather than sent with what doesn't decode replaced.
+    return yield* Effect.try({
+      try: () => utf8.decode(Buffer.concat(chunks)),
+      catch: () =>
+        commandError({
+          code: "invalid_input",
+          exitCode: exitCodes.usage,
+          message: "This isn't UTF-8 text, which is all this takes.",
+        }),
+    })
   })
+
+// Its byte order mark, if any, is kept: the text is sent as it is.
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 /**
  * Standard input as text, refused once it passes `maximumBytes` without

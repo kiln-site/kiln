@@ -208,6 +208,9 @@ kiln ports add <app-id> --internal 80 --public 8080
 kiln volumes list <relay-id>
 kiln volumes info <relay-id> uploads
 kiln volumes create <relay-id> uploads
+kiln mounts list <app-id>
+kiln mounts add <app-id> /data --volume uploads
+kiln mounts update <app-id> /data --read-only
 kiln files list <id> .
 kiln files read <id> server.properties
 kiln files write <id> server.properties ./server.properties

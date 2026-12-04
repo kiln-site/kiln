@@ -353,6 +353,84 @@ describe("kiln", () => {
       })
   )
 
+  it.effect(
+    "refuses a file that isn't UTF-8 text rather than send it changed, and keeps a byte order mark",
+    () =>
+      Effect.gen(function* () {
+        const folder = yield* Effect.promise(() =>
+          mkdtemp(join(tmpdir(), "kiln-text-"))
+        )
+        const binary = join(folder, "logo.png")
+        const marked = join(folder, "notes.txt")
+        yield* Effect.promise(() =>
+          Promise.all([
+            writeFile(
+              binary,
+              Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe])
+            ),
+            writeFile(marked, "\ufeffhello\n"),
+          ])
+        )
+        const written = { status: 200, body: { path: "notes.txt" } }
+
+        const refused = yield* kiln(
+          ["files", "write", ID, "logo.png", binary, ...auth],
+          written
+        )
+        assert.strictEqual(refused.exitCode, 2)
+        assert.lengthOf(refused.requests, 0)
+
+        const sent = yield* kiln(
+          ["files", "write", ID, "notes.txt", marked, ...auth],
+          written
+        )
+        assert.strictEqual(
+          JSON.parse(bodyOf(sent.requests[0]!)).content,
+          "\ufeffhello\n"
+        )
+        yield* Effect.promise(() =>
+          rm(folder, { force: true, recursive: true })
+        )
+      })
+  )
+
+  it.effect(
+    "counts only what a mount mounts as its source, beside its service and access",
+    () =>
+      Effect.gen(function* () {
+        // Hearth's answer doesn't matter: only whether it was asked.
+        const missing = {
+          status: 404,
+          body: { _tag: "CliNotFound", message: "No App", retryable: false },
+        }
+        const asked = [
+          ["add", ID, "/data", "--volume", "data", "--service", "db"],
+          ["update", ID, "/data", "--read-only", "--service", "db"],
+          ["update", ID, "/data", "--volume", "data", "--read-only"],
+        ]
+        for (const args of asked) {
+          const run = yield* kiln(["mounts", ...args, ...auth], missing)
+          assert.lengthOf(run.requests, 1, args.join(" "))
+        }
+        const both = yield* kiln(
+          [
+            "mounts",
+            "add",
+            ID,
+            "/data",
+            "--volume",
+            "a",
+            "--host",
+            "/srv",
+            ...auth,
+          ],
+          missing
+        )
+        assert.strictEqual(both.exitCode, 2)
+        assert.lengthOf(both.requests, 0)
+      })
+  )
+
   it.effect("sends a final backup's destination with a deletion", () =>
     Effect.gen(function* () {
       const result = yield* kiln(

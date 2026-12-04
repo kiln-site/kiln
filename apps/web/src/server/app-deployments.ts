@@ -116,7 +116,9 @@ export const getAppDeploymentSummary = createServerFn({ method: "GET" })
 
 export const getAppGitHubSourceFile = createServerFn({ method: "GET" })
   .validator(appInputSchema)
-  .handler(({ data }) => getAppGitHubSourceFileHandler(data))
+  .handler(async ({ data }) =>
+    getAppGitHubSourceFileHandler(await requireEligibleResourceUser(), data)
+  )
 
 export const saveAppGitHubSource = createServerFn({ method: "POST" })
   .validator(saveSourceInputSchema)

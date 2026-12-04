@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, send console commands, read logs and activity, create, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -269,6 +269,42 @@ does (`--password-stdin` to pipe it, required with `--json`), and takes a
 final backup to `--storage` unless `--no-backup` is given. Hearth refuses
 to delete one an App's settings name or a container mounts (`conflict`):
 remove the mount first.
+
+## Mounts
+
+What an App mounts, by its ID (`kiln app mounts` is the same with the kind
+checked):
+
+```sh
+kiln mounts list <app-id>
+kiln mounts add <app-id> /data --new-volume uploads
+kiln mounts add <app-id> /data --volume <volume-id-or-name> --service web
+kiln mounts add <app-id> /etc/app.conf --file ./app.conf --read-only
+kiln mounts add <app-id> /shared --host /srv/shared
+kiln mounts update <app-id> /data --no-read-only
+kiln mounts update <app-id> /data --volume media
+kiln mounts remove <app-id> /data
+```
+
+`list` shows its settings' mounts (`FROM settings`) and what its Compose
+file mounts itself (`FROM compose`), each with whether Kiln keeps and backs
+up what's written there; a file's contents are never shown. `add` takes
+exactly one source: `--volume`, `--new-volume`, `--host` or `--file` (a
+local UTF-8 text file, or `-` for standard input; one that isn't UTF-8 is
+refused). `update` takes at most one source, a change of access
+(`--read-only` or `--no-read-only`), or both; `remove` takes neither.
+`update` and `remove` name the mount by its path, and by `--service` where
+one path is mounted in more than one. A change applies when the App next deploys
+(`kiln deploy <app-id>`). Adding a mount that already stands as asked
+changes nothing, so a repeated `add` is safe. A path mounted for every
+service can't also be mounted in one service. A mount its Compose file or
+its Kiln file sets is changed there. Removing a mount leaves its volume,
+with its data.
+
+Every change takes `app.manage`. A new volume also takes `relay.configure`;
+a new path on the node `relay.files.write`; an existing volume other Apps
+use takes `instance.files.write` on each of them, and one no App uses takes
+`relay.configure`.
 
 Read recent activity visible through the account's Relay and instance grants:
 

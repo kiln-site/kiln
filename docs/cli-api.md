@@ -110,7 +110,8 @@ operation the page that makes the same change runs, for the caller:
 `instance.port.update` and `instance.port.remove` for any instance's ID;
 `instance.create`, `instance.startup.update` and the console's command for
 a game server's; `app.create` and `database.create`, with what creating an
-App runs after it (see below); `app.config.update`, `app.source.save`,
+App runs after it (see below); `app.config.update`, `app.mounts.change`,
+`app.source.save`,
 `app.source.autoDeploy`, `app.kilnFile.follow` and `app.kilnFile.unfollow`
 for an App's settings; `files.save` and `files.upload-url` for the
 files of a game server or an App; `backup.run.create`, `backup.sync`, the
@@ -553,6 +554,27 @@ backed up if asked, then deleted, going on in the background if it outlasts
 the request. One an App's settings name or a container mounts is refused.
 The Relay's own data volume is listed without an ID and isn't changed. What
 an App mounts is changed through the App, never by these endpoints.
+
+## Mounts
+
+What an App mounts (`/instances/:id/mounts`) is read as its page reads it,
+on the server: the mounts its settings name, its Compose file's own (the
+pasted file, or its repository's as its branch has it now), its containers
+and its volumes, described once (`lib/app-storage.ts`) by
+`server/app-storage.server.ts`. A file's contents aren't answered. A
+repository's file that can't be read leaves what it mounts unknown, and
+says so, rather than none; a Relay away leaves volumes' names and sizes
+unknown.
+
+Its settings' mounts are added, changed and removed one at a time, each
+named by where it's mounted, and by its service where one path is mounted
+in more than one, by `app.mounts.change`, the operation its page runs.
+Each change is made in the mounts saved when it runs, so one someone else
+saved meanwhile is kept. A volume named by its name is found among its
+Relay's volumes, for someone who may read them, or else among those the App
+uses. A new volume is made once for the key the CLI sends with it, however
+often the change is sent. What its Compose file mounts is changed in the
+file. A change applies when the App next deploys.
 
 ## Adding an endpoint
 

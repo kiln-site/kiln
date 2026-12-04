@@ -698,10 +698,12 @@ from a tag or an image name today.
     CLI; a database is connected to and disconnected from a game server, an
     App or another database on its Relay; a Relay's volumes are listed,
     read, created, renamed and deleted (`kiln volumes`), and those an App
-    uses listed; an App's deploying of each push is turned on or off; and an App's environment (by variable, names read
+    uses listed; what an App mounts is listed, and its settings' mounts
+    added, changed and removed one at a time (`kiln mounts`), by the
+    operation its page runs; an App's deploying of each push is turned on or off; and an App's environment (by variable, names read
     and values never), what it runs, its start command and health check,
     its repository, and whether it follows its Kiln file are changed. Not offered from the CLI
-    yet: installing a group Brick, an App's mounts, detaching an App from
+    yet: installing a group Brick, detaching an App from
     its Brick, creating a tunnel, renaming an address, SFTP for anything
     but a game server, a database's credentials, and its dump export and
     import.

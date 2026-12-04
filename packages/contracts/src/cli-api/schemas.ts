@@ -25,7 +25,9 @@ import {
 // What the CLI API answers. Each is defined for the CLI: small, stable, and
 // safe to show, so a field that isn't here can't leak through it. No
 // environment values, secrets, passwords, connection strings, container IDs
-// or host paths are here, and none can be added without changing this file.
+// or host paths are here, and none can be added without changing this file;
+// the one exception is a path on the node an App's own settings or Compose
+// file mount, which its page shows everyone who may read it.
 
 const Name = Schema.String
 const Timestamp = Schema.String
@@ -338,6 +340,11 @@ export const CliBackupTargets = Schema.Struct({
   targets: Schema.Array(CliBackupTarget),
 })
 
+/** A Kiln volume's ID. */
+export const CliVolumeId = Schema.String.check(
+  Schema.isPattern(/^[a-f0-9]{40}$/u)
+)
+
 /**
  * A volume on a Relay, by its 40-character ID or by its name where only one
  * of the volumes asked among has it.
@@ -428,6 +435,154 @@ export const CliVolumeSaved = Schema.Struct({
   id: Schema.String,
   name: Name,
 })
+
+/**
+ * What a mount mounts, as an App's page shows it: a volume, Kiln's or one a
+ * Compose file names (`missing` when its settings name a Kiln volume its
+ * Relay no longer has); a volume Docker makes anew on every deploy; a path
+ * on the node, as its settings or Compose file name it; a path beside its
+ * Compose file, under its folder; a file its settings keep, without its
+ * contents; or a config or secret its Compose file mounts.
+ */
+export const CliMountSource = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("volume"),
+    volumeId: Schema.NullOr(Schema.String),
+    name: Schema.NullOr(Name),
+    dockerName: Schema.NullOr(Schema.String),
+    sizeBytes: Bytes,
+    missing: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literal("anonymous") }),
+  Schema.Struct({ type: Schema.Literal("host"), path: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("app-folder"), path: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("file") }),
+  Schema.Struct({ type: Schema.Literal("compose-file"), name: Schema.String }),
+])
+export type CliMountSource = typeof CliMountSource.Type
+
+/** One thing an App mounts: from its settings, or its Compose file's own. */
+export const CliMount = Schema.Struct({
+  // Its settings' mount ID, or its Compose file's key for it.
+  id: Schema.String,
+  origin: Schema.Literals(["settings", "compose"]),
+  // Null for every service, and for an image's or Dockerfile's container.
+  service: Schema.NullOr(Schema.String),
+  target: Schema.String,
+  readOnly: Schema.Boolean,
+  source: CliMountSource,
+  // Why what's written there may be lost or isn't backed up; null while
+  // Kiln keeps and backs it up.
+  notKept: Schema.NullOr(
+    Schema.Literals([
+      "anonymous",
+      "checkout",
+      "beside",
+      "node",
+      "unmanaged",
+      "writableFile",
+    ])
+  ),
+  // The Kiln file that set it, which holds it: it's changed there.
+  heldBy: Schema.NullOr(Schema.String),
+  // Whether a container that should mount it doesn't, as it's set, yet.
+  awaitsDeploy: Schema.Boolean,
+})
+export type CliMount = typeof CliMount.Type
+
+export const CliMounts = Schema.Struct({
+  mounts: Schema.Array(CliMount),
+  // Where its image keeps data that nothing is mounted at: Docker makes a
+  // new, empty volume there on every deploy.
+  unkept: Schema.Array(Schema.Struct({ service: Name, path: Schema.String })),
+  // Whether a deploy has changes to what it mounts to apply.
+  pending: Schema.Boolean,
+  // False while its repository's Compose file can't be read, or doesn't
+  // read as Compose: what it mounts itself is unknown then.
+  composeKnown: Schema.Boolean,
+  // False while its Relay is away: its volumes' names and sizes are unknown.
+  volumesKnown: Schema.Boolean,
+  measuring: Schema.Boolean,
+})
+export type CliMounts = typeof CliMounts.Type
+
+/**
+ * What a mount in an App's settings mounts, as a change asks: a volume on
+ * its Relay, by its ID or its name; a new volume of this name, made once
+ * for `key` however often the change is asked; a path on the node; or a
+ * file kept in its settings, with this content.
+ */
+export const CliMountSourceRequest = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("volume"), volume: CliVolumeName }),
+  Schema.Struct({
+    type: Schema.Literal("new-volume"),
+    name: CliVolumeRequest.fields.name,
+    key: Schema.String.check(Schema.isPattern(/^[a-z0-9]{8,32}$/u)),
+  }),
+  Schema.Struct({ type: Schema.Literal("host"), path: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("file"), content: Schema.String }),
+])
+
+// Each is checked as the App page's save checks it.
+const MountPath = Schema.String.check(
+  Schema.isMaxLength(512),
+  Schema.isPattern(/^\/[^\0:]*$/u)
+)
+const MountService = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u)
+)
+
+/** A mount to add to an App's settings: in every service when none is named. */
+export const CliMountRequest = Schema.Struct({
+  target: MountPath,
+  service: Schema.optionalKey(MountService),
+  readOnly: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false))
+  ),
+  source: CliMountSourceRequest,
+})
+
+/**
+ * One of its settings' mounts, by where it's mounted, and by its service
+ * where the same path is mounted in more than one.
+ */
+export const CliMountName = {
+  target: MountPath,
+  service: Schema.optionalKey(MountService),
+}
+
+/** Changes to one of its settings' mounts: what's left out stays. */
+export const CliMountUpdateRequest = Schema.Struct({
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  source: Schema.optionalKey(CliMountSourceRequest),
+})
+
+/**
+ * A change to what an App mounts, saved in its settings: it applies when
+ * the App next deploys. The mount as it's saved, without a file's contents,
+ * or null once removed.
+ */
+export const CliMountChange = Schema.Struct({
+  changed: Schema.Boolean,
+  mount: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      service: Schema.NullOr(Schema.String),
+      target: Schema.String,
+      readOnly: Schema.Boolean,
+      source: Schema.Union([
+        Schema.Struct({
+          type: Schema.Literal("volume"),
+          volumeId: Schema.String,
+        }),
+        Schema.Struct({ type: Schema.Literal("host"), path: Schema.String }),
+        Schema.Struct({ type: Schema.Literal("file") }),
+      ]),
+    })
+  ),
+  deployRequired: Schema.Boolean,
+})
+export type CliMountChange = typeof CliMountChange.Type
 
 export const CliActivityEntry = Schema.Struct({
   id: Schema.String,

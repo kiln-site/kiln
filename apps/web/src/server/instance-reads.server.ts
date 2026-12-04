@@ -66,6 +66,30 @@ const observe = (
         )
       )
 
+/**
+ * An App as its Relay reports it now, as its pages read it: its containers
+ * and deployment, or null while its Relay is away or didn't say.
+ */
+export const observeApp = (
+  user: AuthenticatedUser,
+  app: { readonly id: string; readonly relayId: string }
+) =>
+  observe(user, [
+    {
+      reference: { kind: "app", relayId: app.relayId, id: app.id },
+      view: "detail",
+    },
+  ]).pipe(
+    Effect.map((results) => {
+      const detail = results.get(`app:${app.id}`)
+      const relayApp =
+        detail && "value" in detail && detail.value.kind === "app"
+          ? detail.value.data
+          : null
+      return { detail, relayApp }
+    })
+  )
+
 // What it is doing, or null when its Relay is away or didn't say.
 const stateOf = (result: InstanceInventoryResult | undefined) =>
   result && "value" in result ? result.value.observation.runtime : null
@@ -289,16 +313,10 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         getAppDirectoryHandler(user)
       )).find((row) => row.id === id)
       if (!app) return yield* notFound
-      const detail = (yield* observe(user, [
-        {
-          reference: { kind: "app", relayId: app.relayId, id },
-          view: "detail",
-        },
-      ])).get(`app:${id}`)
-      const relayApp =
-        detail && "value" in detail && detail.value.kind === "app"
-          ? detail.value.data
-          : null
+      const { detail, relayApp } = yield* observeApp(user, {
+        id,
+        relayId: app.relayId,
+      })
       const source = yield* promiseEffect(() =>
         readAppGitHubSource(user, { appId: id, relayId: app.relayId })
       )
