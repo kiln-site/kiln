@@ -96,7 +96,7 @@ export const info = (kind?: InstanceKind) =>
     asking(({ id }) =>
       Effect.gen(function* () {
         const { api } = yield* Hearth
-        const found = yield* api.instances.info({ params: { id } })
+        const found = yield* api.instances.info({ params: { id }, query: {} })
         if (kind !== undefined && found.kind !== kind) {
           return yield* wrongKind(found, kind, "info")
         }
@@ -122,7 +122,11 @@ export const expectKind = Effect.fn("cli.instances.expectKind")(function* (
 ) {
   if (kind === undefined) return
   const { api } = yield* Hearth
-  const found = yield* api.instances.info({ params: { id } })
+  // Only its kind: nothing more of its Relay holds up the verb.
+  const found = yield* api.instances.info({
+    params: { id },
+    query: { storage: "skip" },
+  })
   if (found.kind !== kind) return yield* wrongKind(found, kind, verb)
 })
 
@@ -185,6 +189,7 @@ function describe(info: CliInstanceInfo): string {
               `Deploy on push: ${info.source.autoDeploy ? "on" : "off"}`,
             ]
           : []),
+        ...volumeLines(info.volumes),
       ])
     case "database":
       return lines([
@@ -196,6 +201,9 @@ function describe(info: CliInstanceInfo): string {
         `Database: ${info.databaseName}`,
         `Created: ${info.createdAt}`,
         ...(info.limits ? limitLines(info.limits) : []),
+        ...(info.diskUsedBytes === null
+          ? []
+          : [`Disk usage: ${formatBytes(info.diskUsedBytes)}`]),
       ])
     case "tunnel":
       return (
@@ -223,6 +231,22 @@ function describe(info: CliInstanceInfo): string {
         `Tunnel: ${info.tunnel.name} (${info.tunnel.id})`,
       ])
   }
+}
+
+// The volumes an App uses, each with its size; what it mounts, and where,
+// is `kiln mounts list`'s.
+function volumeLines(
+  volumes: Extract<CliInstanceInfo, { kind: "app" }>["volumes"]
+): Array<string> {
+  if (volumes === null) return ["Volumes: unknown, as its Relay couldn't say"]
+  if (volumes.length === 0) return ["Volumes: none"]
+  return [
+    "Volumes:",
+    ...volumes.map(
+      (volume) =>
+        `  ${volume.name}, ${volume.sizeBytes === null ? "unmeasured" : formatBytes(volume.sizeBytes)}${volume.id ? ` (${volume.id})` : ""}`
+    ),
+  ]
 }
 
 function limitLines(limits: {

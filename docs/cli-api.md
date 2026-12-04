@@ -555,6 +555,15 @@ the request. One an App's settings name or a container mounts is refused.
 The Relay's own data volume is listed without an ID and isn't changed. What
 an App mounts is changed through the App, never by these endpoints.
 
+An instance's `info` reads its storage as its page does, alongside the
+rest: a game server's disk usage and limit, a database's data volume size
+as its Relay last measured it, and an App's volumes (`appVolumesFor`), read
+at once with what else it answers. A Relay that can't list them within a
+few seconds, or doesn't know yet which volumes its Apps name, leaves an
+App's volumes unknown, not its `info` refused or slowed. A verb that only
+checks an instance's kind first asks with `?storage=skip`, which leaves
+an App's volumes out, so it never waits on them.
+
 ## Mounts
 
 What an App mounts (`/instances/:id/mounts`) is read as its page reads it,
