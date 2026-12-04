@@ -15,6 +15,7 @@ import {
   isSessionRotating,
   sessionRotationSettled,
 } from "./lib/session-rotation"
+import { fetchServerFunction } from "./lib/server-function-fetch"
 import { reportAppError, traceAppPromise } from "./effect/runtime"
 import { requestSpanName } from "./observability/request-span"
 
@@ -113,4 +114,5 @@ export const startInstance = createStart(() => ({
     renderedAccountMiddleware,
     errorMiddleware,
   ],
+  serverFns: { fetch: fetchServerFunction },
 }))
