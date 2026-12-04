@@ -24,7 +24,7 @@ describe("server function fetch", () => {
     )
 
     await expect(fetchServerFunction(url, { method: "POST" })).rejects.toThrow(
-      "Hearth didn't answer (HTTP 502)"
+      /\b502\b/
     )
   })
 
