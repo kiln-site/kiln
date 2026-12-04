@@ -325,10 +325,14 @@ kiln info <id>
 kiln server info <id>
 ```
 
-`kiln info` shows any kind: a game server, an App (its deployment and
-containers, and for one that deploys from a repository, the repository,
-its branch and whether each push deploys), a database (its engine and
-limits), a tunnel (its domains and gateways), or a gateway.
+`kiln info` shows any kind: a game server (its limits and its CPU, memory
+and disk usage), an App (its deployment and containers, the volumes it uses
+with their sizes, and for one that deploys from a repository, the
+repository, its branch and whether each push deploys), a database (its
+engine, limits and its data volume's size once its Relay has measured it),
+a tunnel (its domains and gateways), or a gateway. An App's volumes are
+`unknown` when its Relay can't say; `kiln mounts list <app-id>` shows where
+each is mounted, and `kiln volumes info` one volume.
 
 The response omits Brick variables, container identifiers, internal paths,
 and secrets. For custom Brick sources, credentials, query parameters, and

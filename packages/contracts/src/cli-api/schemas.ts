@@ -202,6 +202,18 @@ export const CliInstanceInfo = Schema.Union([
     // The repository it deploys from now; null when it runs an image or a
     // file of its own.
     source: Schema.NullOr(CliAppSource),
+    // The volumes it uses, as its page lists them; null while its Relay
+    // can't say, or doesn't know yet which volumes its Apps name. A Docker
+    // volume Kiln doesn't keep has no ID.
+    volumes: Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.NullOr(Schema.String),
+          name: Schema.String,
+          sizeBytes: Bytes,
+        })
+      )
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("database"),
@@ -214,6 +226,8 @@ export const CliInstanceInfo = Schema.Union([
     image: Schema.String,
     databaseName: Schema.String,
     limits: Schema.NullOr(CliLimits),
+    // Its data volume's size when its Relay last measured it.
+    diskUsedBytes: Bytes,
   }),
   Schema.Struct({
     kind: Schema.Literal("tunnel"),

@@ -35,6 +35,7 @@ import {
 } from "@/server/instance-inventory.server"
 import { readManagedDatabaseDirectory } from "@/server/managed-database-access"
 import { readServerWorkspace } from "@/server/relay-snapshots.server"
+import { appVolumesFor } from "@/server/relay-volumes.server"
 import { requireTunnelVisible } from "@/server/tunnel-access.server"
 import { readTunnels } from "@/server/tunnels.server"
 
@@ -259,10 +260,18 @@ export const locateReadableInstance = Effect.fn("Instances.locate")(function* (
   return target
 })
 
-/** One instance a person may read, by its ID alone, as its kind shows it. */
+// How long an App's info waits on its Relay's volumes, well inside the
+// CLI's own wait for the answer.
+const appVolumesWait = "5 seconds"
+
+/**
+ * One instance a person may read, by its ID alone, as its kind shows it.
+ * Without `storage`, an App's volumes, which ask its Relay, are left out.
+ */
 export const readInstanceInfo = Effect.fn("Instances.info")(function* (
   user: AuthenticatedUser,
-  id: string
+  id: string,
+  options: { readonly storage: boolean }
 ) {
   const target = yield* locateReadableInstance(user, id)
   const notFound = new InstanceNotFoundError({ id })
@@ -313,12 +322,39 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         getAppDirectoryHandler(user)
       )).find((row) => row.id === id)
       if (!app) return yield* notFound
-      const { detail, relayApp } = yield* observeApp(user, {
-        id,
-        relayId: app.relayId,
-      })
-      const source = yield* promiseEffect(() =>
-        readAppGitHubSource(user, { appId: id, relayId: app.relayId })
+      const where = { appId: id, relayId: app.relayId }
+      const [{ detail, relayApp }, source, volumes] = yield* Effect.all(
+        [
+          observeApp(user, { id, relayId: app.relayId }),
+          promiseEffect(() => readAppGitHubSource(user, where)),
+          // What it is is known without them: a Relay that can't say
+          // soon, or doesn't know yet which volumes its Apps name, leaves
+          // them unknown rather than holding up the rest or showing too few.
+          // Given up on, it stops asking, so it holds none of the Relay's
+          // requests.
+          options.storage
+            ? Effect.tryPromise({
+                try: (signal) => appVolumesFor(user, where, signal),
+                catch: (cause) => cause,
+              }).pipe(
+                Effect.timeout(appVolumesWait),
+                Effect.map(({ referencesKnown, volumes }) =>
+                  referencesKnown
+                    ? volumes.map((volume) => ({
+                        id: volume.id,
+                        name: volume.name,
+                        sizeBytes: volume.sizeBytes,
+                      }))
+                    : null
+                ),
+                Effect.tapError((cause) =>
+                  Effect.logWarning("An App's volumes couldn't be read", cause)
+                ),
+                Effect.orElseSucceed(() => null)
+              )
+            : Effect.succeed(null),
+        ],
+        { concurrency: "unbounded" }
       )
       return {
         kind: "app" as const,
@@ -344,6 +380,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
               }
             : null,
         source,
+        volumes,
       }
     }
     case "database": {
@@ -372,6 +409,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         image: database.image,
         databaseName: database.databaseName,
         limits: relayDatabase?.limits ?? null,
+        diskUsedBytes: relayDatabase?.diskUsedBytes ?? null,
       }
     }
     case "gateway":

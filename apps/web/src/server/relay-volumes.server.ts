@@ -80,15 +80,24 @@ export async function relayVolumesFor(
 // The volumes one App owns or uses, for those who can read that App, who may
 // not be able to read its Relay. Whether the Relay knows yet which volumes
 // configurations name says whether one that's missing is really gone. Its
-// page and the CLI read them alike.
+// page and the CLI read them alike. A read that `signal` gives up on stops
+// asking the Relay.
 export async function appVolumesFor(
   user: AuthenticatedUser,
-  data: z.infer<typeof appVolumesInputSchema>
+  data: z.infer<typeof appVolumesInputSchema>,
+  signal?: AbortSignal
 ) {
   const { relay } = await authorizedAppFor(user, data, "app.read")
   const { filesAvailable, measuring, protection, uncovered, volumes } =
     relayVolumesSchema.parse(
-      await databaseRpc(relay, "relay.volumes.read", {}, 30_000)
+      await databaseRpc(
+        relay,
+        "relay.volumes.read",
+        {},
+        30_000,
+        undefined,
+        signal
+      )
     )
   // Only whether: why not names other Hearths, which are the Relay's.
   return {

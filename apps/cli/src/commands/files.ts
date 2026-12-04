@@ -112,10 +112,12 @@ const tooLargeToRead = Effect.fn("cli.files.tooLargeToRead")(function* (
   refusal: CliInvalid
 ) {
   const { api } = yield* Hearth
-  const kind = yield* api.instances.info({ params: { id } }).pipe(
-    Effect.map((found) => found.kind),
-    Effect.orElseSucceed(() => null)
-  )
+  const kind = yield* api.instances
+    .info({ params: { id }, query: { storage: "skip" } })
+    .pipe(
+      Effect.map((found) => found.kind),
+      Effect.orElseSucceed(() => null)
+    )
   return yield* commandError({
     code: "invalid_request",
     message:

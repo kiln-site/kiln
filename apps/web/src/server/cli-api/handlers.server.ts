@@ -417,9 +417,13 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         refusals
       )
     )
-    .handle("info", ({ params }) =>
+    .handle("info", ({ params, query }) =>
       person.pipe(
-        Effect.flatMap((user) => readInstanceInfo(user, params.id)),
+        Effect.flatMap((user) =>
+          readInstanceInfo(user, params.id, {
+            storage: query.storage !== "skip",
+          })
+        ),
         refusals
       )
     )
