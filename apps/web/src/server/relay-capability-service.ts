@@ -217,6 +217,40 @@ export function prepareConsoleCapabilityForUser(input: {
   )
 }
 
+/**
+ * A capability to download one file of a file root for a CLI credential:
+ * the same authorization a browser's download takes, with the credential
+ * as its session, so revoking either cuts it off.
+ */
+export function prepareFileDownloadCapabilityForUser(input: {
+  credentialId: string
+  path: string
+  publicKeyJwk: BrowserPublicKey
+  relayId: string
+  rootId: string
+  user: AuthenticatedUser
+}): Promise<IssuedBrowserCapability> {
+  return runAppEffect(
+    "file.capability.prepareCli",
+    prepareBrowserCapabilityEffect({
+      actions: [fileTransferAction(input.rootId, "download")],
+      authorizationSession: {
+        id: input.credentialId,
+        kind: "cli_credential",
+      },
+      path: input.path,
+      publicKeyJwk: input.publicKeyJwk,
+      relayId: input.relayId,
+      resolveBrowserMetadata: false,
+      resource: fileRootResource(input.rootId),
+      identity: Effect.succeed({
+        sessionId: `cli:${input.credentialId}`,
+        user: input.user,
+      }),
+    }).pipe(Effect.map((prepared) => prepared.capability))
+  )
+}
+
 export function prepareConsoleCapabilityForIdentity(input: {
   identity: AuthenticatedRealtimeIdentity
   publicKeyJwk: BrowserPublicKey

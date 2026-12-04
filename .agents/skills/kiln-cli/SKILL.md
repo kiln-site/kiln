@@ -920,8 +920,9 @@ kiln files read <id> bukkit.yml
 `kiln files` works on the files of a game server or an App by its ID. A
 database has no files to browse; every `files` command refuses it
 (`invalid_request`), and its data is reached through its backups.
-Transfers of local files go over SFTP, which only a game server's files are
-served by.
+Uploads of local files go over SFTP, which only a game server's files are
+served by; downloads go over SFTP for a game server's own files and through
+Hearth for anything else.
 
 List a directory before acting when the requested path is uncertain:
 
@@ -933,7 +934,7 @@ kiln files list <id> plugins
 The table lists folders first, then files, each by name whatever its case;
 `--json` keeps the order Hearth answered in.
 
-`list` and `read` take `--volume <volume-id-or-name>` to read one volume
+`list`, `read` and `download` take `--volume <volume-id-or-name>` to read one volume
 rather than the instance's own files: with an App's ID, one of the volumes
 it uses, as that App's files (`instance.files.read`); with a Relay's ID,
 any of its volumes, through the Relay's own files (`relay.files.read`).
@@ -953,10 +954,8 @@ kiln files read <id> bukkit.yml
 
 Use `files read` for text inspection. Use `files download` for binary files or
 when preserving exact bytes matters. `files read` prints a file of at most
-2 MiB; a larger one is refused (`invalid_request`), and for a game server
-the error names the `files download` command to fetch it with. An App's
-files aren't served over SFTP, so its larger files can't be fetched by the
-CLI.
+2 MiB; a larger one is refused (`invalid_request`), and the error names the
+`files download` command to fetch it with.
 
 Write a text file from a local file, or from standard input when the
 source is `-` or left out:
@@ -971,10 +970,16 @@ refused before anything is sent. Send a larger file with `files upload`.
 A file that isn't there yet is created; its folder must already exist, and
 Hearth says so when it doesn't.
 
-Download one remote file of a game server over SFTP:
+Download one remote file: a game server's own files over SFTP, straight
+from its Relay; an App's, or a volume's with `--volume`, through Hearth,
+which asks the Relay for it as a browser's download does, for the same
+permission (`instance.files.read`, or `relay.files.read` for a Relay's
+volume). A folder is refused; download its files one by one.
 
 ```sh
 kiln files download <id> plugins/example.jar ./example.jar
+kiln files download <app-id> exports/report.csv
+kiln files download <app-id> photos/cat.jpg --volume uploads
 ```
 
 If the local destination is omitted, the CLI uses the remote basename in the

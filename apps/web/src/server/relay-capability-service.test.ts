@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto"
 
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { Effect } from "effect"
-import { relayFileRootId } from "@workspace/contracts"
+import { appVolumeFileRootId, relayFileRootId } from "@workspace/contracts"
 
 const fakes = vi.hoisted(() => ({
   decryptCredentials: vi.fn(),
@@ -50,6 +50,7 @@ import type {
 import {
   issueBrowserCapabilitiesForRequest,
   issueFileCapabilityForRequest,
+  prepareFileDownloadCapabilityForUser,
 } from "@/server/relay-capability-service"
 
 const user = {
@@ -185,6 +186,49 @@ describe("Relay capability issuance orchestration", () => {
       await expect(issue("instance.files.upload")).rejects.toThrow()
       granted = ["instance.files.read"]
       await expect(issue("instance.files.download")).rejects.toThrow()
+    })
+  })
+
+  describe("a CLI's download", () => {
+    const appId = "a".repeat(12)
+    const root = appVolumeFileRootId(appId, "f".repeat(40))
+    let granted: string[]
+    beforeEach(() => {
+      granted = ["instance.files.read"]
+      fakes.requirePermissions.mockImplementation(
+        (input: { appId?: string; permissions: string[] }) =>
+          input.appId === appId &&
+          input.permissions.every((permission) => granted.includes(permission))
+            ? Effect.void
+            : Effect.fail(new Error("Permission denied"))
+      )
+    })
+    const issue = (rootId = root) =>
+      prepareFileDownloadCapabilityForUser({
+        credentialId: "credential-one",
+        path: "uploads/photo.jpg",
+        publicKeyJwk,
+        relayId: relay.id,
+        rootId,
+        user,
+      })
+
+    it("downloads one file of the root, for its App's file readers alone", async () => {
+      expect(decodeCapabilityPayload((await issue()).capability)).toMatchObject(
+        {
+          actions: ["instance.files.download"],
+          instanceId: root,
+          path: "uploads/photo.jpg",
+          resourceKind: "app",
+          operation: "file",
+        }
+      )
+      // Another App's volume is that App's to read.
+      await expect(
+        issue(appVolumeFileRootId("b".repeat(12), "f".repeat(40)))
+      ).rejects.toThrow()
+      granted = ["app.read"]
+      await expect(issue()).rejects.toThrow()
     })
   })
 
