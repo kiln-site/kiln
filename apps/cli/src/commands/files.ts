@@ -137,7 +137,7 @@ const tooLargeToRead = (
 ) =>
   commandError({
     code: "invalid_request",
-    message: `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id} ${shellArgument(path)}${Option.match(volume, { onNone: () => "", onSome: (name) => ` --volume ${shellArgument(name)}` })}\`.`,
+    message: `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id}${Option.match(volume, { onNone: () => "", onSome: (name) => ` --volume ${shellArgument(name)}` })} ${shellArgument(path)}\`.`,
     ...(refusal.requestId === undefined
       ? {}
       : { requestId: refusal.requestId }),
