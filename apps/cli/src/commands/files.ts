@@ -163,38 +163,41 @@ const download = Command.make(
       const localPath = local._tag === "Some" ? local.value : basename(remote)
       yield* refuseToReplace(localPath, force)
       const { api, session } = yield* Hearth
-      const kind = Option.isSome(volume)
-        ? null
-        : (yield* api.instances.info({
-            params: { id },
-            query: { storage: "skip" },
-          })).kind
-      const downloaded =
-        kind === "server"
-          ? yield* downloadSftpFileEffect({
-              connection: yield* api.servers.sftp({ params: { id } }),
-              force,
-              localPath,
-              remotePath: remote,
-              session,
+      // A game server's own files come over SFTP, straight from its Relay;
+      // any other instance's, or a volume's, isn't served there, and comes
+      // through Hearth. Asking for its SFTP connection tells them apart
+      // without asking after anything else.
+      const sftp = Option.isSome(volume)
+        ? Option.none()
+        : yield* api.servers.sftp({ params: { id } }).pipe(
+            Effect.map(Option.some),
+            Effect.catchTag("CliInvalid", () => Effect.succeed(Option.none()))
+          )
+      const downloaded = Option.isSome(sftp)
+        ? yield* downloadSftpFileEffect({
+            connection: sftp.value,
+            force,
+            localPath,
+            remotePath: remote,
+            session,
+          })
+        : yield* api.files
+            .download({
+              params: { id },
+              query: { path: remote, ...inVolume(volume) },
             })
-          : yield* api.files
-              .download({
-                params: { id },
-                query: { path: remote, ...inVolume(volume) },
-              })
-              .pipe(
-                Effect.provideService(RequestTimeout, longRequest),
-                Effect.flatMap(({ body, headers }) =>
-                  saveFileStreamEffect({
-                    force,
-                    localPath,
-                    size: headers["x-kiln-size"],
-                    stream: body,
-                  })
-                ),
-                Effect.map((saved) => ({ ...saved, remotePath: remote }))
-              )
+            .pipe(
+              Effect.provideService(RequestTimeout, longRequest),
+              Effect.flatMap(({ body, headers }) =>
+                saveFileStreamEffect({
+                  force,
+                  localPath,
+                  size: headers["x-kiln-size"],
+                  stream: body,
+                })
+              ),
+              Effect.map((saved) => ({ ...saved, remotePath: remote }))
+            )
       return answer(
         {
           bytes: downloaded.bytes,

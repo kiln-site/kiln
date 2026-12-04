@@ -114,7 +114,10 @@ a file capability issued for the CLI's credential, signed with a key made
 for that one request, through the pass-through that reaches any Relay
 Hearth can. So it takes the permission a browser's download takes, ends
 when that credential or the person's access is revoked, and the Relay
-audits it as theirs; the CLI never reaches the Relay itself.
+audits it as theirs; the CLI never reaches the Relay itself. A Relay
+Hearth can't reach answers `relay_unavailable` (503), which a retry may
+mend, and a download that ends short of its size fails rather than
+replacing the local file.
 
 ## Changing things
 

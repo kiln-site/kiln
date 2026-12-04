@@ -58,7 +58,10 @@ type Answer =
     }
   | { readonly unreachable: true }
   // The answer starts, then its body breaks off.
-  | { readonly breaks: true }
+  | {
+      readonly breaks: true
+      readonly headers?: Record<string, string>
+    }
 
 /**
  * Runs `kiln <args>` against Hearth answering `answer`, or each request as
@@ -98,7 +101,10 @@ const kiln = (
         return Effect.succeed(
           HttpClientResponse.fromWeb(
             request,
-            new Response(body, { status: 200 })
+            new Response(body, {
+              status: 200,
+              ...(answer.headers ? { headers: answer.headers } : {}),
+            })
           )
         )
       }
@@ -880,6 +886,69 @@ describe("kiln downloads", () => {
         assert.deepStrictEqual(
           yield* Effect.promise(() => readdir(directory)),
           ["backup.tar.gz"]
+        )
+      })
+  )
+
+  it.effect(
+    "saves an App's file whole, and keeps what was there when it ends short or breaks off",
+    () =>
+      Effect.gen(function* () {
+        const local = join(directory, "report.csv")
+        yield* Effect.promise(() => writeFile(local, "kept"))
+        // An App's files aren't served over SFTP; they come through Hearth.
+        const download = (answer: Answer) =>
+          kiln(
+            [
+              "files",
+              "download",
+              ID,
+              "report.csv",
+              local,
+              "--force",
+              "--json",
+              ...auth,
+            ],
+            (request) =>
+              request.url.endsWith("/sftp")
+                ? refusal("CliInvalid", 400)
+                : answer
+          )
+        const file = (body: string, size: number) => ({
+          status: 200,
+          body,
+          raw: true,
+          headers: {
+            "content-type": "application/octet-stream",
+            "x-kiln-size": String(size),
+          },
+        })
+
+        for (const answer of [
+          file("partial", 100),
+          { breaks: true, headers: { "x-kiln-size": "100" } } as const,
+        ]) {
+          const failed = yield* download(answer)
+          assert.strictEqual(failed.exitCode, 1, failed.stderr)
+          assert.strictEqual(
+            JSON.parse(failed.stderr).error.code,
+            "download_failed"
+          )
+          assert.strictEqual(
+            yield* Effect.promise(() => readFile(local, "utf8")),
+            "kept"
+          )
+          assert.deepStrictEqual(
+            yield* Effect.promise(() => readdir(directory)),
+            ["report.csv"]
+          )
+        }
+
+        const saved = yield* download(file("a,b\n1,2\n", 8))
+        assert.strictEqual(saved.exitCode, 0, saved.stderr)
+        assert.strictEqual(
+          yield* Effect.promise(() => readFile(local, "utf8")),
+          "a,b\n1,2\n"
         )
       })
   )

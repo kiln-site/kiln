@@ -1487,7 +1487,7 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
             evaluate: () => answer.body,
             onError: (cause) => cause,
           }).pipe(Stream.orDie),
-          headers: answer.size === null ? {} : { "x-kiln-size": answer.size },
+          headers: { "x-kiln-size": answer.size },
         })
       }).pipe(refusals)
     )

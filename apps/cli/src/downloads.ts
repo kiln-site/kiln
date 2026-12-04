@@ -215,7 +215,7 @@ export const saveFileStreamEffect = Effect.fn("cli.files.download")(function* <
 >(input: {
   force: boolean
   localPath: string
-  size: number | undefined
+  size: number
   stream: Stream.Stream<Uint8Array, E>
 }) {
   const bytes = yield* saveDownload(input.localPath, input.force, (file) =>
@@ -236,7 +236,7 @@ export const saveFileStreamEffect = Effect.fn("cli.files.download")(function* <
           )
       ),
       Effect.filterOrFail(
-        (written) => input.size === undefined || written === input.size,
+        (written) => written === input.size,
         (written) =>
           commandError({
             code: "download_failed",
