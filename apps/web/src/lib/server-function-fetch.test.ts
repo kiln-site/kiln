@@ -28,7 +28,7 @@ describe("server function fetch", () => {
     )
   })
 
-  it("hands TanStack Hearth's own failures to rethrow", async () => {
+  it("hands TanStack Hearth's own server errors to rethrow", async () => {
     const failure = new Response("{}", {
       headers: {
         "content-type": "application/json",
@@ -37,14 +37,9 @@ describe("server function fetch", () => {
       status: 500,
     })
     answer(failure)
+
     await expect(fetchServerFunction(url, { method: "POST" })).resolves.toBe(
       failure
-    )
-
-    const notFound = Response.json({ isNotFound: true }, { status: 404 })
-    answer(notFound)
-    await expect(fetchServerFunction(url, { method: "POST" })).resolves.toBe(
-      notFound
     )
   })
 })

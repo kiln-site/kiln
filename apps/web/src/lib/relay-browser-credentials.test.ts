@@ -77,4 +77,35 @@ describe("Relay browser credential coordinator", () => {
     expect(readCapability.capability).toBe("read.signature")
     expect(writeCapability.capability).toBe("writable.signature")
   })
+
+  // A reply without capabilities threw past the batch and left its callers
+  // waiting forever, so their streams never retried or fell back.
+  it("rejects every caller in a batch whose reply can't be read", async () => {
+    capability.issue.mockResolvedValueOnce(undefined)
+    const lease = acquireRelayBrowserCredentials("relay-one", "instance-one")
+
+    const [resources, consoleCapability] = await Promise.allSettled([
+      lease.issue({ kind: "resources" }),
+      lease.issue({ kind: "console", write: false }),
+    ])
+
+    expect(resources.status).toBe("rejected")
+    expect(consoleCapability.status).toBe("rejected")
+
+    capability.issue.mockResolvedValueOnce({
+      capabilities: [
+        {
+          browserOrigin: "https://relay.example.com",
+          capability: "resources.signature",
+          expiresAt: Date.now() + 60_000,
+          kind: "resources",
+          proxyMode: "none",
+          relayId: "relay-one",
+        },
+      ],
+    })
+    await expect(lease.issue({ kind: "resources" })).resolves.toMatchObject({
+      capability: "resources.signature",
+    })
+  })
 })
