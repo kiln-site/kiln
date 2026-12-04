@@ -1,12 +1,16 @@
 import { basename } from "node:path"
 
 import {
+  CliBackupKind,
+  CliBackupSearch,
+  CliBackupStatus,
   CliBackupTarget,
   CliDownloadRequest,
+  CliVolumeName,
   isInstanceId,
   type CliBackups,
 } from "@workspace/contracts"
-import { Duration, Effect, Option } from "effect"
+import { Duration, Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
@@ -31,15 +35,96 @@ import { backupId, limit } from "../params.js"
 // `kiln backups list|targets|create|sync` and
 // `kiln backup restore|download|delete <backup-id>`.
 
+const isVolumeName = Schema.is(CliVolumeName)
+const isSearch = Schema.is(CliBackupSearch)
+
+// What a list narrows to, each as the Backups page filters; Hearth reads
+// only the filters given.
+const listFilters = {
+  id: Argument.String("id").pipe(
+    Argument.withDescription(
+      "A game server's or database's ID for its backups, a Relay's for its Kiln platform's, or an App's for its volumes'"
+    ),
+    Argument.filter(
+      (value: string) => isInstanceId(value),
+      () => "a full 12-character ID. Run `kiln list` to find it"
+    ),
+    Argument.optional
+  ),
+  volume: Flag.String("volume").pipe(
+    Flag.withDescription(
+      "With a Relay's or an App's ID, one volume's, by its ID or name. With a Relay's, an ID finds a deleted volume's too"
+    ),
+    Flag.filter(isVolumeName, () => "a volume's ID or name"),
+    Flag.optional
+  ),
+  kind: Flag.Literals("kind", CliBackupKind.literals).pipe(
+    Flag.withDescription(
+      "Every backup of one kind: server, database, platform or volume"
+    ),
+    Flag.optional
+  ),
+  status: Flag.Literals("status", CliBackupStatus.literals).pipe(
+    Flag.withDescription(
+      "active for those running, available for those to restore, failed for the rest"
+    ),
+    Flag.optional
+  ),
+  search: Flag.String("search").pipe(
+    Flag.withDescription(
+      "Text in a backup's name or ID, its target's name or ID, or its Relay's"
+    ),
+    // Trimmed as the Backups page trims it.
+    Flag.map((value) => value.trim()),
+    Flag.filter(isSearch, () => "at most 200 characters"),
+    Flag.optional
+  ),
+}
+
+// A query key, sent only when it's given.
+const optional = <K extends string, A>(
+  key: K,
+  value: Option.Option<A>
+): Partial<Record<K, A>> =>
+  Option.match(value, {
+    onNone: () => ({}),
+    onSome: (some) => ({ [key]: some }) as Record<K, A>,
+  })
+
 const list = Command.make(
   "list",
-  { limit: limit(50, 1_000) },
-  asking(({ limit }) =>
+  { limit: limit(50, 1_000), ...listFilters },
+  asking(({ id, kind, limit, search, status: wanted, volume }) =>
     Effect.gen(function* () {
+      if (Option.isSome(kind) && Option.isSome(id)) {
+        return yield* usageError(
+          "--kind lists every backup of that kind; name a kind or an ID, not both."
+        )
+      }
+      if (Option.isSome(volume) && Option.isNone(id)) {
+        return yield* usageError(
+          "Name the Relay or App the volume is on: kiln backups list <id> --volume <volume>."
+        )
+      }
       const { api } = yield* Hearth
-      const found = yield* api.backups.list({
-        query: { limit },
-      })
+      // Narrowed to an instance, Hearth may first ask its Relay, which it
+      // gives 30 seconds.
+      const found = yield* api.backups
+        .list({
+          query: {
+            limit,
+            ...optional("instance", id),
+            ...optional("volume", volume),
+            ...optional("kind", kind),
+            ...optional("status", wanted),
+            ...optional("search", search),
+          },
+        })
+        .pipe(
+          Option.isSome(id)
+            ? Effect.provideService(RequestTimeout, longRequest)
+            : (asked) => asked
+        )
       return answer(found, ({ backups }) => {
         const listed = tableOr(
           "No backups found.",
@@ -75,7 +160,30 @@ const list = Command.make(
       })
     })
   )
-).pipe(Command.withDescription("List the backups you can see"))
+).pipe(
+  Command.withShortDescription("List the backups you can see"),
+  Command.withDescription(
+    "List the backups you can see, newest first: every one, or one instance's, one volume's, or one kind's, narrowed by status or text as the Backups page narrows them."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln backups list <server-id> --status available",
+      description: "A game server's backups it can be restored from",
+    },
+    {
+      command: "kiln backups list <app-id>",
+      description: "Those of the volumes an App uses",
+    },
+    {
+      command: "kiln backups list <relay-id> --volume uploads",
+      description: "One volume's",
+    },
+    {
+      command: "kiln backups list --kind database --status failed",
+      description: "Every database backup that failed",
+    },
+  ])
+)
 
 function status(backup: (typeof CliBackups.Type)["backups"][number]): string {
   return backup.status === "available" &&

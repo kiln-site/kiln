@@ -16,6 +16,7 @@ import {
   scopeType,
   CliVolumeId,
   type CliAppConfig,
+  type CliBackupKind,
   type CliInstanceChange,
   type CliLogEvent,
   type RelayConsoleResource,
@@ -70,6 +71,7 @@ import { readAppStorage } from "@/server/app-storage.server"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AppStorageMount } from "@/lib/app-storage"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import type { BackupRunsQuery } from "@/lib/backup-runs"
 import { getActivityForUser } from "@/server/activity-data.server"
 import {
   backUpTargets,
@@ -1468,6 +1470,95 @@ const backupTarget = (id: string) =>
     }
   })
 
+// What a list of backups narrows to, as the Backups page filters it: one
+// target's, as `backupTarget` names them, an App's volumes', one volume's
+// among a Relay's or an App's, or every one of a kind. A volume's ID
+// reaches among a Relay's the backups it left after it was deleted; a
+// name, one it has now.
+const backupsFilter = (query: {
+  readonly instance?: string
+  readonly kind?: typeof CliBackupKind.Type
+  readonly volume?: string
+}) =>
+  Effect.gen(function* () {
+    type Filter = Pick<BackupRunsQuery, "app" | "scope">
+    const refuse = (message: string) =>
+      new CliInvalid({ message, retryable: false })
+    if (query.kind !== undefined) {
+      if (query.instance !== undefined) {
+        return yield* refuse(
+          "A kind lists every backup of that kind. Name a kind or an ID, not both."
+        )
+      }
+      if (query.volume !== undefined) {
+        return yield* refuse(
+          "Name the Relay or App the volume is on, by its ID, not a kind."
+        )
+      }
+      const kind = query.kind
+      return {
+        scope: {
+          kind:
+            kind === "platform" || kind === "volume" ? kind : scopeType(kind),
+        },
+      } satisfies Filter
+    }
+    const id = query.instance
+    if (id === undefined) {
+      if (query.volume === undefined) return {} satisfies Filter
+      return yield* refuse(
+        "Name the Relay or App the volume is on, by its ID, before the volume."
+      )
+    }
+    const wanted = query.volume
+    if (wanted !== undefined) {
+      const holder = yield* volumeHolder(id)
+      // Among an App's, only what it uses.
+      const app =
+        holder.kind === "relay"
+          ? {}
+          : { app: { appId: holder.id, relayId: holder.relayId } }
+      // A name, even one that looks like an ID, is a volume there now. An
+      // ID none there has now may be one deleted since, whose backups stay,
+      // as may one asked of a Relay that can't answer. An ambiguous name,
+      // or an App's volumes its Relay doesn't know all of yet, is refused.
+      const volumeId = yield* volumeAmong(id, wanted).pipe(
+        Effect.map(({ volume }) => volume.id),
+        Effect.catch((error) =>
+          Schema.is(CliVolumeId)(wanted) &&
+          !(error instanceof CliInvalid) &&
+          !(error instanceof CliConflict)
+            ? Effect.succeed(wanted)
+            : Effect.fail(error)
+        )
+      )
+      if (volumeId === null) {
+        return yield* refuse("The Relay's own data volume isn't backed up.")
+      }
+      return {
+        ...app,
+        scope: { kind: "volume", relayId: holder.relayId, targetId: volumeId },
+      } satisfies Filter
+    }
+    const where = yield* locateInstanceEffect(id)
+    if (where.kind !== "relay") {
+      const readable = yield* located(id)
+      if (readable.kind === "app") {
+        return {
+          app: { appId: readable.id, relayId: readable.relayId },
+        } satisfies Filter
+      }
+    }
+    const target = yield* backupTarget(id)
+    return {
+      scope: {
+        kind: target.kind,
+        relayId: target.relayId,
+        targetId: target.id,
+      },
+    } satisfies Filter
+  })
+
 // Where a restore goes instead of the backup's own: another of its kind,
 // on whichever Relay that is on.
 const restoreInto = (
@@ -1521,6 +1612,7 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
     .handle("list", ({ query }) =>
       Effect.gen(function* () {
         const user = yield* person
+        const filter = yield* backupsFilter(query)
         const found: Array<BackupRun> = []
         let cursor: string | null = null
         // The page reads 50 at a time, newest first.
@@ -1530,7 +1622,14 @@ const backups = HttpApiBuilder.group(CliApi, "backups", (handlers) =>
               try: (signal) =>
                 getBackupRunsPageHandler(
                   user,
-                  { cursor, direction: "desc", search: "", sort: "createdAt" },
+                  {
+                    ...filter,
+                    cursor,
+                    direction: "desc",
+                    search: query.search ?? "",
+                    sort: "createdAt",
+                    status: query.status ?? null,
+                  },
                   signal
                 ),
               catch: (cause) => cause,

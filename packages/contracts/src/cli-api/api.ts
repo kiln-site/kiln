@@ -27,7 +27,10 @@ import {
   CliBackupRequest,
   CliBackupStarted,
   CliBackupTargets,
+  CliBackupKind,
   CliBackups,
+  CliBackupSearch,
+  CliBackupStatus,
   CliBackupsSynced,
   CliBricks,
   CliConsoleRequest,
@@ -324,7 +327,17 @@ export class CliFilesApi extends HttpApiGroup.make("files").add(
 export class CliBackupsApi extends HttpApiGroup.make("backups").add(
   HttpApiEndpoint.get("list", "/backups", {
     // Newest first; Hearth reads them 50 to a page, one page after another.
-    query: { limit: limit(50, 1_000) },
+    // `instance` names one game server's, database's or Relay's Kiln
+    // platform's, or an App's volumes'; `volume` one volume of that Relay
+    // or App; `kind` every one of a kind, and so stands alone.
+    query: {
+      limit: limit(50, 1_000),
+      instance: Schema.optionalKey(InstanceId),
+      volume: Schema.optionalKey(CliVolumeName),
+      kind: Schema.optionalKey(CliBackupKind),
+      status: Schema.optionalKey(CliBackupStatus),
+      search: Schema.optionalKey(CliBackupSearch),
+    },
     success: CliBackups,
   }),
   HttpApiEndpoint.get("targets", "/backups/targets", {
