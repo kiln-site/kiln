@@ -216,6 +216,23 @@ describeMysql("reading a volume's files from the CLI", () => {
     )
 
     it.effect(
+      "refuses an App's volume to those who may read the App but not its files",
+      () =>
+        Effect.gen(function* () {
+          const token = yield* seed(["app.read"])
+          const refused = yield* listed(token, appId, "data")
+          assert.strictEqual(refused.status, 403, refused.text)
+          const read = yield* askCliApi(
+            `/instances/${appId}/files/content?volume=data&path=hello.txt`,
+            { token }
+          )
+          assert.strictEqual(read.status, 403, read.text)
+          assert.deepStrictEqual(relay.asked, [])
+        }),
+      60_000
+    )
+
+    it.effect(
       "reads a Relay's volume where it's mounted on the node, as the Relay's files",
       () =>
         Effect.gen(function* () {
