@@ -284,78 +284,100 @@ const accountPassword = Effect.fn("cli.delete.password")(function* (
 })
 
 /**
+ * What deleting takes on the command line, as Hearth asks it: the name typed
+ * as `shownBy` shows it, where the final backup goes or that there's none,
+ * and the account password.
+ */
+export const deletionFlags = (shownBy: string) => ({
+  confirm: Flag.String("confirm").pipe(
+    Flag.withDescription(`Its name, exactly as \`${shownBy}\` shows it`),
+    Flag.optional
+  ),
+  storage: storageFlag,
+  noBackup: Flag.Boolean("no-backup").pipe(
+    Flag.withDescription("Delete it without a final backup"),
+    Flag.withoutNegation,
+    Flag.withDefault(false)
+  ),
+  passwordStdin: Flag.Boolean("password-stdin").pipe(
+    Flag.withDescription("Read your account password from standard input"),
+    Flag.withoutNegation,
+    Flag.withDefault(false)
+  ),
+})
+
+/**
+ * A deletion's request, from `deletionFlags`. Everything the command line
+ * can get wrong is refused before any request, and before the password is
+ * asked for; `check` runs just before it is.
+ */
+export const deletionRequest = Effect.fn("cli.delete.request")(function* <E, R>(
+  input: {
+    readonly confirm: Option.Option<string>
+    readonly storage: Option.Option<string | null>
+    readonly noBackup: boolean
+    readonly passwordStdin: boolean
+  },
+  check: Effect.Effect<void, E, R>
+) {
+  const confirmation = Option.getOrUndefined(input.confirm)
+  if (confirmation === undefined || confirmation === "") {
+    return yield* usageError(
+      "Deleting permanently removes it and its data. Type its name with --confirm <name>."
+    )
+  }
+  if (confirmation.length > 256) {
+    return yield* usageError("--confirm is longer than any name.")
+  }
+  if (Option.isSome(input.storage) && input.noBackup) {
+    return yield* usageError("Pass --storage or --no-backup, not both.")
+  }
+  if (Option.isNone(input.storage) && !input.noBackup) {
+    return yield* usageError(
+      "Say where the final backup goes with --storage <local|destination-id>, or delete without one with --no-backup."
+    )
+  }
+  // With --json, stderr holds at most one JSON document, which a prompt
+  // would break.
+  if ((yield* Json) && !input.passwordStdin) {
+    return yield* usageError(
+      "With --json, pipe your account password with --password-stdin."
+    )
+  }
+  yield* check
+  const password = yield* accountPassword(input.passwordStdin)
+  return Option.match(input.storage, {
+    onNone: () => ({
+      confirmation,
+      password,
+      finalBackup: false as const,
+    }),
+    onSome: (storageId) => ({
+      confirmation,
+      password,
+      finalBackup: true as const,
+      storageId,
+    }),
+  })
+})
+
+/**
  * `kiln delete <id> --confirm <name> (--storage <where> | --no-backup)`,
  * and `kiln <kind> delete`.
  */
 export const remove = (kind?: InstanceKind) =>
   Command.make(
     "delete",
-    {
-      id: instanceId,
-      confirm: Flag.String("confirm").pipe(
-        Flag.withDescription("Its name, exactly as `kiln info` shows it"),
-        Flag.optional
-      ),
-      storage: storageFlag,
-      noBackup: Flag.Boolean("no-backup").pipe(
-        Flag.withDescription("Delete it without a final backup"),
-        Flag.withoutNegation,
-        Flag.withDefault(false)
-      ),
-      passwordStdin: Flag.Boolean("password-stdin").pipe(
-        Flag.withDescription("Read your account password from standard input"),
-        Flag.withoutNegation,
-        Flag.withDefault(false)
-      ),
-    },
+    { id: instanceId, ...deletionFlags("kiln info") },
     asking((input) =>
       Effect.gen(function* () {
-        // Everything the command line can get wrong is refused before any
-        // request, and before the password is asked for.
-        const confirmation = Option.getOrUndefined(input.confirm)
-        if (confirmation === undefined || confirmation === "") {
-          return yield* usageError(
-            "Deleting permanently removes it and its data. Type its name with --confirm <name>."
-          )
-        }
-        if (confirmation.length > 256) {
-          return yield* usageError("--confirm is longer than any name.")
-        }
-        if (Option.isSome(input.storage) && input.noBackup) {
-          return yield* usageError("Pass --storage or --no-backup, not both.")
-        }
-        if (Option.isNone(input.storage) && !input.noBackup) {
-          return yield* usageError(
-            "Say where the final backup goes with --storage <local|destination-id>, or delete without one with --no-backup."
-          )
-        }
-        // With --json, stderr holds at most one JSON document, which a
-        // prompt would break.
-        if ((yield* Json) && !input.passwordStdin) {
-          return yield* usageError(
-            "With --json, pipe your account password with --password-stdin."
-          )
-        }
-        yield* expectKind(input.id, kind, "delete")
-        const password = yield* accountPassword(input.passwordStdin)
+        const payload = yield* deletionRequest(
+          input,
+          expectKind(input.id, kind, "delete")
+        )
         const { api } = yield* Hearth
         const deleted = yield* api.instances
-          .delete({
-            params: { id: input.id },
-            payload: Option.match(input.storage, {
-              onNone: () => ({
-                confirmation,
-                password,
-                finalBackup: false as const,
-              }),
-              onSome: (storageId) => ({
-                confirmation,
-                password,
-                finalBackup: true as const,
-                storageId,
-              }),
-            }),
-          })
+          .delete({ params: { id: input.id }, payload })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
         return answer(deleted, (result) =>
           line(

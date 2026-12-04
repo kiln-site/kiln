@@ -199,6 +199,8 @@ export const deletionRelay = {
 /** A volume as the Relay lists it, with only what deletion reads. */
 export interface FakeVolume {
   id: string
+  // What it's called; the first 8 characters of its ID when left out.
+  name?: string
   // Another App's, or a container's, of kind and resource.
   mounts?: Array<{ kind: "app" | "other"; resourceId: string | null }>
   users?: Array<{ appId: string; configured: boolean }>
@@ -412,7 +414,7 @@ function listedVolumes() {
         resourceId: mount.resourceId,
         running: false,
       })),
-      name: volume.id.slice(0, 8),
+      name: volume.name ?? volume.id.slice(0, 8),
       sizeBytes: null,
       users: (volume.users ?? []).map((user) => ({
         ...user,

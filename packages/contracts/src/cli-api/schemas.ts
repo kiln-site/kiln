@@ -6,6 +6,7 @@ import { cliAccessModes } from "../cli.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
+import { RELAY_VOLUME_NAME_MAX_LENGTH } from "../relay-volume-name.js"
 import {
   MAXIMUM_INSTANCE_NAME_LENGTH,
   MAXIMUM_PORT_NAME_LENGTH,
@@ -335,6 +336,97 @@ export const CliBackupTarget = Schema.Struct({
 
 export const CliBackupTargets = Schema.Struct({
   targets: Schema.Array(CliBackupTarget),
+})
+
+/**
+ * A volume on a Relay, by its 40-character ID or by its name where only one
+ * of the volumes asked among has it.
+ */
+export const CliVolumeName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(RELAY_VOLUME_NAME_MAX_LENGTH)
+)
+
+/** A Docker named volume on a Relay, and what uses it now. */
+export const CliVolume = Schema.Struct({
+  // Null for the Relay's own data volume, which isn't named by an ID.
+  id: Schema.NullOr(Schema.String),
+  name: Name,
+  // A Kiln volume, or the Relay's own data volume.
+  kind: Schema.Literals(["kiln", "relay"]),
+  dockerName: Schema.String,
+  // Null until Docker has measured it.
+  sizeBytes: Bytes,
+  createdAt: Schema.NullOr(Timestamp),
+  // The Apps whose settings name it, deployed or not, or that mount it now.
+  apps: Schema.Array(
+    Schema.Struct({
+      id: InstanceId,
+      configured: Schema.Boolean,
+      mounted: Schema.Boolean,
+    })
+  ),
+  // The containers that mount it now, by what they belong to and where.
+  mounts: Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(["app", "database", "instance", "relay", "other"]),
+      resourceId: Schema.NullOr(Schema.String),
+      destination: Schema.String,
+      readOnly: Schema.Boolean,
+      running: Schema.Boolean,
+    })
+  ),
+})
+export type CliVolume = typeof CliVolume.Type
+
+export const CliVolumes = Schema.Struct({
+  relayId: InstanceId,
+  volumes: Schema.Array(CliVolume),
+  // Whether Docker is measuring them, so sizes are on their way.
+  measuring: Schema.Boolean,
+  // Whether its Relay knows yet which volumes Apps' settings name. Until
+  // it does, an App's list may lack one it names and doesn't mount, and a
+  // volume's Apps may be too few.
+  referencesKnown: Schema.Boolean,
+})
+
+const CliVolumeBackup = Schema.Struct({
+  id: Schema.String,
+  status: Schema.String,
+  bytes: Bytes,
+  createdAt: Timestamp,
+  completedAt: Schema.NullOr(Timestamp),
+})
+
+/** A volume, and its backups for someone who may read them. */
+export const CliVolumeInfo = Schema.Struct({
+  relayId: InstanceId,
+  volume: CliVolume,
+  // As in a list: whether its Apps may be too few.
+  referencesKnown: Schema.Boolean,
+  // Null for someone who may not read its backups, and for the Relay's own.
+  backups: Schema.NullOr(
+    Schema.Struct({
+      latest: Schema.NullOr(CliVolumeBackup),
+      // The newest that finished and can be restored.
+      available: Schema.NullOr(CliVolumeBackup),
+    })
+  ),
+})
+export type CliVolumeInfo = typeof CliVolumeInfo.Type
+
+/** A new name for a volume, or a new volume's. */
+export const CliVolumeRequest = Schema.Struct({
+  name: Schema.Trim.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(RELAY_VOLUME_NAME_MAX_LENGTH)
+  ),
+})
+
+export const CliVolumeSaved = Schema.Struct({
+  relayId: InstanceId,
+  id: Schema.String,
+  name: Name,
 })
 
 export const CliActivityEntry = Schema.Struct({

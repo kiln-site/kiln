@@ -83,6 +83,11 @@ import {
   CliSources,
   CliStartupRequest,
   CliUploadUrlRequest,
+  CliVolumeInfo,
+  CliVolumeName,
+  CliVolumeRequest,
+  CliVolumeSaved,
+  CliVolumes,
   CliWhoami,
 } from "./schemas.js"
 import { CliAuthentication, CliChanges, CliRequests } from "./security.js"
@@ -415,6 +420,38 @@ export class CliPortsApi extends HttpApiGroup.make("ports").add(
   }).middleware(CliChanges)
 ) {}
 
+/**
+ * Volumes, by the ID of the Relay they're on, or of an App, for the volumes
+ * it uses and only what of them that App's readers may see. One is named as
+ * `CliVolumeName` says. Each change is a Relay's, as its Volumes page makes
+ * it; what an App mounts is changed through its mounts.
+ */
+export class CliVolumesApi extends HttpApiGroup.make("volumes").add(
+  HttpApiEndpoint.get("list", "/instances/:id/volumes", {
+    params: instance,
+    success: CliVolumes,
+  }),
+  HttpApiEndpoint.get("info", "/instances/:id/volumes/:volume", {
+    params: { ...instance, volume: CliVolumeName },
+    success: CliVolumeInfo,
+  }),
+  HttpApiEndpoint.post("create", "/instances/:id/volumes", {
+    params: instance,
+    payload: CliVolumeRequest,
+    success: CliVolumeSaved,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.patch("rename", "/instances/:id/volumes/:volume", {
+    params: { ...instance, volume: CliVolumeName },
+    payload: CliVolumeRequest,
+    success: CliVolumeSaved,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("delete", "/instances/:id/volumes/:volume", {
+    params: { ...instance, volume: CliVolumeName },
+    payload: CliDeleteRequest,
+    success: CliDeleted,
+  }).middleware(CliChanges)
+) {}
+
 export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
@@ -430,6 +467,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliActivityApi)
   .add(CliDomainsApi)
   .add(CliPortsApi)
+  .add(CliVolumesApi)
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}

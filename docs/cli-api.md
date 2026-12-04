@@ -117,7 +117,8 @@ files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
 `backup.delete` for backups; `database.network.update` for a database's
-connections; and `cli.credentials.revoke` for the credential that asks.
+connections; `volume.create`, `volume.rename` and `volume.delete` for a
+Relay's volumes; and `cli.credentials.revoke` for the credential that asks.
 Run for a credential, an operation's audit and the Relay's record the
 change as the CLI's (`cli/<credential>/<user>`).
 
@@ -525,6 +526,33 @@ can only answer as `CliUnexpected`.
 Two changes stay open to a read-only credential: signing itself out, and
 a backup's download link, which reaches only what reading the backup
 would.
+
+## Volumes
+
+A Relay's volumes (`/instances/:id/volumes`) are read by the Relay's ID as
+its Volumes page reads them (`relayVolumesFor`), for someone who may read
+the Relay, which is located as a Relay rather than an instance; or by an
+App's ID as its page reads the volumes it uses (`appVolumesFor`), for that
+App's readers, who see only what of each volume the App uses. A volume is
+named by its ID, or by its name where only one of those has it; Hearth
+resolves the name, and refuses one several share, listing their IDs. A
+volume's info adds its newest backup and the newest it can be restored
+from, for someone who may read its backups. Both say, as
+`referencesKnown`, whether the Relay knows yet which volumes Apps'
+settings name; until it does, an App's volumes may lack one it names and
+doesn't mount, or still list one it no longer names, so a name not found
+among them is a retryable conflict rather than not found, and renaming or
+deleting through the App's ID waits, as a retryable conflict, until it
+does.
+
+Creating, renaming and deleting run the operations the Volumes page runs
+(`volume.create`, `volume.rename`, `volume.delete`). Deleting asks the
+volume's name and the account password, through the one check every
+deletion makes, and is a durable deletion as an instance's is: frozen,
+backed up if asked, then deleted, going on in the background if it outlasts
+the request. One an App's settings name or a container mounts is refused.
+The Relay's own data volume is listed without an ID and isn't changed. What
+an App mounts is changed through the App, never by these endpoints.
 
 ## Adding an endpoint
 

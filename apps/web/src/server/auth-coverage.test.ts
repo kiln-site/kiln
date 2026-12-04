@@ -68,7 +68,7 @@ const confirmedDeletions = [
   "resource-migrations.ts:startResourceMigration",
 ]
 // The same, as CLI API endpoints (`group.endpoint`).
-const confirmedCliDeletions = ["instances.delete"]
+const confirmedCliDeletions = ["instances.delete", "volumes.delete"]
 
 // Reads that stay POST, for an input too large or too secret for a URL,
 // where it would land in proxy logs and request-line limits.
