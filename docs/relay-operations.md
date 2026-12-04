@@ -463,6 +463,43 @@ on its own, such as backup reconciliation, aren't audited here; the Relay's
 journal and audit still record them. `listAuditEvents` reads the audit,
 newest first, optionally for one resource.
 
+### What Activity shows
+
+Activity reads two sources and shows each change once:
+
+- **Hearth's record of a change it owns.** Each Hearth operation records
+  itself in `kiln_audit_event` once it ends (see
+  [Hearth operations](hearth-operations.md)). Where the operation is one
+  Activity names (`activityForOperation` in
+  [`activity.ts`](../apps/web/src/lib/activity.ts)) and it succeeded, its
+  row is marked `activity` and is Activity's record of the change, named
+  the same for every kind: a port added to a game server or an App, a
+  limit changed on any instance, an App's configuration or source saved,
+  its Brick detached or its Kiln file let go. It shows even when the
+  change never reached a Relay, as an App's saved port whose Relay
+  couldn't be told.
+- **The Relays' audit,** for everything else: what only a Relay sees, and
+  changes not yet named by a Hearth operation.
+
+Every request Hearth sends inside an operation names it (`parent`: its
+name, its run's ID and, for a durable one, its step). The Relay keeps those
+in the request's audit record (`hearthOperation`, `hearthOperationId`,
+`hearthOperationStep`), and Activity leaves out a Relay record whose run
+Hearth's record stands for, taking from it only the permission the Relay
+checked. A row written before its operation was one Activity names isn't
+marked, so its change still shows by its Relay's records, as before.
+
+`listActivityAuditEvents` reads what a person may see the way their Relays'
+audit would show it: everything on a Relay whose audit they may read, a game
+server's records where they may read that game server, or every game server
+on a Relay they read in full. An App's or a database's shows only to whoever
+reads its Relay's audit. One statement walks `audit_event_activity_idx`
+back from the newest in the range and stops at the limit, beside one for
+the history a copy carries of a server the person can't see. Each source is
+read newest first up to the same limit, so what's older than where either
+was cut short is left out of the other, and the Relay is marked as having
+reached the limit.
+
 ## Paused Relays
 
 Pausing a Relay freezes it. Its game servers keep running, but nothing on it

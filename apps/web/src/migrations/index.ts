@@ -104,6 +104,7 @@ import { databaseAddresses } from "./0103_database_addresses"
 import { sourceTrustedAccounts } from "./0104_source_trusted_accounts"
 import { appKilnFile } from "./0105_app_kiln_file"
 import { instanceLocations } from "./0106_instance_locations"
+import { auditEventActivity } from "./0107_audit_event_activity"
 
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [
@@ -211,4 +212,5 @@ export const migrations: ReadonlyArray<Migration> = [
   sourceTrustedAccounts,
   appKilnFile,
   instanceLocations,
+  auditEventActivity,
 ]

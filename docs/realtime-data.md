@@ -30,7 +30,7 @@ replace MySQL, Relay state, or high-frequency Relay streams.
 | Backup execution and progress                                      | Relay     | Scoped backup invalidation from Hearth's reconciliation        |
 | Tailnet definitions and integration credentials                    | Hearth    | `tailscale` query-scope invalidation                           |
 | Tunnels and their observed state                                   | Relay     | Projected through the `tailscale` query                        |
-| Relay audit history                                                | Relay     | `activity` invalidation after audited control mutations        |
+| Relay audit history and Hearth's records of its own changes        | Both      | `activity` invalidation after either is recorded               |
 | Pinned and recently viewed file records                            | Hearth    | Relay-reader `file-activity` invalidation                      |
 | Server definitions, names, startup, ports, routes, and power state | Relay     | Instance deltas plus exact route-query invalidation            |
 | Relay health, host facts, and resource observations                | Relay     | Incremental Relay snapshot deltas                              |
@@ -90,7 +90,10 @@ offline, but it does not become the authority for that intent.
   Hearth recovery.
 - Successful audited Relay mutations publish one `activity` invalidation at
   the shared RPC boundary. Read operations never do, which keeps feature code
-  simpler without adding background Activity polling.
+  simpler without adding background Activity polling. A request sent by an
+  operation that Activity shows by Hearth's record publishes none of its
+  own; the operation publishes one once that record is written, so a page
+  never shows the request alone meanwhile.
 - Mutation fan-out is currently process-local. Kiln's supported Compose image
   runs one Hearth application process; horizontally replicated Hearth workers
   require a shared pubsub transport before they are supported. Periodic session

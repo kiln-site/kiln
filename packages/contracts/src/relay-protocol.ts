@@ -778,11 +778,13 @@ export const RelayControlRequestSchema = Schema.Struct({
   // its state was rebuilt isn't taken as one it never saw.
   journalId: Schema.optionalKey(Schema.String),
   operation: RelayControlOperationSchema,
-  // The Hearth operation a request is sent for (`instance.port.add`), and
-  // which step of it: a durable one's step, or the operation itself for
-  // one that isn't. For the Relay's traces and audit: Activity names a
-  // change by what was asked of Hearth, not by the request that carried
-  // it. It names the work; it grants nothing.
+  // The Hearth operation a request is sent for (`instance.port.add`), its
+  // run, and which step of it: a durable one's step, or the operation
+  // itself for one that isn't. For the Relay's traces and audit, by which
+  // Activity shows Hearth's record of a change in place of the requests
+  // that carried it. It names the work; it grants nothing. `step` stays
+  // required: a Relay too old for `name` must still decode it to be
+  // updated.
   parent: Schema.optionalKey(
     Schema.Struct({
       name: Schema.String.check(Schema.isMaxLength(128)),

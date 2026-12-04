@@ -69,12 +69,6 @@ export function auditAppId(audit: RelayAuditRecord): string | null {
   return typeof audit.details.appId === "string" ? audit.details.appId : null
 }
 
-// The kind of instance a record names by the ID it keeps.
-function auditKind(audit: RelayAuditRecord): ResourceKind {
-  if (auditAppId(audit)) return "app"
-  return auditDatabaseId(audit) ? "database" : "server"
-}
-
 /**
  * The kind of instance a power change was for, or null for anything else.
  * One request covers every kind now; a Relay's older records name an App's
@@ -85,30 +79,27 @@ function auditPowerKind(audit: RelayAuditRecord): ResourceKind | null {
   if (operation === "app.action") return "app"
   if (operation === "database.action") return "database"
   if (operation !== "instance.action") return null
-  return auditKind(audit)
+  if (auditAppId(audit)) return "app"
+  return auditDatabaseId(audit) ? "database" : "server"
 }
 
 /**
- * What was asked of Hearth, for a change whose request one of its
- * operations sent (`instance.port.add`), recorded since Relays keep it.
- * One operation does a thing for every kind, so it names the change the
- * same for each, whatever request carried it: a game server's port change
- * reaches its Relay as its port allocations, an App's only as the volumes
- * its configuration names.
+ * What Activity calls a change Hearth owns, by the operation that made it,
+ * and for the kind of instance it was made to: one name for every kind.
+ * Hearth's audit record of a change by one of these is Activity's record
+ * of it, marked as it's written (`activity`), and the Relay records of the
+ * requests it sent, which name it, aren't shown beside it: an App's port
+ * change reaches its Relay only as the volumes its configuration names, a
+ * game server's as its port allocations. Every other change is shown by
+ * its Relay's records.
  */
-function auditHearthOperation(audit: RelayAuditRecord): string | null {
-  return typeof audit.details.hearthOperation === "string"
-    ? audit.details.hearthOperation
-    : null
-}
-
-// What Activity calls a change by the Hearth operation that made it, for
-// the kind of instance it was made to; other changes are named by their
-// Relay request.
-const hearthOperationActivity: Readonly<
+const operationActivity: Readonly<
   Record<
     string,
-    { readonly label: (noun: string) => string; readonly type: ActivityType }
+    {
+      readonly label: (noun: string) => string
+      readonly type: ActivityType
+    }
   >
 > = {
   "instance.port.add": {
@@ -127,26 +118,44 @@ const hearthOperationActivity: Readonly<
     label: (noun) => `Changed ${noun}’s resource limits`,
     type: "server",
   },
+  // What an App's configuration saves that has no name of its own here.
+  "app.config.update": {
+    label: () => "Changed an App’s configuration",
+    type: "server",
+  },
+  "app.source.save": {
+    label: () => "Changed an App’s source",
+    type: "server",
+  },
+  "app.brick.detach": {
+    label: () => "Detached an App from its Brick",
+    type: "server",
+  },
+  "app.kilnFile.unfollow": {
+    label: () => "Stopped an App following its Kiln file",
+    type: "server",
+  },
 }
 
-function hearthActivity(audit: RelayAuditRecord) {
-  const operation = auditHearthOperation(audit)
-  return operation !== null && Object.hasOwn(hearthOperationActivity, operation)
-    ? hearthOperationActivity[operation]
-    : undefined
+/** Whether Hearth's audit of an operation is Activity's record of it. */
+export function shownInActivity(operation: string): boolean {
+  return Object.hasOwn(operationActivity, operation)
 }
 
 /**
- * The run of the Hearth operation a record is named by, if it's named by
- * one. One change can reach its Relay as more than one request, as an
- * App's limits are saved in its configuration and set on its running
- * container, and Activity shows it once.
+ * What Activity shows for Hearth's audit record of a change, by its
+ * operation and the kind of instance it was made to. One kept from an
+ * operation it no longer names reads as that operation.
  */
-export function activityChangeId(audit: RelayAuditRecord): string | null {
-  return hearthActivity(audit) &&
-    typeof audit.details.hearthOperationId === "string"
-    ? audit.details.hearthOperationId
-    : null
+export function activityForOperation(
+  operation: string,
+  kind: ResourceKind
+): { readonly label: string; readonly type: ActivityType } {
+  if (!shownInActivity(operation)) {
+    return { label: humanizeEvent(operation), type: "system" }
+  }
+  const shown = operationActivity[operation]!
+  return { label: shown.label(aKindNoun(kind)), type: shown.type }
 }
 
 // "an App", "a game server", as a sentence goes on with it.
@@ -196,8 +205,6 @@ export function activityLocalRangeToUtc(
 }
 
 export function activityTypeForAudit(audit: RelayAuditRecord): ActivityType {
-  const hearth = hearthActivity(audit)
-  if (hearth) return hearth.type
   const operation = auditOperation(audit)
   if (
     audit.event === "browser.console.write" ||
@@ -274,8 +281,6 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   if (audit.event === "client.revoked") return "Revoked a Hearth client"
   if (audit.event === "relay.renamed") return "Renamed a Relay"
 
-  const hearth = hearthActivity(audit)
-  if (hearth) return hearth.label(aKindNoun(auditKind(audit)))
   const power = auditPowerKind(audit)
   if (power) {
     const noun = aKindNoun(power)
@@ -337,8 +342,8 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
     return "Updated web routes"
   }
   // Hearth saves an App's configuration and tells its Relay only which
-  // volumes it names, around every save. Its Relay's older records have
-  // nothing else of what changed.
+  // volumes it names, around every save. A save Hearth's audit doesn't
+  // stand for, as before it did, has nothing else of what changed.
   if (operation === "app.volumes.write") {
     return "Changed an App’s configuration"
   }

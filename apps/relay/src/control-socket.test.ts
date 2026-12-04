@@ -642,14 +642,16 @@ describe("Relay control socket", () => {
     }
   })
 
-  it("keeps in its audit the Hearth operation a change was sent for", async () => {
+  it("keeps in its audit the Hearth operation run a change was sent for", async () => {
     const relay = await startRelay()
     const hearth = await relay.pair()
     const { inbox, socket } = await relay.connect(hearth)
     const appId = "b".repeat(12)
 
     // An App's port change reaches its Relay only as the volumes its
-    // configuration names; Activity names it by what was asked of Hearth.
+    // configuration names; Activity shows Hearth's record of the run in
+    // its place.
+    const run = randomUUID()
     const id = sendRequest(
       socket,
       "app.volumes.write",
@@ -658,7 +660,7 @@ describe("Relay control socket", () => {
         operationId: randomUUID(),
         parent: {
           name: "instance.port.add",
-          operationId: randomUUID(),
+          operationId: run,
           step: "instance.port.add",
         },
       }
@@ -673,6 +675,7 @@ describe("Relay control socket", () => {
     expect((await recorded())?.details).toMatchObject({
       appId,
       hearthOperation: "instance.port.add",
+      hearthOperationId: run,
       operation: "app.volumes.write",
     })
   })

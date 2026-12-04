@@ -246,7 +246,8 @@ const typeDetails: Record<
   ActivityType,
   { icon: React.ComponentType<{ className?: string }>; label: string }
 > = {
-  server: { icon: ServerKindIcon, label: "Game Server" },
+  // Changes to any kind of instance, not game servers alone.
+  server: { icon: ServerKindIcon, label: "Instance" },
   power: { icon: CircleGauge, label: "Power" },
   console: { icon: TerminalSquare, label: "Console" },
   files: { icon: FolderClock, label: "Files" },
