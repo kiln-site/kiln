@@ -571,12 +571,19 @@ export const CliMountRequest = Schema.Struct({
   source: CliMountSourceRequest,
 })
 
+/** One of its settings' mounts' ID, as its list shows it. */
+export const CliMountId = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9]{8,32}$/u)
+)
+
 /**
- * One of its settings' mounts, by where it's mounted, and by its service
- * where the same path is mounted in more than one.
+ * One of its settings' mounts, by its ID, or by where it's mounted and by
+ * its service where the same path is mounted in more than one. Only its ID
+ * names one of two at a path, one in every service and one in a service.
  */
 export const CliMountName = {
-  target: MountPath,
+  id: Schema.optionalKey(CliMountId),
+  target: Schema.optionalKey(MountPath),
   service: Schema.optionalKey(MountService),
 }
 

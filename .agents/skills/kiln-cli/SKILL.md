@@ -284,6 +284,7 @@ kiln mounts add <app-id> /shared --host /srv/shared
 kiln mounts update <app-id> /data --no-read-only
 kiln mounts update <app-id> /data --volume media
 kiln mounts remove <app-id> /data
+kiln mounts remove <app-id> <mount-id>
 ```
 
 `list` shows its settings' mounts (`FROM settings`) and what its Compose
@@ -294,7 +295,9 @@ local UTF-8 text file, or `-` for standard input; one that isn't UTF-8 is
 refused). `update` takes at most one source, a change of access
 (`--read-only` or `--no-read-only`), or both; `remove` takes neither.
 `update` and `remove` name the mount by its path, and by `--service` where
-one path is mounted in more than one. A change applies when the App next deploys
+one path is mounted in more than one, or by its ID from `list`'s `ID`
+column. Only its ID names the one mounted for every service where older
+settings also mount that path in one service. A change applies when the App next deploys
 (`kiln deploy <app-id>`). Adding a mount that already stands as asked
 changes nothing, so a repeated `add` is safe. A path mounted for every
 service can't also be mounted in one service. A mount its Compose file or

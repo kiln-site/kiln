@@ -48,7 +48,7 @@ const sameMounts = (
 
 // A path in a container as Docker takes it: without `.`, `..`, repeated
 // slashes, or a slash at its end, so two spellings of one path are one.
-const containerPath = (path: string) => {
+export const containerPath = (path: string) => {
   const normal = posix.normalize(path)
   return normal.length > 1 ? normal.replace(/\/+$/u, "") : normal
 }

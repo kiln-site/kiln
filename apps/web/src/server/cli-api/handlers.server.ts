@@ -69,6 +69,7 @@ import {
   getAppConfigHandler,
 } from "@/server/app-access"
 import { createAppInputSchema } from "@/server/apps"
+import { containerPath } from "@/server/app-mounts.server"
 import { readAppStorage } from "@/server/app-storage.server"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AppStorageMount } from "@/lib/app-storage"
@@ -2375,8 +2376,8 @@ const cliMount = (mount: AppStorageMount) => ({
 })
 
 // What a change asks a mount to mount, as its page's save takes it: a
-// volume named by its name is found among its Relay's, for someone who may
-// read them, or else among those the App uses.
+// volume named by its name is found among its Relay's, which anyone who
+// may change the App may read, its grant being the Relay's.
 const mountSource = (
   user: AuthenticatedUser,
   app: { appId: string; relayId: string },
@@ -2400,10 +2401,6 @@ const mountSource = (
         }
         const { volumes } = yield* promiseEffect(() =>
           relayVolumesFor(user, app.relayId)
-        ).pipe(
-          Effect.catchIf(Schema.is(PermissionDeniedError), () =>
-            promiseEffect(() => appVolumesFor(user, app))
-          )
         )
         const volume = yield* namedVolume(volumes, source.volume)
         if (volume.id === null) {
@@ -2417,12 +2414,46 @@ const mountSource = (
     }
   })
 
+// One of an App's settings' mounts, as a change names it: by its ID, or by
+// its path and maybe its service.
+const mountNamed = (query: {
+  readonly id?: string
+  readonly service?: string
+  readonly target?: string
+}) => {
+  if (query.id !== undefined) {
+    return query.target === undefined && query.service === undefined
+      ? Effect.succeed({ id: query.id })
+      : Effect.fail(
+          new CliInvalid({
+            message: "Name a mount by its ID or by its path, not both.",
+            retryable: false,
+          })
+        )
+  }
+  if (query.target !== undefined) {
+    return Effect.succeed({
+      target: query.target,
+      ...(query.service === undefined ? {} : { service: query.service }),
+    })
+  }
+  return Effect.fail(
+    new CliInvalid({
+      message: "Name the mount by its ID or by its path.",
+      retryable: false,
+    })
+  )
+}
+
 // One change to what an App mounts, run as its page's save runs it, and
 // the mount it leaves where it was asked for, without a file's contents.
 const changeMounts = (
   app: { appId: string; relayId: string },
   change: unknown,
-  at: { readonly service?: string | null; readonly target: string } | null
+  at:
+    | { readonly id: string }
+    | { readonly service?: string | null; readonly target: string }
+    | null
 ) =>
   Effect.gen(function* () {
     const changes = yield* validated(appMountChangesSchema, [change])
@@ -2430,15 +2461,16 @@ const changeMounts = (
       ...app,
       changes,
     })
-    const target = at?.target.replace(/(?<=.)\/+$/u, "")
     const mount =
       at === null
         ? undefined
-        : mounts.find(
-            (candidate) =>
-              candidate.target === target &&
-              (at.service === undefined || candidate.service === at.service)
-          )
+        : "id" in at
+          ? mounts.find((candidate) => candidate.id === at.id)
+          : mounts.find(
+              (candidate) =>
+                containerPath(candidate.target) === containerPath(at.target) &&
+                (at.service === undefined || candidate.service === at.service)
+            )
     return {
       changed,
       mount: mount
@@ -2495,6 +2527,7 @@ const mounts = HttpApiBuilder.group(CliApi, "mounts", (handlers) =>
     )
     .handle("update", ({ params, payload, query }) =>
       Effect.gen(function* () {
+        const named = yield* mountNamed(query)
         const app = yield* mountsOwner(params.id)
         const source =
           payload.source === undefined
@@ -2504,20 +2537,21 @@ const mounts = HttpApiBuilder.group(CliApi, "mounts", (handlers) =>
           app,
           {
             kind: "update",
-            named: query,
+            named,
             ...(payload.readOnly === undefined
               ? {}
               : { readOnly: payload.readOnly }),
             ...(source === undefined ? {} : { source }),
           },
-          query
+          named
         )
       }).pipe(refusals)
     )
     .handle("remove", ({ params, query }) =>
       Effect.gen(function* () {
+        const named = yield* mountNamed(query)
         const app = yield* mountsOwner(params.id)
-        return yield* changeMounts(app, { kind: "remove", named: query }, null)
+        return yield* changeMounts(app, { kind: "remove", named }, null)
       }).pipe(refusals)
     )
 )
