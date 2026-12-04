@@ -25,6 +25,9 @@ export interface ComposeMount {
   dockerName: string | null
   // Where a config or secret is read from, as the file says.
   origin: string | null
+  // A config or secret the file holds itself, or takes from a variable,
+  // which Compose writes into the container rather than mounting it.
+  copied: boolean
   // Where its definition is in the text, or null for one a YAML merge
   // brings in, which has no place of its own.
   range: { from: number; to: number } | null
@@ -110,6 +113,7 @@ function volumeMount(
     const target = second ?? first
     const kind = source ? sourceKind(source) : "volume"
     return {
+      copied: false,
       dockerName: kind === "volume" ? volumeName(file, project, source) : null,
       kind,
       origin: null,
@@ -122,6 +126,7 @@ function volumeMount(
   const source = typeof entry.source === "string" ? entry.source : ""
   if (entry.type !== "bind" && entry.type !== "volume") return null
   return {
+    copied: false,
     dockerName:
       entry.type === "volume" ? volumeName(file, project, source) : null,
     kind: entry.type,
@@ -151,6 +156,7 @@ function fileMount(
       : defaultFileTarget(section, name)
   const declared = isRecord(file[section]) ? file[section][name] : undefined
   return {
+    copied: isRecord(declared) && typeof declared.file !== "string",
     dockerName: null,
     kind: section === "configs" ? "config" : "secret",
     origin: !isRecord(declared)
