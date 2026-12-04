@@ -5,6 +5,7 @@ import {
   CliForbidden,
   CliInvalid,
   CliNotFound,
+  CliRelayUnavailable,
   type CliMountSourceRequest,
   appEnvironmentVariables,
   appFileRootId,
@@ -27,7 +28,7 @@ import {
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
 import { Effect, Layer, Schema, Stream } from "effect"
-import { HttpApiBuilder } from "effect/http-api"
+import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { z } from "zod"
 
 import {
@@ -72,6 +73,7 @@ import {
 } from "@/server/app-access"
 import { createAppInputSchema } from "@/server/apps"
 import { containerPath } from "@/server/app-mounts.server"
+import { downloadFileForCli } from "@/server/cli-file-download.server"
 import { readAppStorage } from "@/server/app-storage.server"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AppStorageMount } from "@/lib/app-storage"
@@ -1379,6 +1381,29 @@ const outside = (within: string, path: string) => {
       : relative
 }
 
+// Why the Relay didn't send a file, as the CLI's refusals say it.
+const downloadRefused = (refusal: { status: number; message: string }) => {
+  const fields = { message: refusal.message, retryable: false }
+  switch (refusal.status) {
+    case 400:
+      return Effect.fail(new CliInvalid(fields))
+    case 401:
+    case 403:
+      return Effect.fail(new CliForbidden(fields))
+    case 404:
+      return Effect.fail(new CliNotFound(fields))
+    case 429:
+    case 503:
+      return Effect.fail(
+        new CliRelayUnavailable({ ...fields, retryable: true })
+      )
+    default:
+      return Effect.die(
+        new Error(`The Relay answered ${refusal.status}: ${refusal.message}`)
+      )
+  }
+}
+
 const readableFiles = (id: string, volume: string | undefined) =>
   volume === undefined ? filesOf(id) : volumeFilesOf(id, volume)
 
@@ -1431,6 +1456,39 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
           modifiedAt: file.modifiedAt,
           readOnly: file.readOnly,
         }
+      }).pipe(refusals)
+    )
+    .handle("download", ({ params, query }) =>
+      Effect.gen(function* () {
+        const { relayId, root, within } = yield* readableFiles(
+          params.id,
+          query.volume
+        )
+        const principal = yield* cliPrincipal
+        // The download belongs to the request: its scope ends it however
+        // the request ends, the CLI hanging up included.
+        const lifecycle = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller) => Effect.sync(() => controller.abort())
+        )
+        const answer = yield* promiseEffect(() =>
+          downloadFileForCli({
+            credentialId: principal.credentialId,
+            path: inside(within, query.path),
+            relayId,
+            rootId: root,
+            signal: lifecycle.signal,
+            user: principal.user,
+          })
+        )
+        if (!answer.ok) return yield* downloadRefused(answer)
+        return HttpApiSchema.withHeaders({
+          body: Stream.fromReadableStream({
+            evaluate: () => answer.body,
+            onError: (cause) => cause,
+          }).pipe(Stream.orDie),
+          headers: answer.size === null ? {} : { "x-kiln-size": answer.size },
+        })
       }).pipe(refusals)
     )
     .handle("write", ({ params, payload }) =>

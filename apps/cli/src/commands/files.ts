@@ -9,7 +9,11 @@ import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { forceFlag, refuseToReplace } from "../downloads.js"
+import {
+  forceFlag,
+  refuseToReplace,
+  saveFileStreamEffect,
+} from "../downloads.js"
 import { commandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
 import { answer, formatBytes, line, tableOr } from "../output.js"
@@ -21,15 +25,16 @@ import {
 } from "../params.js"
 import { downloadSftpFileEffect, uploadSftpFileEffect } from "../sftp.js"
 
-// `kiln files ...`: an instance's files, by its ID. Listing and reading go
-// through the CLI API, in one of an App's or a Relay's volumes with
-// --volume; a transfer goes over the Relay's SFTP, which serves a game
-// server's files only.
+// `kiln files ...`: an instance's files, by its ID. Listing, reading and
+// downloading go through the CLI API, in one of an App's or a Relay's
+// volumes with --volume; a game server's own files download, and local
+// files upload, over the Relay's SFTP, which serves a game server's files
+// only and doesn't pass through Hearth.
 
 // One of an App's or a Relay's volumes, read in place of its own files.
 const volumeFlag = Flag.String("volume").pipe(
   Flag.withDescription(
-    "Read one of an App's volumes, or a Relay's, by its ID or name, rather than its own files"
+    "Use one of an App's volumes, or a Relay's, by its ID or name, rather than its own files"
   ),
   Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
   Flag.optional
@@ -105,13 +110,7 @@ const read = Command.make(
           Effect.catchIf(
             (refusal): refusal is CliInvalid =>
               refusal._tag === "CliInvalid" && refusal.reason === "too_large",
-            (refusal) =>
-              Option.isSome(volume)
-                ? commandError({
-                    code: "invalid_request",
-                    message: `${path} is too large to print with \`kiln files read\`.`,
-                  })
-                : tooLargeToRead(id, path, refusal)
+            (refusal) => tooLargeToRead(id, path, volume, refusal)
           )
         )
       return answer(file, ({ content }) => content)
@@ -128,33 +127,22 @@ const shellArgument = (value: string) => {
   return value.startsWith("-") ? `-- ${quoted}` : quoted
 }
 
-// The Relay hands over a file whole only up to what its editor opens. A
-// game server's larger file comes over SFTP; an App's files aren't served
-// there, so it has no other way to offer.
-const tooLargeToRead = Effect.fn("cli.files.tooLargeToRead")(function* (
+// The Relay hands over a file whole only up to what its editor opens; a
+// larger one is downloaded instead.
+const tooLargeToRead = (
   id: string,
   path: string,
+  volume: Option.Option<string>,
   refusal: CliInvalid
-) {
-  const { api } = yield* Hearth
-  const kind = yield* api.instances
-    .info({ params: { id }, query: { storage: "skip" } })
-    .pipe(
-      Effect.map((found) => found.kind),
-      Effect.orElseSucceed(() => null)
-    )
-  return yield* commandError({
+) =>
+  commandError({
     code: "invalid_request",
-    message:
-      kind === "server"
-        ? `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id} ${shellArgument(path)}\`.`
-        : `${path} is too large to print with \`kiln files read\`.`,
+    message: `${path} is too large to print with \`kiln files read\`. Download it with \`kiln files download ${id} ${shellArgument(path)}${Option.match(volume, { onNone: () => "", onSome: (name) => ` --volume ${shellArgument(name)}` })}\`.`,
     ...(refusal.requestId === undefined
       ? {}
       : { requestId: refusal.requestId }),
     ...(refusal.detail === undefined ? {} : { detail: refusal.detail }),
   })
-})
 
 const download = Command.make(
   "download",
@@ -168,20 +156,45 @@ const download = Command.make(
       Argument.optional
     ),
     force: forceFlag,
+    volume: volumeFlag,
   },
-  asking(({ force, id, local, remote }) =>
+  asking(({ force, id, local, remote, volume }) =>
     Effect.gen(function* () {
       const localPath = local._tag === "Some" ? local.value : basename(remote)
       yield* refuseToReplace(localPath, force)
       const { api, session } = yield* Hearth
-      const connection = yield* api.servers.sftp({ params: { id } })
-      const downloaded = yield* downloadSftpFileEffect({
-        connection,
-        force,
-        localPath,
-        remotePath: remote,
-        session,
-      })
+      const kind = Option.isSome(volume)
+        ? null
+        : (yield* api.instances.info({
+            params: { id },
+            query: { storage: "skip" },
+          })).kind
+      const downloaded =
+        kind === "server"
+          ? yield* downloadSftpFileEffect({
+              connection: yield* api.servers.sftp({ params: { id } }),
+              force,
+              localPath,
+              remotePath: remote,
+              session,
+            })
+          : yield* api.files
+              .download({
+                params: { id },
+                query: { path: remote, ...inVolume(volume) },
+              })
+              .pipe(
+                Effect.provideService(RequestTimeout, longRequest),
+                Effect.flatMap(({ body, headers }) =>
+                  saveFileStreamEffect({
+                    force,
+                    localPath,
+                    size: headers["x-kiln-size"],
+                    stream: body,
+                  })
+                ),
+                Effect.map((saved) => ({ ...saved, remotePath: remote }))
+              )
       return answer(
         {
           bytes: downloaded.bytes,
@@ -195,7 +208,11 @@ const download = Command.make(
       )
     })
   )
-).pipe(Command.withDescription("Download a game server's file over SFTP"))
+).pipe(
+  Command.withDescription(
+    "Download a file: a game server's over SFTP, an App's or a volume's through Hearth"
+  )
+)
 
 // What the CLI API writes at once, as a Relay edits a file; anything larger
 // goes over SFTP.

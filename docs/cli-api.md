@@ -107,6 +107,15 @@ the Relay's own files (`relay:<id>`), for `relay.files.read`, with paths
 answered relative to the volume. Its Relay must have host files mounted.
 Writing stays with an instance's own files.
 
+A download (`/instances/:id/files/download`, also with `?volume=`) streams
+one file's bytes, with their count in `x-kiln-size`. Hearth fetches it as a
+browser's download is fetched (`server/cli-file-download.server.ts`): under
+a file capability issued for the CLI's credential, signed with a key made
+for that one request, through the pass-through that reaches any Relay
+Hearth can. So it takes the permission a browser's download takes, ends
+when that credential or the person's access is revoked, and the Relay
+audits it as theirs; the CLI never reaches the Relay itself.
+
 ## Changing things
 
 Every endpoint that isn't a `GET` changes something, and each runs the

@@ -319,6 +319,18 @@ export class CliFilesApi extends HttpApiGroup.make("files").add(
     },
     success: CliFile,
   }),
+  // The file's bytes as its Relay sends them, and how many there are where
+  // it says; read-only, as reading it is.
+  HttpApiEndpoint.get("download", "/instances/:id/files/download", {
+    params: instance,
+    query: {
+      path: CliFilePath.check(Schema.isMinLength(1)),
+      volume: Schema.optionalKey(CliVolumeName),
+    },
+    success: HttpApiSchema.WithHeaders(HttpApiSchema.StreamUint8Array(), {
+      "x-kiln-size": Schema.optionalKey(Schema.NumberFromString),
+    }),
+  }),
   HttpApiEndpoint.put("write", "/instances/:id/files/content", {
     params: instance,
     payload: CliFileWriteRequest,

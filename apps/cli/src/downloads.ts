@@ -205,3 +205,46 @@ export const downloadBackupEffect = Effect.fn("cli.backups.download")(
     return { bytes, localPath: input.localPath }
   }
 )
+
+/**
+ * Saves a file Hearth streams, refusing one that ends short of the size
+ * it said, so a broken-off download never takes the destination's name.
+ */
+export const saveFileStreamEffect = Effect.fn("cli.files.download")(function* <
+  E,
+>(input: {
+  force: boolean
+  localPath: string
+  size: number | undefined
+  stream: Stream.Stream<Uint8Array, E>
+}) {
+  const bytes = yield* saveDownload(input.localPath, input.force, (file) =>
+    input.stream.pipe(
+      Stream.mapError((cause) =>
+        commandError({
+          cause,
+          code: "download_failed",
+          message: "The download broke off.",
+          retryable: true,
+        })
+      ),
+      Stream.runFoldEffect(
+        () => 0,
+        (written, chunk) =>
+          writeChunk(file, input.localPath, chunk, null).pipe(
+            Effect.as(written + chunk.byteLength)
+          )
+      ),
+      Effect.filterOrFail(
+        (written) => input.size === undefined || written === input.size,
+        (written) =>
+          commandError({
+            code: "download_failed",
+            message: `The download ended after ${written} of ${input.size} bytes.`,
+            retryable: true,
+          })
+      )
+    )
+  )
+  return { bytes, localPath: input.localPath }
+})
