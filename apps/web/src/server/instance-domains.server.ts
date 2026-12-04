@@ -2,11 +2,13 @@ import {
   instanceNouns,
   NO_ROUTE_PATH,
   primaryWebRoute,
+  relaySubject,
   relayInstanceWebRouteInputSchema,
   scopeType,
   type RelayInstanceWebRoute,
   type ResourceKind,
   type WebRouteWww,
+  webRouteHostnames,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import type { z } from "zod"
@@ -69,16 +71,22 @@ export interface InstanceDomain {
   readonly hostname: string
   /**
    * A game server's join address, a web route of a game server or an App,
-   * or a database's public name.
+   * a database's public name, or an App's own generated address that no
+   * web route answers on yet ("Not routed" on its Network page).
    */
-  readonly use: "join" | "web" | "database"
+  readonly use: "join" | "web" | "database" | "unrouted"
   /** Its instance's primary address (★); a database has none. */
   readonly primary: boolean
-  /** How its DNS stands, where Hearth keeps that for it. */
+  /**
+   * How its DNS stands; null where Hearth has no DNS record for its name,
+   * as for one under no domain connected to Kiln.
+   */
   readonly status: string | null
-  /** A web route's target port, or a database's public port. */
+  /** The port a web route reaches; null for a redirect. */
+  readonly targetPort: number | null
+  /** The port a database's public names are reached at. */
   readonly port: number | null
-  /** The service an App's web route reaches. */
+  /** The service an App's web route reaches; null for a redirect. */
   readonly service: string | null
   /** The path a web route answers on; null for every path. */
   readonly path: string | null
@@ -278,6 +286,7 @@ const joinDomain = (row: Address): InstanceDomain => ({
   use: "join",
   primary: row.primary,
   status: row.status,
+  targetPort: null,
   port: null,
   service: null,
   path: null,
@@ -297,8 +306,10 @@ const webDomain = (
     use: "web",
     primary,
     status: row ? nameStatus(row) : null,
-    port: route.targetPort,
-    service: route.service ?? null,
+    targetPort: route.targetPort,
+    port: null,
+    // A redirect reaches no service, whatever its Relay kept from before.
+    service: route.redirect ? null : (route.service ?? null),
     path: route.path,
     error: row?.lastError ?? null,
     proxied: proxiedOf(row),
@@ -316,13 +327,19 @@ const webDomain = (
   }
 }
 
+// Whether a route answers on a name, its `www` name included: how the
+// Network page tells an App's own generated address that nothing routes.
+const served = (route: RelayInstanceWebRoute, hostname: string) =>
+  webRouteHostnames(route).includes(hostname)
+
 // A name an App holds that nothing routes yet, as its own generated
 // address is until a route points it somewhere.
 const unroutedDomain = (row: Address): InstanceDomain => ({
   hostname: row.hostname,
-  use: "web",
+  use: "unrouted",
   primary: false,
   status: nameStatus(row),
+  targetPort: null,
   port: null,
   service: null,
   path: null,
@@ -567,6 +584,7 @@ const serverDomains: DomainKind = {
             use: "join" as const,
             primary: input.primary ?? false,
             status: added.status,
+            targetPort: null,
             port: null,
             service: null,
             path: null,
@@ -642,7 +660,12 @@ const appDomains: DomainKind = {
           webDomain(route, names, route.id === primary)
         ),
         ...rows
-          .filter((row) => row.generated && !row.routed)
+          .filter(
+            (row) =>
+              row.generated &&
+              row.status !== "removing" &&
+              !state.routes.some((route) => served(route, row.hostname))
+          )
           .map(unroutedDomain),
       ]
     }),
@@ -650,20 +673,33 @@ const appDomains: DomainKind = {
     addRoute(caller, { ...target, kind: "app" }, input),
   update: (caller, target, update) =>
     updateRoute(caller, { ...target, kind: "app" }, update),
-  // Its own generated address that nothing routes goes with its record;
-  // anything else is the web route there.
+  // Its own generated address that no route serves, found as listing
+  // finds it, goes with its record; anything else is the web route there.
+  // Asking the routes first means a route whose name's row hasn't caught
+  // up is removed rather than its name released from under it.
   remove: (caller, target, at) =>
     Effect.gen(function* () {
+      const resource = resourceOf(target)
       const unrouted =
         at.path === undefined
-          ? (yield* listResourceWebHostnamesEffect(resourceOf(target))).find(
+          ? (yield* listResourceWebHostnamesEffect(resource)).find(
               (row) =>
-                row.generated && !row.routed && row.hostname === at.hostname
+                row.generated &&
+                row.status !== "removing" &&
+                row.hostname === at.hostname
             )
           : undefined
       if (unrouted) {
-        yield* runOperation(releaseHostname, { id: unrouted.id }, caller)
-        return
+        const state = yield* promiseEffect(() =>
+          getWebRoutesHandler(
+            { person: caller.user, subject: relaySubject(caller) },
+            resource
+          )
+        )
+        if (!state.routes.some((route) => served(route, at.hostname))) {
+          yield* runOperation(releaseHostname, { id: unrouted.id }, caller)
+          return
+        }
       }
       yield* removeRoute(caller, { ...target, kind: "app" }, at)
     }),
@@ -693,6 +729,7 @@ const databaseDomain = Effect.fnUntraced(function* (
     use: "database" as const,
     primary: false,
     status: row ? nameStatus(row) : null,
+    targetPort: null,
     port: name.port,
     service: null,
     path: null,
@@ -719,6 +756,7 @@ const databaseDomains: DomainKind = {
         use: "database",
         primary: false,
         status: nameStatus(row),
+        targetPort: null,
         port,
         service: null,
         path: null,

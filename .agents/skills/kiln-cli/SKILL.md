@@ -945,18 +945,36 @@ kiln domains remove <app-id> shop.example.com --path /api
 kiln domains primary <id> <hostname>
 ```
 
-`list` shows each domain's hostname, its use (`join`, `web` or
-`database`), a `*` on the primary address, its port, an App route's service
-and a web route's path, whether its name goes through Cloudflare's proxy
-(`proxied`, `dns-only`, or `-` where Kiln keeps no DNS record of its own
-for it), its options, its DNS status, and its last error. OPTIONS shows a
-redirect's URL (`→ https://…`) and, written as the flags that set them,
-only the options that differ from a new route's: `label="…"`, `www=…`,
-`no-https-redirect`, `no-strip-prefix` (on a route with a path),
-`temporary`, `no-keep-path`. `--json` has every field: `proxied`, and for a
-web route `name` (its label), `www`, `httpsRedirect`, `stripPrefix` and
-`redirect` (`to`, `permanent`, `preservePath`), each null for anything
-else.
+`list` shows each domain's hostname, its use (`join`, `web`, `database`,
+or `unrouted` for an App's own generated address no route answers on yet),
+a `*` on the primary address, its port (a web route's target port or a
+database's public port), an App route's service and a web route's path,
+whether its name goes through Cloudflare's proxy (`proxied`, `dns-only`, or
+`-` where Kiln keeps no DNS record of its own for it), its options, its DNS
+status, and its last error. A name with no status is one Hearth has no DNS
+record for, as for a name under no domain connected to Kiln; a line under
+the table names those. OPTIONS shows a redirect's URL (`→ https://…`) and,
+written as the flags that set them, only the options that differ from a
+new route's: `label="…"`, `www=…`, `no-https-redirect`, `no-strip-prefix`
+(on a route with a path), `temporary`, `no-keep-path`. A redirect shows no
+port and no service.
+
+`--json` has every field, and a web route's are named as a Kiln file's
+`routes` name them, so they are a starting point for one: `targetPort` (null
+for a redirect), `service`, `path`, `name` (its label), `www`,
+`httpsRedirect`, `stripPrefix`, `redirect` (`to`, `permanent`,
+`preservePath`), `proxied` and `primary`. A database's public port is
+`port`. Fields that don't apply are null; drop them, and `use`, `status`
+and `error`, when writing a Kiln file. It isn't an exact export: `proxied`
+is the route's hostname's, while a file's applies to its `www` name too.
+For example:
+
+```sh
+kiln domains list <app-id> --json | jq '[.domains[] | select(.use == "web")
+  | {hostname, targetPort, service, path, name, www, httpsRedirect,
+     stripPrefix, redirect, proxied, primary}
+  | with_entries(select(.value != null))]'
+```
 
 What `add` makes depends on the kind:
 

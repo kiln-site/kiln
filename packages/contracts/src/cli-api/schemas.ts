@@ -1105,17 +1105,23 @@ export const CliDomainRedirect = Schema.Struct({
   preservePath: Schema.Boolean,
 })
 
+// A web route's fields are named as a Kiln file's `routes` name them, so
+// one listed copies into the file under the same names.
 export const CliDomain = Schema.Struct({
   hostname: Schema.String,
-  // A game server's join address, a web route, or a database's public name.
-  use: Schema.Literals(["join", "web", "database"]),
+  // A game server's join address, a web route, a database's public name,
+  // or an App's own generated address that no web route answers on yet.
+  use: Schema.Literals(["join", "web", "database", "unrouted"]),
   // Its instance's primary address; a database has none.
   primary: Schema.Boolean,
-  // How its DNS stands, where Hearth keeps that for it.
+  // How its DNS stands; null where Hearth has no DNS record for its name,
+  // as for one under no domain connected to Kiln.
   status: Schema.NullOr(Schema.String),
-  // A web route's target port, or a database's public port.
+  // The port a web route reaches; null for a redirect.
+  targetPort: Schema.NullOr(Schema.Number),
+  // The port a database's public names are reached at.
   port: Schema.NullOr(Schema.Number),
-  // The service an App's web route reaches.
+  // The service an App's web route reaches; null for a redirect.
   service: Schema.NullOr(Schema.String),
   // The path a web route answers on; null for every path.
   path: Schema.NullOr(Schema.String),
