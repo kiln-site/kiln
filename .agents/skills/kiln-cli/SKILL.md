@@ -297,7 +297,8 @@ refused). `update` takes at most one source, a change of access
 `update` and `remove` name the mount by its path, and by `--service` where
 one path is mounted in more than one, or by its ID from `list`'s `ID`
 column. Only its ID names the one mounted for every service where older
-settings also mount that path in one service. A change applies when the App next deploys
+settings also mount that path in one service; either can be changed or
+removed that way. A change applies when the App next deploys
 (`kiln deploy <app-id>`). Adding a mount that already stands as asked
 changes nothing, so a repeated `add` is safe. A path mounted for every
 service can't also be mounted in one service. A mount its Compose file or

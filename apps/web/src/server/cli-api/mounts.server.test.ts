@@ -172,5 +172,37 @@ describeMysql("changing an App's mounts from the CLI", () => {
         }),
       60_000
     )
+
+    it.effect(
+      "changes one of two mounts at one path by its ID, and adds no third",
+      () =>
+        Effect.gen(function* () {
+          const token = yield* seed([everywhere, inWeb])
+          const changed = yield* askCliApi(
+            `/instances/${appId}/mounts?id=${everywhere.id}`,
+            { body: { readOnly: true }, method: "PATCH", token }
+          )
+          assert.strictEqual(changed.status, 200, changed.text)
+          assert.deepStrictEqual(yield* savedMounts, [
+            { ...everywhere, readOnly: true },
+            inWeb,
+          ])
+          // Another service mounting that path too is refused.
+          const third = yield* askCliApi(`/instances/${appId}/mounts`, {
+            body: {
+              readOnly: false,
+              service: "db",
+              source: { content: "db only", type: "file" },
+              target: "/shared",
+            },
+            method: "POST",
+            token,
+          })
+          assert.strictEqual(third.status, 400, third.text)
+          assert.include(third.text, "mounted more than once")
+          assert.strictEqual((yield* savedMounts).length, 2)
+        }),
+      60_000
+    )
   })
 })

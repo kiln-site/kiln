@@ -580,7 +580,8 @@ named by its ID (`?id=`), or by where it's mounted, and by its service where
 one path is mounted in more than one (`?target=&service=`), by
 `app.mounts.change`, the operation its page runs. Only its ID names one of
 two that settings saved before that was refused left at one path, one in
-every service and one in a service. Each change is made in the mounts saved
+every service and one in a service; a change keeps such a pair, so either
+can still be changed, but never makes one. Each change is made in the mounts saved
 when it runs, so one someone else saved meanwhile is kept. A volume named
 by its name is found among its Relay's volumes, which anyone who may change
 the App may read: Apps are shared by their Relay's grant. A new volume is made once for the key the CLI sends with it, however

@@ -110,8 +110,30 @@ function namedMount(
   }
   const services = at.map((index) => serviceName(mounts[index]!.service))
   throw refused(
-    `${target} is mounted in more than one service (${services.join(", ")}). Name the service too.`
+    `${target} is mounted in more than one service (${services.join(", ")}). Name the service too, or the mount by its ID.`
   )
+}
+
+// Mounts that mount a path a second time in one service, by that service
+// and path: one path, however it's spelled, as `namedMount` finds it, and
+// one mounted for every service is in each service's containers too.
+function collidingMounts(mounts: ReadonlyArray<AppMount>) {
+  const seen = new Set<string>()
+  const everywhere = new Set(
+    mounts.flatMap((mount) =>
+      mount.service === null ? [containerPath(mount.target)] : []
+    )
+  )
+  const colliding: Array<{ key: string; mount: AppMount }> = []
+  for (const mount of mounts) {
+    const path = containerPath(mount.target)
+    const key = `${mount.service ?? ""}:${path}`
+    if (seen.has(key) || (mount.service !== null && everywhere.has(path))) {
+      colliding.push({ key, mount })
+    }
+    seen.add(key)
+  }
+  return colliding
 }
 
 /**
@@ -169,25 +191,17 @@ export function changedAppMounts(
         : { target: containerPath(change.target) }),
     }
   }
-  // One path, however it's spelled, as `namedMount` finds it. One
-  // mounted for every service is in each service's containers too.
-  const seen = new Set<string>()
-  const everywhere = new Set(
-    next.flatMap((mount) =>
-      mount.service === null ? [containerPath(mount.target)] : []
+  // Settings saved before such a mount was refused may already have one;
+  // a change may keep it, so another of its mounts can still be changed,
+  // but never add one.
+  const before = new Set(collidingMounts(mounts).map(({ key }) => key))
+  const added = collidingMounts(next).find(({ key }) => !before.has(key))
+  if (added) {
+    throw refused(
+      added.mount.service === null
+        ? `${added.mount.target} is mounted more than once`
+        : `${added.mount.target} is mounted more than once in ${added.mount.service}`
     )
-  )
-  for (const mount of next) {
-    const path = containerPath(mount.target)
-    const key = `${mount.service ?? ""}:${path}`
-    if (seen.has(key) || (mount.service !== null && everywhere.has(path))) {
-      throw refused(
-        mount.service === null
-          ? `${mount.target} is mounted more than once`
-          : `${mount.target} is mounted more than once in ${mount.service}`
-      )
-    }
-    seen.add(key)
   }
   const parsed = appMountsSchema.safeParse(next)
   if (!parsed.success) {
