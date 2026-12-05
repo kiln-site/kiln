@@ -39,6 +39,7 @@ import {
   databaseEngineRuntimes,
   databaseEngineSupportsLogicalBackups,
   databaseEngineSchema,
+  databaseVersionChangeProblem,
   databaseFileRootId,
   relayDatabaseDumpExportFile,
   NO_RESOURCE_LIMITS,
@@ -682,8 +683,15 @@ export class DatabaseDriver {
     onPhase: (phase: ProvisioningWorkPhase) => Promise<void> = async () => {},
     /** Says what it found, for the deployment's log. */
     note: (text: string) => Promise<void> = async () => {},
-    /** A newer revision of its Brick to install, in place of what it has. */
-    brick?: { recipe: string; recipeDefinition: BrickRecipe }
+    /**
+     * A newer revision of its Brick to install, in place of what it has,
+     * and answers it takes in place of its own, such as another version.
+     */
+    brick?: {
+      recipe: string
+      recipeDefinition: BrickRecipe
+      variables?: Readonly<Record<string, BrickVariableValue>> | undefined
+    }
   ): Promise<RelayManagedDatabase> {
     const container = await this.#container(databaseId)
     const { limits } = await this.#toManagedDatabase(
@@ -2098,7 +2106,11 @@ interface DatabaseRevision {
  */
 function newRevision(
   container: DatabaseContainerInspect,
-  brick: { recipe: string; recipeDefinition: BrickRecipe }
+  brick: {
+    recipe: string
+    recipeDefinition: BrickRecipe
+    variables?: Readonly<Record<string, BrickVariableValue>> | undefined
+  }
 ): DatabaseRevision {
   const labels = container.Config.Labels ?? {}
   const id = databaseIdOf(labels)
@@ -2117,21 +2129,33 @@ function newRevision(
   const inputs = brickInputs(brick.recipeDefinition)
   // The answers it has that the recipe still asks, and each secret Kiln
   // made, read back from the variable the recipe gives it to.
-  const saved = Result.getOrElse(
-    Result.try(
-      () =>
-        JSON.parse(labels["kiln.brick.variables"] ?? "{}") as Record<
-          string,
-          BrickVariableValue
-        >
-    ),
-    () => ({})
-  )
+  const saved = savedAnswers(labels)
   const answers: Record<string, BrickVariableValue> = Object.fromEntries(
     Object.entries(saved).filter(([key]) =>
       inputs.some((input) => input.key === key)
     )
   )
+  const refused = (reason: string) =>
+    new Error(`This revision of its Brick can't be installed: ${reason}`)
+  // Answers it takes in place of its own: never a secret, which Kiln made
+  // and its data was first given, and never a version its data can't move
+  // to in place.
+  for (const [key, value] of Object.entries(brick.variables ?? {})) {
+    const input = inputs.find((candidate) => candidate.key === key)
+    if (!input || input.type === "secret") {
+      throw refused(`it doesn't take ${key} as a new answer`)
+    }
+    const was = saved[key]
+    if (key === "version" && was !== undefined) {
+      const problem = databaseVersionChangeProblem(
+        engine,
+        String(was),
+        String(value)
+      )
+      if (problem !== null) throw refused(problem)
+    }
+    answers[key] = value
+  }
   const deploy = brick.recipeDefinition.deploy
   for (const [name, supplied] of Object.entries(login)) {
     if (supplied !== "generated") continue
@@ -2154,8 +2178,6 @@ function newRevision(
     },
     brick.recipe
   )
-  const refused = (reason: string) =>
-    new Error(`This revision of its Brick can't be installed: ${reason}`)
   if (resolved.engine !== engine) {
     throw refused(`it is a ${resolved.engine} database, not ${engine}`)
   }

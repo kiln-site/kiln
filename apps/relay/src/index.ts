@@ -3660,9 +3660,11 @@ async function executeControlRequest(
           return deploymentLogs.run(
             { id: input.id, kind: "database" },
             input.deploymentId,
-            input.recipeDefinition
-              ? "Updating the database's Brick"
-              : "Redeploying the database",
+            input.variables?.version !== undefined
+              ? `Moving the database to version ${String(input.variables.version)}`
+              : input.recipeDefinition
+                ? "Updating the database's Brick"
+                : "Redeploying the database",
             (onPhase, note) =>
               databases.redeploy(
                 input.id,
@@ -3672,6 +3674,7 @@ async function executeControlRequest(
                   ? {
                       recipe: input.recipe,
                       recipeDefinition: input.recipeDefinition,
+                      variables: input.variables,
                     }
                   : undefined
               ),

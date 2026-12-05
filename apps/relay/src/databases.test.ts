@@ -235,6 +235,71 @@ describe("managed database redeploy", () => {
     })
   })
 
+  it("moves a database to a newer version over the same data and login, and never back", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await harness.databases.create(
+      relayCreateDatabaseSchema.parse({
+        databaseName: "kiln_app",
+        ...databaseBrick("mariadb"),
+        id,
+        name: "Main database",
+        password,
+        username: "kiln_user",
+        variables: { version: "10.11" },
+      })
+    )
+    const before = databaseContainer(id)
+    const brick = databaseBrick("mariadb")
+
+    const database = await harness.databases.redeploy(
+      id,
+      undefined,
+      undefined,
+      { ...brick, variables: { version: "11.8" } }
+    )
+
+    const after = databaseContainer(id)
+    expect(after.image).toBe("mariadb:11.8")
+    expect(after.mounts).toEqual(before.mounts)
+    expect(after.env).toMatchObject({
+      MARIADB_PASSWORD: before.env.MARIADB_PASSWORD,
+      MARIADB_ROOT_PASSWORD: before.env.MARIADB_ROOT_PASSWORD,
+    })
+    expect(database.variables).toMatchObject({ version: "11.8" })
+
+    // Back to an older release, or a new secret, is refused as it stands.
+    for (const variables of [
+      { version: "10.11" },
+      { root_password: "chosen-by-someone" },
+    ] as Array<Record<string, string>>) {
+      await expect(
+        harness.databases.redeploy(id, undefined, undefined, {
+          ...brick,
+          variables,
+        })
+      ).rejects.toThrow(/can't be installed/u)
+      expect(databaseContainer(id).id).toBe(after.id)
+      expect(databaseContainer(id).state.running).toBe(true)
+    }
+  })
+
+  it("keeps a Postgres database on its major version", async () => {
+    const harness = await relayHarness()
+    const id = "e".repeat(12)
+    await createDatabase(harness, id)
+    const before = databaseContainer(id)
+
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version: "16" },
+      })
+    ).rejects.toThrow(/Postgres can't move/u)
+
+    expect(databaseContainer(id).id).toBe(before.id)
+  })
+
   it("leaves a database as it is when a newer revision would leave its data behind", async () => {
     const harness = await relayHarness()
     const id = "e".repeat(12)
@@ -318,9 +383,7 @@ describe("managed database power state", () => {
 describe("managed database credentials and dumps", () => {
   const credentials = { password, username: "kiln_user" }
 
-  it.each([
-    ["redis", "REDISCLI_AUTH"],
-  ] as const)(
+  it.each([["redis", "REDISCLI_AUTH"]] as const)(
     "rotates %s credentials without exposing passwords to process arguments",
     async (engine, environmentName) => {
       const harness = await relayHarness()

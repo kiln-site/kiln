@@ -1,5 +1,6 @@
 import {
   type BrickRecipe,
+  type BrickVariableValue,
   relayControlDeadlineMs,
   relayInstanceSchema,
   relayManagedDatabaseSchema,
@@ -166,8 +167,15 @@ export async function redeployDatabase(
     userId: string | null
     subject: string | null
   },
-  /** A newer revision of its Brick to install with the deploy. */
-  brick?: { recipe: string; recipeDefinition: BrickRecipe }
+  /**
+   * A newer revision of its Brick to install with the deploy, and answers
+   * it takes in place of its own, such as another version.
+   */
+  brick?: {
+    recipe: string
+    recipeDefinition: BrickRecipe
+    variables?: Record<string, BrickVariableValue>
+  }
 ) {
   const database = relayManagedDatabaseSchema.parse(
     await asDatabaseDeployment(

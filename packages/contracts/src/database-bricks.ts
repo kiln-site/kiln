@@ -162,3 +162,34 @@ export function databaseEngineRunsImage(
   const prefix = `${databaseEngineRuntimes[engine].image}:`
   return image.startsWith(prefix) && IMAGE_TAG.test(image.slice(prefix.length))
 }
+
+const versionParts = (version: string) =>
+  version.split(".").map((part) => Number.parseInt(part, 10) || 0)
+
+/**
+ * Why a database can't move from one version of its engine to another in
+ * place, over the data it has, or null when it can. Nothing goes back to
+ * an older release, whose engine may not open the data a newer one wrote,
+ * and Postgres keeps its major version: its data moves to another only
+ * through `pg_upgrade`, which its image doesn't run.
+ */
+export function databaseVersionChangeProblem(
+  engine: DatabaseEngine,
+  from: string,
+  to: string
+): string | null {
+  if (from === to) return null
+  if (engine === "postgres") {
+    return `Postgres can't move from ${from} to ${to} over the data it has. Make a new database on ${to}, and move the data to it.`
+  }
+  const older = versionParts(from)
+  const newer = versionParts(to)
+  for (let index = 0; index < Math.max(older.length, newer.length); index++) {
+    const difference = (newer[index] ?? 0) - (older[index] ?? 0)
+    if (difference > 0) return null
+    if (difference < 0) {
+      return `It can't go back from ${from} to ${to}: an older release may not open the data a newer one wrote.`
+    }
+  }
+  return null
+}
