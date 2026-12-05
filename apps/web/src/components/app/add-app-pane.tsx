@@ -25,6 +25,11 @@ import {
   type AppDatabaseDraft,
 } from "@/components/app/app-database-fields"
 import {
+  AddAppKilnDatabases,
+  type ChosenKilnDatabase,
+  type KilnDatabaseChoices,
+} from "@/components/app/add-app-kiln-databases"
+import {
   AddAppKilnFile,
   type KilnFileChoice,
 } from "@/components/app/add-app-kiln-file"
@@ -83,6 +88,13 @@ interface NewAppValues {
    * settings are the file's then, and its Brick and database aren't asked.
    */
   kilnFile: "follow" | "init" | null
+  /**
+   * What its Kiln file's databases are, by key: one already on its Relay,
+   * by ID, or a new one when left out.
+   */
+  kilnDatabases: Record<string, string>
+  /** Whether it and the databases its Kiln file makes are kept in a group. */
+  kilnGroup: boolean
   name: string
   relayId: string
   /** Where a Brick that builds a file finds it. Null, it is written later. */
@@ -115,7 +127,9 @@ export const AddAppPane = React.memo(function AddAppPane({
   const create = useMutation({
     mutationFn: async ({
       database,
+      kilnDatabases,
       kilnFile,
+      kilnGroup,
       repository,
       ...values
     }: NewAppValues) => {
@@ -126,6 +140,8 @@ export const AddAppPane = React.memo(function AddAppPane({
           autoDeploy: repository.autoDeploy,
           branch: repository.branch,
           connectionId: repository.connectionId,
+          databases: kilnDatabases,
+          group: kilnGroup,
           mode: kilnFile,
           name: values.name,
           relayId: values.relayId,
@@ -136,6 +152,7 @@ export const AddAppPane = React.memo(function AddAppPane({
         })
         return {
           created: { ...created, deployError: null },
+          groupError: created.groupError,
           routeError: created.routeError,
           sourceError: created.sourceError,
         }
@@ -158,9 +175,14 @@ export const AddAppPane = React.memo(function AddAppPane({
       const created = await createApp({
         data: { ...input, idempotencyKey: idempotencyKeyFor(input) },
       })
-      return { created, routeError: null, sourceError: created.sourceError }
+      return {
+        created,
+        groupError: null,
+        routeError: null,
+        sourceError: created.sourceError,
+      }
     },
-    onSuccess: async ({ created, routeError, sourceError }) => {
+    onSuccess: async ({ created, groupError, routeError, sourceError }) => {
       if (sourceError) {
         showToast({
           message: `App created, but its repository wasn't saved: ${sourceError}`,
@@ -176,6 +198,12 @@ export const AddAppPane = React.memo(function AddAppPane({
       if (routeError) {
         showToast({
           message: `App created, but its routes weren't saved: ${routeError}`,
+          type: "warning",
+        })
+      }
+      if (groupError) {
+        showToast({
+          message: `App created, but it wasn't put in a group: ${groupError}`,
           type: "warning",
         })
       }
@@ -454,6 +482,20 @@ function NewAppForm({
   )
   const [database, setDatabase] =
     React.useState<AppDatabaseDraft>(noAppDatabase)
+  // Its Kiln file's databases chosen from those on its Relay; the rest are
+  // made with it, and kept with it as a group unless that's turned off.
+  const [kilnDatabases, setKilnDatabases] = React.useState<KilnDatabaseChoices>(
+    {}
+  )
+  const [kilnGroup, setKilnGroup] = React.useState(true)
+  const chooseKilnDatabase = React.useCallback(
+    (key: string, chosen: ChosenKilnDatabase | null) =>
+      setKilnDatabases((current) => {
+        const { [key]: _was, ...rest } = current
+        return chosen ? { ...rest, [key]: chosen } : rest
+      }),
+    []
+  )
   // What it deploys with these answers, or why it can't yet.
   const installed = React.useMemo(
     () =>
@@ -487,6 +529,7 @@ function NewAppForm({
     preview?.problem === null && preview.reads ? kilnChoice : "ignore"
   // Whether the App is to be made from it.
   const kiln = choice !== "ignore"
+  const kilnFileDatabases = kiln ? (preview?.reads?.databases ?? []) : []
   const blocked =
     pending ||
     brick === null ||
@@ -514,7 +557,14 @@ function NewAppForm({
         onSubmit({
           brick: brick.source,
           database,
+          kilnDatabases: Object.fromEntries(
+            kilnFileDatabases.flatMap(({ key }) => {
+              const chosen = kilnDatabases[key]
+              return chosen ? [[key, chosen.id]] : []
+            })
+          ),
           kilnFile: choice === "ignore" ? null : choice,
+          kilnGroup,
           name: name.trim(),
           relayId,
           repository: fromRepository ? repository : null,
@@ -606,8 +656,21 @@ function NewAppForm({
           setRelayId(next)
           // What's on one Relay, or allowed there, isn't on another.
           setDatabase(noAppDatabase)
+          setKilnDatabases({})
         }}
       />
+      {relayId && kilnFileDatabases.length > 0 ? (
+        <AddAppKilnDatabases
+          appName={name.trim()}
+          chosen={kilnDatabases}
+          databases={kilnFileDatabases}
+          disabled={pending}
+          group={kilnGroup}
+          relayId={relayId}
+          onChoose={chooseKilnDatabase}
+          onGroup={setKilnGroup}
+        />
+      ) : null}
       {/* An App made from its Kiln file starts with what the file sets,
           which its panel lists, its ports among them. */}
       {relayId && !kiln ? (

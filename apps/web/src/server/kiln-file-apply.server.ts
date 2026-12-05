@@ -30,6 +30,10 @@ import { runOperationPromise } from "@/operations/operation"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
 import { requireKilnSettings } from "@/server/kiln-file-install.server"
+import {
+  kilnConnectedEnvironment,
+  kilnDatabaseBricks,
+} from "@/server/kiln-file-databases.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { usable } from "@/server/kiln-file.server"
 import { resourceOperation } from "@/server/resource-operation.server"
@@ -81,10 +85,20 @@ const applyKilnFile = resourceOperation({
         message: "This App deploys from no repository",
       })
     const { path } = follows
+    // The databases it names, each bound to the one made or chosen for it,
+    // and the variables its App reaches them by, filled as they are now.
+    const bound = await followedDatabases(follows, input.file)
+    const connected = await kilnConnectedEnvironment(
+      relay.id,
+      input.file,
+      bound,
+      path
+    )
     const configured = (held: AppKilnFile, config: typeof app.config) =>
       kilnConfiguration({
         app: { id: app.appId, name: app.name },
         config,
+        connected,
         file: input.file,
         files: input.files,
         held,
@@ -177,6 +191,7 @@ const applyKilnFile = resourceOperation({
                 kilnFile: {
                   ...next.held,
                   commit: input.commit,
+                  databases: kilnFile.databases,
                   path,
                   primary: input.file.routes.some((route) => route.primary),
                 },
@@ -205,6 +220,43 @@ const applyKilnFile = resourceOperation({
     return { changes: [...planned.changes, ...routed] }
   },
 })
+
+// The database each key of a followed file is bound to, the same as
+// when it was made or chosen. A database the file no longer names, one it
+// names now that it didn't, or one it says is made from another Brick, is
+// refused, and the App stays as it was.
+async function followedDatabases(
+  follows: AppKilnFile,
+  file: KilnFile
+): Promise<Record<string, string>> {
+  const { path } = follows
+  const bricks = await kilnDatabaseBricks(file, path)
+  const bound: Record<string, string> = {}
+  for (const [key, database] of Object.entries(file.databases)) {
+    const kept = follows.databases[key]
+    if (!kept) {
+      throw new KilnFileError({
+        message: `${path} names a new database, ${key}, which a deployment can't make yet. Take it out of the file, or add the App again.`,
+      })
+    }
+    if (kept.brick !== database.brick) {
+      const { engine } = bricks[key]!
+      throw new KilnFileError({
+        message: `${path}: ${key} is a ${kept.brick} database, so it can't become ${engine}. Give the ${engine} one another key.`,
+      })
+    }
+    bound[key] = kept.id
+  }
+  const gone = Object.keys(follows.databases).find(
+    (key) => !Object.hasOwn(file.databases, key)
+  )
+  if (gone !== undefined) {
+    throw new KilnFileError({
+      message: `${path} no longer names the database ${gone}, which a deployment can't disconnect yet. Put it back in the file.`,
+    })
+  }
+  return bound
+}
 
 // The person a followed Kiln file acts as: the App's owner, as their account
 // stands now.

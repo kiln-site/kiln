@@ -5,6 +5,7 @@ import { basename } from "node:path"
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   CliFilePath,
+  CliKilnDatabaseKey,
   CliVariableName,
   isInstanceId,
   MINIMUM_CPU_LIMIT_MILLIS,
@@ -177,6 +178,35 @@ function parseVariableAssignments(
   }
   return variables
 }
+
+const isKilnDatabaseKey = Schema.is(CliKilnDatabaseKey)
+
+// `key=database-id` pairs: a database a Kiln file names, and the one on
+// the Relay used for it.
+function parseKilnDatabases(
+  assignments: ReadonlyArray<string>
+): Record<string, string> {
+  const databases: Record<string, string> = {}
+  for (const assignment of assignments) {
+    const [key = "", id = "", ...rest] = assignment.split("=")
+    if (!isKilnDatabaseKey(key) || !isInstanceId(id) || rest.length > 0) {
+      throw new Refused(
+        "key=database-id, with the key the Kiln file gives the database and its full 12-character ID, such as main=a1b2c3d4e5f6"
+      )
+    }
+    databases[key] = id
+  }
+  return databases
+}
+
+/** `--kiln-database key=id`, repeatable: a Kiln file's databases. */
+export const kilnDatabaseFlag = Flag.String("kiln-database").pipe(
+  Flag.withDescription(
+    "With --kiln-file, use a database already on its Relay for one the file names, key=database-id; the file's other databases are made"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(parseKilnDatabases, refusedMessage)
+)
 
 /** `--variable name=value`, repeatable: a Brick's inputs. */
 export const variableFlag = Flag.String("variable").pipe(

@@ -1,0 +1,412 @@
+import { generateKeyPairSync, randomUUID } from "node:crypto"
+
+import { assert, layer } from "@effect/vitest"
+import { appEnvironmentVariables } from "@workspace/contracts"
+import { Effect } from "effect"
+import { afterAll, beforeAll, vi } from "vite-plus/test"
+
+import { instanceGroupOfEffect } from "@/effect/instance-groups"
+import { loadAppConfigEffect } from "@/effect/managed-apps"
+import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
+import { disposeAppRuntime } from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { betterAuthSecrets } from "@/lib/environment"
+import type { AccessPermission } from "@/lib/permissions"
+import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
+import {
+  insertGrant,
+  insertRelay,
+  insertRows,
+  insertUser,
+  selectRows,
+} from "@/test/seed"
+
+vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+afterAll(() => disposeAppRuntime())
+
+// The Relay control channel and GitHub are the external boundaries here.
+// The Relay keeps each new instance's job, and the databases each App was
+// made connected to.
+const relay = vi.hoisted(() => ({
+  connected: new Map<string, ReadonlyArray<string>>(),
+  jobs: [] as Array<string>,
+}))
+
+vi.mock("@/lib/relay-connection", () => ({
+  relayRpc: async (
+    _relay: unknown,
+    operation: string,
+    payload: Record<string, unknown> & {
+      databaseIds?: Array<string>
+      recipeDefinition?: { type?: string }
+    }
+  ) => {
+    switch (operation) {
+      case "app.provision.prepare":
+        relay.jobs.push(`app:${String(payload.id)}`)
+        relay.connected.set(String(payload.id), payload.databaseIds ?? [])
+        return {
+          connectedDatabaseIds: [],
+          containers: [],
+          dataDirectory: `/srv/kiln/apps/${String(payload.id)}`,
+          deployment: null,
+          hostname: `app-${String(payload.id)}`,
+          id: payload.id,
+          network: `kiln-app-${String(payload.id)}`,
+          observedState: "provisioning",
+          savedDatabaseIds: [],
+          status: "Waiting for Hearth",
+        }
+      case "database.provision.prepare":
+        relay.jobs.push(`database:${String(payload.id)}`)
+        return {
+          containerId: null,
+          createdAt: new Date(0).toISOString(),
+          databaseName: payload.databaseName,
+          engine: payload.recipeDefinition?.type,
+          hostname: `database-${String(payload.id)}`,
+          id: payload.id,
+          image: "mysql:8.4",
+          internalPort: 3306,
+          members: [],
+          name: payload.name,
+          observedState: "provisioning",
+          status: "Waiting for Hearth",
+          supportsImportExport: true,
+        }
+      case "app.provision.claim":
+      case "database.provision.claim":
+        return { cancelled: false }
+      default:
+        return {}
+    }
+  },
+}))
+vi.mock("@/lib/realtime-source.server", () => ({
+  publishRealtimeChange: () => undefined,
+}))
+// Catalogs are fetched over the network. This is Kiln's own, with its
+// database Bricks as the repository has them.
+vi.mock("@/server/brick-catalogs.server", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { parse } = await import("yaml")
+  const { brickSchema } = await import("@workspace/contracts")
+  const bricks = ["mysql", "postgres"].map((id) =>
+    brickSchema.parse({
+      ...parse(
+        readFileSync(
+          new URL(`../../../bricks/bricks/${id}.yml`, import.meta.url),
+          "utf8"
+        )
+      ),
+      source: `https://bricks.test/${id}.yml`,
+    })
+  )
+  return { defaultBrickCatalog: async () => ({ bricks }) }
+})
+vi.mock("@/server/web-hostname-access.server", () => ({
+  generateAppHostnameBestEffort: () => Promise.resolve(),
+}))
+
+import { encryptWithKeyring } from "../../keyring.mjs"
+import { createAppFromKilnFile } from "./kiln-file-install.server"
+
+// GitHub, for octo/site: its Kiln file builds its Dockerfile beside a
+// MySQL database it calls main, and gives its App the variables to reach it.
+const kilnFile = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: mysql }
+connect:
+  main:
+    DB_HOST: "{{ host }}"
+    DB_PASS: "{{ password }}"
+`
+const head = "f".repeat(40)
+const github = vi.fn(async (input: RequestInfo | URL) => {
+  const url = new URL(input instanceof Request ? input.url : String(input))
+  if (url.pathname.endsWith("/access_tokens")) {
+    return Response.json({
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      token: "installation-token",
+    })
+  }
+  switch (url.pathname) {
+    case "/repos/octo/site":
+      return Response.json({
+        default_branch: "main",
+        full_name: "octo/site",
+        html_url: "https://github.com/octo/site",
+        id: 100,
+        private: true,
+      })
+    case "/repos/octo/site/branches/main":
+      return Response.json({
+        commit: { commit: { message: "Add a database" }, sha: head },
+        name: "main",
+      })
+    case `/repos/octo/site/git/trees/${head}`:
+      return Response.json({
+        sha: head,
+        tree: ["Dockerfile", "kiln.yaml"].map((path) => ({
+          path,
+          sha: "e".repeat(40),
+          type: "blob",
+        })),
+        truncated: false,
+      })
+    case "/repos/octo/site/contents/kiln.yaml":
+      return Response.json({
+        content: Buffer.from(kilnFile).toString("base64"),
+        encoding: "base64",
+        size: kilnFile.length,
+        type: "file",
+      })
+    default:
+      return Response.json({ message: "Not Found" }, { status: 404 })
+  }
+})
+
+// Effect's fetch client keeps the first `fetch` it sees.
+beforeAll(() => {
+  vi.stubGlobal("fetch", github)
+})
+
+afterAll(() => {
+  vi.unstubAllGlobals()
+})
+
+const connectionId = "11111111-1111-4111-8111-111111111111"
+// Alice's GitHub source, installed on her account for every repository.
+const insertGitHubConnection = Effect.suspend(() => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  return insertRows("github_connection", {
+    id: connectionId,
+    owner_user_id: "alice",
+    app_id: 4242,
+    app_slug: "kiln-test",
+    app_name: "Kiln test",
+    app_url: "https://github.com/apps/kiln-test",
+    app_owner_login: "octo",
+    client_id: "Iv1.test",
+    credentials_ciphertext: encryptWithKeyring(
+      JSON.stringify({
+        clientSecret: "client-secret",
+        privateKey: privateKey.export({ format: "pem", type: "pkcs1" }),
+        webhookSecret: null,
+      }),
+      betterAuthSecrets(),
+      "kiln-github-app-credentials"
+    ),
+    webhook_active: true,
+    installation_id: 777,
+    account_login: "octo",
+    account_type: "User",
+    repository_selection: "all",
+    suspended: false,
+    trust_maintainers: false,
+    created_at: 0,
+    updated_at: 0,
+  })
+})
+
+const relayId = "1".repeat(12)
+
+const person = (id: string): AuthenticatedUser => ({
+  email: `${id}@example.test`,
+  emailVerified: true,
+  emailVerifiedAt: "2026-01-01T00:00:00.000Z",
+  id,
+  isDevelopmentBypass: false,
+  name: id,
+  role: "user",
+  status: "enabled",
+  twoFactorEnabled: false,
+})
+
+// Bob's, so that all alice may do with it is what her grant gives.
+const seedDatabase = (id: string, engine: "mysql" | "postgres") =>
+  createManagedDatabaseRecordEffect({
+    brickId: engine,
+    brickSource: `https://bricks.test/${engine}.yml`,
+    createdBy: "bob",
+    databaseId: id,
+    databaseName: "kiln_main",
+    engine,
+    internalPort: engine === "mysql" ? 3306 : 5432,
+    name: `Bob's ${engine}`,
+    password: "bobs-password",
+    relayId,
+    username: "kiln_user",
+  })
+
+const seed = (permissions: ReadonlyArray<AccessPermission>) =>
+  Effect.gen(function* () {
+    yield* resetDatabase
+    relay.connected.clear()
+    relay.jobs.length = 0
+    yield* insertRelay(relayId, { enabled: 1 })
+    yield* insertUser("alice")
+    yield* insertUser("bob")
+    yield* insertGitHubConnection
+    const id = randomUUID()
+    yield* insertGrant({
+      id,
+      relayId,
+      resourceId: relayId,
+      resourceType: "relay",
+      state: "active",
+      userId: "alice",
+    })
+    yield* insertRows(
+      "access_selection",
+      permissions.map((permission) => ({
+        access_id: id,
+        selection_kind: "permission",
+        selection_key: permission,
+      }))
+    )
+  })
+
+const create = (databases?: Record<string, string>) =>
+  Effect.promise(() =>
+    createAppFromKilnFile(
+      { user: person("alice") },
+      {
+        connectionId,
+        ...(databases ? { databases } : {}),
+        idempotencyKey: randomUUID(),
+        mode: "follow",
+        name: "Shop",
+        relayId,
+        repository: "octo/site",
+      }
+    ).then(
+      (created) => ({ created, refused: null }),
+      (refused: unknown) => ({ created: null, refused: String(refused) })
+    )
+  )
+
+const apps = selectRows<{ app_id: string }>("app")
+const databases = selectRows<{
+  database_id: string
+  name: string
+  password_ciphertext?: string
+}>("database")
+
+describeMysql("Creating an App from a Kiln file with databases", () => {
+  layer(TestDatabase)((it) => {
+    it.effect(
+      "makes the database its file names first, connects the App to it, and keeps them as a group",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+
+          const { created, refused } = yield* create()
+          assert.isNull(refused)
+          const appId = created?.id ?? ""
+
+          const [database] = yield* databases
+          const databaseId = database?.database_id ?? ""
+          // Named as its App is, since it is the only one made.
+          assert.strictEqual(database?.name, "Shop")
+          assert.deepStrictEqual(relay.jobs, [
+            `database:${databaseId}`,
+            `app:${appId}`,
+          ])
+          assert.deepStrictEqual(relay.connected.get(appId), [databaseId])
+
+          // Its variables reach the database made, and are the file's.
+          const app = yield* loadAppConfigEffect(relayId, appId)
+          const variables = appEnvironmentVariables(
+            app?.config.environment ?? ""
+          )
+          assert.strictEqual(variables.get("DB_HOST"), `database-${databaseId}`)
+          assert.isAbove(variables.get("DB_PASS")?.length ?? 0, 20)
+          assert.includeMembers(app?.kilnFile?.environment ?? [], [
+            "DB_HOST",
+            "DB_PASS",
+          ])
+          assert.deepStrictEqual(app?.kilnFile?.databases, {
+            main: { brick: "mysql", id: databaseId },
+          })
+
+          const group = yield* instanceGroupOfEffect(appId)
+          assert.strictEqual(group?.name, "Shop")
+          assert.sameMembers(
+            group?.members.map(({ instanceId }) => instanceId) ?? [],
+            [appId, databaseId]
+          )
+        })
+    )
+
+    it.effect(
+      "uses a database already there only for someone who may connect it and read its login",
+      () =>
+        Effect.gen(function* () {
+          const bobs = "b".repeat(12)
+          for (const missing of [
+            "database.network.write",
+            "database.credentials.read",
+          ] as const) {
+            yield* seed(
+              (
+                [
+                  "app.create",
+                  "app.manage",
+                  "database.network.write",
+                  "database.credentials.read",
+                ] as const
+              ).filter((permission) => permission !== missing)
+            )
+            yield* seedDatabase(bobs, "mysql")
+
+            const { refused } = yield* create({ main: bobs })
+
+            assert.isNotNull(refused, missing)
+            assert.deepStrictEqual(yield* apps, [])
+            assert.deepStrictEqual(relay.jobs, [])
+          }
+
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.network.write",
+            "database.credentials.read",
+          ])
+          yield* seedDatabase(bobs, "mysql")
+          const { created } = yield* create({ main: bobs })
+          const appId = created?.id ?? ""
+          assert.deepStrictEqual(relay.connected.get(appId), [bobs])
+          const app = yield* loadAppConfigEffect(relayId, appId)
+          assert.strictEqual(
+            appEnvironmentVariables(app?.config.environment ?? "").get(
+              "DB_PASS"
+            ),
+            "bobs-password"
+          )
+          // Nothing was made with it, so nothing is grouped with it.
+          assert.isNull(yield* instanceGroupOfEffect(appId))
+        })
+    )
+
+    it.effect("won't stand a database of another engine in for one", () =>
+      Effect.gen(function* () {
+        yield* seed([
+          "app.create",
+          "app.manage",
+          "database.network.write",
+          "database.credentials.read",
+        ])
+        const postgres = "c".repeat(12)
+        yield* seedDatabase(postgres, "postgres")
+
+        const { refused } = yield* create({ main: postgres })
+
+        assert.include(refused, "mysql")
+        assert.deepStrictEqual(yield* apps, [])
+        assert.deepStrictEqual(relay.jobs, [])
+      })
+    )
+  })
+})

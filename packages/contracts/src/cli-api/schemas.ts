@@ -823,6 +823,11 @@ export const CliVariableName = Schema.String.check(
   Schema.isPattern(brickInputKeyPattern)
 )
 
+/** What a Kiln file calls a database it names. */
+export const CliKilnDatabaseKey = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/u)
+)
+
 const CliVariables = Schema.Record(
   CliVariableName,
   Schema.Union([
@@ -1166,6 +1171,11 @@ export const CliCreateKilnFileAppRequest = Schema.Struct({
   branch: Schema.optionalKey(CliBranch),
   // Deploys every push to its branch unless false.
   autoDeploy: Schema.optionalKey(Schema.Boolean),
+  // The databases the file names that are ones already on its Relay, by
+  // the key the file knows each by; the rest are made.
+  databases: Schema.optionalKey(Schema.Record(CliKilnDatabaseKey, InstanceId)),
+  // The App and the databases made with it are a group unless false.
+  group: Schema.optionalKey(Schema.Boolean),
   idempotencyKey: CliIdempotencyKey,
 })
 
@@ -1181,6 +1191,7 @@ export const CliCreatedApp = Schema.Struct({
   state: State,
   databaseId: Schema.NullOr(InstanceId),
   deployError: Schema.NullOr(Schema.String),
+  groupError: Schema.NullOr(Schema.String),
   routeError: Schema.NullOr(Schema.String),
   sourceError: Schema.NullOr(Schema.String),
 })

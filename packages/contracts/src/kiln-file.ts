@@ -4,6 +4,13 @@ import { z } from "zod"
 // inside functions: the index re-exports this module.
 import { appServiceNameSchema } from "./app-keys.js"
 import {
+  brickConnectionTemplateNames,
+  brickIdSchema,
+  brickInputValueSchema,
+  brickTemplateReferences,
+  type BrickInputValue,
+} from "./brick-recipe.js"
+import {
   appConfigSchema,
   appMountsSchema,
   appPortSchema,
@@ -42,6 +49,8 @@ export const KILN_FILE_MAX_VARIABLES = 1_024
 const VARIABLE_NAME_MAX_LENGTH = 256
 /** As many Compose services as a Kiln file may limit, as an App may have. */
 const MAX_SERVICES = 64
+/** As many databases as a Kiln file may make or connect. */
+export const KILN_FILE_MAX_DATABASES = 8
 
 // A file in the repository, written `deploy/app.json` or `./deploy/app.json`,
 // and then held to what the Source dialog holds a path to.
@@ -57,6 +66,36 @@ const volumeNameSchema = z
     /^[a-z][a-z0-9-]{0,31}$/u,
     "Name a volume in lowercase letters, digits and dashes"
   )
+
+const variableNameSchema = z
+  .string()
+  .max(
+    VARIABLE_NAME_MAX_LENGTH,
+    `A variable's name is ${VARIABLE_NAME_MAX_LENGTH} characters at most`
+  )
+  .regex(
+    /^[A-Za-z_][A-Za-z0-9_]*$/u,
+    "Name a variable in letters, digits and underscores"
+  )
+
+// What the file knows a database by, as a volume by its name.
+const databaseKeySchema = z
+  .string()
+  .regex(
+    /^[a-z][a-z0-9-]{0,31}$/u,
+    "Name a database in lowercase letters, digits and dashes"
+  )
+
+// A database it makes: one of Kiln's database Bricks, by its ID, with that
+// Brick's answers, and the names inside it, each used when it is made.
+const databaseSchema = z.strictObject({
+  brick: brickIdSchema,
+  databaseName: z.string().min(1).max(64).optional(),
+  inputs: z
+    .record(z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u), brickInputValueSchema)
+    .optional(),
+  username: z.string().min(1).max(64).optional(),
+})
 
 const memorySchema = z
   .string()
@@ -104,18 +143,16 @@ const fileSchema = z.strictObject({
     type: z.enum(["compose", "dockerfile"]),
   }),
   command: z.string().optional(),
+  connect: z
+    .record(
+      databaseKeySchema,
+      z.record(variableNameSchema, z.string().max(8_192))
+    )
+    .optional(),
+  databases: z.record(databaseKeySchema, databaseSchema).optional(),
   environment: z
     .record(
-      z
-        .string()
-        .max(
-          VARIABLE_NAME_MAX_LENGTH,
-          `A variable's name is ${VARIABLE_NAME_MAX_LENGTH} characters at most`
-        )
-        .regex(
-          /^[A-Za-z_][A-Za-z0-9_]*$/u,
-          "Name a variable in letters, digits and underscores"
-        ),
+      variableNameSchema,
       z.union([z.string(), z.number().finite(), z.boolean()])
     )
     .refine(
@@ -169,12 +206,33 @@ const routeBesideSchema = z.object({
   proxied: z.boolean().optional(),
 })
 
+/**
+ * A database a Kiln file makes, or connects its App to: one of Kiln's
+ * database Bricks with that Brick's answers, and the names its database and
+ * login take inside it. Each is used when the database is made.
+ */
+export interface KilnDatabase {
+  /** The database Brick it is made from, by its ID in Kiln's catalog. */
+  brick: string
+  databaseName?: string
+  inputs: Readonly<Record<string, BrickInputValue>>
+  username?: string
+}
+
 /** A Kiln file, read: the settings it sets, each as its App keeps them. */
 export interface KilnFile {
   /** What it builds, and from where in its repository. */
   build: { path: string; type: "compose" | "dockerfile" }
   /** Its start command, when it sets one. */
   command?: string
+  /**
+   * The variables its App gets for reaching each database, by the
+   * database's key, each a template of what Kiln gives for it
+   * (`brickConnectionTemplateNames`), filled when the App deploys.
+   */
+  connect: Readonly<Record<string, Readonly<Record<string, string>>>>
+  /** The databases it makes or connects, by the key it knows each by. */
+  databases: Readonly<Record<string, KilnDatabase>>
   environment: Readonly<Record<string, string>>
   /** Its health check, when it sets one. */
   healthcheck?: { command: string }
@@ -266,6 +324,19 @@ function problemOf(
     : { problem: `${at}${issue.message}` }
 }
 
+const connectionNames: ReadonlySet<string> = new Set(
+  brickConnectionTemplateNames
+)
+
+// Whether a template names only what reaching a database gives, each in
+// `{{ }}`, with no brace left over.
+function connectionTemplate(template: string): boolean {
+  const names = brickTemplateReferences(template)
+  if (!names.every((name) => connectionNames.has(name))) return false
+  const rest = template.replace(/\{\{\s*[a-z][a-z0-9_.]{0,63}\s*\}\}/gu, "")
+  return !rest.includes("{{") && !rest.includes("}}")
+}
+
 // A volume's ID only while a mount is checked: which volume a name is, is
 // its App's to say.
 const SOME_VOLUME = "0".repeat(40)
@@ -305,6 +376,54 @@ export function readKilnFile(
       return { problem: `environment.${name}: A variable is one line` }
     }
     environment[name] = line
+  }
+  // Its databases, and what its App gets for reaching each.
+  const databases: Record<string, KilnDatabase> = {}
+  const declared = Object.entries(read.data.databases ?? {})
+  if (declared.length > KILN_FILE_MAX_DATABASES) {
+    return {
+      problem: `databases: Too many databases: a file names ${KILN_FILE_MAX_DATABASES} at most`,
+    }
+  }
+  for (const [key, database] of declared) {
+    databases[key] = {
+      brick: database.brick,
+      ...(database.databaseName === undefined
+        ? {}
+        : { databaseName: database.databaseName }),
+      inputs: database.inputs ?? {},
+      ...(database.username === undefined
+        ? {}
+        : { username: database.username }),
+    }
+  }
+  const connect: Record<string, Record<string, string>> = {}
+  const given = new Set(Object.keys(environment))
+  for (const [key, variables] of Object.entries(read.data.connect ?? {})) {
+    if (!Object.hasOwn(databases, key)) {
+      return { problem: `connect.${key}: No database is named ${key}` }
+    }
+    for (const [name, template] of Object.entries(variables)) {
+      const at = `connect.${key}.${name}`
+      if (given.has(name)) {
+        return { problem: `${at}: The file sets this variable twice` }
+      }
+      given.add(name)
+      if (/[\r\n]/u.test(template)) {
+        return { problem: `${at}: A variable is one line` }
+      }
+      if (!connectionTemplate(template)) {
+        return {
+          problem: `${at}: A database gives only ${brickConnectionTemplateNames.join(", ")}, each written like {{ host }}`,
+        }
+      }
+    }
+    connect[key] = { ...variables }
+  }
+  if (given.size > KILN_FILE_MAX_VARIABLES) {
+    return {
+      problem: `Too many variables: a file sets ${KILN_FILE_MAX_VARIABLES} at most`,
+    }
   }
   // Each port as publishing one by hand saves it, over TCP unless it says.
   const ports = z
@@ -474,6 +593,8 @@ export function readKilnFile(
     file: {
       build,
       ...(read.data.command === undefined ? {} : { command: command.data }),
+      connect,
+      databases,
       environment,
       ...(healthcheck.data === undefined
         ? {}

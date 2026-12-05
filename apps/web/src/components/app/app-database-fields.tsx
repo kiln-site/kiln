@@ -53,15 +53,18 @@ export function appDatabaseInput(draft: AppDatabaseDraft, appName: string) {
 
 type DatabaseDirectory = Awaited<ReturnType<typeof getManagedDatabaseDirectory>>
 
-const connectableOn = (relayId: string) => (directory: DatabaseDirectory) =>
-  directory.filter(
-    (database) =>
-      database.relayId === relayId &&
-      database.permissions.includes("database.network.write") &&
-      database.permissions.includes("database.credentials.read")
-  )
+/** The databases on a Relay a new App may join and copy the login of. */
+export const connectableOn =
+  (relayId: string) => (directory: DatabaseDirectory) =>
+    directory.filter(
+      (database) =>
+        database.relayId === relayId &&
+        database.permissions.includes("database.network.write") &&
+        database.permissions.includes("database.credentials.read")
+    )
 
-const databaseItem = (
+/** A database as the picker lists it. */
+export const databaseItem = (
   database: DatabaseDirectory[number]
 ): InstancePickerItem => ({
   identity: { id: database.id, kind: "database", relayId: database.relayId },
