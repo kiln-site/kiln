@@ -1,4 +1,4 @@
-import type { ResourceType } from "@workspace/contracts"
+import { publicBrickSource, scopeType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
@@ -6,137 +6,213 @@ import {
   instanceGroupOfEffect,
   listInstanceGroupsEffect,
   loadInstanceGroupEffect,
+  publishGroupChange,
   type InstanceGroup,
   type InstanceGroupMember,
   type NamedInstanceGroupMember,
 } from "@/effect/instance-groups"
-import { promiseEffect, recoverPromise } from "@/effect/promise"
-import { runAppEffect } from "@/effect/runtime"
-import { requireRelayPermission } from "@/lib/access-control"
+import { InvalidRequestError, PermissionDeniedError } from "@/effect/errors"
+import { viewedOwnersEffect } from "@/effect/relay-owners"
+import {
+  grantsAllowPermission,
+  isPlatformAdmin,
+  listUserGrantsEffect,
+  requireRelayPermissionEffect,
+  resourceTarget,
+} from "@/lib/access-control"
+import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { requireDeleteConfirmation } from "@/lib/delete-confirmation.server"
+import { requireDeleteConfirmationEffect } from "@/lib/delete-confirmation.server"
 import type { AccessPermission } from "@/lib/permissions"
-import { publishRealtimeChange } from "@/lib/realtime-source.server"
-import { requestResourceDeletion } from "@/lib/resource-deletion.server"
-import { exclusive, instanceGroupKey } from "@/operations/lanes"
+import { requestResourceDeletionEffect } from "@/lib/resource-deletion.server"
+import {
+  exclusive,
+  instanceGroupKey,
+  lockAs,
+  resourceKey,
+} from "@/operations/lanes"
 import { operation, signedIn } from "@/operations/operation"
 
 // A group has no people of its own: what someone may do with it follows
 // from what they may do with its members. They see the members they may
-// read, and may delete the group when they may delete every member.
+// read, may take out the ones they may group, and may delete the group when
+// they may delete every member.
 
+/** What someone may do with a member of a group. */
+export type MemberAction = "delete" | "group" | "read"
+
+// Grouping an instance changes how it is kept, as its name does, so it
+// takes the permission that renames it.
 const access = {
-  app: { delete: "app.delete", deletes: "app", read: "app.read" },
+  app: { delete: "app.delete", group: "app.manage", read: "app.read" },
   database: {
     delete: "database.delete",
-    deletes: "database",
+    group: "database.delete",
     read: "database.read",
   },
   server: {
     delete: "instance.delete",
-    deletes: "instance",
+    group: "instance.configuration.write",
     read: "instance.read",
   },
 } as const satisfies Record<
   InstanceGroupMember["kind"],
-  {
-    delete: AccessPermission
-    deletes: ResourceType
-    read: AccessPermission
-  }
+  Record<MemberAction, AccessPermission>
 >
 
-function requireMemberPermission(
-  user: AuthenticatedUser,
-  member: InstanceGroupMember,
-  permission: "delete" | "read"
-) {
-  const { instanceId: id, kind, relayId } = member
-  return requireRelayPermission({
-    permission: access[kind][permission],
-    relayId,
-    user,
-    ...(kind === "app"
-      ? { appId: id }
-      : kind === "database"
-        ? { databaseId: id }
-        : { instanceId: id }),
-  })
-}
+const memberTarget = (member: InstanceGroupMember) =>
+  resourceTarget(member.kind, member.relayId, member.instanceId)
 
-const may = (
+/** Requires that this person may do `action` with this member. */
+export const requireMemberPermission = (
   user: AuthenticatedUser,
   member: InstanceGroupMember,
-  permission: "delete" | "read"
+  action: MemberAction
 ) =>
-  recoverPromise(
-    () => requireMemberPermission(user, member, permission).then(() => true),
-    () => false
+  requireRelayPermissionEffect({
+    ...memberTarget(member),
+    permission: access[member.kind][action],
+    user,
+  })
+
+/**
+ * What this person may do with any member, from their grants loaded once:
+ * a check per member that asks nothing more of the database. It answers
+ * as `requireMemberPermission` does.
+ */
+export const memberAccessEffect = Effect.fn("instanceGroups.memberAccess")(
+  function* (user: AuthenticatedUser) {
+    const able = isAccountEnabled(user) && isAccountVerified(user)
+    const admin = able && isPlatformAdmin(user)
+    const grants = able && !admin ? yield* listUserGrantsEffect(user.id) : []
+    return (member: InstanceGroupMember, action: MemberAction) =>
+      able &&
+      (admin ||
+        grantsAllowPermission(
+          grants,
+          access[member.kind][action],
+          memberTarget(member)
+        ))
+  }
+)
+
+/** What `memberAccessEffect` answers with. */
+export type MemberAccess = Effect.Success<ReturnType<typeof memberAccessEffect>>
+
+/**
+ * The lane that keeps who a member is grouped with: joining or leaving a
+ * group takes it, so two changes that move one instance go in turn, and
+ * deleting the instance waits for them.
+ */
+export const memberGroupLock = (member: InstanceGroupMember) =>
+  lockAs(
+    resourceKey(scopeType(member.kind), member.relayId, member.instanceId),
+    {
+      part: "group",
+    }
   )
 
 /**
  * The group an instance is in, as this person may see it: the members they
  * may read, and whether they may delete it. Null for an instance in none.
  */
-export async function getInstanceGroupHandler(
-  user: AuthenticatedUser,
-  asked: InstanceGroupMember
-) {
-  await requireMemberPermission(user, asked, "read")
-  const group = await runAppEffect(
-    "instanceGroups.of",
-    instanceGroupOfEffect(asked.instanceId)
-  )
-  // An ID asked about as another kind, or on another Relay, than it is was
-  // checked against the wrong permission.
-  const found = group?.members.find(
-    (member) => member.instanceId === asked.instanceId
-  )
-  if (!group || found?.kind !== asked.kind || found.relayId !== asked.relayId) {
-    return null
+export const getInstanceGroupEffect = Effect.fn("instanceGroups.get")(
+  function* (user: AuthenticatedUser, asked: InstanceGroupMember) {
+    yield* Effect.annotateCurrentSpan({
+      "instance.id": asked.instanceId,
+      "instance.kind": asked.kind,
+    })
+    yield* requireMemberPermission(user, asked, "read")
+    const group = yield* instanceGroupOfEffect(asked.instanceId)
+    // An ID asked about as another kind, or on another Relay, than it is
+    // was checked against the wrong permission.
+    const found = group?.members.find(
+      (member) => member.instanceId === asked.instanceId
+    )
+    if (
+      !group ||
+      found?.kind !== asked.kind ||
+      found.relayId !== asked.relayId
+    ) {
+      return null
+    }
+    const can = yield* memberAccessEffect(user)
+    const members: Array<NamedInstanceGroupMember> = group.members.filter(
+      (member) => can(member, "read")
+    )
+    return {
+      brick: publicGroupBrick(group.brick),
+      canDelete: group.members.every((member) => can(member, "delete")),
+      /** Whether this person may take the instance asked about out of it. */
+      canRemove: can(found, "group"),
+      /** Members this person may not see. */
+      hidden: group.members.length - members.length,
+      id: group.id,
+      members,
+      name: group.name,
+    }
   }
-  const members: Array<NamedInstanceGroupMember> = []
-  let canDelete = true
-  for (const member of group.members) {
-    if (await may(user, member, "read")) members.push(member)
-    canDelete &&= await may(user, member, "delete")
-  }
-  return {
-    canDelete,
-    /** Members this person may not see. */
-    hidden: group.members.length - members.length,
-    id: group.id,
-    members,
-    name: group.name,
-  }
-}
+)
+
+/**
+ * The Brick a group was made from, as anyone who sees a member may see it:
+ * without the credentials, query or fragment its URL can carry.
+ */
+export const publicGroupBrick = (source: string | null) =>
+  publicBrickSource(source ?? undefined) ?? null
+
+/** Who made a group, as a group's page and the Groups table show them. */
+export type { ViewedOwner as InstanceGroupOwner } from "@/effect/relay-owners"
 
 /**
  * Every group, as this person may see it: with the members they may read,
  * and left out when they may read none of them.
  */
-export async function listInstanceGroupsHandler(user: AuthenticatedUser) {
-  const groups = await runAppEffect(
-    "instanceGroups.list",
-    listInstanceGroupsEffect()
-  )
-  const seen = await Promise.all(
-    groups.map(async (group) => {
-      const read = await Promise.all(
-        group.members.map((member) => may(user, member, "read"))
-      )
-      const members = group.members.filter((_, index) => read[index])
-      return {
-        /** Members this person may not see, so can't choose with it. */
-        hidden: group.members.length - members.length,
-        id: group.id,
-        members,
-        name: group.name,
-      }
+export const listInstanceGroupsForEffect = Effect.fn("instanceGroups.listFor")(
+  function* (user: AuthenticatedUser) {
+    const [groups, can] = yield* Effect.all(
+      [listInstanceGroupsEffect(), memberAccessEffect(user)],
+      { concurrency: 2 }
+    )
+    const seen = groups.flatMap((group) => {
+      const members = group.members.filter((member) => can(member, "read"))
+      return members.length === 0 ? [] : [{ group, members }]
     })
-  )
-  return seen.filter((group) => group.members.length > 0)
-}
+    const owners = yield* viewedOwnersEffect(
+      user,
+      seen.map(({ group }) => group)
+    )
+    return seen.map(({ group, members }, index) => ({
+      brick: publicGroupBrick(group.brick),
+      /** Members this person may not see, so can't choose with it. */
+      hidden: group.members.length - members.length,
+      id: group.id,
+      members,
+      name: group.name,
+      owner: owners[index] ?? null,
+    }))
+  }
+)
+
+/**
+ * A group this person can see, by its ID: one with a member they may read.
+ * One they can't is as missing as one that's gone.
+ */
+export const visibleGroupEffect = Effect.fn("instanceGroups.visible")(
+  function* (user: AuthenticatedUser, groupId: string) {
+    yield* Effect.annotateCurrentSpan("instance_group.id", groupId)
+    const [group, can] = yield* Effect.all(
+      [loadInstanceGroupEffect(groupId), memberAccessEffect(user)],
+      { concurrency: 2 }
+    )
+    if (!group || !group.members.some((member) => can(member, "read"))) {
+      return yield* new InvalidRequestError({
+        message: "This group no longer exists",
+      })
+    }
+    return { can, group }
+  }
+)
 
 export interface DeleteInstanceGroupInput {
   /** The group's name, typed to confirm. */
@@ -147,41 +223,48 @@ export interface DeleteInstanceGroupInput {
   password: string
 }
 
-// Holds the group, so nothing joins or leaves it meanwhile. Each member it
-// deletes is its own deletion, which takes that member's lanes once this
-// ends.
+// Holds the group and each member's place in it, so nothing joins or
+// leaves it meanwhile. Each member it deletes is its own deletion, which
+// takes that member's lanes once this ends.
 export const deleteInstanceGroup = operation<DeleteInstanceGroupInput>()({
   name: "instance-group.delete",
   doing: "Deleting this group",
   authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.flatMap((person) =>
-        promiseEffect(async () => {
-          const group = await runAppEffect(
-            "instanceGroups.load",
-            loadInstanceGroupEffect(input.groupId)
-          )
-          if (!group) throw new Error("This group no longer exists")
-          for (const member of group.members) {
-            await requireMemberPermission(person, member, "delete")
-          }
-          return { group, user: person }
-        })
+    Effect.gen(function* () {
+      const person = yield* signedIn(user)
+      // Someone who may delete every member may delete the group, whether
+      // or not they may read them.
+      const [group, can] = yield* Effect.all(
+        [loadInstanceGroupEffect(input.groupId), memberAccessEffect(person)],
+        { concurrency: 2 }
       )
-    ),
-  locks: ({ input }) => [exclusive(instanceGroupKey(input.groupId))],
-  run: ({ context, input }) =>
-    promiseEffect(() => deleteGroup(context.user, context.group, input)),
+      if (!group) {
+        return yield* new InvalidRequestError({
+          message: "This group no longer exists",
+        })
+      }
+      if (!group.members.every((member) => can(member, "delete"))) {
+        return yield* new PermissionDeniedError({
+          message: "Deleting a group takes deleting every member of it",
+        })
+      }
+      return { group, user: person }
+    }),
+  locks: ({ context }) => [
+    exclusive(instanceGroupKey(context.group.id)),
+    ...context.group.members.map(memberGroupLock),
+  ],
+  run: ({ context, input }) => deleteGroup(context.user, context.group, input),
   audit: ({ input }) => ({ id: input.groupId, kind: "instance-group" }),
   publish: ({ context }) => publishGroupChange(context.group),
 })
 
-async function deleteGroup(
+const deleteGroup = Effect.fn("instanceGroups.deleteWith")(function* (
   user: AuthenticatedUser,
   group: InstanceGroup,
   input: DeleteInstanceGroupInput
 ) {
-  await requireDeleteConfirmation({
+  yield* requireDeleteConfirmationEffect({
     confirmation: input.confirmation,
     name: group.name,
     password: input.password,
@@ -190,34 +273,21 @@ async function deleteGroup(
   const doomed = group.members.filter((member) =>
     input.delete.includes(member.instanceId)
   )
+  yield* Effect.annotateCurrentSpan("instance_group.deleting", doomed.length)
   // Asked for first: a member that can't be deleted now leaves the group
   // as it is, to try again.
   for (const member of doomed) {
-    await requestResourceDeletion({
+    yield* requestResourceDeletionEffect({
       finalBackup: false,
-      kind: access[member.kind].deletes,
+      kind: scopeType(member.kind),
+      // Runs once this ends: it holds the member's `#group`.
+      queued: true,
       relayId: member.relayId,
       resourceId: member.instanceId,
       storageId: null,
       user,
     })
   }
-  await runAppEffect(
-    "instanceGroups.delete",
-    deleteInstanceGroupEffect(group.id)
-  )
+  yield* deleteInstanceGroupEffect(group.id)
   return { deleting: doomed.length }
-}
-
-/** Tells open pages of a group's members that their group changed. */
-export function publishGroupChange(group: {
-  members: ReadonlyArray<Pick<InstanceGroupMember, "relayId">>
-}) {
-  const relayIds = [...new Set(group.members.map((member) => member.relayId))]
-  if (relayIds.length === 0) return
-  publishRealtimeChange({
-    audience: { kind: "relays", relayIds },
-    topics: ["instance-groups"],
-    type: "hearth.invalidate",
-  })
-}
+})

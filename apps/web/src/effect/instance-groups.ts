@@ -9,6 +9,7 @@ import { Database, type DatabaseTransaction } from "@/effect/database"
 import { CredentialError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 // An instance group keeps instances together: a name, and members of any
 // kind on any Relay. It is its own record, not a feature of one kind. An
@@ -28,11 +29,15 @@ export interface InstanceGroupMember {
 
 /** A member as a group lists it, by the name Hearth keeps for it. */
 export interface NamedInstanceGroupMember extends InstanceGroupMember {
-  /** Null for a game server, whose name its Relay keeps. */
+  /** Null for one whose name Hearth doesn't know yet. */
   name: string | null
 }
 
 export interface InstanceGroup {
+  /** The Brick that made it, by its source; null for one a person made. */
+  brick: string | null
+  /** Who made it, by user ID. */
+  createdBy: string
   id: string
   /** Game servers, then Apps, then databases. */
   members: ReadonlyArray<NamedInstanceGroupMember>
@@ -40,9 +45,24 @@ export interface InstanceGroup {
 }
 
 interface GroupRow extends RowDataPacket {
+  brick_source: string | null
+  created_by: string
   id: string
   name: string
 }
+
+const groupColumns = "id, name, brick_source, created_by"
+
+const groupOf = (
+  group: GroupRow,
+  members: ReadonlyArray<NamedInstanceGroupMember>
+): InstanceGroup => ({
+  brick: group.brick_source,
+  createdBy: group.created_by,
+  id: group.id,
+  members,
+  name: group.name,
+})
 
 interface MemberRow extends RowDataPacket {
   group_id: string
@@ -226,13 +246,18 @@ export const addInstanceGroupMemberEffect = Effect.fn(
 const memberRows = (where: string) =>
   `SELECT member.instance_id, member.group_id, member.instance_kind,
           member.relay_id, member.member,
-          COALESCE(app.name, managed.name) AS name
+          COALESCE(app.name, managed.name, server.display_name,
+                   server.source_name) AS name
      FROM ${databaseTable("instance_group_member")} member
      LEFT JOIN ${databaseTable("app")} app
        ON member.instance_kind = 'app' AND app.app_id = member.instance_id
      LEFT JOIN ${databaseTable("database")} managed
        ON member.instance_kind = 'database'
       AND managed.database_id = member.instance_id
+     LEFT JOIN ${databaseTable("instance")} server
+       ON member.instance_kind = 'server'
+      AND server.relay_id = member.relay_id
+      AND server.instance_id = member.instance_id
     ${where}
     ORDER BY member.instance_kind ASC, member.instance_id ASC`
 
@@ -263,7 +288,7 @@ export const listInstanceGroupsEffect = Effect.fn("instanceGroups.list")(
     const [groups, members] = yield* Effect.all([
       database.queryRows<GroupRow>(
         "instance_group_list",
-        `SELECT id, name FROM ${databaseTable("instance_group")}
+        `SELECT ${groupColumns} FROM ${databaseTable("instance_group")}
           ORDER BY name ASC, id ASC`
       ),
       database.queryRows<MemberRow>(
@@ -271,13 +296,12 @@ export const listInstanceGroupsEffect = Effect.fn("instanceGroups.list")(
         memberRows("")
       ),
     ])
-    return groups.map((group): InstanceGroup => ({
-      id: group.id,
-      members: members
-        .filter((member) => member.group_id === group.id)
-        .map(named),
-      name: group.name,
-    }))
+    return groups.map((group) =>
+      groupOf(
+        group,
+        members.filter((member) => member.group_id === group.id).map(named)
+      )
+    )
   }
 )
 
@@ -286,16 +310,13 @@ export const loadInstanceGroupEffect = Effect.fn("instanceGroups.load")(
     const database = yield* Database
     const rows = yield* database.queryRows<GroupRow>(
       "instance_group",
-      `SELECT id, name FROM ${databaseTable("instance_group")} WHERE id = ?`,
+      `SELECT ${groupColumns} FROM ${databaseTable("instance_group")}
+        WHERE id = ?`,
       [groupId]
     )
     const group = rows.at(0)
     if (!group) return null
-    return {
-      id: group.id,
-      members: yield* membersOf(group.id),
-      name: group.name,
-    } satisfies InstanceGroup
+    return groupOf(group, yield* membersOf(group.id))
   }
 )
 
@@ -326,6 +347,137 @@ const dropIfEmpty = (transaction: DatabaseTransaction, groupId: string) =>
         )`,
     [groupId, groupId]
   )
+
+/** Gives a group another name. */
+export const renameInstanceGroupEffect = Effect.fn("instanceGroups.rename")(
+  function* (groupId: string, name: string) {
+    const database = yield* Database
+    const now = yield* Clock.currentTimeMillis
+    yield* database.execute(
+      "instance_group_rename",
+      `UPDATE ${databaseTable("instance_group")}
+          SET name = ?, updated_at = ?
+        WHERE id = ?`,
+      [name, now, groupId]
+    )
+  }
+)
+
+/**
+ * Puts instances in a group, taking each out of the group it was in, as
+ * one change: a group they leave with no members left is gone. One already
+ * in the group stays as it is, keeping what its Brick calls it. What a
+ * Brick called one that moves is its old group's, so it leaves that behind.
+ */
+export const moveInstanceGroupMembersEffect = Effect.fn(
+  "instanceGroups.moveMembers"
+)(function* (groupId: string, members: ReadonlyArray<InstanceGroupMember>) {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  yield* database.transaction("instanceGroups.moveMembers", (transaction) =>
+    Effect.gen(function* () {
+      const left = new Set<string>()
+      for (const member of members) {
+        const [membership] = yield* transaction.queryRows<MemberRow>(
+          `SELECT group_id FROM ${databaseTable("instance_group_member")}
+            WHERE instance_id = ?
+              FOR UPDATE`,
+          [member.instanceId]
+        )
+        if (membership?.group_id === groupId) continue
+        if (membership) left.add(membership.group_id)
+        yield* transaction.execute(
+          `INSERT INTO ${databaseTable("instance_group_member")}
+             (instance_id, group_id, instance_kind, relay_id, member,
+              created_at)
+           VALUES (?, ?, ?, ?, NULL, ?)
+           ON DUPLICATE KEY UPDATE
+             group_id = VALUES(group_id),
+             instance_kind = VALUES(instance_kind),
+             relay_id = VALUES(relay_id),
+             member = NULL,
+             created_at = VALUES(created_at)`,
+          [member.instanceId, groupId, member.kind, member.relayId, now]
+        )
+      }
+      yield* transaction.execute(
+        `UPDATE ${databaseTable("instance_group")}
+            SET updated_at = ?
+          WHERE id = ?`,
+        [now, groupId]
+      )
+      for (const old of left) yield* dropIfEmpty(transaction, old)
+    })
+  )
+})
+
+/**
+ * Which of these instances Hearth keeps a record of now: an ID outlives
+ * its instance, so finding it in the directory doesn't say it is there.
+ */
+export const existingInstancesEffect = Effect.fn("instanceGroups.existing")(
+  function* (members: ReadonlyArray<InstanceGroupMember>) {
+    const database = yield* Database
+    const ids = (kind: InstanceGroupMemberKind) =>
+      members.filter((member) => member.kind === kind)
+    const found = new Set<string>()
+    const look = (kind: InstanceGroupMemberKind, statement: string) =>
+      Effect.gen(function* () {
+        const wanted = ids(kind)
+        if (wanted.length === 0) return
+        const rows = yield* database.queryRows<RowDataPacket & { id: string }>(
+          `instance_group_existing_${kind}`,
+          `${statement} IN (${wanted.map(() => "?").join(", ")})`,
+          wanted.map((member) => member.instanceId)
+        )
+        for (const row of rows) found.add(row.id)
+      })
+    yield* look(
+      "app",
+      `SELECT app_id AS id FROM ${databaseTable("app")} WHERE app_id`
+    )
+    yield* look(
+      "database",
+      `SELECT database_id AS id FROM ${databaseTable("database")}
+        WHERE database_id`
+    )
+    yield* look(
+      "server",
+      `SELECT instance_id AS id FROM ${databaseTable("instance")}
+        WHERE directory_metadata IS NOT NULL AND instance_id`
+    )
+    return found
+  }
+)
+
+/** The group each of these instances is in, by instance ID. */
+export const instanceGroupIdsOfEffect = Effect.fn("instanceGroups.idsOf")(
+  function* (instanceIds: ReadonlyArray<string>) {
+    if (instanceIds.length === 0) return new Map<string, string>()
+    const database = yield* Database
+    const rows = yield* database.queryRows<MemberRow>(
+      "instance_group_ids_of",
+      `SELECT instance_id, group_id
+         FROM ${databaseTable("instance_group_member")}
+        WHERE instance_id IN (${instanceIds.map(() => "?").join(", ")})`,
+      [...instanceIds]
+    )
+    return new Map(rows.map((row) => [row.instance_id, row.group_id]))
+  }
+)
+
+/** Tells open pages of a group's members that their group changed. */
+export function publishGroupChange(group: {
+  members: ReadonlyArray<Pick<InstanceGroupMember, "relayId">>
+}) {
+  const relayIds = [...new Set(group.members.map((member) => member.relayId))]
+  if (relayIds.length === 0) return
+  publishRealtimeChange({
+    audience: { kind: "relays", relayIds },
+    topics: ["instance-groups"],
+    type: "hearth.invalidate",
+  })
+}
 
 /**
  * Takes an instance out of its group, as when it is deleted. Safe to run

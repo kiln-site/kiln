@@ -43,8 +43,8 @@ vi.mock("@/lib/auth-password", async () => {
 
 import {
   deleteInstanceGroup,
-  getInstanceGroupHandler,
-  listInstanceGroupsHandler,
+  getInstanceGroupEffect,
+  listInstanceGroupsForEffect,
 } from "./instance-group-access.server"
 
 const relayId = "1".repeat(12)
@@ -125,10 +125,9 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
   })
 
 const seen = (asked: { instanceId: string; kind: "app" | "database" }) =>
-  Effect.promise(() =>
-    getInstanceGroupHandler(person("alice"), { ...asked, relayId }).then(
-      (found) => found,
-      () => "refused" as const
+  getInstanceGroupEffect(person("alice"), { ...asked, relayId }).pipe(
+    Effect.catchTag("PermissionDeniedError", () =>
+      Effect.succeed("refused" as const)
     )
   )
 
@@ -177,9 +176,7 @@ describeMysql("An instance group, to someone", () => {
         assert.isNull(yield* seen({ instanceId: database, kind: "app" }))
 
         // Listed with the rest the same way: the members they may read.
-        const listed = Effect.promise(() =>
-          listInstanceGroupsHandler(person("alice"))
-        )
+        const listed = listInstanceGroupsForEffect(person("alice"))
         // It says it holds more than they see, so choosing it for what it
         // keeps never passes for choosing all of it.
         assert.deepStrictEqual(
@@ -214,6 +211,20 @@ describeMysql("An instance group, to someone", () => {
           assert.isNull(yield* members)
           assert.strictEqual((yield* selectRows("app")).length, 1)
           assert.strictEqual((yield* selectRows("database")).length, 1)
+        })
+    )
+
+    it.effect(
+      "deletes the members chosen with it, once it has let go of them",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.delete", "database.delete"])
+          yield* remove({ delete: [database] })
+          assert.isNull(yield* members)
+          // Asked for, not turned away by the group holding the database.
+          const [deletion] = yield* selectRows("resource_deletion")
+          assert.strictEqual(deletion?.resource_id, database)
+          assert.notStrictEqual(deletion?.status, "failed")
         })
     )
   })

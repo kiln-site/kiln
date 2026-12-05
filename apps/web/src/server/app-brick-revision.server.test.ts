@@ -6,6 +6,7 @@ import { afterAll, vi } from "vite-plus/test"
 import {
   addInstanceGroupMemberEffect,
   createInstanceGroupEffect,
+  moveInstanceGroupMembersEffect,
 } from "@/effect/instance-groups"
 import {
   createAppRecordEffect,
@@ -303,6 +304,14 @@ describeMysql("An App taking a newer revision of its Brick", () => {
           )
           assert.deepStrictEqual(queue.asked, [])
 
+          // An instance someone put in the group by hand is no Brick's: the
+          // group's Apps still take its revisions.
+          yield* addInstanceGroupMemberEffect(groupId, {
+            instanceId: "e".repeat(12),
+            kind: "server",
+            relayId,
+          })
+
           // Both updated at once: the secret the revision newly asks for is
           // made once, and is the group's, not each App's own.
           const revised = analytics({
@@ -324,6 +333,21 @@ describeMysql("An App taking a newer revision of its Brick", () => {
             )
           assert.match(String(yield* key(appId)), /^[\w-]{32}$/u)
           assert.strictEqual(yield* key(workerId), yield* key(appId))
+
+          // Moved out and put back by hand, it is no longer the Brick's
+          // member: it reaches neither the group's answers nor its database.
+          const moved = { instanceId: workerId, kind: "app", relayId } as const
+          yield* createInstanceGroupEffect({
+            createdBy: "owner",
+            id: "f".repeat(12),
+            name: "Elsewhere",
+          })
+          yield* moveInstanceGroupMembersEffect("f".repeat(12), [moved])
+          yield* moveInstanceGroupMembersEffect(groupId, [moved])
+          assert.include(
+            yield* install(revised, 3, workerId),
+            "no longer in the group"
+          )
         })
     )
   })

@@ -181,7 +181,10 @@ async function revisedInGroup(
   )
   const gone = () =>
     refused(newest, "it is no longer in the group its Brick made")
-  if (!group) throw gone()
+  // Still the Brick's member it was made as: one put in another group, or
+  // in this one again by hand, reaches none of its databases or answers.
+  const own = group?.members.find((member) => member.instanceId === appId)
+  if (!group || own?.member !== follows.member) throw gone()
   const problem = groupBrickProblem(newest.definition)
   if (problem !== null) throw refused(newest, problem)
   // How each of the group's databases is reached now, read before the
@@ -208,11 +211,13 @@ async function revisedInGroup(
           if ("problem" in installed) throw refused(newest, installed.problem)
           const { apps, databases } = installed.install
           // An update changes what its members run, never which members
-          // there are.
+          // there are. Instances put in the group by hand are no Brick's.
           if (
             !sameKeys(
               [...apps, ...databases].map(({ key }) => key),
-              group.members.map((instance) => instance.member ?? "")
+              group.members.flatMap((instance) =>
+                instance.member ? [instance.member] : []
+              )
             )
           ) {
             throw refused(
