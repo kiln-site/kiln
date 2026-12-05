@@ -11,7 +11,13 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
 import { couldBeCliAccessToken } from "@workspace/contracts"
-import { Context, Effect } from "effect"
+import {
+  environmentSettings,
+  readSetting,
+  secret,
+  text,
+} from "@workspace/contracts/settings"
+import { Config, Context, Effect, Option, Redacted } from "effect"
 import { z } from "zod"
 
 import {
@@ -104,6 +110,20 @@ export type SavedSession =
       protected: false
     }
 
+// What the CLI reads from its environment, which a flag overrides.
+const settings = {
+  url: Config.option(text("KILN_URL")),
+  token: Config.option(secret("KILN_TOKEN", { trim: true })),
+  configFile: Config.option(text("KILN_CONFIG")),
+  configHome: Config.option(text("XDG_CONFIG_HOME")),
+}
+
+const environment = environmentSettings(process.env)
+
+function setting<A>(config: Config.Config<Option.Option<A>>): A | undefined {
+  return Option.getOrUndefined(readSetting(config, environment))
+}
+
 const emptyConfig: KilnConfig = {
   activeProfile: "default",
   profiles: {},
@@ -161,7 +181,7 @@ export const resolveLoginTargetEffect = Effect.fn(
   const profile = input.profile || config.activeProfile || "default"
   const url =
     input.url ||
-    process.env.KILN_URL?.trim() ||
+    setting(settings.url) ||
     config.profiles[profile]?.url ||
     DEFAULT_KILN_URL
   if (!url)
@@ -183,14 +203,13 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
     const config = yield* loadConfigEffect()
     const profile = input.profile || config.activeProfile || "default"
     const stored = config.profiles[profile]
-    const environment = process.env
     const url = normalizeKilnUrl(
-      input.url ||
-        environment.KILN_URL?.trim() ||
-        stored?.url ||
-        DEFAULT_KILN_URL
+      input.url || setting(settings.url) || stored?.url || DEFAULT_KILN_URL
     )
-    const explicitToken = input.token || environment.KILN_TOKEN?.trim()
+    const environmentToken = setting(settings.token)
+    const explicitToken =
+      input.token ||
+      (environmentToken ? Redacted.value(environmentToken) : undefined)
     if (explicitToken) {
       return { profile, token: explicitToken, url } satisfies KilnSession
     }
@@ -537,9 +556,9 @@ function credentialAccount(path: string, profile: string, url: string): string {
 }
 
 function configPath(): string {
-  const configured = process.env.KILN_CONFIG?.trim()
+  const configured = setting(settings.configFile)
   if (configured) return configured
-  const base = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config")
+  const base = setting(settings.configHome) || join(homedir(), ".config")
   return join(base, "kiln", "config.json")
 }
 
