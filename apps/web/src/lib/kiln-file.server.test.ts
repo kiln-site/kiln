@@ -34,6 +34,7 @@ function configured(
   return kilnConfiguration({
     app,
     config: from.config ?? fresh,
+    connected: {},
     file: read.file,
     files: { "deploy/app.json": "{}" },
     held: from.held ?? null,
@@ -149,6 +150,7 @@ describe("the Kiln file's spec", () => {
     const made = kilnConfiguration({
       app,
       config: fresh,
+      connected: {},
       file: read.file,
       files: {},
       held: null,

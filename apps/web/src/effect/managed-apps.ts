@@ -7,6 +7,7 @@ import {
   appConfigSchema,
   appEnvironmentVariables,
   brickInputValueSchema,
+  brickNamePattern,
   brickSourceSchema,
   databaseIdSchema,
   defaultAppConfig,
@@ -77,6 +78,14 @@ interface AppConfigRow extends AppRow {
 export const appKilnFileSchema = z.strictObject({
   /** Empty until a deployment has read it. */
   commit: z.string().max(64),
+  /**
+   * The database each one it makes or connects is, by the key the file
+   * knows it by. What each is, its engine and its Brick, is the database's
+   * own to say.
+   */
+  databases: z
+    .record(z.string().regex(brickNamePattern), databaseIdSchema)
+    .default({}),
   environment: z.array(z.string().max(256)).max(1_024).default([]),
   holds: z.array(z.enum(["command", "healthcheck"])).default([]),
   limits: z.record(z.string(), z.array(z.enum(["cpu", "memory"]))).default({}),

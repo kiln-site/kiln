@@ -146,6 +146,7 @@ const followKilnFile = resourceOperation({
                 config,
                 kilnFile: {
                   commit: "",
+                  databases: {},
                   environment: [],
                   holds: [],
                   limits: {},

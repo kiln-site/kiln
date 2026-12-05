@@ -528,6 +528,8 @@ setting it sets.
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file init \
   --branch main --no-auto-deploy
+kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow \
+  --kiln-database main=<database-id> --no-group
 ```
 
 `--kiln-file follow` reads the file again at every commit the App deploys,
@@ -540,12 +542,22 @@ can't use, is refused with the file's problem and nothing is made. It
 needs `app.create` and `app.manage` on the Relay, and what each thing the
 file sets takes by hand.
 
+A file's `databases` are made with the App, before it, each from one of
+Kiln's database Bricks, and the App is connected to them with the
+variables its `connect` gives. `--kiln-database key=<database-id>`
+(repeatable) uses a database already on the Relay, of the same engine, for
+the one the file calls `key` instead; making one takes `database.create`,
+using one takes its `database.network.write` and
+`database.credentials.read`. The App and the databases made with it are put
+in a group named after it unless `--no-group`. Both need `--kiln-file`.
+
 The App is made even when what comes after fails: when its repository
 can't be saved as its source, its first deployment can't be asked for, or
-the routes its Kiln file says can't be saved, the command still exits 0
-and prints the created line, with each problem as a `Warning:` line on
-stderr. With `--json` the answer carries them as `sourceError`,
-`deployError` and `routeError` (null when fine) and stderr stays empty.
+the routes its Kiln file says can't be saved, or it can't be put in a
+group, the command still exits 0 and prints the created line, with each
+problem as a `Warning:` line on stderr. With `--json` the answer carries
+them as `sourceError`, `deployError`, `routeError` and `groupError` (null
+when fine) and stderr stays empty.
 Read them, then fix the App from its page in Hearth. Each command sends
 Hearth one key, so a request sent again is refused because the name is
 taken, never made twice. Creating an App needs a full-access credential

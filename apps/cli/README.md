@@ -258,10 +258,14 @@ local file with `--file` (`-` for standard input), not both. `--new-database
 <brick>` makes a database for it, and `--database <id>` connects one. A
 repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
 `--repo` with `--kiln-file follow` or `--kiln-file init` makes the App the
-file describes. An App whose source couldn't be saved, whose first
-deployment couldn't be asked for, or whose Kiln file's routes couldn't be
-saved is still made: the command exits 0 and warns on stderr, and `--json`
-answers `sourceError`, `deployError` and `routeError`.
+file describes, with the databases it names: `--kiln-database
+key=<database-id>` uses one already on the Relay for one of them, and
+`--no-group` keeps the App and those made with it out of a group. An App
+whose source couldn't be saved, whose first deployment couldn't be asked
+for, whose Kiln file's routes couldn't be saved, or that couldn't be put in
+a group is still made: the command exits 0 and warns on stderr, and
+`--json` answers `sourceError`, `deployError`, `routeError` and
+`groupError`.
 
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`

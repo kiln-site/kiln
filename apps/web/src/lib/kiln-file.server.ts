@@ -341,6 +341,11 @@ export interface KilnConfiguration {
 export function kilnConfiguration(input: {
   app: { id: string; name: string }
   config: AppConfig
+  /**
+   * The variables its `connect` gives, filled from the databases it
+   * reaches as they are now.
+   */
+  connected: Readonly<Record<string, string>>
   file: KilnFile
   /** What each file it mounts from its repository holds, by its path. */
   files: Readonly<Record<string, string>>
@@ -349,19 +354,21 @@ export function kilnConfiguration(input: {
 }): KilnConfiguration {
   const { app, config, file, held } = input
   const changes: Array<string> = []
-  // Its variables: the file's in place of those it set before.
+  // Its variables, those it reaches its databases by among them: the
+  // file's in place of those it set before.
+  const variables = { ...file.environment, ...input.connected }
   const before = appEnvironmentVariables(config.environment)
-  for (const [name, value] of Object.entries(file.environment)) {
+  for (const [name, value] of Object.entries(variables)) {
     if (!before.has(name)) changes.push(`Set ${name}`)
     else if (before.get(name) !== value) changes.push(`Changed ${name}`)
   }
   for (const name of held?.environment ?? []) {
-    if (!Object.hasOwn(file.environment, name)) changes.push(`Removed ${name}`)
+    if (!Object.hasOwn(variables, name)) changes.push(`Removed ${name}`)
   }
   const environment = appEnvironmentWith(
     config.environment,
     held?.environment ?? [],
-    file.environment
+    variables
   )
   const said = (part: "command" | "healthcheck") =>
     held?.holds.includes(part) === true
@@ -458,7 +465,7 @@ export function kilnConfiguration(input: {
       sourceType: "github",
     },
     held: {
-      environment: Object.keys(file.environment),
+      environment: Object.keys(variables),
       holds: [
         ...(file.command === undefined ? [] : (["command"] as const)),
         ...(file.healthcheck === undefined ? [] : (["healthcheck"] as const)),

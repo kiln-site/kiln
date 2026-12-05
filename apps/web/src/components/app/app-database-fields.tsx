@@ -53,15 +53,18 @@ export function appDatabaseInput(draft: AppDatabaseDraft, appName: string) {
 
 type DatabaseDirectory = Awaited<ReturnType<typeof getManagedDatabaseDirectory>>
 
-const connectableOn = (relayId: string) => (directory: DatabaseDirectory) =>
-  directory.filter(
-    (database) =>
-      database.relayId === relayId &&
-      database.permissions.includes("database.network.write") &&
-      database.permissions.includes("database.credentials.read")
-  )
+/** The databases on a Relay a new App may join and copy the login of. */
+export const connectableOn =
+  (relayId: string) => (directory: DatabaseDirectory) =>
+    directory.filter(
+      (database) =>
+        database.relayId === relayId &&
+        database.permissions.includes("database.network.write") &&
+        database.permissions.includes("database.credentials.read")
+    )
 
-const databaseItem = (
+/** A database as the picker lists it. */
+export const databaseItem = (
   database: DatabaseDirectory[number]
 ): InstancePickerItem => ({
   identity: { id: database.id, kind: "database", relayId: database.relayId },
@@ -192,6 +195,28 @@ export const AppDatabaseFields = React.memo(function AppDatabaseFields({
   )
 })
 
+/** A database already on the Relay, as a picker's trigger shows it chosen. */
+export function ChosenDatabase({
+  database,
+  relayId,
+}: {
+  database: { engine: DatabaseEngine; id: string; name: string }
+  relayId: string
+}) {
+  return (
+    <InstanceCard
+      className="min-w-0 flex-1 gap-2 text-left"
+      iconClassName="size-7 border-0 bg-muted/55"
+      instance={{ id: database.id, kind: "database", relayId }}
+      meta={engineLabel(database.engine)}
+      name={database.name}
+      nameClassName="type-control-sm"
+      showFavorite={false}
+      showStatus={false}
+    />
+  )
+}
+
 // What the trigger shows: always an icon and two lines, so that what's
 // chosen never changes the dialog's height.
 function AppDatabaseSummary({
@@ -204,18 +229,7 @@ function AppDatabaseSummary({
   relayId: string
 }) {
   if (draft.kind === "existing") {
-    return (
-      <InstanceCard
-        className="min-w-0 flex-1 gap-2 text-left"
-        iconClassName="size-7 border-0 bg-muted/55"
-        instance={{ id: draft.id, kind: "database", relayId }}
-        meta={engineLabel(draft.engine)}
-        name={draft.name}
-        nameClassName="type-control-sm"
-        showFavorite={false}
-        showStatus={false}
-      />
-    )
+    return <ChosenDatabase database={draft} relayId={relayId} />
   }
   const creating = draft.kind === "new"
   return (
