@@ -70,8 +70,10 @@ vi.mock("@/lib/realtime-source.server", () => ({
 // Bricks as the repository has them.
 vi.mock("@/server/brick-catalogs.server", async () => {
   const { readFileSync } = await import("node:fs")
-  const { parse } = await import("yaml")
-  const { brickSchema } = await import("@workspace/contracts")
+  const { Result } = await import("effect")
+  const { brickSchema, parseYaml } = await import("@workspace/contracts")
+  const parse = (text: string) =>
+    Result.getOrThrow(parseYaml(text)) as Record<string, unknown>
   const bricks = ["mysql", "postgres", "docker-image", "compose"].map((id) =>
     brickSchema.parse({
       ...parse(

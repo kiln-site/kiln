@@ -6,17 +6,14 @@ import { fileURLToPath } from "node:url"
 
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
-import { parse } from "yaml"
+import { Result } from "effect"
+import { Yaml } from "effect/encoding"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const loadJson = async (path) =>
   JSON.parse(await readFile(join(root, path), "utf8"))
 const loadYaml = async (path) =>
-  parse(await readFile(join(root, path), "utf8"), {
-    maxAliasCount: 20,
-    prettyErrors: true,
-    uniqueKeys: true,
-  })
+  Result.getOrThrow(Yaml.parse(await readFile(join(root, path), "utf8")))
 
 const ajv = new Ajv2020({ allErrors: true, strict: true })
 addFormats(ajv)
