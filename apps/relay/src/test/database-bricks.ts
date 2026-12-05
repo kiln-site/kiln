@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
-import { brickRecipeSchema, type DatabaseEngine } from "@workspace/contracts"
-import { parse } from "yaml"
+import {
+  brickRecipeSchema,
+  parseYaml,
+  type DatabaseEngine,
+} from "@workspace/contracts"
+import { Result } from "effect"
 
 // The official database Bricks, read from the catalog Kiln ships, so tests
 // create a database from what a real one is created from.
@@ -16,7 +20,11 @@ export function databaseBrick(engine: DatabaseEngine) {
   return {
     recipe: `https://bricks.test/${engine}.yml`,
     recipeDefinition: brickRecipeSchema.parse(
-      parse(readFileSync(resolve(bricksDirectory, `${engine}.yml`), "utf8"))
+      Result.getOrThrow(
+        parseYaml(
+          readFileSync(resolve(bricksDirectory, `${engine}.yml`), "utf8")
+        )
+      )
     ),
   }
 }
