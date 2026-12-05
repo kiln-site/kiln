@@ -833,6 +833,29 @@ const sendOwedSchedules = Effect.promise(
   () => import("@/server/schedule-deployment.server")
 ).pipe(Effect.map(({ deliverPendingSchedules }) => deliverPendingSchedules()))
 
+// A followed Kiln file's databases its commits dropped stay connected while
+// what the App runs may use them, until a deployment without them
+// succeeds. Best effort: one left is tried again after the next.
+const disconnectDroppedDatabases = (
+  record: Pick<AppDeploymentRecord, "appId" | "id" | "relayId">,
+  status: AppDeploymentStatus
+) =>
+  status !== "succeeded"
+    ? Effect.void
+    : Effect.promise(() => import("@/server/kiln-file-apply.server")).pipe(
+        Effect.flatMap(({ disconnectDroppedKilnDatabases }) =>
+          promiseEffect(() =>
+            disconnectDroppedKilnDatabases(record.relayId, record.appId)
+          )
+        ),
+        Effect.catchCause((cause) =>
+          logException(Cause.squash(cause), {
+            operation: "Apps.deployment.disconnectDropped",
+            attributes: { "app.deployment.id": record.id },
+          })
+        )
+      )
+
 /**
  * Whether a recorded deployment ended on its Relay, recording how if so.
  * One the Relay no longer knows, because it restarted or moved on, ends as
@@ -861,6 +884,7 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
       publishAppDeploymentChange(record.relayId)
       yield* sendOwedSchedules
       yield* announceDeploymentEffect(record, deployment.state)
+      yield* disconnectDroppedDatabases(record, deployment.state)
     }
     return true
   }
@@ -885,6 +909,7 @@ const checkAppDeploymentEffect = Effect.fn("Apps.deployment.check")(function* (
       publishAppDeploymentChange(record.relayId)
       yield* sendOwedSchedules
       yield* announceDeploymentEffect(record, kept.state)
+      yield* disconnectDroppedDatabases(record, kept.state)
     }
     return true
   }

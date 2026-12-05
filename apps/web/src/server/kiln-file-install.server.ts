@@ -400,6 +400,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
             ...input.made.held,
             ...input.follows,
             databases: bound,
+            disconnect: [],
             // Until a deployment has set one: a route that couldn't be
             // saved now would leave it held with nothing chosen.
             primary: false,
@@ -506,7 +507,14 @@ async function kilnDatabasesFor(
       "managedDatabases.load",
       loadManagedDatabaseRecordEffect(relayId, id)
     )
-    if (there !== null) continue
+    if (there !== null) {
+      if (there.engine !== brick.engine) {
+        throw new InvalidRequestError({
+          message: `${input.path} makes ${key} a ${brick.engine} database, and the one made for it before isn't one. Add the App again.`,
+        })
+      }
+      continue
+    }
     const name = await runAppEffect(
       "kilnFile.databases.name",
       kilnDatabaseNameEffect(relayId, input.name, key, made.length === 1)

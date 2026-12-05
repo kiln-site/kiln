@@ -207,7 +207,10 @@ vi.mock("@/server/web-hostname-access.server", () => ({
 }))
 
 import { encryptWithKeyring } from "../../keyring.mjs"
-import { applyFollowedKilnFile } from "./kiln-file-apply.server"
+import {
+  applyFollowedKilnFile,
+  disconnectDroppedKilnDatabases,
+} from "./kiln-file-apply.server"
 import { createAppFromKilnFile } from "./kiln-file-install.server"
 
 // GitHub, for octo/site: its Kiln file builds its Dockerfile beside a
@@ -625,7 +628,15 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
 
           kilnFile = cacheOnly("postgres")
           assert.isNull(yield* deployed(appId, "b"))
-          // Disconnected, and kept with its data.
+          // Still connected while what the App runs may use it, and once
+          // a deployment without it succeeds, disconnected and kept.
+          assert.sameMembers(
+            [...(relay.connected.get(appId) ?? [])],
+            [mainId, cacheId]
+          )
+          yield* Effect.promise(() =>
+            disconnectDroppedKilnDatabases(relayId, appId)
+          )
           assert.deepStrictEqual(relay.connected.get(appId), [cacheId])
           assert.sameMembers(
             (yield* databases).map(({ database_id }) => database_id),
@@ -635,6 +646,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           assert.deepStrictEqual(app?.kilnFile?.databases, {
             cache: cacheId,
           })
+          assert.deepStrictEqual(app?.kilnFile?.disconnect, [])
           const variables = appEnvironmentVariables(
             app?.config.environment ?? ""
           )

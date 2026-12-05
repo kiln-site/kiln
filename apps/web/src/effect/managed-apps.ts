@@ -86,6 +86,11 @@ export const appKilnFileSchema = z.strictObject({
   databases: z
     .record(z.string().regex(brickNamePattern), databaseIdSchema)
     .default({}),
+  /**
+   * Databases the file no longer names that the App is still connected
+   * to, disconnected once a deployment without them has succeeded.
+   */
+  disconnect: z.array(databaseIdSchema).max(64).default([]),
   environment: z.array(z.string().max(256)).max(1_024).default([]),
   holds: z.array(z.enum(["command", "healthcheck"])).default([]),
   limits: z.record(z.string(), z.array(z.enum(["cpu", "memory"]))).default({}),

@@ -5,7 +5,11 @@ import { KilnFileError } from "@/effect/errors"
 import { loadManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { promiseEffect } from "@/effect/promise"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { databasesProvisioningEffect } from "@/lib/provisioning.server"
+import { changeAppEffect } from "@/effect/managed-apps"
+import {
+  databasesProvisioningEffect,
+  listRelayDatabasesEffect,
+} from "@/lib/provisioning.server"
 import { outsideOperation } from "@/operations/current"
 import {
   exclusive,
@@ -115,6 +119,22 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
       // Its versions first: the commit about to deploy may need them.
       if (input.move.length > 0) {
         const relay = yield* promiseEffect(() => requiredRelay(input.relayId))
+        // Another instance's database too isn't one App's file's to move:
+        // its owner moves it, from its own page. Read under its lane, so
+        // none joins it meanwhile.
+        const listed = yield* listRelayDatabasesEffect(relay)
+        for (const { id, key } of input.move) {
+          const shared = listed
+            .find((database) => database.id === id)
+            ?.members.some(
+              (member) => member.kind !== "app" || member.id !== input.appId
+            )
+          if (shared) {
+            return yield* new KilnFileError({
+              message: `${input.path}: databases.${key} is connected to other instances too, so the file can't move its version. Move it from the database's page, or put the version back.`,
+            })
+          }
+        }
         for (const { brick, id, version } of input.move) {
           yield* promiseEffect(async () => {
             const { definition, source } = await requiredDatabaseBrick(brick)
@@ -159,18 +179,39 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
         )
       }
       const member = { id: input.appId, kind: "app" as const }
-      for (const [ids, connected] of [
-        [input.connect, true],
-        [input.disconnect, false],
-      ] as const) {
-        for (const id of ids) {
-          yield* runOperation(
-            connectDatabase,
-            { connected, databaseId: id, member, relayId: input.relayId },
-            caller
-          )
-        }
+      for (const databaseId of input.connect) {
+        yield* runOperation(
+          connectDatabase,
+          { connected: true, databaseId, member, relayId: input.relayId },
+          caller
+        )
       }
+      if (input.disconnect.length === 0) return
+      for (const databaseId of input.disconnect) {
+        // One deleted since has nothing left to disconnect.
+        const there = yield* loadManagedDatabaseRecordEffect(
+          input.relayId,
+          databaseId
+        )
+        if (there === null) continue
+        yield* runOperation(
+          connectDatabase,
+          { connected: false, databaseId, member, relayId: input.relayId },
+          caller
+        )
+      }
+      // Settled: no deployment disconnects them again.
+      const done = new Set(input.disconnect)
+      yield* changeAppEffect(input.relayId, input.appId, (app) =>
+        Effect.succeed({
+          brick: app.brick,
+          config: app.config,
+          kilnFile: app.kilnFile && {
+            ...app.kilnFile,
+            disconnect: app.kilnFile.disconnect.filter((id) => !done.has(id)),
+          },
+        })
+      )
     }),
   audit: ({ input }) => ({
     id: input.appId,
@@ -273,8 +314,8 @@ export const prepareKilnFileDatabasesEffect = Effect.fn(
 })
 
 /**
- * Disconnects a followed App from the databases its commit no longer
- * names, keeping each, once everything else the commit says is saved.
+ * Disconnects a followed App from the databases its file dropped, keeping
+ * each, once a deployment without them has succeeded, and settles them.
  */
 export const disconnectKilnFileDatabasesEffect = Effect.fn(
   "KilnFile.databases.disconnect"

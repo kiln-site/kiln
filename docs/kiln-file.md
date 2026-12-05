@@ -246,7 +246,7 @@ own keeps it when it follows a file that names none.
 | Removes a limit                    | It stays as it last was, its owner's to change         |
 | Changes a database's `connect`     | Its variables are filled in again, then it deploys     |
 | Adds a database                    | It is made and connected, then the commit deploys      |
-| Removes a database                 | It is disconnected; it stays, with what it holds       |
+| Removes a database                 | Once the commit deploys, it is disconnected and kept   |
 | Renames a database's key           | The old one is disconnected and a new one is made      |
 | Gives a database another `brick`   | The deployment fails: give the new one another key     |
 | Raises a database's `version`      | It deploys again on that version, then the commit does |
@@ -264,9 +264,9 @@ deployment waits for it to be made before its App joins its network, up to
 that has since been deleted is made again. Each deployment copies every
 database's login into its App again, which takes its
 `database.credentials.read` of the App's owner. Removing one takes its
-`database.network.write`, and the App is disconnected from it once
-everything else the commit says is saved, unless another key still names
-it. An App that starts following a file has the
+`database.network.write`. The App stays connected to it until a deployment
+of a commit without it succeeds, since what it still runs may use it, and
+then it is disconnected, unless another key still names it. An App that starts following a file has the
 databases it names made by its first deployment. A database made by a
 deployment isn't put in a group.
 

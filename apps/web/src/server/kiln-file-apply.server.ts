@@ -173,13 +173,14 @@ const applyKilnFile = resourceOperation({
       promiseEffect(() =>
         requireKilnDatabaseAccess(user, relay.id, {
           make: false,
+          disconnect: databases.disconnect,
           read: Object.values(databases.bound).filter((id) => !made.has(id)),
         })
       ).pipe(
         Effect.mapError(
           () =>
             new KilnFileError({
-              message: `${path} connects this App to databases whose logins its owner may not read. Give them that, or take the connection out of the file.`,
+              message: `${path} connects this App to databases whose logins its owner may not read, or disconnects one they may not. Give them that, or change the file.`,
             })
         ),
         Effect.andThen(
@@ -203,7 +204,9 @@ const applyKilnFile = resourceOperation({
     planned = configured(follows, app.config)
     planned.changes.push(
       ...databases.make.map(({ key }) => `Makes and connects database ${key}`),
-      ...databases.dropped.map((key) => `Disconnects database ${key}`),
+      ...databases.dropped.map(
+        (key) => `Disconnects database ${key} once this deploys`
+      ),
       ...databases.move.map(
         ({ key, version }) => `Moves database ${key} to version ${version}`
       )
@@ -258,6 +261,7 @@ const applyKilnFile = resourceOperation({
                   ...next.held,
                   commit: input.commit,
                   databases: databases.bound,
+                  disconnect: databases.disconnect,
                   path,
                   primary: input.file.routes.some((route) => route.primary),
                 },
@@ -282,11 +286,6 @@ const applyKilnFile = resourceOperation({
       )
       planned.changes.push(`Builds ${input.file.build.path} now`)
     }
-    // Last, once nothing the App still runs with could stay unsaved.
-    await runAppEffect(
-      "kilnFile.databases.disconnect",
-      disconnectKilnFileDatabasesEffect(user, at, databases.disconnect)
-    )
     publishAppChange(relay.id, false)
     return { changes: [...planned.changes, ...routed] }
   },
@@ -309,6 +308,7 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     const bound: Record<string, string> = {}
     const connect: Array<string> = []
     const make: Array<KilnDatabaseToMake> = []
+    const versions = new Map<string, unknown>()
     const move: Array<KilnDatabaseToMove> = []
     // Each database there as its Relay has it now: its answers, such as
     // its version, and what else is connected to it.
@@ -338,12 +338,24 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
         // left it.
         if (
           there !== undefined &&
+          !connect.includes(databaseId) &&
           !there.members.some(
-            (member) => member.kind === "app" && member.id === input.appId
+            (member) =>
+              member.kind === "app" && member.id === input.appId && member.saved
           )
         ) {
           connect.push(databaseId)
         }
+        // Two keys naming one database name one version of it.
+        const version = database.inputs.version
+        const other =
+          version === undefined ? undefined : versions.get(databaseId)
+        if (other !== undefined && String(other) !== String(version)) {
+          return yield* new KilnFileError({
+            message: `${path}: databases.${key} is the database another key names, at another version. Give them the same one.`,
+          })
+        }
+        if (version !== undefined) versions.set(databaseId, version)
         const now = there?.variables ?? {}
         for (const [name, value] of Object.entries(database.inputs)) {
           const was = now[name]
@@ -363,17 +375,9 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
               message: `${path}: databases.${key}: ${problem}`,
             })
           }
-          // Another instance's database too isn't one App's file's to
-          // move: its owner moves it, from its own page.
-          const shared = there?.members.some(
-            (member) => member.kind !== "app" || member.id !== input.appId
-          )
-          if (shared) {
-            return yield* new KilnFileError({
-              message: `${path}: databases.${key} is connected to other instances too, so the file can't move its version. Move it from the database's page, or put the version back.`,
-            })
-          }
-          // Its own Brick's revision now, which offers that version.
+          // Its own Brick's revision now, which offers that version, once
+          // for a database two keys name.
+          if (move.some((other) => other.id === databaseId)) continue
           move.push({
             brick: kept.brickId,
             id: databaseId,
@@ -390,25 +394,66 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
         "database",
         `app.kilnFile.database:${input.appId}:${follows.commit}:${key}:${databaseId ?? ""}`
       )
+      // One made so, by a deployment that stopped, is what the file says.
+      yield* kilnBoundDatabaseEffect(relayId, id, { engine, key, path })
       make.push({ brick: source, database, id, key })
       connect.push(id)
       bound[key] = id
     }
-    const disconnect: Array<string> = []
-    const dropped: Array<string> = []
+    // Those it no longer names, and those dropped before still connected,
+    // are disconnected once a deployment without them has succeeded. One
+    // another key still names stays.
     const still = new Set(Object.values(bound))
+    const disconnect = new Set(
+      follows.disconnect.filter((id) => !still.has(id))
+    )
+    const dropped: Array<string> = []
     for (const [key, id] of Object.entries(follows.databases)) {
-      if (Object.hasOwn(file.databases, key)) continue
-      // Another key still names it: the App stays connected.
-      if (still.has(id)) continue
+      if (Object.hasOwn(file.databases, key) || still.has(id)) continue
       if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) !== null) {
-        disconnect.push(id)
+        disconnect.add(id)
         dropped.push(key)
       }
     }
-    return { bound, connect, disconnect, dropped, make, move }
+    return {
+      bound,
+      connect,
+      disconnect: [...disconnect],
+      dropped,
+      make,
+      move,
+    }
   }
 )
+
+/**
+ * Disconnects a followed App from the databases its file dropped, as its
+ * owner, once a deployment without them has succeeded: until then, what it
+ * still runs may use them. One that can't be is tried again after the next.
+ */
+export function disconnectDroppedKilnDatabases(relayId: string, appId: string) {
+  return traceAppPromise(
+    "kilnFile.databases.dropped",
+    async () => {
+      const app = await runAppEffect(
+        "apps.load",
+        loadAppConfigEffect(relayId, appId)
+      )
+      const follows = app?.kilnFile
+      if (!app || !follows || follows.disconnect.length === 0) return
+      const user = await owner(relayId, appId, follows.path)
+      await runAppEffect(
+        "kilnFile.databases.disconnect",
+        disconnectKilnFileDatabasesEffect(
+          user,
+          { appId, appName: app.name, path: follows.path, relayId },
+          follows.disconnect
+        )
+      )
+    },
+    { "kiln.relay.id": relayId, "kiln.resource.id": appId }
+  )
+}
 
 // The person a followed Kiln file acts as: the App's owner, as their account
 // stands now.
