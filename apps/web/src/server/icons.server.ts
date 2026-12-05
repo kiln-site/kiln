@@ -83,7 +83,6 @@ export async function iconSubjectFor(
   const relay = await activeRelay(subject.relayId)
   await requireRelayPermission({
     user,
-    relayId: subject.relayId,
     permission:
       access === "edit"
         ? editPermissions[subject.kind]
@@ -100,7 +99,6 @@ export async function requireIconFileAccess(
 ) {
   await requireRelayPermission({
     user,
-    relayId: subject.relayId,
     permission: filePermissions[subject.kind],
     ...permissionTarget(subject),
   })
