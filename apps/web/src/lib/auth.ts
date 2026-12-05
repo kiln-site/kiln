@@ -14,7 +14,7 @@ import { twoFactor } from "better-auth/plugins/two-factor"
 import { tanstackStartCookies } from "better-auth/tanstack-start"
 import type { RowDataPacket } from "mysql2/promise"
 import { Resend } from "resend"
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 
 import { reportAppError } from "@/effect/runtime"
 import { isAccountVerified } from "@/lib/account-policy"
@@ -366,7 +366,7 @@ export const auth = betterAuth({
           .update(`${email.toLowerCase()}:${type}:${otp}`)
           .digest("hex")
           .slice(0, 20)
-        const resend = new Resend(delivery.apiKey)
+        const resend = new Resend(Redacted.value(delivery.apiKey))
         void resend.emails
           .send(
             {

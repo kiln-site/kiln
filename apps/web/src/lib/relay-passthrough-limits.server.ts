@@ -1,6 +1,7 @@
 import { Readable } from "node:stream"
 
 import { ensuringPromise, forkPromise } from "@/effect/promise"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 // Limits on what Hearth carries for Relays it passes transfers through to:
 // how many at once, for each Relay and for all of them, how long one may
@@ -14,14 +15,12 @@ const STALL_MS = 60_000
 
 /** Transfers through Hearth at once, for all Relays together. */
 export function passthroughCapacity(): number {
-  const configured = Number(process.env.KILN_RELAY_PASSTHROUGH_MAX)
-  return Number.isInteger(configured) && configured > 0 ? configured : 64
+  return readHearthSetting(hearthSettings.relayPassthroughMax)
 }
 
 // Bytes a second for all transfers through Hearth together, or none.
 function passthroughRate(): number | null {
-  const configured = Number(process.env.KILN_RELAY_PASSTHROUGH_BYTES_PER_SECOND)
-  return Number.isFinite(configured) && configured > 0 ? configured : null
+  return readHearthSetting(hearthSettings.relayPassthroughBytesPerSecond)
 }
 
 export interface PassthroughUsage {

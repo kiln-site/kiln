@@ -1,6 +1,6 @@
 import { Resend } from "resend"
 import type { RowDataPacket } from "mysql2/promise"
-import { Clock, Duration, Effect, Schema } from "effect"
+import { Clock, Duration, Effect, Redacted, Schema } from "effect"
 import { Activity, DurableClock } from "effect/workflow"
 
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
@@ -156,7 +156,9 @@ const sendInvitation = (
     inviteUrl.searchParams.set("id", id)
     inviteUrl.searchParams.set("key", invitationLinkKey(id, "email"))
     const sent = yield* Effect.tryPromise(async () => {
-      const { error } = await new Resend(delivery.apiKey).emails.send(
+      const { error } = await new Resend(
+        Redacted.value(delivery.apiKey)
+      ).emails.send(
         {
           attachments: kilnEmailAttachments,
           from: delivery.from,

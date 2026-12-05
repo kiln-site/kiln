@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 
-import { Clock, Effect } from "effect"
+import { Clock, Effect, Redacted } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { Resend } from "resend"
 
@@ -121,7 +121,7 @@ export async function requestEmailAccountClaim(
   if (!result) return
   const claimUrl = new URL(result.claimUrl)
   claimUrl.searchParams.set("redirect", accountReturnPath(returnPath))
-  const resend = new Resend(delivery.apiKey)
+  const resend = new Resend(Redacted.value(delivery.apiKey))
   const response = await resend.emails.send(
     {
       from: delivery.from,

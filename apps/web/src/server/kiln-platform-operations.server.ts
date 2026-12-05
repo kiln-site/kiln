@@ -1,5 +1,5 @@
 import type { RelayPlatformActionInput } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 
 import { prepareFullBackupRestoreSource } from "@/backups/destinations"
 import { getBackupCatalogRecordEffect } from "@/effect/backups"
@@ -98,7 +98,7 @@ async function kilnDatabaseRequest(
     {
       ...payload,
       databaseName: login.database,
-      password: login.password,
+      password: Redacted.value(login.password),
       username: login.user,
     },
     // The Relay stops database work after 25s; leave room for its reply.

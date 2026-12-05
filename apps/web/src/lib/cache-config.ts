@@ -1,57 +1,34 @@
 import { createHash } from "node:crypto"
 
+import { Option } from "effect"
+import type { Redacted } from "effect"
+
 import {
   databaseConnectionConfig,
   databaseTablePrefix,
 } from "./database-config"
+import { hearthSettings, readHearthSetting } from "./settings"
 
 export interface CacheConnectionConfig {
   database: number
   host: string
   namespace: string
-  password: string | undefined
+  password: Redacted.Redacted<string> | undefined
   port: number
   tls: boolean
   username: string | undefined
 }
 
 export function cacheConnectionConfig(): CacheConnectionConfig | null {
-  const host = process.env.CACHE_HOST?.trim()
-  if (!host) return null
-
+  const configured = readHearthSetting(hearthSettings.cache)
+  if (Option.isNone(configured)) return null
+  const { password, username, ...cache } = configured.value
   return {
-    database: cacheDatabase(process.env.CACHE_DATABASE),
-    host,
+    ...cache,
     namespace: defaultCacheNamespace(),
-    password: process.env.CACHE_PASSWORD || undefined,
-    port: cachePort(process.env.CACHE_PORT),
-    tls: cacheTls(process.env.CACHE_TLS),
-    username: process.env.CACHE_USERNAME?.trim() || undefined,
+    password: Option.getOrUndefined(password),
+    username: Option.getOrUndefined(username),
   }
-}
-
-function cachePort(value: string | undefined): number {
-  const port = Number(value?.trim() || 6379)
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error("CACHE_PORT must be a valid TCP port")
-  }
-  return port
-}
-
-function cacheDatabase(value: string | undefined): number {
-  const database = Number(value?.trim() || 0)
-  if (!Number.isInteger(database) || database < 0 || database > 15) {
-    throw new Error("CACHE_DATABASE must be between 0 and 15")
-  }
-  return database
-}
-
-function cacheTls(value: string | undefined): boolean {
-  const configured = value?.trim()
-  if (!configured) return false
-  if (/^(?:1|true|yes|on)$/iu.test(configured)) return true
-  if (/^(?:0|false|no|off)$/iu.test(configured)) return false
-  throw new Error("CACHE_TLS must be true or false")
 }
 
 function defaultCacheNamespace(): string {

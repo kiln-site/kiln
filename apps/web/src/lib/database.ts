@@ -1,3 +1,4 @@
+import { Redacted } from "effect"
 import { createPool } from "mysql2"
 import type { Pool } from "mysql2/promise"
 
@@ -17,6 +18,7 @@ function createDatabasePool(): Pool {
   // columns hold UTC too; mysql2 reads and writes their JS Dates as UTC.
   return createPool({
     ...database,
+    password: Redacted.value(database.password),
     connectTimeout: 2_000,
     connectionLimit: 10,
     timezone: "Z",
