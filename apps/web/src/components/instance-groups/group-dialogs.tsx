@@ -3,7 +3,12 @@ import { useLiveQuery } from "@tanstack/react-db"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { LoaderCircle } from "lucide-react"
-import type { DatabaseEngine, ResourceKind } from "@workspace/contracts"
+import {
+  instanceNouns,
+  nounLabel,
+  type DatabaseEngine,
+  type ResourceKind,
+} from "@workspace/contracts"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -33,11 +38,9 @@ import {
 // can group, which group each is in, and the dialogs that split a group and
 // rename one. Hearth decides who may; each only asks.
 
-export const groupKindNames = {
-  app: "App",
-  database: "Database",
-  server: "Game server",
-} as const satisfies Record<ResourceKind, string>
+/** A kind as a label names it: "Game server", "App", "Database". */
+export const groupKindName = (kind: ResourceKind) =>
+  nounLabel(instanceNouns[kind])
 
 /** An instance someone can put in a group, as the pickers list it. */
 export interface GroupableInstance {
@@ -275,7 +278,7 @@ export function SplitGroupDialog({
                     {member.name ?? member.instanceId}
                   </span>
                   <span className="type-meta text-muted-foreground">
-                    {groupKindNames[member.kind]}
+                    {groupKindName(member.kind)}
                   </span>
                 </label>
               )

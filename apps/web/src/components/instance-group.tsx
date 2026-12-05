@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { CircleAlert, LoaderCircle, Trash2 } from "lucide-react"
+import { instanceNouns, nounLabel } from "@workspace/contracts"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -27,14 +28,10 @@ import {
 type Group = NonNullable<Awaited<ReturnType<typeof getInstanceGroup>>>
 type Member = Group["members"][number]
 
-const kindNames = {
-  app: "App",
-  database: "Database",
-  server: "Game server",
-} as const satisfies Record<Member["kind"], string>
+const kindName = (kind: Member["kind"]) => nounLabel(instanceNouns[kind])
 
 const memberName = (member: Member) =>
-  member.name ?? `${kindNames[member.kind]} ${member.instanceId}`
+  member.name ?? `${kindName(member.kind)} ${member.instanceId}`
 
 export function DeleteGroupForm({
   group,
@@ -119,7 +116,7 @@ export function DeleteGroupForm({
               Also delete {memberName(member)}
             </span>
             <span className="type-meta text-muted-foreground">
-              {kindNames[member.kind]}
+              {kindName(member.kind)}
             </span>
           </label>
         ))}

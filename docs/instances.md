@@ -196,7 +196,9 @@ A Brick or a person makes one:
   instances to it, remove one, split some off into a group of their own, and
   rename it or give it an icon. Members may be on different Relays. Grouping an
   instance that is in another group moves it, and a group left with no
-  members goes.
+  members goes. Each change holds the groups it changes and each member's
+  `#group` lane, so two changes that move one instance go in turn
+  ([Hearth operations](hearth-operations.md#lane-keys)).
 - A group has no people of its own. Someone sees the members they may read.
   Grouping an instance takes the permission renaming it does (`app.manage`,
   `database.delete`, or `instance.configuration.write` for a game server);

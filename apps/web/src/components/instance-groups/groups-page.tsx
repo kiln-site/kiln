@@ -9,7 +9,7 @@ import {
   Plus,
   UserRound,
 } from "lucide-react"
-import type { ResourceKind } from "@workspace/contracts"
+import { instanceNouns, type ResourceKind } from "@workspace/contracts"
 
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -67,12 +67,6 @@ type Group = Awaited<
 interface GroupRow extends Group {
   total: number
 }
-
-const kindWords = {
-  app: ["App", "Apps"],
-  database: ["database", "databases"],
-  server: ["game server", "game servers"],
-} as const satisfies Record<ResourceKind, readonly [string, string]>
 
 const kindOrder = ["server", "app", "database"] as const
 
@@ -311,7 +305,7 @@ export function MemberKindCounts({
               "flex items-center gap-1 tabular-nums",
               count ? "text-foreground" : "opacity-40"
             )}
-            title={`${count} ${kindWords[kind][count === 1 ? 0 : 1]}`}
+            title={`${count} ${instanceNouns[kind]}${count === 1 ? "" : "s"}`}
           >
             <Icon aria-hidden="true" className="size-3.5" />
             {count}

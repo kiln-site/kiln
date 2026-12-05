@@ -40,7 +40,7 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { DeleteGroupForm } from "@/components/instance-group"
 import {
-  groupKindNames,
+  groupKindName,
   RenameGroupDialog,
   SplitGroupDialog,
 } from "@/components/instance-groups/group-dialogs"
@@ -75,7 +75,7 @@ type Dialogs =
   | { kind: "split"; members: ReadonlyArray<string> }
 
 const memberName = (member: Member) =>
-  member.name ?? `${groupKindNames[member.kind]} ${member.instanceId}`
+  member.name ?? `${groupKindName(member.kind)} ${member.instanceId}`
 
 export function InstanceGroupDialog({
   groupId,

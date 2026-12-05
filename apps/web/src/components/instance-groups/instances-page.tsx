@@ -77,7 +77,7 @@ import {
   InstanceFavoriteToggle,
   useInstanceFavoriteKeys,
 } from "@/components/instance-favorite"
-import { groupKindNames } from "@/components/instance-groups/group-dialogs"
+import { groupKindName } from "@/components/instance-groups/group-dialogs"
 import { PowerButtons } from "@/components/instance-groups/group-page"
 import { GroupIcon } from "@/components/instance-groups/group-icon"
 import { GroupPickerPopover } from "@/components/instance-groups/group-picker"
@@ -754,7 +754,7 @@ const instanceSearchFields = [
   (row: InstanceRow) => row.name,
   (row: InstanceRow) => row.id,
   (row: InstanceRow) => row.brick,
-  (row: InstanceRow) => groupKindNames[row.kind],
+  (row: InstanceRow) => groupKindName(row.kind),
   (row: InstanceRow) => row.relayName,
   (row: InstanceRow) => row.address,
   (row: InstanceRow) => row.owner?.name,
@@ -1425,7 +1425,7 @@ function AddressCell({ children }: { children: React.ReactNode }) {
 // server's software, an App's Brick, or a database's engine.
 function InstanceBrick({ row }: { row: InstanceRow }) {
   const Icon = instanceKindIcons[row.kind]
-  const label = row.brick ?? groupKindNames[row.kind]
+  const label = row.brick ?? groupKindName(row.kind)
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <Icon aria-hidden="true" className="size-3.5 shrink-0" />

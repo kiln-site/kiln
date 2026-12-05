@@ -20,7 +20,7 @@ import {
 } from "@/components/instance-picker"
 import { pickerCreateItem } from "@/components/instance-picker-field"
 import {
-  groupKindNames,
+  groupKindName,
   useGroupableInstances,
   useGroupMemberships,
 } from "@/components/instance-groups/group-dialogs"
@@ -387,7 +387,7 @@ function useInstanceItems(currentGroup?: string) {
           meta:
             elsewhere && elsewhere.id !== currentGroup
               ? `In ${elsewhere.name} · ${relay}`
-              : `${groupKindNames[instance.kind]} · ${relay}`,
+              : `${groupKindName(instance.kind)} · ${relay}`,
           name: instance.name,
           searchText: `${instance.id} ${relay}`,
         }
