@@ -400,7 +400,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
             ...input.made.held,
             ...input.follows,
             databases: bound,
-            disconnect: [],
+            disconnect: {},
             // Until a deployment has set one: a route that couldn't be
             // saved now would leave it held with nothing chosen.
             primary: false,

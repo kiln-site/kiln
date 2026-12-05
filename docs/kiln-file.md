@@ -266,7 +266,8 @@ database's login into its App again, which takes its
 `database.credentials.read` of the App's owner. Removing one takes its
 `database.network.write`. The App stays connected to it until a deployment
 of a commit without it succeeds, since what it still runs may use it, and
-then it is disconnected, unless another key still names it. An App that starts following a file has the
+then it is disconnected, unless another key still names it. A commit that
+names it again before then, as a revert, keeps the same database. An App that starts following a file has the
 databases it names made by its first deployment. A database made by a
 deployment isn't put in a group.
 

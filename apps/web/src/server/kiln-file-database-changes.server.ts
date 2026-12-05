@@ -208,7 +208,11 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
           config: app.config,
           kilnFile: app.kilnFile && {
             ...app.kilnFile,
-            disconnect: app.kilnFile.disconnect.filter((id) => !done.has(id)),
+            disconnect: Object.fromEntries(
+              Object.entries(app.kilnFile.disconnect).filter(
+                ([, id]) => !done.has(id)
+              )
+            ),
           },
         })
       )

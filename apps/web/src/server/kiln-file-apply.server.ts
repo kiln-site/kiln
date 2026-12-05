@@ -173,7 +173,7 @@ const applyKilnFile = resourceOperation({
       promiseEffect(() =>
         requireKilnDatabaseAccess(user, relay.id, {
           make: false,
-          disconnect: databases.disconnect,
+          disconnect: Object.values(databases.disconnect),
           read: Object.values(databases.bound).filter((id) => !made.has(id)),
         })
       ).pipe(
@@ -322,7 +322,8 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     )
     for (const [key, { engine, source }] of Object.entries(bricks)) {
       const database = file.databases[key]!
-      const databaseId = follows.databases[key]
+      // One dropped by a commit that never deployed is bound again.
+      const databaseId = follows.databases[key] ?? follows.disconnect[key]
       const kept =
         databaseId === undefined
           ? null
@@ -402,23 +403,25 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     }
     // Those it no longer names, and those dropped before still connected,
     // are disconnected once a deployment without them has succeeded. One
-    // another key still names stays.
+    // another key still names stays, and one deleted since is let go.
     const still = new Set(Object.values(bound))
-    const disconnect = new Set(
-      follows.disconnect.filter((id) => !still.has(id))
-    )
+    const disconnect: Record<string, string> = {}
     const dropped: Array<string> = []
-    for (const [key, id] of Object.entries(follows.databases)) {
+    for (const [key, id] of Object.entries({
+      ...follows.disconnect,
+      ...follows.databases,
+    })) {
       if (Object.hasOwn(file.databases, key) || still.has(id)) continue
-      if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) !== null) {
-        disconnect.add(id)
-        dropped.push(key)
+      if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) === null) {
+        continue
       }
+      disconnect[key] = id
+      if (Object.hasOwn(follows.databases, key)) dropped.push(key)
     }
     return {
       bound,
       connect,
-      disconnect: [...disconnect],
+      disconnect,
       dropped,
       make,
       move,
@@ -431,7 +434,12 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
  * owner, once a deployment without them has succeeded: until then, what it
  * still runs may use them. One that can't be is tried again after the next.
  */
-export function disconnectDroppedKilnDatabases(relayId: string, appId: string) {
+export function disconnectDroppedKilnDatabases(
+  relayId: string,
+  appId: string,
+  /** The commit the deployment that succeeded deployed. */
+  commit: string
+) {
   return traceAppPromise(
     "kilnFile.databases.dropped",
     async () => {
@@ -440,14 +448,26 @@ export function disconnectDroppedKilnDatabases(relayId: string, appId: string) {
         loadAppConfigEffect(relayId, appId)
       )
       const follows = app?.kilnFile
-      if (!app || !follows || follows.disconnect.length === 0) return
+      // Those its file dropped by the commit that deployed: a newer one's
+      // are its own deployment's to disconnect.
+      if (!app || !follows || follows.commit !== commit) return
+      const dropped: Array<string> = []
+      for (const id of new Set(Object.values(follows.disconnect))) {
+        // One deleted since is let go by the next commit applied.
+        const there = await runAppEffect(
+          "managedDatabases.load",
+          loadManagedDatabaseRecordEffect(relayId, id)
+        )
+        if (there !== null) dropped.push(id)
+      }
+      if (dropped.length === 0) return
       const user = await owner(relayId, appId, follows.path)
       await runAppEffect(
         "kilnFile.databases.disconnect",
         disconnectKilnFileDatabasesEffect(
           user,
           { appId, appName: app.name, path: follows.path, relayId },
-          follows.disconnect
+          dropped
         )
       )
     },

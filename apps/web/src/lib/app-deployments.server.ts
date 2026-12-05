@@ -837,15 +837,19 @@ const sendOwedSchedules = Effect.promise(
 // what the App runs may use them, until a deployment without them
 // succeeds. Best effort: one left is tried again after the next.
 const disconnectDroppedDatabases = (
-  record: Pick<AppDeploymentRecord, "appId" | "id" | "relayId">,
+  record: Pick<AppDeploymentRecord, "appId" | "commitSha" | "id" | "relayId">,
   status: AppDeploymentStatus
 ) =>
-  status !== "succeeded"
+  status !== "succeeded" || record.commitSha === null
     ? Effect.void
     : Effect.promise(() => import("@/server/kiln-file-apply.server")).pipe(
         Effect.flatMap(({ disconnectDroppedKilnDatabases }) =>
           promiseEffect(() =>
-            disconnectDroppedKilnDatabases(record.relayId, record.appId)
+            disconnectDroppedKilnDatabases(
+              record.relayId,
+              record.appId,
+              record.commitSha ?? ""
+            )
           )
         ),
         Effect.catchCause((cause) =>

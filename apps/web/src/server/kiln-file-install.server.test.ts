@@ -628,15 +628,37 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
 
           kilnFile = cacheOnly("postgres")
           assert.isNull(yield* deployed(appId, "b"))
-          // Still connected while what the App runs may use it, and once
-          // a deployment without it succeeds, disconnected and kept.
+          // Still connected while what the App runs may use it.
           assert.sameMembers(
             [...(relay.connected.get(appId) ?? [])],
             [mainId, cacheId]
           )
-          yield* Effect.promise(() =>
-            disconnectDroppedKilnDatabases(relayId, appId)
+          // Put back before a deployment without it succeeded: the same
+          // one again, and nothing made.
+          kilnFile = withCache
+          assert.isNull(yield* deployed(appId, "c"))
+          assert.strictEqual((yield* databases).length, 2)
+          app = yield* loadAppConfigEffect(relayId, appId)
+          assert.deepStrictEqual(app?.kilnFile?.databases, {
+            cache: cacheId,
+            main: mainId,
+          })
+          assert.deepStrictEqual(app?.kilnFile?.disconnect, {})
+
+          kilnFile = cacheOnly("postgres")
+          assert.isNull(yield* deployed(appId, "d"))
+          // An older commit's deployment succeeding disconnects nothing;
+          // this one's does, and keeps it.
+          const settle = (commit: string) =>
+            Effect.promise(() =>
+              disconnectDroppedKilnDatabases(relayId, appId, commit.repeat(40))
+            )
+          yield* settle("c")
+          assert.sameMembers(
+            [...(relay.connected.get(appId) ?? [])],
+            [mainId, cacheId]
           )
+          yield* settle("d")
           assert.deepStrictEqual(relay.connected.get(appId), [cacheId])
           assert.sameMembers(
             (yield* databases).map(({ database_id }) => database_id),
@@ -646,7 +668,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           assert.deepStrictEqual(app?.kilnFile?.databases, {
             cache: cacheId,
           })
-          assert.deepStrictEqual(app?.kilnFile?.disconnect, [])
+          assert.deepStrictEqual(app?.kilnFile?.disconnect, {})
           const variables = appEnvironmentVariables(
             app?.config.environment ?? ""
           )
@@ -654,7 +676,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
 
           // Its engine is what it was made as.
           kilnFile = cacheOnly("mysql")
-          assert.include(yield* deployed(appId, "c"), "Give the")
+          assert.include(yield* deployed(appId, "e"), "Give the")
           app = yield* loadAppConfigEffect(relayId, appId)
           assert.deepStrictEqual(app?.kilnFile?.databases, {
             cache: cacheId,
