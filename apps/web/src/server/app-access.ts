@@ -12,6 +12,7 @@ import { Effect } from "effect"
 import type { z } from "zod"
 
 import {
+  listAppBrickNamesEffect,
   listAppRecordsEffect,
   loadAppConfigEffect,
   updateAppConfigEffect,
@@ -58,6 +59,10 @@ import {
   type AppMountsChanged,
 } from "@/server/app-mounts.server"
 import { requireEligibleResourceUser } from "@/server/auth"
+import {
+  instanceOwnerKey,
+  instanceOwnersEffect,
+} from "@/server/instance-owners.server"
 import { requiredRelay } from "@/server/managed-database-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 import { exclusive, relayKey, resourceKey, shared } from "@/operations/lanes"
@@ -459,15 +464,17 @@ const appPermissions = accessPermissions.filter(
 
 /** The Apps a person can see, each with what they may do to it. */
 export async function getAppDirectoryHandler(user: AuthenticatedUser) {
-  const [persistedRelays, grants, records, tunnelNames] = await Promise.all([
-    listPersistedRelays(),
-    isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
-    runAppEffect("apps.directory", listAppRecordsEffect()),
-    runAppEffect(
-      "primaryAddresses.tunnelNames",
-      loadPrimaryTunnelNamesEffect("app")
-    ),
-  ])
+  const [persistedRelays, grants, records, tunnelNames, brickNames] =
+    await Promise.all([
+      listPersistedRelays(),
+      isPlatformAdmin(user) ? Promise.resolve([]) : listUserGrants(user.id),
+      runAppEffect("apps.directory", listAppRecordsEffect()),
+      runAppEffect(
+        "primaryAddresses.tunnelNames",
+        loadPrimaryTunnelNamesEffect("app")
+      ),
+      runAppEffect("apps.directory.bricks", listAppBrickNamesEffect()),
+    ])
   const primaryTunnelNames = new Map(
     tunnelNames.map(({ instanceId, name }) => [instanceId, name])
   )
@@ -476,19 +483,34 @@ export async function getAppDirectoryHandler(user: AuthenticatedUser) {
       .filter((relay) => relay.enabled)
       .map((relay) => [relay.id, relay.name])
   )
-  return records.flatMap((record) => {
+  const readable = records.filter(
+    (record) =>
+      relayNames.has(record.relayId) &&
+      hasAppPermission(user, grants, record, "app.read")
+  )
+  const owners = await runAppEffect(
+    "apps.directory.owners",
+    instanceOwnersEffect(
+      user,
+      "app",
+      readable.map((record) => ({ id: record.appId, relayId: record.relayId }))
+    )
+  )
+  return readable.flatMap((record) => {
     const relayName = relayNames.get(record.relayId)
-    if (!relayName || !hasAppPermission(user, grants, record, "app.read")) {
-      return []
-    }
+    if (!relayName) return []
+    const key = instanceOwnerKey(record.relayId, record.appId)
     return [
       {
+        /** The name of the Brick it follows, or null for none. */
+        brickName: brickNames.get(key) ?? null,
         id: record.appId,
         createdAt: record.createdAt,
         permissions: appPermissions.filter((permission) =>
           hasAppPermission(user, grants, record, permission)
         ),
         name: record.name,
+        owner: owners.get(key) ?? null,
         // Its name in a tailnet, when that is its primary address.
         primaryTunnelName: primaryTunnelNames.get(record.appId) ?? null,
         relayId: record.relayId,

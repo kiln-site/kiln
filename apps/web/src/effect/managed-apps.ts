@@ -53,6 +53,12 @@ interface AppRow extends RowDataPacket {
   relay_id: string
 }
 
+interface AppBrickRow extends RowDataPacket {
+  app_id: string
+  brick_ciphertext: string
+  relay_id: string
+}
+
 interface AppConfigRow extends AppRow {
   /** Only where it was asked for. */
   brick_ciphertext?: string | null
@@ -144,6 +150,29 @@ export const listAppRecordsEffect = Effect.fn("apps.list")(function* () {
   )
   return rows.map(toRecord)
 })
+
+/**
+ * The name of the Brick each App follows, keyed by `relayId:appId`, as it
+ * was when installed. One whose Brick can't be read is left out, as one
+ * that follows none is.
+ */
+export const listAppBrickNamesEffect = Effect.fn("apps.brickNames")(
+  function* () {
+    const database = yield* Database
+    const rows = yield* database.queryRows<AppBrickRow>(
+      "apps_brick_names",
+      `SELECT app_id, relay_id, brick_ciphertext
+         FROM ${databaseTable("app")}
+        WHERE brick_ciphertext IS NOT NULL`
+    )
+    const names = new Map<string, string>()
+    for (const row of rows) {
+      const brick = yield* Effect.orElseSucceed(decryptBrick(row), () => null)
+      if (brick) names.set(`${row.relay_id}:${row.app_id}`, brick.name)
+    }
+    return names
+  }
+)
 
 export const appNameExistsEffect = Effect.fn("apps.nameExists")(function* (
   relayId: string,
@@ -850,7 +879,7 @@ function readAppKilnFile(row: { kiln_file?: string | null }) {
 }
 
 // The Brick an App follows, or null for one that follows none.
-function decryptBrick(row: AppConfigRow) {
+function decryptBrick(row: Pick<AppConfigRow, "brick_ciphertext">) {
   const ciphertext = row.brick_ciphertext
   if (ciphertext === null || ciphertext === undefined) {
     return Effect.succeed(null)
