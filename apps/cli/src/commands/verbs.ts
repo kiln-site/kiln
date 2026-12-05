@@ -255,7 +255,7 @@ const MAXIMUM_PASSWORD_LENGTH = 128
  * without echo, or read from standard input. It is never printed, and an
  * error about it never carries it.
  */
-const accountPassword = Effect.fn("cli.delete.password")(function* (
+export const accountPassword = Effect.fn("cli.delete.password")(function* (
   fromStdin: boolean
 ) {
   const stdio = yield* Stdio.Stdio

@@ -10,6 +10,7 @@ import { createApp, createDatabase } from "./commands/create.js"
 import { connect, connections, disconnect } from "./commands/databases.js"
 import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
+import { group, groups } from "./commands/groups.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
 import { mounts } from "./commands/mounts.js"
@@ -105,6 +106,8 @@ export const kiln = Command.make("kiln").pipe(
         domains,
         ports(),
         mounts(),
+        groups,
+        group,
       ],
     },
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },

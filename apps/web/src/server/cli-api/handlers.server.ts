@@ -41,6 +41,7 @@ import {
   locateInstanceEffect,
   type InstanceLocation,
 } from "@/effect/instance-ids"
+import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
 import { PermissionDeniedError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
@@ -127,6 +128,19 @@ import {
   unfollowAppKilnFile,
 } from "@/server/kiln-file-follow.server"
 import { createAppFromKilnFile } from "@/server/kiln-file-install.server"
+import {
+  deleteInstanceGroup,
+  listInstanceGroupsForEffect,
+} from "@/server/instance-group-access.server"
+import {
+  addInstanceGroupMembers,
+  createManualInstanceGroup,
+  readInstanceGroupViewEffect,
+  removeInstanceGroupMember,
+  renameInstanceGroup,
+  splitInstanceGroup,
+  type InstanceGroupView,
+} from "@/server/instance-group-change.server"
 import {
   databaseConnections,
   locateReadableInstance,
@@ -2683,6 +2697,147 @@ const mounts = HttpApiBuilder.group(CliApi, "mounts", (handlers) =>
     )
 )
 
+// A group's Brick as the CLI shows it: an HTTPS URL without the
+// credentials, query or fragment it can carry.
+const groupBrick = (source: string | null) => {
+  const url = source ? URL.parse(source) : null
+  return url?.protocol === "https:" ? `${url.origin}${url.pathname}` : null
+}
+
+const groupMember = (member: NamedInstanceGroupMember) => ({
+  id: member.instanceId,
+  kind: member.kind,
+  name: member.name,
+  relayId: member.relayId,
+})
+
+const groupInfo = (view: InstanceGroupView) => ({
+  id: view.id,
+  name: view.name,
+  brick: groupBrick(view.brick),
+  hidden: view.hidden,
+  members: view.members.map((member) => ({
+    ...groupMember(member),
+    canRemove: member.canRemove,
+  })),
+  canRename: view.canRename,
+  canDelete: view.canDelete,
+})
+
+// One group as the caller may see it, as its page reads it. One they can
+// see none of is, to them, one that doesn't exist.
+const groupView = (id: string) =>
+  person.pipe(
+    Effect.flatMap((user) => readInstanceGroupViewEffect(user, id)),
+    Effect.catchTag("InvalidRequestError", () =>
+      Effect.fail(
+        new CliNotFound({ message: "Group not found.", retryable: false })
+      )
+    )
+  )
+
+const groups = HttpApiBuilder.group(CliApi, "groups", (handlers) =>
+  handlers
+    .handle("list", () =>
+      person.pipe(
+        Effect.flatMap(listInstanceGroupsForEffect),
+        Effect.map((found) => ({
+          groups: found.map((group) => ({
+            id: group.id,
+            name: group.name,
+            brick: groupBrick(group.brick),
+            hidden: group.hidden,
+            members: group.members.map(groupMember),
+          })),
+        })),
+        refusals
+      )
+    )
+    .handle("info", ({ params }) =>
+      groupView(params.id).pipe(Effect.map(groupInfo), refusals)
+    )
+    .handle("create", ({ payload }) =>
+      Effect.gen(function* () {
+        const created = yield* operationFor(createManualInstanceGroup, {
+          idempotencyKey: payload.idempotencyKey,
+          members: payload.members,
+          name: payload.name,
+        })
+        return groupInfo(yield* groupView(created.id))
+      }).pipe(refusals)
+    )
+    .handle("add", ({ params, payload }) =>
+      Effect.gen(function* () {
+        yield* operationFor(addInstanceGroupMembers, {
+          groupId: params.id,
+          members: payload.members,
+        })
+        return groupInfo(yield* groupView(params.id))
+      }).pipe(refusals)
+    )
+    .handle("remove", ({ params }) =>
+      operationFor(removeInstanceGroupMember, {
+        groupId: params.id,
+        instanceId: params.instanceId,
+      }).pipe(
+        Effect.map((removed) => ({
+          id: removed.id,
+          instanceId: params.instanceId,
+          ended: removed.ended,
+        })),
+        refusals
+      )
+    )
+    .handle("split", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const split = yield* operationFor(splitInstanceGroup, {
+          groupId: params.id,
+          idempotencyKey: payload.idempotencyKey,
+          members: payload.members,
+          name: payload.name,
+        })
+        return {
+          group: groupInfo(yield* groupView(split.id)),
+          from: split.from,
+          ended: split.ended,
+        }
+      }).pipe(refusals)
+    )
+    .handle("rename", ({ params, payload }) =>
+      operationFor(renameInstanceGroup, {
+        groupId: params.id,
+        name: payload.name,
+      }).pipe(
+        Effect.map((renamed) => ({ id: renamed.id, name: renamed.name })),
+        refusals
+      )
+    )
+    // Asks the group's name and the account password, as its page does. A
+    // member to delete with it is one of those the caller sees in it.
+    .handle("delete", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const group = yield* groupView(params.id)
+        const doomed = [...new Set(payload.delete ?? [])]
+        const stray = doomed.find(
+          (id) => !group.members.some((member) => member.instanceId === id)
+        )
+        if (stray !== undefined) {
+          return yield* new CliInvalid({
+            message: `${stray} isn't in ${group.name}.`,
+            retryable: false,
+          })
+        }
+        const deleted = yield* operationFor(deleteInstanceGroup, {
+          confirmation: payload.confirmation,
+          delete: doomed,
+          groupId: group.id,
+          password: payload.password,
+        })
+        return { deleted: true as const, deleting: deleted.deleting }
+      }).pipe(refusals)
+    )
+)
+
 /** Every endpoint's handler. */
 export const CliApiHandlersLive = Layer.mergeAll(
   account,
@@ -2700,5 +2855,6 @@ export const CliApiHandlersLive = Layer.mergeAll(
   domains,
   ports,
   volumes,
-  mounts
+  mounts,
+  groups
 )

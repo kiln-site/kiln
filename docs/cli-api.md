@@ -630,6 +630,31 @@ its Relay doesn't know yet which volumes its Apps use or a volume it mounts
 is missing, so its backup never leaves data out without saying; the answer
 lists every backup it started.
 
+## Groups
+
+Groups (`/groups`) are listed as New Backup lists them
+(`listInstanceGroupsHandler`), each with the members the caller may read
+and left out when they may read none, and one is read as its page reads it
+(`readInstanceGroupViewEffect`), with whether the caller may rename or
+delete it and take each member out. One none of whose members the caller
+may read is not found. A group's Brick is answered as its address without
+credentials, query or fragment, never a path. Members are named by their
+instance IDs alone: Hearth finds each one's kind and Relay.
+
+Creating (`POST /groups`), adding members (`POST /groups/:id/members`),
+taking one out (`DELETE /groups/:id/members/:instanceId`), splitting
+(`POST /groups/:id/split`) and renaming (`POST /groups/:id/rename`) run the
+operations a group's page runs (`instance-group.create-manual`,
+`instance-group.add`, `instance-group.remove`, `instance-group.split`,
+`instance-group.rename`), which check each member's permission. A create
+or split carries the CLI's idempotency key, so a retry makes one group.
+Creating, adding and splitting answer with the group after the change.
+Deleting (`DELETE /groups/:id`) runs `instance-group.delete`, asking the
+group's name and the account password through the one check every deletion
+makes; the members it names in `delete` are deleted with it, each its own
+deletion, and one that isn't a member the caller can see is refused before
+anything changes. An instance's `info` names the group it is in.
+
 ## Adding an endpoint
 
 1. Add it to its group in `packages/contracts/src/cli-api/api.ts`, with an

@@ -60,6 +60,17 @@ import {
   CliFileUploaded,
   CliFileWriteRequest,
   CliFileWritten,
+  CliGroupCreateRequest,
+  CliGroupDeleteRequest,
+  CliGroupDeleted,
+  CliGroupInfo,
+  CliGroupMemberRemoved,
+  CliGroupMembersRequest,
+  CliGroupRenameRequest,
+  CliGroupRenamed,
+  CliGroupSplit,
+  CliGroupSplitRequest,
+  CliGroups,
   CliInstanceChange,
   CliInstanceInfo,
   CliInstances,
@@ -518,6 +529,47 @@ export class CliMountsApi extends HttpApiGroup.make("mounts").add(
   }).middleware(CliChanges)
 ) {}
 
+/**
+ * Groups of game servers, Apps and databases, by the group's ID; members
+ * by their instance IDs alone, as Hearth finds each one's kind and Relay.
+ * Changes are a group page's: each answers with the group after it.
+ */
+export class CliGroupsApi extends HttpApiGroup.make("groups").add(
+  HttpApiEndpoint.get("list", "/groups", { success: CliGroups }),
+  HttpApiEndpoint.get("info", "/groups/:id", {
+    params: instance,
+    success: CliGroupInfo,
+  }),
+  HttpApiEndpoint.post("create", "/groups", {
+    payload: CliGroupCreateRequest,
+    success: CliGroupInfo,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("add", "/groups/:id/members", {
+    params: instance,
+    payload: CliGroupMembersRequest,
+    success: CliGroupInfo,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("remove", "/groups/:id/members/:instanceId", {
+    params: { ...instance, instanceId: InstanceId },
+    success: CliGroupMemberRemoved,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("split", "/groups/:id/split", {
+    params: instance,
+    payload: CliGroupSplitRequest,
+    success: CliGroupSplit,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("rename", "/groups/:id/rename", {
+    params: instance,
+    payload: CliGroupRenameRequest,
+    success: CliGroupRenamed,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.delete("delete", "/groups/:id", {
+    params: instance,
+    payload: CliGroupDeleteRequest,
+    success: CliGroupDeleted,
+  }).middleware(CliChanges)
+) {}
+
 export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
@@ -535,6 +587,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliPortsApi)
   .add(CliVolumesApi)
   .add(CliMountsApi)
+  .add(CliGroupsApi)
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}

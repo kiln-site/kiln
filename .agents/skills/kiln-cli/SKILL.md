@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -334,7 +334,9 @@ and disk usage), an App (its deployment and containers, the volumes it uses
 with their sizes, and for one that deploys from a repository, the
 repository, its branch and whether each push deploys), a database (its
 engine, limits and its data volume's size once its Relay has measured it),
-a tunnel (its domains and gateways), or a gateway. An App's volumes are
+a tunnel (its domains and gateways), or a gateway. A game server, an
+App or a database in a group shows `Group: <name> (<group-id>)`, and
+`--json` answers it as `group` (`{ id, name }`, or null for none). An App's volumes are
 `unknown` when its Relay can't say; `kiln mounts list <app-id>` shows where
 each is mounted, and `kiln volumes info` one volume.
 
@@ -1289,6 +1291,56 @@ Connecting needs a full-access credential, the database's
 `instance.network.write` for a game server, `app.manage` for an App,
 `database.network.write` for a database. The database's credentials and
 connection string, and dump export and import, are Hearth's pages' alone.
+
+## Groups
+
+A group keeps game servers, Apps and databases together, on any Relay: a
+Brick makes one for an App and its database, or you make one. An instance
+is in one group at most, so one put in a group leaves any group it was in,
+and a group ends when its last member leaves. Members are named by their
+instance IDs alone; a group by its own 12-character ID.
+
+```sh
+kiln groups list
+kiln group info <group-id>
+kiln group create "Survival" <server-id> <database-id>
+kiln group add <group-id> <instance-id>...
+kiln group remove <group-id> <instance-id>
+kiln group split <group-id> <instance-id>... --name "Staging"
+kiln group rename <group-id> "New name"
+kiln group delete <group-id> --confirm "<group name>"
+kiln group delete <group-id> --confirm "<group name>" --delete <instance-id>
+```
+
+`groups list` shows each group with a member you may read, and how many
+members it has, with how many you may not see. `group info` lists the
+members you may read (kind, name, Relay ID and ID) and, for a group a Brick
+made, the Brick's address without credentials, query or fragment. `--json`
+adds `canRename` and `canDelete`, and each member's `canRemove`. A group
+none of whose members you may read is `not_found`.
+
+`create`, `add`, `split` take up to 64 instance IDs at a time, and each
+answers with the group after the change. Grouping an instance takes the
+permission that renames it (`instance.configuration.write` for a game
+server, `app.manage` for an App, `database.delete` for a database), so
+each needs that for every instance it names, and `remove` for the one it
+takes out. `rename` takes it for every member. A tunnel, a gateway or a
+Relay is refused: only game servers, Apps and databases join a group.
+`split` moves some members into a new group named by `--name`; what a
+Brick that made the group keeps stays with the old one, and moving every
+member ends it. Group names are 1 to 120 characters.
+
+`delete` asks the group's name with `--confirm`, exactly as `group info`
+shows it, and the account password as `kiln delete` does (prompted without
+echo, or `--password-stdin`; with `--json`, `--password-stdin` is
+required). Its members stay, in no group, except each named with
+`--delete` (repeatable), which is permanently deleted with it without a
+final backup; their deletions go on in the background, each shown on its
+page in Hearth. It takes the delete permission of every member. An ID
+that isn't a member you can see is refused (`invalid_request`) before
+anything is deleted. A wrong name or password deletes nothing (exit 4).
+
+All changes need a full-access credential.
 
 ## Diagnose failures
 

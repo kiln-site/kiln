@@ -193,6 +193,14 @@ kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln database connections <database-id>
 kiln database connect <database-id> <app-id>
 kiln database disconnect <database-id> <server-id>
+kiln groups list
+kiln group info <group-id>
+kiln group create "Survival" <server-id> <database-id>
+kiln group add <group-id> <app-id>
+kiln group remove <group-id> <app-id>
+kiln group split <group-id> <app-id> --name "Staging"
+kiln group rename <group-id> "New name"
+kiln group delete <group-id> --confirm "<group name>" --delete <app-id>
 kiln domains list <id>
 kiln domains add <server-id> play.example.com
 kiln domains add <app-id> shop.example.com --port 3000 --primary
@@ -279,6 +287,14 @@ each has joined its network; it takes the database's network permission.
 the same Relay, as the database's Network page does: its containers join at
 once, and one without them yet joins when it next deploys or starts, as the
 command says.
+
+`kiln groups list` and `kiln group info <group-id>` show groups of game
+servers, Apps and databases, with the members you may see. `kiln group
+create`, `add`, `remove`, `split` and `rename` change them as a group's
+page does, naming members by their instance IDs; an instance is in one
+group at most, and a group ends when its last member leaves. `kiln group
+delete` asks the group's name and your password, and deletes the members
+named with `--delete` along with it; the rest stay, in no group.
 
 `kiln domains` lists, adds, changes, removes and stars a game server's, an
 App's or a database's domains: a game server's join addresses (with
