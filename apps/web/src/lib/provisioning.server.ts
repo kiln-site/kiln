@@ -1,7 +1,10 @@
+import { relayManagedDatabaseSchema } from "@workspace/contracts"
 import { Effect } from "effect"
 
+import { ExternalServiceError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
+import type { PersistedRelay } from "@/lib/relay-registry"
 
 // Hearth's half of provisioning any kind of instance on a Relay: it prepares
 // a job, records the instance, and claims the job, and undoes the record
@@ -86,3 +89,40 @@ export function claimPreparedProvisioning(input: {
     )
   )
 }
+
+/**
+ * Where the databases among `ids` stand on their Relay: those it is still
+ * making, and those it failed to make, by name. One it doesn't list is
+ * neither, and nothing is read for none.
+ */
+export const databasesProvisioningEffect = Effect.fnUntraced(function* (
+  relay: PersistedRelay,
+  ids: ReadonlyArray<string>
+) {
+  if (ids.length === 0) return { failed: [], waiting: [] }
+  const { relayRpc } = yield* Effect.promise(
+    () => import("@/lib/relay-connection")
+  )
+  const response = yield* Effect.tryPromise({
+    try: (signal) =>
+      relayRpc(relay, "database.list", {}, 10_000, undefined, signal),
+    catch: (cause) =>
+      ExternalServiceError.make({
+        cause,
+        message: "Could not read its databases from its Relay",
+        service: "Relay",
+      }),
+  })
+  const parsed = relayManagedDatabaseSchema.array().safeParse(response)
+  const listed = (parsed.success ? parsed.data : []).filter(({ id }) =>
+    ids.includes(id)
+  )
+  return {
+    failed: listed.flatMap(({ name, provisioning }) =>
+      provisioning?.phase === "failed" ? [name] : []
+    ),
+    waiting: listed.flatMap(({ id, provisioning }) =>
+      provisioning !== undefined && provisioning.phase !== "failed" ? [id] : []
+    ),
+  }
+})
