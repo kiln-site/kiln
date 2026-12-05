@@ -105,6 +105,7 @@ import { sourceTrustedAccounts } from "./0104_source_trusted_accounts"
 import { appKilnFile } from "./0105_app_kiln_file"
 import { instanceLocations } from "./0106_instance_locations"
 import { auditEventActivity } from "./0107_audit_event_activity"
+import { instanceGroupIcons } from "./0108_instance_group_icons"
 
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [
@@ -213,4 +214,5 @@ export const migrations: ReadonlyArray<Migration> = [
   appKilnFile,
   instanceLocations,
   auditEventActivity,
+  instanceGroupIcons,
 ]

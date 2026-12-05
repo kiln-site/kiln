@@ -92,11 +92,13 @@ const iconOperation = <
     audit: ({ input }) =>
       input.subject.kind === "user"
         ? { id: input.subject.id, kind: "user" }
-        : {
-            id: input.subject.id,
-            kind: scopeType(input.subject.kind),
-            relayId: input.subject.relayId,
-          },
+        : input.subject.kind === "group"
+          ? { id: input.subject.id, kind: "instance-group" }
+          : {
+              id: input.subject.id,
+              kind: scopeType(input.subject.kind),
+              relayId: input.subject.relayId,
+            },
   })
 
 /** The shown icon of everything the user may see, as digests by subject. */

@@ -338,12 +338,25 @@ export const instanceGroupOfEffect = Effect.fn("instanceGroups.of")(function* (
 // A group is its members: without any, nothing keeps it. Only a group that
 // just lost a member is looked at: one being installed has none yet.
 const dropIfEmpty = (transaction: DatabaseTransaction, groupId: string) =>
+  transaction
+    .execute(
+      `DELETE FROM ${databaseTable("instance_group")}
+        WHERE id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM ${databaseTable("instance_group_member")}
+             WHERE group_id = ?
+          )`,
+      [groupId, groupId]
+    )
+    .pipe(Effect.andThen(forgetIconIfGone(transaction, groupId)))
+
+// A group's icon goes with it.
+const forgetIconIfGone = (transaction: DatabaseTransaction, groupId: string) =>
   transaction.execute(
-    `DELETE FROM ${databaseTable("instance_group")}
-      WHERE id = ?
+    `DELETE FROM ${databaseTable("icon")}
+      WHERE subject_kind = 'group' AND relay_id = '' AND subject_id = ?
         AND NOT EXISTS (
-          SELECT 1 FROM ${databaseTable("instance_group_member")}
-           WHERE group_id = ?
+          SELECT 1 FROM ${databaseTable("instance_group")} WHERE id = ?
         )`,
     [groupId, groupId]
   )
@@ -520,6 +533,7 @@ export const deleteInstanceGroupEffect = Effect.fn("instanceGroups.delete")(
           `DELETE FROM ${databaseTable("instance_group")} WHERE id = ?`,
           [groupId]
         )
+        yield* forgetIconIfGone(transaction, groupId)
       })
     )
   }

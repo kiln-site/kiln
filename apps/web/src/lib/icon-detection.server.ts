@@ -23,7 +23,12 @@ import {
 import { listAppRecordsEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import { forkAppWorker } from "@/effect/runtime"
-import { exclusive, partKey, resourceKey } from "@/operations/lanes"
+import {
+  exclusive,
+  instanceGroupKey,
+  partKey,
+  resourceKey,
+} from "@/operations/lanes"
 import { inLanes } from "@/operations/operation"
 import { fetchPublicHttps } from "@/lib/public-https.server"
 import {
@@ -79,7 +84,7 @@ declare global {
 export function publishIconChange(subject: IconSubject): void {
   publishRealtimeChange({
     audience:
-      subject.kind === "user"
+      subject.kind === "user" || subject.kind === "group"
         ? { kind: "authenticated" }
         : { kind: "relays", relayIds: [subject.relayId] },
     topics: ["icons"],
@@ -294,6 +299,8 @@ export function iconLaneKey(subject: IconSubject): string {
   if (subject.kind === "user") {
     return partKey(`user-icon:${subject.id}`, "picture")
   }
+  if (subject.kind === "group")
+    return partKey(instanceGroupKey(subject.id), "icon")
   return partKey(
     resourceKey(scopeType(subject.kind), subject.relayId, subject.id),
     "icon"
