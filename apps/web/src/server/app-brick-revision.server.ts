@@ -181,7 +181,10 @@ async function revisedInGroup(
   )
   const gone = () =>
     refused(newest, "it is no longer in the group its Brick made")
-  if (!group) throw gone()
+  // Still the Brick's member it was made as: one put in another group, or
+  // in this one again by hand, reaches none of its databases or answers.
+  const own = group?.members.find((member) => member.instanceId === appId)
+  if (!group || own?.member !== follows.member) throw gone()
   const problem = groupBrickProblem(newest.definition)
   if (problem !== null) throw refused(newest, problem)
   // How each of the group's databases is reached now, read before the

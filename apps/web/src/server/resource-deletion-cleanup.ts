@@ -2,7 +2,11 @@ import { instanceKind, type ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { deleteInstanceDeploymentsEffect } from "@/effect/app-deployments"
-import { removeInstanceGroupMemberEffect } from "@/effect/instance-groups"
+import {
+  instanceGroupOfEffect,
+  publishGroupChange,
+  removeInstanceGroupMemberEffect,
+} from "@/effect/instance-groups"
 import { deleteInstanceUpdatesEffect } from "@/effect/instance-updates"
 import { setInstanceDomainOptOutEffect } from "@/effect/addresses"
 import { deleteResourceGitHubSyncsEffect } from "@/effect/github-sync"
@@ -88,8 +92,11 @@ export const cleanUpDeletedResourceEffect = Effect.fn(
   yield* deleteInstanceDeploymentsEffect(instanceKind(kind), id)
   // What it decided about its updates, and what Kiln found.
   yield* deleteInstanceUpdatesEffect(id)
-  // Its place in a group, and the group when it was the last in it.
+  // Its place in a group, and the group when it was the last in it. The
+  // rest of the group, on any Relay, hears it left.
+  const group = yield* instanceGroupOfEffect(id)
   yield* removeInstanceGroupMemberEffect(id)
+  if (group) publishGroupChange(group)
   // The Relay has removed it, so its directory record goes too. Live
   // snapshots never remove records on their own.
   yield* kind === "instance"

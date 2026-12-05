@@ -9,6 +9,7 @@ import { Database, type DatabaseTransaction } from "@/effect/database"
 import { CredentialError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 // An instance group keeps instances together: a name, and members of any
 // kind on any Relay. It is its own record, not a feature of one kind. An
@@ -464,6 +465,19 @@ export const instanceGroupIdsOfEffect = Effect.fn("instanceGroups.idsOf")(
     return new Map(rows.map((row) => [row.instance_id, row.group_id]))
   }
 )
+
+/** Tells open pages of a group's members that their group changed. */
+export function publishGroupChange(group: {
+  members: ReadonlyArray<Pick<InstanceGroupMember, "relayId">>
+}) {
+  const relayIds = [...new Set(group.members.map((member) => member.relayId))]
+  if (relayIds.length === 0) return
+  publishRealtimeChange({
+    audience: { kind: "relays", relayIds },
+    topics: ["instance-groups"],
+    type: "hearth.invalidate",
+  })
+}
 
 /**
  * Takes an instance out of its group, as when it is deleted. Safe to run

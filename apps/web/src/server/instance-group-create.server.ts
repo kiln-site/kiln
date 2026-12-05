@@ -11,6 +11,7 @@ import {
   createInstanceGroupEffect,
   deleteInstanceGroupEffect,
   loadInstanceGroupEffect,
+  publishGroupChange,
   type InstanceGroupMember,
 } from "@/effect/instance-groups"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
@@ -46,7 +47,6 @@ import { publishedBy } from "@/server/app-bricks.server"
 import { addressNewApp, provisionApp } from "@/server/app-create.server"
 import { askAppDeploy } from "@/server/app-deploy-ask.server"
 import { createDatabase } from "@/server/database-create.server"
-import { publishGroupChange } from "@/server/instance-group-access.server"
 import {
   groupDatabaseConnection,
   installedGroupBrick,

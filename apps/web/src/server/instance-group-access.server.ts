@@ -6,6 +6,7 @@ import {
   instanceGroupOfEffect,
   listInstanceGroupsEffect,
   loadInstanceGroupEffect,
+  publishGroupChange,
   type InstanceGroup,
   type InstanceGroupMember,
   type NamedInstanceGroupMember,
@@ -23,7 +24,6 @@ import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { requireDeleteConfirmationEffect } from "@/lib/delete-confirmation.server"
 import type { AccessPermission } from "@/lib/permissions"
-import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { requestResourceDeletionEffect } from "@/lib/resource-deletion.server"
 import {
   exclusive,
@@ -291,16 +291,3 @@ const deleteGroup = Effect.fn("instanceGroups.deleteWith")(function* (
   yield* deleteInstanceGroupEffect(group.id)
   return { deleting: doomed.length }
 })
-
-/** Tells open pages of a group's members that their group changed. */
-export function publishGroupChange(group: {
-  members: ReadonlyArray<Pick<InstanceGroupMember, "relayId">>
-}) {
-  const relayIds = [...new Set(group.members.map((member) => member.relayId))]
-  if (relayIds.length === 0) return
-  publishRealtimeChange({
-    audience: { kind: "relays", relayIds },
-    topics: ["instance-groups"],
-    type: "hearth.invalidate",
-  })
-}

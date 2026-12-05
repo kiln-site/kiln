@@ -7,6 +7,7 @@ import {
   instanceGroupIdsOfEffect,
   loadInstanceGroupEffect,
   moveInstanceGroupMembersEffect,
+  publishGroupChange,
   removeInstanceGroupMemberEffect,
   renameInstanceGroupEffect,
   type InstanceGroup,
@@ -22,7 +23,6 @@ import {
   memberAccessEffect,
   memberGroupLock,
   publicGroupBrick,
-  publishGroupChange,
   visibleGroupEffect,
   type MemberAccess,
 } from "@/server/instance-group-access.server"
