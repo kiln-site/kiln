@@ -5,6 +5,7 @@ import {
   createInstanceGroupEffect,
   existingInstancesEffect,
   instanceGroupIdsOfEffect,
+  loadInstanceGroupEffect,
   moveInstanceGroupMembersEffect,
   removeInstanceGroupMemberEffect,
   renameInstanceGroupEffect,
@@ -20,6 +21,7 @@ import { operation, signedIn } from "@/operations/operation"
 import {
   memberAccessEffect,
   memberGroupLock,
+  publicGroupBrick,
   publishGroupChange,
   visibleGroupEffect,
   type MemberAccess,
@@ -96,7 +98,8 @@ const groupable = Effect.fn("instanceGroups.groupable")(function* (
 const visibleGroup = (user: AuthenticatedUser, groupId: string) =>
   Effect.map(visibleGroupEffect(user, groupId), ({ group }) => group)
 
-// The groups these members are in now, besides the one they go to.
+// The groups these members are in now, besides the one they go to, and
+// who is in them, whose open pages hear they changed.
 const groupsLeft = Effect.fn("instanceGroups.left")(function* (
   members: ReadonlyArray<InstanceGroupMember>,
   to: string | null
@@ -104,7 +107,12 @@ const groupsLeft = Effect.fn("instanceGroups.left")(function* (
   const found = yield* instanceGroupIdsOfEffect(
     members.map((member) => member.instanceId)
   )
-  return [...new Set(found.values())].filter((group) => group !== to)
+  const ids = [...new Set(found.values())].filter((group) => group !== to)
+  const groups = yield* Effect.forEach(ids, loadInstanceGroupEffect)
+  return {
+    ids,
+    members: groups.flatMap((group) => group?.members ?? []),
+  }
 })
 
 // What a change holds: the groups it changes, and each member's place.
@@ -169,7 +177,7 @@ export const createManualInstanceGroup =
         return { id, left, members, name, person }
       }),
     locks: ({ context }) =>
-      groupLocks([context.id, ...context.left], context.members),
+      groupLocks([context.id, ...context.left.ids], context.members),
     run: ({ context }) =>
       Effect.gen(function* () {
         yield* createGroup(context)
@@ -177,7 +185,8 @@ export const createManualInstanceGroup =
         return { id: context.id, members: context.members.length }
       }),
     audit: ({ context }) => ({ id: context.id, kind: "instance-group" }),
-    publish: ({ context }) => publishMembers(context.members),
+    publish: ({ context }) =>
+      publishMembers(context.members, context.left.members),
   })
 
 export interface AddInstanceGroupMembersInput {
@@ -200,7 +209,7 @@ export const addInstanceGroupMembers =
         return { group, left, members }
       }),
     locks: ({ context }) =>
-      groupLocks([context.group.id, ...context.left], context.members),
+      groupLocks([context.group.id, ...context.left.ids], context.members),
     run: ({ context }) =>
       Effect.gen(function* () {
         const added = context.members.filter(
@@ -215,7 +224,11 @@ export const addInstanceGroupMembers =
     changed: (result) => result.added > 0,
     audit: ({ context }) => ({ id: context.group.id, kind: "instance-group" }),
     publish: ({ context }) =>
-      publishMembers(context.group.members, context.members),
+      publishMembers(
+        context.group.members,
+        context.members,
+        context.left.members
+      ),
   })
 
 export interface RemoveInstanceGroupMemberInput {
@@ -373,7 +386,7 @@ const viewOf = Effect.fnUntraced(function* (
     .map((member) => ({ ...member, canRemove: can(member, "group") }))
   const [owner] = yield* viewedOwnersEffect(user, [group])
   return {
-    brick: group.brick,
+    brick: publicGroupBrick(group.brick),
     canDelete: group.members.every((member) => can(member, "delete")),
     canRename: changesAll(can, group),
     /** Members this person may not see. */

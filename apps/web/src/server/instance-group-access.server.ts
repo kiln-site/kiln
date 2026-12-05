@@ -1,4 +1,4 @@
-import { scopeType } from "@workspace/contracts"
+import { publicBrickSource, scopeType } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
@@ -141,7 +141,7 @@ export const getInstanceGroupEffect = Effect.fn("instanceGroups.get")(
       (member) => can(member, "read")
     )
     return {
-      brick: group.brick,
+      brick: publicGroupBrick(group.brick),
       canDelete: group.members.every((member) => can(member, "delete")),
       /** Whether this person may take the instance asked about out of it. */
       canRemove: can(found, "group"),
@@ -153,6 +153,13 @@ export const getInstanceGroupEffect = Effect.fn("instanceGroups.get")(
     }
   }
 )
+
+/**
+ * The Brick a group was made from, as anyone who sees a member may see it:
+ * without the credentials, query or fragment its URL can carry.
+ */
+export const publicGroupBrick = (source: string | null) =>
+  publicBrickSource(source ?? undefined) ?? null
 
 /** Who made a group, as a group's page and the Groups table show them. */
 export type { ViewedOwner as InstanceGroupOwner } from "@/effect/relay-owners"
@@ -176,7 +183,7 @@ export const listInstanceGroupsForEffect = Effect.fn("instanceGroups.listFor")(
       seen.map(({ group }) => group)
     )
     return seen.map(({ group, members }, index) => ({
-      brick: group.brick,
+      brick: publicGroupBrick(group.brick),
       /** Members this person may not see, so can't choose with it. */
       hidden: group.members.length - members.length,
       id: group.id,
@@ -273,6 +280,8 @@ const deleteGroup = Effect.fn("instanceGroups.deleteWith")(function* (
     yield* requestResourceDeletionEffect({
       finalBackup: false,
       kind: scopeType(member.kind),
+      // Runs once this ends: it holds the member's `#group`.
+      queued: true,
       relayId: member.relayId,
       resourceId: member.instanceId,
       storageId: null,

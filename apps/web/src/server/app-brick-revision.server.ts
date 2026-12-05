@@ -208,11 +208,13 @@ async function revisedInGroup(
           if ("problem" in installed) throw refused(newest, installed.problem)
           const { apps, databases } = installed.install
           // An update changes what its members run, never which members
-          // there are.
+          // there are. Instances put in the group by hand are no Brick's.
           if (
             !sameKeys(
               [...apps, ...databases].map(({ key }) => key),
-              group.members.map((instance) => instance.member ?? "")
+              group.members.flatMap((instance) =>
+                instance.member ? [instance.member] : []
+              )
             )
           ) {
             throw refused(

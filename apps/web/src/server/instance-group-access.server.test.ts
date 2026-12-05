@@ -213,5 +213,19 @@ describeMysql("An instance group, to someone", () => {
           assert.strictEqual((yield* selectRows("database")).length, 1)
         })
     )
+
+    it.effect(
+      "deletes the members chosen with it, once it has let go of them",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.delete", "database.delete"])
+          yield* remove({ delete: [database] })
+          assert.isNull(yield* members)
+          // Asked for, not turned away by the group holding the database.
+          const [deletion] = yield* selectRows("resource_deletion")
+          assert.strictEqual(deletion?.resource_id, database)
+          assert.notStrictEqual(deletion?.status, "failed")
+        })
+    )
   })
 })

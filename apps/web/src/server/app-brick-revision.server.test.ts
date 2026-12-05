@@ -303,6 +303,14 @@ describeMysql("An App taking a newer revision of its Brick", () => {
           )
           assert.deepStrictEqual(queue.asked, [])
 
+          // An instance someone put in the group by hand is no Brick's: the
+          // group's Apps still take its revisions.
+          yield* addInstanceGroupMemberEffect(groupId, {
+            instanceId: "e".repeat(12),
+            kind: "server",
+            relayId,
+          })
+
           // Both updated at once: the secret the revision newly asks for is
           // made once, and is the group's, not each App's own.
           const revised = analytics({
