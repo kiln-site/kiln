@@ -360,7 +360,7 @@ export const renameInstanceGroup = operation<RenameInstanceGroupInput>()({
   publish: ({ context }) => publishMembers(context.group.members),
 })
 
-// Renaming a group takes changing every member.
+// Renaming a group, or changing its icon, takes changing every member.
 const changesAll = (can: MemberAccess, group: InstanceGroup) =>
   group.members.every((member) => can(member, "group"))
 

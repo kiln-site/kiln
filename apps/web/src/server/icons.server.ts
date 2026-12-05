@@ -1,16 +1,20 @@
+import { Effect } from "effect"
+
 import { listIconIndexEffect } from "@/effect/icons"
+import { listInstanceGroupsEffect } from "@/effect/instance-groups"
 import { runAppEffect } from "@/effect/runtime"
 import {
-  grantsAllowPermission,
   isPlatformAdmin,
-  listUserGrants,
   requireRelayPermission,
+  resourceTarget,
 } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { IconIndex, IconSubject, InstanceIconSubject } from "@/lib/icons"
 import type { AccessPermission } from "@/lib/permissions"
 import { activeRelay } from "@/lib/relay-registry"
 import { requireEligibleResourceUser } from "@/server/auth"
+import { memberAccessEffect } from "@/server/instance-group-access.server"
+import { readInstanceGroupViewEffect } from "@/server/instance-group-change.server"
 
 // Server-only helpers for icons, kept apart from the server functions in
 // icons.ts so their server imports stay out of the client bundle.
@@ -37,13 +41,8 @@ const filePermissions = {
   app: "instance.files.read",
 } as const satisfies Partial<Record<InstanceKind, AccessPermission>>
 
-function permissionTarget(subject: InstanceIconSubject) {
-  return subject.kind === "server"
-    ? { instanceId: subject.id }
-    : subject.kind === "app"
-      ? { appId: subject.id }
-      : { databaseId: subject.id }
-}
+const permissionTarget = (subject: InstanceIconSubject) =>
+  resourceTarget(subject.kind, subject.relayId, subject.id)
 
 /**
  * The signed-in user, once they may see (`read`) or change (`edit`) the
@@ -69,10 +68,21 @@ export async function iconSubjectFor(
     }
     return { relay: null, user }
   }
+  // A group's, as its name: seen by whoever sees a member, and changed by
+  // whoever may rename it, which takes changing every member.
+  if (subject.kind === "group") {
+    const group = await runAppEffect(
+      "icons.group",
+      readInstanceGroupViewEffect(user, subject.id)
+    )
+    if (access === "edit" && !group.canRename) {
+      throw new Error("Changing a group's icon takes changing every member")
+    }
+    return { relay: null, user }
+  }
   const relay = await activeRelay(subject.relayId)
   await requireRelayPermission({
     user,
-    relayId: subject.relayId,
     permission:
       access === "edit"
         ? editPermissions[subject.kind]
@@ -89,7 +99,6 @@ export async function requireIconFileAccess(
 ) {
   await requireRelayPermission({
     user,
-    relayId: subject.relayId,
     permission: filePermissions[subject.kind],
     ...permissionTarget(subject),
   })
@@ -97,20 +106,37 @@ export async function requireIconFileAccess(
 
 /**
  * The icons `user` may see: the game servers, apps, and databases they can
- * read, their own picture, and, for platform administrators, everyone's.
+ * read, the groups any of those are in, their own picture, and, for
+ * platform administrators, everyone's.
  */
 export async function iconIndexFor(user: AuthenticatedUser) {
   const admin = isPlatformAdmin(user)
-  const grants = admin ? [] : await listUserGrants(user.id)
+  // What reads a group's member reads the instance's own icon too.
+  const [groups, can] = admin
+    ? [[], () => true]
+    : await runAppEffect(
+        "icons.index.access",
+        Effect.all([listInstanceGroupsEffect(), memberAccessEffect(user)], {
+          concurrency: 2,
+        })
+      )
+  const readable = (subject: InstanceIconSubject) =>
+    can(
+      { instanceId: subject.id, kind: subject.kind, relayId: subject.relayId },
+      "read"
+    )
+  const visibleGroups = new Set(
+    groups
+      .filter((group) => group.members.some((member) => can(member, "read")))
+      .map((group) => group.id)
+  )
   const digests = await runAppEffect(
     "icons.index",
     listIconIndexEffect((subject) => {
       if (admin) return true
       if (subject.kind === "user") return subject.id === user.id
-      return grantsAllowPermission(grants, readPermissions[subject.kind], {
-        relayId: subject.relayId,
-        ...permissionTarget(subject),
-      })
+      if (subject.kind === "group") return visibleGroups.has(subject.id)
+      return readable(subject)
     })
   )
   return { digests, everyone: admin, selfId: user.id } satisfies IconIndex
