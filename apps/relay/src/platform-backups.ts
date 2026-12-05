@@ -12,7 +12,7 @@ import { resolve } from "node:path"
 import { Transform, Writable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { createGunzip, createGzip } from "node:zlib"
-import { Effect, Result } from "effect"
+import { Effect, Redacted, Result } from "effect"
 
 import {
   backupArtifactFilename,
@@ -630,7 +630,7 @@ function requiredRecoveryKey(config: RelayConfig): string {
       "Kiln has no backup key yet. The Relay makes one once Hearth connects to it from the same machine."
     )
   }
-  return config.platformBackupKey
+  return Redacted.value(config.platformBackupKey)
 }
 
 function platformHeader(

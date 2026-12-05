@@ -12,7 +12,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto"
 import { mkdir, rm } from "node:fs/promises"
 import { hostname } from "node:os"
 import { join, relative } from "node:path"
-import { Cause, Effect, Fiber, Predicate, Schema } from "effect"
+import { Cause, Effect, Fiber, Predicate, Redacted, Schema } from "effect"
 import { logException } from "@workspace/telemetry"
 
 import {
@@ -182,6 +182,7 @@ import {
   discoverRelayAdvertisedHost,
   discoverRelayGameHost,
   loadConfig,
+  relayContainerId,
 } from "./config.js"
 import { attachControlSocket } from "./control-socket.js"
 import { startControlDials } from "./control-dial.js"
@@ -1743,8 +1744,7 @@ const browserSocket = attachBrowserSocket({
     databases,
     apps,
     () => ({
-      // Docker names a container's host after its ID.
-      containerId: process.env.HOSTNAME?.trim() || null,
+      containerId: relayContainerId(),
       id: config.nodeId,
     }),
     {
@@ -1905,7 +1905,7 @@ const tlsRefreshFiber = forkRelayEffect(
 )
 // Started with a join link, the Relay announces itself to that Hearth until
 // someone there confirms it (effect/join.ts).
-const joining = config.join
+const joining = config.join && Redacted.value(config.join)
 const joinFiber = joining
   ? forkRelayEffect(
       "relay.join",
@@ -2167,7 +2167,7 @@ function bootstrapDiscovery(
   const { token: _token, ...envelope } = invitation.envelope
   json(response, 200, {
     envelope,
-    proof: createHmac("sha256", config.bootstrapToken)
+    proof: createHmac("sha256", Redacted.value(config.bootstrapToken))
       .update(relayBootstrapDiscoveryTranscript(transcript))
       .digest("base64url"),
     serverNonce,
@@ -4733,8 +4733,8 @@ async function applyCertificateCheck(result: CertificateCheck): Promise<void> {
  */
 function ensurePlatformInvitation(): Effect.Effect<string | null> {
   return Effect.gen(function* () {
-    const token = config.bootstrapToken
-    if (!token) return null
+    if (!config.bootstrapToken) return null
+    const token = Redacted.value(config.bootstrapToken)
     const clients = yield* startup.state.listClients()
     if (clients.length > 0) return null
     const current = initialPairing.invitation

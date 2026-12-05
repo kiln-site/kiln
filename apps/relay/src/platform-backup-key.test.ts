@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test"
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
@@ -23,7 +23,9 @@ describe("Kiln's platform backup key", () => {
       const config: RelayConfig = {
         ...harness.config,
         installationId,
-        platformBackupKey: environmentKey ?? null,
+        platformBackupKey: environmentKey
+          ? Redacted.make(environmentKey)
+          : null,
       }
       await run(ensurePlatformBackupKey(config, harness.state))
       return run(platformBackupKey(config, harness.state))
@@ -69,9 +71,9 @@ describe("Kiln's platform backup key", () => {
   })
 
   it("takes the recovery code people save it as", () => {
-    expect(
-      loadConfig({ KILN_PLATFORM_BACKUP_KEY: `kiln-rk-${"c".repeat(40)}` })
-        .platformBackupKey
-    ).toBe("c".repeat(40))
+    const key = loadConfig({
+      KILN_PLATFORM_BACKUP_KEY: `kiln-rk-${"c".repeat(40)}`,
+    }).platformBackupKey
+    expect(key && Redacted.value(key)).toBe("c".repeat(40))
   })
 })

@@ -3,7 +3,7 @@ import { readdir, writeFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { join } from "node:path"
 
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 import { describe, expect, it } from "vite-plus/test"
 
 import type { BackupCreateTaskInput } from "@workspace/contracts"
@@ -185,7 +185,7 @@ async function coolifyKiln(databaseImage: string) {
   const backup = join(config.dataDirectory, "coolify.kiln")
   const key = await run(platformBackupKey(config, state))
   await createEncryptedPlatformBackup(
-    { ...config, platformBackupKey: key },
+    { ...config, platformBackupKey: key ? Redacted.make(key) : null },
     {
       backupId: "d".repeat(40),
       maxBytes: null,

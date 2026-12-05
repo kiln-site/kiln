@@ -96,14 +96,37 @@ export function integer(
   ).pipe(Config.map(Number))
 }
 
-/** A trimmed text setting that `valid` accepts, else fails with `message`. */
+/**
+ * A trimmed text setting that `valid` accepts, else fails with `message`. A
+ * message made from the value must not be used for a secret.
+ */
 export function matching(
   name: string,
   valid: (value: string) => boolean,
-  message: string
+  message: string | ((value: string) => string)
 ): Config.Config<string> {
   return Config.schema(
-    Schema.Trim.check(Schema.makeFilter((value) => valid(value) || message)),
+    Schema.Trim.check(
+      Schema.makeFilter(
+        (value) =>
+          valid(value) ||
+          (typeof message === "string" ? message : message(value))
+      )
+    ),
+    name
+  )
+}
+
+/** A trimmed text setting that is one of `values`, else fails with `message`. */
+export function oneOf<const Values extends ReadonlyArray<string>>(
+  name: string,
+  values: Values,
+  message: string
+): Config.Config<Values[number]> {
+  return Config.schema(
+    Schema.Trim.pipe(
+      Schema.decodeTo(Schema.Literals(values).annotate({ message }))
+    ),
     name
   )
 }

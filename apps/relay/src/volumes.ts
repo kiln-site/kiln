@@ -12,7 +12,7 @@ import {
   type RelayVolumeUser,
 } from "@workspace/contracts"
 
-import type { RelayConfig } from "./config.js"
+import { relayContainerId, type RelayConfig } from "./config.js"
 import type {
   DockerContainerSummary,
   DockerEngine,
@@ -332,7 +332,7 @@ export class RelayVolumes {
         ],
         { concurrency: "unbounded" }
       )
-      const mounts = volumeMounts(containers, ownContainerId())
+      const mounts = volumeMounts(containers, relayContainerId())
       const named = new Map(names.map((entry) => [entry.volumeId, entry.name]))
       const configured = new Map<string, Array<string>>()
       for (const use of uses) {
@@ -565,7 +565,9 @@ export class RelayVolumes {
         })
       }
       const containers = yield* this.#engine.listContainers({ all: true })
-      const users = volumeMounts(containers, ownContainerId()).get(volume.Name)
+      const users = volumeMounts(containers, relayContainerId()).get(
+        volume.Name
+      )
       if (users?.length) {
         return yield* new RelayVolumeError({
           message:
@@ -984,7 +986,7 @@ export class RelayVolumes {
   // The named volume the Relay keeps its data in, when it runs in a
   // container with one; a Relay on a bind mount or the host has none.
   #ownVolume() {
-    const containerId = ownContainerId()
+    const containerId = relayContainerId()
     if (!containerId) return Effect.succeed(null)
     return this.#engine.inspectContainer(containerId).pipe(
       Effect.flatMap((container) => {
@@ -1021,11 +1023,6 @@ export function relayVolumeDockerName(
             ?.Name ?? null
       )
     )
-}
-
-// Docker names a container's host after its ID.
-function ownContainerId(): string | null {
-  return process.env.HOSTNAME?.trim() || null
 }
 
 function volumeView(

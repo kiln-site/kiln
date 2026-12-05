@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs"
 import { Resolver } from "node:dns/promises"
 import { isIP } from "node:net"
 import { hostname } from "node:os"
-import { Effect, Result } from "effect"
+import {
+  Config,
+  ConfigProvider,
+  Effect,
+  Option,
+  Redacted,
+  Result,
+} from "effect"
 
 import { ramInBytes } from "./docker-container-spec.js"
 
@@ -21,6 +28,15 @@ import {
   kilnDesktopImage,
   resolveKilnGitRepository,
 } from "@workspace/contracts"
+import {
+  environmentSettings,
+  integer,
+  matching,
+  oneOf,
+  port as tcpPort,
+  readSetting,
+  text,
+} from "@workspace/contracts/settings"
 
 export interface RelayInstanceConfig {
   brickFormat?: string
@@ -116,11 +132,11 @@ export interface RelayConfig {
   advertisedHostInferred: boolean
   backupTimeoutMs: number
   brickCatalogUrl: string
-  bootstrapToken: string | null
+  bootstrapToken: Redacted.Redacted<string> | null
   browserOrigin: string
   // From KILN_RELAY_JOIN: the join link from Hearth's Add Relay dialog this
   // Relay pairs with Hearth by (effect/join.ts). It holds a secret.
-  join: RelayJoinLink | null
+  join: Redacted.Redacted<RelayJoinLink> | null
   browserLimits: {
     fileReplayEntries: number
     outboxBytes: number
@@ -202,7 +218,7 @@ export interface RelayConfig {
   port: number
   // KILN_PLATFORM_BACKUP_KEY, which only starts a Kiln's key, or the key of
   // the Kiln this Relay installed. See `platform-backup-key.ts`.
-  platformBackupKey: string | null
+  platformBackupKey: Redacted.Redacted<string> | null
   /**
    * The database platform backups use when Hearth's sits on a MySQL it
    * shares, as development stacks do, which no label or proof can name.
@@ -237,42 +253,61 @@ export interface RelayConfig {
 export function loadConfig(
   configuredEnvironment: NodeJS.ProcessEnv = process.env
 ): RelayConfig {
-  const mode = relayMode(configuredEnvironment)
+  const mode = readSetting(
+    oneOf(
+      "KILN_RELAY_MODE",
+      ["node", "platform"],
+      "KILN_RELAY_MODE must be node or platform"
+    ).pipe(Config.withDefault("node")),
+    environmentSettings(configuredEnvironment)
+  )
   const environment =
     mode === "platform"
       ? platformEnvironment(configuredEnvironment)
       : configuredEnvironment
-  const dataDirectory = environment.KILN_RELAY_DATA_DIR?.trim() || "/data"
-  const proxyMode = relayProxyMode(environment)
-  const port = parsePort(environment, "KILN_RELAY_PORT", 4100)
-  const sftpPort = parsePort(environment, "KILN_RELAY_SFTP_PORT", 2022)
-  // The image's native healthcheck parses this too; accept only plain digits
-  // so both always agree on the port.
-  if (!/^\d*$/u.test(environment.KILN_RELAY_HEALTH_PORT?.trim() ?? "")) {
-    throw new Error("KILN_RELAY_HEALTH_PORT must be a valid TCP port")
-  }
-  const healthPort = parsePort(environment, "KILN_RELAY_HEALTH_PORT", 4101)
+  const settings = environmentSettings(environment)
+  const read: Read = (config) => readSetting(config, settings)
+  const production =
+    read(Config.String("NODE_ENV").pipe(Config.withDefault(""))) ===
+    "production"
+  const dataDirectory = read(
+    text("KILN_RELAY_DATA_DIR").pipe(Config.withDefault("/data"))
+  )
+  const proxyMode = read(
+    oneOf(
+      "KILN_RELAY_PROXY",
+      ["none", "hearth", "traefik", "coolify"],
+      "KILN_RELAY_PROXY must be none, hearth, traefik, or coolify"
+    ).pipe(Config.withDefault("none"))
+  )
+  const port = read(tcpPort("KILN_RELAY_PORT").pipe(Config.withDefault(4100)))
+  const sftpPort = read(
+    tcpPort("KILN_RELAY_SFTP_PORT").pipe(Config.withDefault(2022))
+  )
+  const healthPort = read(healthPortSetting)
   if (healthPort === port || healthPort === sftpPort) {
     throw new Error(
       "KILN_RELAY_HEALTH_PORT must differ from KILN_RELAY_PORT and KILN_RELAY_SFTP_PORT"
     )
   }
-  const coolifyPublicOrigin = relayCoolifyPublicOrigin(environment, port)
-  if (
-    proxyMode === "coolify" &&
-    !coolifyPublicOrigin &&
-    !environment.KILN_RELAY_HOST?.trim()
-  ) {
+  const configuredHost = read(optionalText("KILN_RELAY_HOST"))
+  const coolifyPublicOrigin = relayCoolifyPublicOrigin(
+    environment,
+    read,
+    configuredHost,
+    port
+  )
+  if (proxyMode === "coolify" && !coolifyPublicOrigin && !configuredHost) {
     throw new Error(
       "Coolify proxy mode requires KILN_RELAY_HOST or a Coolify-provided public URL"
     )
   }
   const advertisedHost =
-    environment.KILN_RELAY_HOST?.trim() ||
+    configuredHost ||
     (coolifyPublicOrigin ? new URL(coolifyPublicOrigin).hostname : null) ||
     hostname() ||
     "localhost"
-  const configuredGameHost = environment.KILN_RELAY_GAME_HOST?.trim()
+  const configuredGameHost = read(optionalText("KILN_RELAY_GAME_HOST"))
   const gameHostSource: RelayGameHostSource = !configuredGameHost
     ? "relay"
     : configuredGameHost.toLowerCase() === "public-ip"
@@ -282,10 +317,8 @@ export function loadConfig(
     configuredGameHost && configuredGameHost.toLowerCase() !== "public-ip"
       ? configuredGameHost
       : advertisedHost
-  const directPublicPort = parsePort(
-    environment,
-    "KILN_RELAY_PUBLIC_PORT",
-    port
+  const directPublicPort = read(
+    tcpPort("KILN_RELAY_PUBLIC_PORT").pipe(Config.withDefault(port))
   )
   const publicPort =
     proxyMode === "traefik" || proxyMode === "coolify"
@@ -293,11 +326,32 @@ export function loadConfig(
         ? effectiveUrlPort(new URL(coolifyPublicOrigin))
         : 443
       : directPublicPort
-  const tlsMode = relayTlsMode(environment)
-  const installationId = optionalInstallationId(environment)
-  const resourceNamespace = optionalDockerIdentifier(
-    environment,
-    "KILN_RELAY_RESOURCE_NAMESPACE"
+  const tlsCertificatePath = read(optionalText("KILN_RELAY_TLS_CERT_FILE"))
+  const tlsKeyPath = read(optionalText("KILN_RELAY_TLS_KEY_FILE"))
+  const tlsMode = read(
+    oneOf(
+      "KILN_RELAY_TLS_MODE",
+      ["development", "external", "managed"],
+      "KILN_RELAY_TLS_MODE must be development, external, or managed"
+    ).pipe(Config.withDefault(production ? "managed" : "development"))
+  )
+  if (tlsMode === "development" && production) {
+    throw new Error("Development Relay TLS cannot be used in production")
+  }
+  if (tlsMode === "external" && (!tlsCertificatePath || !tlsKeyPath)) {
+    throw new Error(
+      "External Relay TLS requires KILN_RELAY_TLS_CERT_FILE and KILN_RELAY_TLS_KEY_FILE"
+    )
+  }
+  const installationId = read(
+    matching(
+      "KILN_INSTALLATION_ID",
+      isKilnInstallationId,
+      "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
+    ).pipe(Config.withDefault(null))
+  )
+  const resourceNamespace = read(
+    dockerIdentifier("KILN_RELAY_RESOURCE_NAMESPACE")
   )
   const directBrowserOrigin = relayBrowserOrigin(
     tlsMode,
@@ -305,39 +359,54 @@ export function loadConfig(
     directPublicPort
   )
   const gitRepository = resolveKilnGitRepository(
-    environment.KILN_GIT_REPO || environment.KILN_DEFAULT_GIT_REPO
+    read(
+      text("KILN_GIT_REPO").pipe(
+        Config.orElse(() => text("KILN_DEFAULT_GIT_REPO")),
+        Config.withDefault(undefined)
+      )
+    )
   )
   // Hearth owns active catalogs. Preserve only the old local file URL so
   // already-provisioned file-backed instances can be read during upgrades.
-  const legacyFileCatalogUrl = Result.getOrNull(
-    Result.try(() => new URL(environment.KILN_BRICKS_CATALOG_URL?.trim() ?? ""))
+  const legacyFileCatalogUrl = URL.parse(
+    read(text("KILN_BRICKS_CATALOG_URL").pipe(Config.withDefault("")))
   )
+  const sftpDevAuthentication = read(
+    trueOrFalse("KILN_RELAY_SFTP_DEV_AUTH", !production)
+  )
+  if (sftpDevAuthentication && production) {
+    throw new Error("Development SFTP authentication cannot run in production")
+  }
   return {
     advertisedHost,
-    advertisedHostInferred:
-      !environment.KILN_RELAY_HOST?.trim() && !coolifyPublicOrigin,
+    advertisedHostInferred: !configuredHost && !coolifyPublicOrigin,
     backupTimeoutMs:
-      positiveIntegerEnvironment(environment, "KILN_BACKUP_TIMEOUT", 60) *
-      60_000,
+      read(
+        integer("KILN_BACKUP_TIMEOUT", {
+          minimum: 1,
+          maximum: Number.MAX_SAFE_INTEGER,
+          message: "KILN_BACKUP_TIMEOUT must be a positive integer",
+        }).pipe(Config.withDefault(60))
+      ) * 60_000,
     brickCatalogUrl:
       legacyFileCatalogUrl?.protocol === "file:"
         ? legacyFileCatalogUrl.href
         : kilnGitRepositoryRawUrl(gitRepository, "apps/bricks/bricks.yml"),
-    bootstrapToken: bootstrapToken(environment),
-    join: joinLink(environment),
+    bootstrapToken: bootstrapToken(read),
+    join: read(joinLink),
     browserOrigin:
       proxyMode === "traefik"
         ? `https://${formatUrlHost(advertisedHost)}`
         : proxyMode === "coolify"
           ? (coolifyPublicOrigin ?? `https://${formatUrlHost(advertisedHost)}`)
           : directBrowserOrigin,
-    browserLimits: relayBrowserLimits(environment),
+    browserLimits: relayBrowserLimits(read),
     // The installer sets it on a Relay it added connecting to Hearth by
     // default, not on one someone asked to keep that way.
-    checksPublicRoute: environment.KILN_RELAY_PUBLIC_ROUTE?.trim() === "check",
-    canProvisionInstances: booleanEnvironment(
-      environment.KILN_RELAY_ALLOW_PROVISIONING,
-      true
+    checksPublicRoute:
+      read(optionalText("KILN_RELAY_PUBLIC_ROUTE")) === "check",
+    canProvisionInstances: read(
+      trueOrFalse("KILN_RELAY_ALLOW_PROVISIONING", true)
     ),
     coolifyPublicOrigin,
     connectDomain: "test",
@@ -347,89 +416,151 @@ export function loadConfig(
     discoveredPublicIp: null,
     dockerSocket: "/var/run/docker.sock",
     dataDirectory,
-    hostAccess: booleanEnvironment(environment.KILN_RELAY_HOST_ACCESS, true),
-    reservedMemoryBytes: reservedMemory(environment),
-    workloadMemoryLimit: booleanEnvironment(
-      environment.KILN_RELAY_WORKLOAD_MEMORY_LIMIT,
-      true
+    hostAccess: read(trueOrFalse("KILN_RELAY_HOST_ACCESS", true)),
+    reservedMemoryBytes: read(reservedMemory),
+    workloadMemoryLimit: read(
+      trueOrFalse("KILN_RELAY_WORKLOAD_MEMORY_LIMIT", true)
     ),
-    desktopImage:
-      environment.KILN_RELAY_DESKTOP_IMAGE?.trim() ||
-      kilnDesktopImage(gitRepository),
-    screenSharingAddress: screenSharingAddress(environment),
-    hostRootDirectory: environment.KILN_RELAY_HOST_ROOT?.trim() || "/host",
+    desktopImage: read(
+      text("KILN_RELAY_DESKTOP_IMAGE").pipe(
+        Config.withDefault(kilnDesktopImage(gitRepository))
+      )
+    ),
+    screenSharingAddress: read(screenSharingAddress),
+    hostRootDirectory: read(
+      text("KILN_RELAY_HOST_ROOT").pipe(Config.withDefault("/host"))
+    ),
     gameHost,
-    gamePortRange: relayGamePortRange(environment),
+    gamePortRange: read(gamePortRange),
     gameHostSource,
     gitRepository,
     healthPort,
-    host: environment.KILN_RELAY_BIND_HOST?.trim() || "0.0.0.0",
+    host: read(
+      text("KILN_RELAY_BIND_HOST").pipe(Config.withDefault("0.0.0.0"))
+    ),
     installationId,
     installationIdConfigured: installationId !== null,
     provenHearth: null,
     managedLabel: "kiln.relay.managed=true",
-    mclogsApiUrl:
-      environment.MCLOGS_API_URL?.trim() || "https://api.mclo.gs/1/log",
+    mclogsApiUrl: read(
+      text("MCLOGS_API_URL").pipe(
+        Config.withDefault("https://api.mclo.gs/1/log")
+      )
+    ),
     mode,
-    selfContainer: environment.KILN_RELAY_CONTAINER?.trim() || null,
-    resticPath: environment.KILN_RELAY_RESTIC_PATH?.trim() || "restic",
-    syftPath: environment.KILN_RELAY_SYFT_PATH?.trim() || "/usr/local/bin/syft",
-    databaseGatePath:
-      environment.KILN_RELAY_DATABASE_GATE_PATH?.trim() ||
-      "/usr/local/bin/kiln-database-gate",
+    selfContainer: read(optionalText("KILN_RELAY_CONTAINER")),
+    resticPath: read(
+      text("KILN_RELAY_RESTIC_PATH").pipe(Config.withDefault("restic"))
+    ),
+    syftPath: read(
+      text("KILN_RELAY_SYFT_PATH").pipe(
+        Config.withDefault("/usr/local/bin/syft")
+      )
+    ),
+    databaseGatePath: read(
+      text("KILN_RELAY_DATABASE_GATE_PATH").pipe(
+        Config.withDefault("/usr/local/bin/kiln-database-gate")
+      )
+    ),
     nodeId: "kiln-relay",
-    nodeName: environment.KILN_RELAY_NAME?.trim() || "",
+    nodeName: read(text("KILN_RELAY_NAME").pipe(Config.withDefault(""))),
     port,
-    platformBackupKey: optionalPlatformBackupKey(environment),
-    platformDatabase: platformDatabase(environment),
+    platformBackupKey: read(platformBackupKey),
+    platformDatabase: platformDatabase(read),
     platformEdge: null,
-    platformProxy: mode === "platform" ? platformProxy(environment) : "none",
+    platformProxy:
+      mode === "platform"
+        ? read(
+            oneOf(
+              "KILN_PLATFORM_PROXY",
+              ["none", "traefik", "coolify"],
+              "KILN_PLATFORM_PROXY must be none, traefik, or coolify"
+            ).pipe(Config.withDefault("none"))
+          )
+        : "none",
     publicPort,
     proxyMode,
     resourceNamespace,
     rootDirectory: `${dataDirectory}/instances`,
     runtimeRecovery: {
       initialDelayMs:
-        integerEnvironment(
-          environment,
-          "KILN_RELAY_CRASH_RETRY_DELAY_SECONDS",
-          5,
-          0,
-          300
+        read(
+          integer("KILN_RELAY_CRASH_RETRY_DELAY_SECONDS", {
+            minimum: 0,
+            maximum: 300,
+          }).pipe(Config.withDefault(5))
         ) * 1_000,
-      maxRetries: integerEnvironment(
-        environment,
-        "KILN_RELAY_CRASH_RETRY_LIMIT",
-        2,
-        0,
-        10
+      maxRetries: read(
+        integer("KILN_RELAY_CRASH_RETRY_LIMIT", {
+          minimum: 0,
+          maximum: 10,
+        }).pipe(Config.withDefault(2))
       ),
       stabilityMs:
-        integerEnvironment(
-          environment,
-          "KILN_RELAY_CRASH_STABILITY_SECONDS",
-          300,
-          15,
-          3_600
+        read(
+          integer("KILN_RELAY_CRASH_STABILITY_SECONDS", {
+            minimum: 15,
+            maximum: 3_600,
+          }).pipe(Config.withDefault(300))
         ) * 1_000,
     },
     serverIdLabel: "kiln.server.id",
-    sftpDevAuthentication: sftpDevAuthentication(environment),
+    sftpDevAuthentication,
     sftpPort,
-    tlsCertificatePath: environment.KILN_RELAY_TLS_CERT_FILE?.trim() || null,
-    tlsKeyPath: environment.KILN_RELAY_TLS_KEY_FILE?.trim() || null,
+    tlsCertificatePath,
+    tlsKeyPath,
     tlsMode,
-    traefikAcmeCaServer: acmeCaServer(environment),
-    traefikAcmeEmail: environment.KILN_RELAY_ACME_EMAIL?.trim() || null,
-    traefikImage: traefikImage(environment),
+    traefikAcmeCaServer: read(acmeCaServer),
+    traefikAcmeEmail: read(optionalText("KILN_RELAY_ACME_EMAIL")),
+    traefikImage: read(traefikImage),
   }
 }
 
-function relayMode(environment: NodeJS.ProcessEnv): RelayMode {
-  const value = environment.KILN_RELAY_MODE?.trim() || "node"
-  if (value === "node" || value === "platform") return value
-  throw new Error("KILN_RELAY_MODE must be node or platform")
+/** Reads one setting, throwing an error that names its variable. */
+type Read = <A>(config: Config.Config<A>) => A
+
+/**
+ * The Relay's own environment as it is at each read, for settings read
+ * outside `loadConfig`.
+ */
+const processSettings: ConfigProvider.ConfigProvider = environmentSettings(
+  process.env
+)
+
+/** Reads a setting from the Relay's own environment now. */
+function processSetting<A>(config: Config.Config<A>): A {
+  return readSetting(config, processSettings)
 }
+
+/** The Relay's own container ID: Docker names a container's host after it. */
+export function relayContainerId(): string | null {
+  return processSetting(optionalText("HOSTNAME"))
+}
+
+function optionalText(name: string): Config.Config<string | null> {
+  return text(name).pipe(Config.withDefault(null))
+}
+
+// Exactly true or false, as the Relay has always read its switches.
+function trueOrFalse(name: string, fallback: boolean): Config.Config<boolean> {
+  return matching(
+    name,
+    (value) => value === "true" || value === "false",
+    (value) => `Expected true or false, received ${value}`
+  ).pipe(
+    Config.map((value) => value === "true"),
+    Config.withDefault(fallback)
+  )
+}
+
+// The image's native healthcheck parses this too; accept only plain digits
+// so both always agree on the port.
+const healthPortSetting = matching(
+  "KILN_RELAY_HEALTH_PORT",
+  (value) =>
+    /^\d+$/u.test(value) && Number(value) <= 65_535 && Number(value) >= 1,
+  "KILN_RELAY_HEALTH_PORT must be a valid TCP port"
+).pipe(Config.map(Number), Config.withDefault(4101))
 
 /**
  * A Relay that hosts Kiln is reached by Hearth on Kiln's own Docker network,
@@ -441,7 +572,11 @@ export const PLATFORM_RELAY_HOST = "kiln-relay"
 function platformEnvironment(
   environment: NodeJS.ProcessEnv
 ): NodeJS.ProcessEnv {
-  const host = environment.KILN_RELAY_HOST?.trim() || PLATFORM_RELAY_HOST
+  const settings = environmentSettings(environment)
+  const host = readSetting(
+    text("KILN_RELAY_HOST").pipe(Config.withDefault(PLATFORM_RELAY_HOST)),
+    settings
+  )
   if (isIP(host)) {
     throw new Error(
       "With KILN_RELAY_MODE=platform, KILN_RELAY_HOST must be a hostname: Hearth reaches the Relay by that name on Kiln's network"
@@ -450,78 +585,83 @@ function platformEnvironment(
   return {
     ...environment,
     KILN_RELAY_HOST: host,
-    KILN_RELAY_PROXY: environment.KILN_RELAY_PROXY?.trim() || "hearth",
+    KILN_RELAY_PROXY: readSetting(
+      text("KILN_RELAY_PROXY").pipe(Config.withDefault("hearth")),
+      settings
+    ),
   }
 }
 
-function relayBrowserLimits(environment: NodeJS.ProcessEnv) {
-  const sessions = integerEnvironment(
-    environment,
-    "KILN_RELAY_BROWSER_SESSIONS_MAX",
-    512,
-    1,
-    100_000
-  )
-  const sessionsPerInstance = integerEnvironment(
-    environment,
+function relayBrowserLimits(read: Read) {
+  const limit = (
+    name: string,
+    fallback: number,
+    minimum: number,
+    maximum: number
+  ) => {
+    const value = read(
+      integer(name, { minimum, maximum }).pipe(Config.withDefault(fallback))
+    )
+    // A default must also fit under a lower limit it depends on.
+    if (value > maximum) {
+      throw new Error(
+        `${name} must be an integer from ${minimum} to ${maximum}`
+      )
+    }
+    return value
+  }
+  const sessions = limit("KILN_RELAY_BROWSER_SESSIONS_MAX", 512, 1, 100_000)
+  const sessionsPerInstance = limit(
     "KILN_RELAY_BROWSER_SESSIONS_PER_INSTANCE_MAX",
     256,
     1,
     sessions
   )
-  const sessionsPerUser = integerEnvironment(
-    environment,
+  const sessionsPerUser = limit(
     "KILN_RELAY_BROWSER_SESSIONS_PER_USER_MAX",
     64,
     1,
     sessions
   )
-  const sessionsPerUserInstance = integerEnvironment(
-    environment,
+  const sessionsPerUserInstance = limit(
     "KILN_RELAY_BROWSER_SESSIONS_PER_USER_INSTANCE_MAX",
     16,
     1,
     Math.min(sessionsPerInstance, sessionsPerUser)
   )
-  const pendingHandshakes = integerEnvironment(
-    environment,
+  const pendingHandshakes = limit(
     "KILN_RELAY_BROWSER_PENDING_HANDSHAKES_MAX",
     64,
     1,
     10_000
   )
   return {
-    fileReplayEntries: integerEnvironment(
-      environment,
+    fileReplayEntries: limit(
       "KILN_RELAY_BROWSER_FILE_REPLAYS_MAX",
       65_536,
       1,
       1_000_000
     ),
-    outboxBytes: integerEnvironment(
-      environment,
+    outboxBytes: limit(
       "KILN_RELAY_BROWSER_OUTBOX_BYTES_MAX",
       2 * 1024 * 1024,
       64 * 1024,
       64 * 1024 * 1024
     ),
-    outboxMessages: integerEnvironment(
-      environment,
+    outboxMessages: limit(
       "KILN_RELAY_BROWSER_OUTBOX_MESSAGES_MAX",
       256,
       8,
       16_384
     ),
-    pendingFileAuthentications: integerEnvironment(
-      environment,
+    pendingFileAuthentications: limit(
       "KILN_RELAY_BROWSER_PENDING_FILE_AUTH_MAX",
       16,
       1,
       1_024
     ),
     pendingHandshakes,
-    pendingHandshakesPerIp: integerEnvironment(
-      environment,
+    pendingHandshakesPerIp: limit(
       "KILN_RELAY_BROWSER_PENDING_HANDSHAKES_PER_IP_MAX",
       16,
       1,
@@ -531,45 +671,29 @@ function relayBrowserLimits(environment: NodeJS.ProcessEnv) {
     sessionsPerInstance,
     sessionsPerUser,
     sessionsPerUserInstance,
-    sublimitsEnforced: booleanEnvironment(
-      environment.KILN_RELAY_BROWSER_SUBLIMITS_ENFORCE,
-      true
+    sublimitsEnforced: read(
+      trueOrFalse("KILN_RELAY_BROWSER_SUBLIMITS_ENFORCE", true)
     ),
   }
 }
 
 // The key alone, or the recovery code people save it as.
-function optionalPlatformBackupKey(
-  environment: NodeJS.ProcessEnv
-): string | null {
-  const value = environment.KILN_PLATFORM_BACKUP_KEY?.trim()
-  if (!value) return null
-  const key = decodeRecoveryCode(value) ?? value
-  if (Buffer.byteLength(key, "utf8") < 32) {
-    throw new Error("KILN_PLATFORM_BACKUP_KEY must be at least 32 bytes")
-  }
-  return key
-}
+const backupKey = (value: string) => decodeRecoveryCode(value) ?? value
 
-function optionalInstallationId(environment: NodeJS.ProcessEnv): string | null {
-  const value = environment.KILN_INSTALLATION_ID?.trim()
-  if (!value) return null
-  if (!isKilnInstallationId(value)) {
-    throw new Error(
-      "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
-    )
-  }
-  return value
-}
+const platformBackupKey = matching(
+  "KILN_PLATFORM_BACKUP_KEY",
+  (value) => Buffer.byteLength(backupKey(value), "utf8") >= 32,
+  "KILN_PLATFORM_BACKUP_KEY must be at least 32 bytes"
+).pipe(
+  Config.map((value) => Redacted.make(backupKey(value))),
+  Config.withDefault(null)
+)
 
-function platformDatabase(
-  environment: NodeJS.ProcessEnv
-): RelayConfig["platformDatabase"] {
-  const container = optionalDockerIdentifier(
-    environment,
-    "KILN_RELAY_PLATFORM_DATABASE_CONTAINER"
+function platformDatabase(read: Read): RelayConfig["platformDatabase"] {
+  const container = read(
+    dockerIdentifier("KILN_RELAY_PLATFORM_DATABASE_CONTAINER")
   )
-  const name = environment.KILN_RELAY_PLATFORM_DATABASE_NAME?.trim() || null
+  const name = read(optionalText("KILN_RELAY_PLATFORM_DATABASE_NAME"))
   if (!container && !name) return null
   if (!container || !name) {
     throw new Error(
@@ -584,76 +708,47 @@ function platformDatabase(
   return { container, name }
 }
 
-function optionalDockerIdentifier(
-  environment: NodeJS.ProcessEnv,
-  name: string
-): string | null {
-  const value = environment[name]?.trim()
-  if (!value) return null
-  if (!/^[a-z0-9][a-z0-9_.-]{0,47}$/u.test(value)) {
-    throw new Error(
-      `${name} must be at most 48 lowercase letters, numbers, dots, underscores, or hyphens`
-    )
-  }
-  return value
+function dockerIdentifier(name: string): Config.Config<string | null> {
+  return matching(
+    name,
+    (value) => /^[a-z0-9][a-z0-9_.-]{0,47}$/u.test(value),
+    `${name} must be at most 48 lowercase letters, numbers, dots, underscores, or hyphens`
+  ).pipe(Config.withDefault(null))
 }
 
-function relayProxyMode(environment: NodeJS.ProcessEnv): RelayProxyMode {
-  const value = environment.KILN_RELAY_PROXY?.trim() || "none"
-  if (
-    value === "none" ||
-    value === "hearth" ||
-    value === "traefik" ||
-    value === "coolify"
-  ) {
-    return value
-  }
-  throw new Error("KILN_RELAY_PROXY must be none, hearth, traefik, or coolify")
-}
-
-function platformProxy(environment: NodeJS.ProcessEnv): RelayPlatformProxy {
-  const value = environment.KILN_PLATFORM_PROXY?.trim() || "none"
-  if (value === "none" || value === "traefik" || value === "coolify") {
-    return value
-  }
-  throw new Error("KILN_PLATFORM_PROXY must be none, traefik, or coolify")
-}
-
-function acmeCaServer(environment: NodeJS.ProcessEnv): string | null {
-  const value = environment.KILN_RELAY_ACME_CA_SERVER?.trim()
-  if (!value) return null
-  const url = Result.getOrNull(Result.try(() => new URL(value)))
-  if (url?.protocol !== "https:") {
-    throw new Error("KILN_RELAY_ACME_CA_SERVER must be an https URL")
-  }
-  return url.href
-}
+const acmeCaServer = matching(
+  "KILN_RELAY_ACME_CA_SERVER",
+  (value) => URL.parse(value)?.protocol === "https:",
+  "KILN_RELAY_ACME_CA_SERVER must be an https URL"
+).pipe(
+  Config.map((value) => new URL(value).href),
+  Config.withDefault(null)
+)
 
 function relayCoolifyPublicOrigin(
   environment: NodeJS.ProcessEnv,
+  read: Read,
+  configuredHost: string | null,
   relayPort: number
 ): string | null {
-  const configuredUrl = environment.KILN_RELAY_PUBLIC_URL?.trim()
+  const configuredUrl = read(optionalText("KILN_RELAY_PUBLIC_URL"))
   if (configuredUrl) return parseCoolifyPublicOrigin(configuredUrl)
 
-  const configuredHost = environment.KILN_RELAY_HOST?.trim()
   if (configuredHost) {
     return parseCoolifyPublicOrigin(`https://${formatUrlHost(configuredHost)}`)
   }
 
-  const generatedServiceUrls = Object.entries(environment)
-    .filter(([name]) =>
-      new RegExp(`^SERVICE_(?:URL|FQDN)_.+_${relayPort}$`, "u").test(name)
-    )
-    .map(([, value]) => value)
+  const generatedServiceUrls = Object.keys(environment).filter((name) =>
+    new RegExp(`^SERVICE_(?:URL|FQDN)_.+_${relayPort}$`, "u").test(name)
+  )
   const raw = [
-    environment[`SERVICE_URL_KILN_RELAY_${relayPort}`],
-    environment[`SERVICE_FQDN_KILN_RELAY_${relayPort}`],
+    `SERVICE_URL_KILN_RELAY_${relayPort}`,
+    `SERVICE_FQDN_KILN_RELAY_${relayPort}`,
     ...generatedServiceUrls,
-    environment.COOLIFY_URL,
-    environment.COOLIFY_FQDN,
+    "COOLIFY_URL",
+    "COOLIFY_FQDN",
   ]
-    .flatMap((value) => value?.split(",") ?? [])
+    .flatMap((name) => read(optionalText(name))?.split(",") ?? [])
     .map((value) => value.trim())
     .find(Boolean)
   if (!raw) return null
@@ -691,33 +786,34 @@ function effectiveUrlPort(url: URL): number {
   return url.protocol === "https:" ? 443 : 80
 }
 
-function screenSharingAddress(environment: NodeJS.ProcessEnv) {
-  const value =
-    environment.KILN_RELAY_SCREEN_SHARING_ADDRESS?.trim() ||
-    "host.docker.internal:5900"
-  const [, host, port] = /^([A-Za-z0-9.-]+):(\d{1,5})$/u.exec(value) ?? []
-  if (!host || !port || Number(port) > 65_535) {
-    throw new Error("KILN_RELAY_SCREEN_SHARING_ADDRESS must be host:port")
-  }
-  return { host, port: Number(port) }
-}
+const SCREEN_SHARING_ADDRESS = /^([A-Za-z0-9.-]+):(\d{1,5})$/u
 
-function traefikImage(environment: NodeJS.ProcessEnv): string {
-  const value =
-    environment.KILN_RELAY_TRAEFIK_IMAGE?.trim() || "traefik:v3.7.13"
-  if (!/^traefik(?:@sha256:[a-f0-9]{64}|:[A-Za-z0-9._-]+)$/u.test(value)) {
-    throw new Error(
-      "KILN_RELAY_TRAEFIK_IMAGE must use an official pinned Traefik tag or digest"
-    )
-  }
-  return value
-}
+const screenSharingAddress = matching(
+  "KILN_RELAY_SCREEN_SHARING_ADDRESS",
+  (value) => Number(SCREEN_SHARING_ADDRESS.exec(value)?.[2]) <= 65_535,
+  "KILN_RELAY_SCREEN_SHARING_ADDRESS must be host:port"
+).pipe(
+  Config.withDefault("host.docker.internal:5900"),
+  Config.map((value) => {
+    const separator = value.lastIndexOf(":")
+    return {
+      host: value.slice(0, separator),
+      port: Number(value.slice(separator + 1)),
+    }
+  })
+)
+
+const traefikImage = matching(
+  "KILN_RELAY_TRAEFIK_IMAGE",
+  (value) => /^traefik(?:@sha256:[a-f0-9]{64}|:[A-Za-z0-9._-]+)$/u.test(value),
+  "KILN_RELAY_TRAEFIK_IMAGE must use an official pinned Traefik tag or digest"
+).pipe(Config.withDefault("traefik:v3.7.13"))
 
 export const discoverRelayAdvertisedHostEffect = Effect.fn(
   "RelayConfig.discoverAdvertisedHost"
 )(function* (config: RelayConfig) {
   if (!config.advertisedHostInferred) return "configured"
-  if (!booleanEnvironment(process.env.KILN_RELAY_DISCOVER_PUBLIC_IP, true)) {
+  if (!processSetting(trueOrFalse("KILN_RELAY_DISCOVER_PUBLIC_IP", true))) {
     return "hostname"
   }
   const address = yield* discoverAddress().pipe(
@@ -807,163 +903,71 @@ async function discoverPublicIp(): Promise<string> {
   return address
 }
 
-function joinLink(environment: NodeJS.ProcessEnv): RelayJoinLink | null {
-  const value = environment.KILN_RELAY_JOIN?.trim()
-  if (!value) return null
-  const link = decodeRelayJoinLink(value)
-  if (!link) {
-    throw new Error(
-      "KILN_RELAY_JOIN must be the join link from Hearth's Add Relay dialog"
+const joinLink = matching(
+  "KILN_RELAY_JOIN",
+  (value) => decodeRelayJoinLink(value) !== null,
+  "KILN_RELAY_JOIN must be the join link from Hearth's Add Relay dialog"
+).pipe(
+  Config.map((value) => {
+    const link = decodeRelayJoinLink(value)
+    return link && Redacted.make(link)
+  }),
+  Config.withDefault(null)
+)
+
+const highEntropy = (value: string) => Buffer.byteLength(value) >= 32
+
+function bootstrapToken(read: Read): Redacted.Redacted<string> | null {
+  const file = read(optionalText("KILN_RELAY_BOOTSTRAP_TOKEN_FILE"))
+  if (!file) {
+    return read(
+      matching(
+        "KILN_RELAY_BOOTSTRAP_TOKEN",
+        highEntropy,
+        "KILN_RELAY_BOOTSTRAP_TOKEN must contain at least 32 bytes"
+      ).pipe(Config.map(Redacted.make), Config.withDefault(null))
     )
   }
-  return link
-}
-
-function bootstrapToken(environment: NodeJS.ProcessEnv): string | null {
-  const inline = environment.KILN_RELAY_BOOTSTRAP_TOKEN?.trim()
-  const file = environment.KILN_RELAY_BOOTSTRAP_TOKEN_FILE?.trim()
-  if (inline && file) {
+  if (
+    Option.isSome(
+      read(Config.option(Config.Redacted("KILN_RELAY_BOOTSTRAP_TOKEN")))
+    )
+  ) {
     throw new Error(
       "Configure only one of KILN_RELAY_BOOTSTRAP_TOKEN or KILN_RELAY_BOOTSTRAP_TOKEN_FILE"
     )
   }
-  const value = file ? readFileSync(file, "utf8").trim() : inline
-  return highEntropySecret(
-    value,
-    file ? "Relay bootstrap token file" : "KILN_RELAY_BOOTSTRAP_TOKEN"
-  )
+  const token = readFileSync(file, "utf8").trim()
+  if (!token) return null
+  if (!highEntropy(token)) {
+    throw new Error("Relay bootstrap token file must contain at least 32 bytes")
+  }
+  return Redacted.make(token)
 }
 
-function parsePort(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  defaultPort: number
-): number {
-  const configured = environment[name]?.trim()
-  const port = Number(configured || defaultPort)
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error(`${name} must be a valid TCP port`)
-  }
-  return port
-}
+const gamePortRange = matching(
+  "KILN_RELAY_GAME_PORT_RANGE",
+  (value) => {
+    const match = /^(\d{1,5})-(\d{1,5})$/u.exec(value)
+    const start = Number(match?.[1])
+    const end = Number(match?.[2])
+    return match !== null && start >= 1 && end <= 65_535 && start <= end
+  },
+  "KILN_RELAY_GAME_PORT_RANGE must be an ascending port range such as 30000-39999"
+).pipe(
+  Config.withDefault("30000-39999"),
+  Config.map((value) => {
+    const [start = 0, end = 0] = value.split("-").map(Number)
+    return { end, start }
+  })
+)
 
-function integerEnvironment(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number,
-  minimum: number,
-  maximum: number
-): number {
-  const configured = environment[name]?.trim()
-  const value = Number(configured || fallback)
-  if (!Number.isInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`)
-  }
-  return value
-}
-
-function positiveIntegerEnvironment(
-  environment: NodeJS.ProcessEnv,
-  name: string,
-  fallback: number
-): number {
-  const configured = environment[name]?.trim()
-  const value = Number(configured || fallback)
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${name} must be a positive integer`)
-  }
-  return value
-}
-
-function relayGamePortRange(environment: NodeJS.ProcessEnv): {
-  end: number
-  start: number
-} {
-  const configured =
-    environment.KILN_RELAY_GAME_PORT_RANGE?.trim() || "30000-39999"
-  const match = configured.match(/^(\d{1,5})-(\d{1,5})$/u)
-  const start = Number(match?.[1])
-  const end = Number(match?.[2])
-  if (
-    !match ||
-    !Number.isInteger(start) ||
-    !Number.isInteger(end) ||
-    start < 1 ||
-    end > 65_535 ||
-    start > end
-  ) {
-    throw new Error(
-      "KILN_RELAY_GAME_PORT_RANGE must be an ascending port range such as 30000-39999"
-    )
-  }
-  return { end, start }
-}
-
-function relayTlsMode(environment: NodeJS.ProcessEnv): RelayTlsMode {
-  const fallback =
-    environment.NODE_ENV === "production" ? "managed" : "development"
-  const value = environment.KILN_RELAY_TLS_MODE?.trim() || fallback
-  if (value !== "development" && value !== "external" && value !== "managed") {
-    throw new Error(
-      "KILN_RELAY_TLS_MODE must be development, external, or managed"
-    )
-  }
-  if (value === "development" && environment.NODE_ENV === "production") {
-    throw new Error("Development Relay TLS cannot be used in production")
-  }
-  if (
-    value === "external" &&
-    (!environment.KILN_RELAY_TLS_CERT_FILE?.trim() ||
-      !environment.KILN_RELAY_TLS_KEY_FILE?.trim())
-  ) {
-    throw new Error(
-      "External Relay TLS requires KILN_RELAY_TLS_CERT_FILE and KILN_RELAY_TLS_KEY_FILE"
-    )
-  }
-  return value
-}
-
-function sftpDevAuthentication(environment: NodeJS.ProcessEnv): boolean {
-  const enabled = booleanEnvironment(
-    environment.KILN_RELAY_SFTP_DEV_AUTH,
-    environment.NODE_ENV !== "production"
-  )
-  if (enabled && environment.NODE_ENV === "production") {
-    throw new Error("Development SFTP authentication cannot run in production")
-  }
-  return enabled
-}
-
-function reservedMemory(environment: NodeJS.ProcessEnv): number | null {
-  const value = environment.KILN_RELAY_RESERVED_MEMORY?.trim()
-  if (!value) return null
-  const bytes = Result.try(() => ramInBytes(value))
-  if (Result.isFailure(bytes)) {
-    throw new Error(
-      `KILN_RELAY_RESERVED_MEMORY must be a size like 3g, received ${value}`
-    )
-  }
-  return bytes.success
-}
-
-function booleanEnvironment(value: string | undefined, fallback: boolean) {
-  const normalized = value?.trim()
-  if (!normalized) return fallback
-  if (normalized === "true") return true
-  if (normalized === "false") return false
-  throw new Error(`Expected true or false, received ${value}`)
-}
-
-function highEntropySecret(
-  value: string | undefined,
-  name: string
-): string | null {
-  const secret = value?.trim() || null
-  if (secret && Buffer.byteLength(secret) < 32) {
-    throw new Error(`${name} must contain at least 32 bytes`)
-  }
-  return secret
-}
+const reservedMemory = matching(
+  "KILN_RELAY_RESERVED_MEMORY",
+  (value) => Result.isSuccess(Result.try(() => ramInBytes(value))),
+  (value) =>
+    `KILN_RELAY_RESERVED_MEMORY must be a size like 3g, received ${value}`
+).pipe(Config.map(ramInBytes), Config.withDefault(null))
 
 function formatUrlHost(value: string): string {
   return value.includes(":") && !value.startsWith("[") ? `[${value}]` : value

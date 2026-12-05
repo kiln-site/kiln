@@ -39,7 +39,24 @@ import {
   type RelayPlatformStatus,
   type RelayRecoveryCode,
 } from "@workspace/contracts"
-import { Effect, Fiber, Option, Result, Schema, Semaphore } from "effect"
+import {
+  environmentSettings,
+  matching,
+  port,
+  readSetting,
+  secret,
+  text,
+} from "@workspace/contracts/settings"
+import {
+  Config,
+  Effect,
+  Fiber,
+  Option,
+  Redacted,
+  Result,
+  Schema,
+  Semaphore,
+} from "effect"
 
 import type { ProvenContainer, ProvenHearth, RelayConfig } from "./config.js"
 import { createContainer, type ContainerSpec } from "./docker-container-spec.js"
@@ -136,7 +153,7 @@ const HEARTH_PASSTHROUGH_ENVIRONMENT = [
 /** What the operator chose, from the Relay's environment. */
 export interface PlatformInputs {
   /** First start only: an existing installation's, when moving it here. */
-  readonly authSecrets: string | null
+  readonly authSecrets: Redacted.Redacted<string> | null
   readonly bindAddress: string | null
   readonly cacheImage: string | null | undefined
   readonly databaseImage: string | null
@@ -150,39 +167,33 @@ export interface PlatformInputs {
 export function platformInputs(
   environment: NodeJS.ProcessEnv = process.env
 ): PlatformInputs {
-  const url = environment.KILN_URL?.trim() || null
+  const settings = environmentSettings(environment)
+  const read = <A>(config: Config.Config<A>) =>
+    Option.getOrNull(readSetting(Config.option(config), settings))
+  const url = read(text("KILN_URL"))
   if (url) platformUrl(url)
-  const port = environment.KILN_PLATFORM_HEARTH_PORT?.trim()
-  const parsedPort = port ? Number(port) : null
-  if (
-    parsedPort !== null &&
-    (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65_535)
-  ) {
-    throw new Error("KILN_PLATFORM_HEARTH_PORT must be a valid TCP port")
-  }
-  const cacheImage = environment.KILN_PLATFORM_CACHE_IMAGE?.trim()
-  const installationId = environment.KILN_INSTALLATION_ID?.trim() || null
-  if (installationId && !isKilnInstallationId(installationId)) {
-    throw new Error(
-      "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
-    )
-  }
+  const cacheImage = read(text("KILN_PLATFORM_CACHE_IMAGE"))
   return {
-    authSecrets: environment.BETTER_AUTH_SECRETS?.trim() || null,
-    bindAddress: environment.KILN_PLATFORM_HEARTH_BIND?.trim() || null,
+    authSecrets: read(secret("BETTER_AUTH_SECRETS", { trim: true })),
+    bindAddress: read(text("KILN_PLATFORM_HEARTH_BIND")),
     // `none` runs Hearth without a cache; unset means the default.
-    cacheImage:
-      cacheImage === "none" ? null : cacheImage ? cacheImage : undefined,
-    databaseImage: environment.KILN_PLATFORM_DATABASE_IMAGE?.trim() || null,
+    cacheImage: cacheImage === "none" ? null : (cacheImage ?? undefined),
+    databaseImage: read(text("KILN_PLATFORM_DATABASE_IMAGE")),
     environment: Object.fromEntries(
       HEARTH_PASSTHROUGH_ENVIRONMENT.flatMap((name) => {
         const value = environment[name]
         return value === undefined || value === "" ? [] : [[name, value]]
       })
     ),
-    hearthImage: environment.KILN_PLATFORM_HEARTH_IMAGE?.trim() || null,
-    installationId,
-    port: parsedPort,
+    hearthImage: read(text("KILN_PLATFORM_HEARTH_IMAGE")),
+    installationId: read(
+      matching(
+        "KILN_INSTALLATION_ID",
+        isKilnInstallationId,
+        "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
+      )
+    ),
+    port: read(port("KILN_PLATFORM_HEARTH_PORT")),
     url,
   }
 }
@@ -280,11 +291,16 @@ export function newPlatformState(
     phase: "installing",
     relay: { host: config.advertisedHost, port: config.port },
     secrets: {
-      authSecrets: inputs.authSecrets ?? `1:${platformSecret()}`,
+      authSecrets:
+        inputs.authSecrets !== null
+          ? Redacted.value(inputs.authSecrets)
+          : `1:${platformSecret()}`,
       bootstrapToken: platformSecret(),
       databasePassword: platformSecret(),
       databaseRootPassword: platformSecret(),
-      platformBackupKey: config.platformBackupKey ?? platformSecret(),
+      platformBackupKey: config.platformBackupKey
+        ? Redacted.value(config.platformBackupKey)
+        : platformSecret(),
       setupToken: platformSecret(),
     },
   }
@@ -2152,17 +2168,17 @@ function applyPlatformConfig(config: RelayConfig, state: PlatformState) {
   config.installationId = state.installationId
   config.installationIdConfigured = true
   // Hearth is given the record's token, so the Relay must expect it.
-  config.bootstrapToken = state.secrets.bootstrapToken
+  config.bootstrapToken = Redacted.make(state.secrets.bootstrapToken)
   // The record's key, which the recovery code people saved holds.
   if (
     config.platformBackupKey &&
-    config.platformBackupKey !== state.secrets.platformBackupKey
+    Redacted.value(config.platformBackupKey) !== state.secrets.platformBackupKey
   ) {
     console.warn(
       "KILN_PLATFORM_BACKUP_KEY differs from the installed Kiln's backup key; using the installed key, which its recovery code holds"
     )
   }
-  config.platformBackupKey = state.secrets.platformBackupKey
+  config.platformBackupKey = Redacted.make(state.secrets.platformBackupKey)
   config.platformEdge = platformEdge(config, state)
   // Players reach game servers at Hearth's host unless told otherwise.
   if (config.gameHostSource === "relay") {

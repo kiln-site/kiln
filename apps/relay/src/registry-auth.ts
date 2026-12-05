@@ -11,7 +11,13 @@ import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-import { Effect, Predicate, Result } from "effect"
+import { Config, Effect, Predicate, Result } from "effect"
+
+import {
+  environmentSettings,
+  readSetting,
+  text,
+} from "@workspace/contracts/settings"
 
 import { DOCKER_HUB, type ImageReference } from "./docker-reference.js"
 
@@ -33,8 +39,10 @@ interface AuthConfig {
 export function registryAuthHeader(
   reference: ImageReference
 ): Effect.Effect<string | undefined> {
-  const directory =
-    process.env.DOCKER_CONFIG?.trim() || join(homedir(), ".docker")
+  const directory = readSetting(
+    text("DOCKER_CONFIG").pipe(Config.withDefault(join(homedir(), ".docker"))),
+    environmentSettings(process.env)
+  )
   return Effect.tryPromise(() =>
     readFile(join(directory, "config.json"), "utf8")
   ).pipe(
