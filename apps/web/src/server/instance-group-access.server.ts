@@ -11,9 +11,15 @@ import {
   type NamedInstanceGroupMember,
 } from "@/effect/instance-groups"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { attachRelayOwnersEffect } from "@/effect/relay-owners"
 import { runAppEffect } from "@/effect/runtime"
-import { requireRelayPermission } from "@/lib/access-control"
+import {
+  isPlatformAdmin,
+  requireRelayPermission,
+  requireRelayPermissionEffect,
+} from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { resolveDisplayName } from "@/lib/display-name"
 import { requireDeleteConfirmation } from "@/lib/delete-confirmation.server"
 import type { AccessPermission } from "@/lib/permissions"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
@@ -64,6 +70,40 @@ function requireMemberPermission(
   })
 }
 
+// Grouping an instance changes how it is kept, as its name does, so it
+// takes the permission that renames it.
+const groups = {
+  app: "app.manage",
+  database: "database.delete",
+  server: "instance.configuration.write",
+} as const satisfies Record<InstanceGroupMember["kind"], AccessPermission>
+
+/** Requires that this person may put this member in a group or take it out. */
+export const requireGroupPermission = (
+  user: AuthenticatedUser,
+  member: InstanceGroupMember
+) =>
+  requireRelayPermissionEffect({
+    permission: groups[member.kind],
+    relayId: member.relayId,
+    user,
+    ...(member.kind === "app"
+      ? { appId: member.instanceId }
+      : member.kind === "database"
+        ? { databaseId: member.instanceId }
+        : { instanceId: member.instanceId }),
+  })
+
+/** Whether this person may group this member, without failing. */
+export const mayGroupMember = (
+  user: AuthenticatedUser,
+  member: InstanceGroupMember
+) =>
+  requireGroupPermission(user, member).pipe(
+    Effect.as(true),
+    Effect.catchTag("PermissionDeniedError", () => Effect.succeed(false))
+  )
+
 const may = (
   user: AuthenticatedUser,
   member: InstanceGroupMember,
@@ -101,8 +141,15 @@ export async function getInstanceGroupHandler(
     if (await may(user, member, "read")) members.push(member)
     canDelete &&= await may(user, member, "delete")
   }
+  const canRemove = await runAppEffect(
+    "instanceGroups.mayGroup",
+    mayGroupMember(user, found)
+  )
   return {
+    brick: group.brick,
     canDelete,
+    /** Whether this person may take the instance asked about out of it. */
+    canRemove,
     /** Members this person may not see. */
     hidden: group.members.length - members.length,
     id: group.id,
@@ -110,6 +157,40 @@ export async function getInstanceGroupHandler(
     name: group.name,
   }
 }
+
+/** Who made a group, as a group's page and the Groups table show them. */
+export interface InstanceGroupOwner {
+  /** Only for the person themself and platform administrators. */
+  email: string | null
+  id: string
+  name: string
+}
+
+/**
+ * Who made each group, in order: null for someone Hearth no longer knows.
+ * Like a Relay's owner, an email is shown only to platform administrators,
+ * and the viewer is named from their session.
+ */
+export const groupOwnersEffect = Effect.fn("instanceGroups.owners")(function* (
+  user: AuthenticatedUser,
+  groups: ReadonlyArray<Pick<InstanceGroup, "createdBy">>
+) {
+  const admin = isPlatformAdmin(user)
+  const owners = yield* attachRelayOwnersEffect(groups, admin)
+  return groups.map((group, index): InstanceGroupOwner | null => {
+    if (group.createdBy === user.id) {
+      return {
+        email: user.email,
+        id: user.id,
+        name: resolveDisplayName(user.name, user.email),
+      }
+    }
+    const owner = owners[index]
+    return owner?.ownerName
+      ? { email: owner.ownerEmail, id: group.createdBy, name: owner.ownerName }
+      : null
+  })
+})
 
 /**
  * Every group, as this person may see it: with the members they may read,
@@ -120,18 +201,24 @@ export async function listInstanceGroupsHandler(user: AuthenticatedUser) {
     "instanceGroups.list",
     listInstanceGroupsEffect()
   )
+  const owners = await runAppEffect(
+    "instanceGroups.owners",
+    groupOwnersEffect(user, groups)
+  )
   const seen = await Promise.all(
-    groups.map(async (group) => {
+    groups.map(async (group, index) => {
       const read = await Promise.all(
         group.members.map((member) => may(user, member, "read"))
       )
       const members = group.members.filter((_, index) => read[index])
       return {
+        brick: group.brick,
         /** Members this person may not see, so can't choose with it. */
         hidden: group.members.length - members.length,
         id: group.id,
         members,
         name: group.name,
+        owner: owners[index] ?? null,
       }
     })
   )
