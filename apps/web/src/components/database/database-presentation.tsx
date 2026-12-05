@@ -102,6 +102,11 @@ const engineProductNames: Record<DatabaseEngine, string> = {
   valkey: "Valkey",
 }
 
+/** The engine's full name, such as "PostgreSQL". */
+export function engineProductName(engine: DatabaseEngine): string {
+  return engineProductNames[engine]
+}
+
 // The engine and the version its image runs, such as "PostgreSQL 17".
 export function engineProductLabel(
   database: Pick<ManagedDatabase, "engine" | "image">

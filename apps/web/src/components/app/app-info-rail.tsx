@@ -43,7 +43,7 @@ import {
   InfoRailLink,
   InfoRailRow,
 } from "@/components/info-page"
-import { InfoRailGroupRow } from "@/components/instance-group"
+import { InstanceGroupRailCard } from "@/components/instance-groups/group-rail-card"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import { OwnerCard } from "@/components/owner-card"
 import { RelativeTime } from "@/components/relative-time"
@@ -61,6 +61,15 @@ import {
 // header.
 export function AppInfoRail({ app }: { app: App }) {
   const databases = app.savedDatabaseIds.length
+  const groupInstance = React.useMemo(
+    () => ({
+      id: app.id,
+      kind: "app" as const,
+      name: app.name,
+      relayId: app.relayId,
+    }),
+    [app.id, app.name, app.relayId]
+  )
   const notificationResource = React.useMemo(
     () => ({
       id: app.id,
@@ -93,9 +102,6 @@ export function AppInfoRail({ app }: { app: App }) {
         >
           Databases
         </InfoRailLink>
-        <InfoRailGroupRow
-          member={{ instanceId: app.id, kind: "app", relayId: app.relayId }}
-        />
         {app.permissions.includes("app.read") ? (
           <InfoRailLink
             to="/backups/runs"
@@ -112,6 +118,10 @@ export function AppInfoRail({ app }: { app: App }) {
         />
         <AppEnvironmentRow app={app} />
       </InfoRailGroup>
+      <InstanceGroupRailCard
+        canGroup={app.permissions.includes("app.manage")}
+        instance={groupInstance}
+      />
       <AppOwner appId={app.id} relayId={app.relayId} />
       <AppDeploymentCard app={app} />
       <ResourceNotificationsCard

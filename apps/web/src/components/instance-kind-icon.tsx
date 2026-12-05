@@ -8,6 +8,7 @@ import {
   Globe2,
   Group,
   HardDrive,
+  Layers,
   RadioTower,
   Server,
 } from "lucide-react"
@@ -43,6 +44,16 @@ export function GroupKindIcon({ className, ...props }: LucideProps) {
   return (
     <Group
       className={cn(className, "text-amber-600 dark:text-amber-300")}
+      {...props}
+    />
+  )
+}
+
+// Every instance of any kind, as one list.
+export function InstancesKindIcon({ className, ...props }: LucideProps) {
+  return (
+    <Layers
+      className={cn(className, "text-fuchsia-600 dark:text-fuchsia-300")}
       {...props}
     />
   )

@@ -821,7 +821,7 @@ const databasePendingCells: PendingInvitationCells = {
   relay: (invitation) => <DataTableTextCell value={invitation.relayName} />,
 }
 
-function EngineBadge({ engine }: { engine: DatabaseEngine }) {
+export function EngineBadge({ engine }: { engine: DatabaseEngine }) {
   return (
     <Badge
       variant="outline"

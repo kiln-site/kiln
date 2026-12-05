@@ -625,16 +625,15 @@ const AppActions = React.memo(function AppActions({
 
 // An app's primary web route. The Relay's routes come in one request, shared
 // by every app on it; each cell re-renders only when its own link changes.
-const AppLinkCell = React.memo(function AppLinkCell({
-  appId,
-  relayId,
-  tunnelName,
-}: {
-  appId: string
-  relayId: string
-  /** Its name in a tailnet, when that is its primary address. */
-  tunnelName: string | null
-}) {
+/**
+ * An App's primary domain and path, as `host/path`, or null without one.
+ * Skipped while `enabled` is false, as for an App a tailnet reaches.
+ */
+export function useAppPrimaryLink(
+  appId: string,
+  relayId: string,
+  enabled = true
+) {
   const selectLink = React.useCallback(
     (routes: Awaited<ReturnType<typeof getRelayWebRoutes>>) => {
       const own = (routes ?? [])
@@ -648,11 +647,24 @@ const AppLinkCell = React.memo(function AppLinkCell({
     },
     [appId]
   )
-  const { data: link } = useQuery({
+  return useQuery({
     ...relayWebRoutesQueryOptions(relayId),
-    enabled: tunnelName === null,
+    enabled,
     select: selectLink,
-  })
+  }).data
+}
+
+export const AppLinkCell = React.memo(function AppLinkCell({
+  appId,
+  relayId,
+  tunnelName,
+}: {
+  appId: string
+  relayId: string
+  /** Its name in a tailnet, when that is its primary address. */
+  tunnelName: string | null
+}) {
+  const link = useAppPrimaryLink(appId, relayId, tunnelName === null)
   if (tunnelName) {
     // Only its tailnet reaches it.
     return (

@@ -60,6 +60,7 @@ import { Route as AppInfraAppsRouteImport } from './routes/_app.infra.apps'
 import { Route as AppInfraDatabasesRouteImport } from './routes/_app.infra.databases'
 import { Route as AppInfraDeploymentsRouteImport } from './routes/_app.infra.deployments'
 import { Route as AppInfraDomainsRouteImport } from './routes/_app.infra.domains'
+import { Route as AppInfraGroupsRouteImport } from './routes/_app.infra.groups'
 import { Route as AppInfraOverviewRouteImport } from './routes/_app.infra.overview'
 import { Route as AppInfraPlatformRouteImport } from './routes/_app.infra.platform'
 import { Route as AppInfraRelaysRouteImport } from './routes/_app.infra.relays'
@@ -107,6 +108,8 @@ import { Route as AppDbDatabaseIdLogsRouteImport } from './routes/_app/db/$datab
 import { Route as AppDbDatabaseIdNetworkRouteImport } from './routes/_app/db/$databaseId.network'
 import { Route as AppDbDatabaseIdTerminalRouteImport } from './routes/_app/db/$databaseId.terminal'
 import { Route as AppDbDatabaseIdViewerRouteImport } from './routes/_app/db/$databaseId.viewer'
+import { Route as AppInfraGroupsGroupIdRouteImport } from './routes/_app.infra.groups.$groupId'
+import { Route as AppInfraInstancesIndexRouteImport } from './routes/_app.infra.instances.index'
 import { Route as AppInfraUpdatesIndexRouteImport } from './routes/_app.infra.updates.index'
 import { Route as AppInfraUpdatesChangelogRouteImport } from './routes/_app.infra.updates.changelog'
 import { Route as AppRelayRelayIdIndexRouteImport } from './routes/_app/relay/$relayId.index'
@@ -399,6 +402,11 @@ const AppInfraDomainsRoute = AppInfraDomainsRouteImport.update({
   path: '/domains',
   getParentRoute: () => AppInfraRoute,
 } as any)
+const AppInfraGroupsRoute = AppInfraGroupsRouteImport.update({
+  id: '/groups',
+  path: '/groups',
+  getParentRoute: () => AppInfraRoute,
+} as any)
 const AppInfraOverviewRoute = AppInfraOverviewRouteImport.update({
   id: '/overview',
   path: '/overview',
@@ -635,6 +643,16 @@ const AppDbDatabaseIdViewerRoute = AppDbDatabaseIdViewerRouteImport.update({
   id: '/viewer',
   path: '/viewer',
   getParentRoute: () => AppDbDatabaseIdRoute,
+} as any)
+const AppInfraGroupsGroupIdRoute = AppInfraGroupsGroupIdRouteImport.update({
+  id: '/$groupId',
+  path: '/$groupId',
+  getParentRoute: () => AppInfraGroupsRoute,
+} as any)
+const AppInfraInstancesIndexRoute = AppInfraInstancesIndexRouteImport.update({
+  id: '/instances/',
+  path: '/instances/',
+  getParentRoute: () => AppInfraRoute,
 } as any)
 const AppInfraUpdatesIndexRoute = AppInfraUpdatesIndexRouteImport.update({
   id: '/updates/',
@@ -881,6 +899,7 @@ export interface FileRoutesByFullPath {
   '/infra/databases': typeof AppInfraDatabasesRoute
   '/infra/deployments': typeof AppInfraDeploymentsRoute
   '/infra/domains': typeof AppInfraDomainsRoute
+  '/infra/groups': typeof AppInfraGroupsRouteWithChildren
   '/infra/overview': typeof AppInfraOverviewRoute
   '/infra/platform': typeof AppInfraPlatformRoute
   '/infra/relays': typeof AppInfraRelaysRoute
@@ -929,6 +948,7 @@ export interface FileRoutesByFullPath {
   '/db/$databaseId/network': typeof AppDbDatabaseIdNetworkRoute
   '/db/$databaseId/terminal': typeof AppDbDatabaseIdTerminalRoute
   '/db/$databaseId/viewer': typeof AppDbDatabaseIdViewerRoute
+  '/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
   '/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
@@ -959,6 +979,7 @@ export interface FileRoutesByFullPath {
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/app/$appId/': typeof AppAppAppIdIndexRoute
   '/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
+  '/infra/instances/': typeof AppInfraInstancesIndexRoute
   '/infra/updates/': typeof AppInfraUpdatesIndexRoute
   '/relay/$relayId/': typeof AppRelayRelayIdIndexRoute
   '/server/$serverId/': typeof AppServerServerIdIndexRoute
@@ -1010,6 +1031,7 @@ export interface FileRoutesByTo {
   '/infra/databases': typeof AppInfraDatabasesRoute
   '/infra/deployments': typeof AppInfraDeploymentsRoute
   '/infra/domains': typeof AppInfraDomainsRoute
+  '/infra/groups': typeof AppInfraGroupsRouteWithChildren
   '/infra/overview': typeof AppInfraOverviewRoute
   '/infra/platform': typeof AppInfraPlatformRoute
   '/infra/relays': typeof AppInfraRelaysRoute
@@ -1055,6 +1077,7 @@ export interface FileRoutesByTo {
   '/db/$databaseId/network': typeof AppDbDatabaseIdNetworkRoute
   '/db/$databaseId/terminal': typeof AppDbDatabaseIdTerminalRoute
   '/db/$databaseId/viewer': typeof AppDbDatabaseIdViewerRoute
+  '/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
   '/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
@@ -1085,6 +1108,7 @@ export interface FileRoutesByTo {
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/app/$appId': typeof AppAppAppIdIndexRoute
   '/db/$databaseId': typeof AppDbDatabaseIdIndexRoute
+  '/infra/instances': typeof AppInfraInstancesIndexRoute
   '/infra/updates': typeof AppInfraUpdatesIndexRoute
   '/relay/$relayId': typeof AppRelayRelayIdIndexRoute
   '/server/$serverId': typeof AppServerServerIdIndexRoute
@@ -1145,6 +1169,7 @@ export interface FileRoutesById {
   '/_app/infra/databases': typeof AppInfraDatabasesRoute
   '/_app/infra/deployments': typeof AppInfraDeploymentsRoute
   '/_app/infra/domains': typeof AppInfraDomainsRoute
+  '/_app/infra/groups': typeof AppInfraGroupsRouteWithChildren
   '/_app/infra/overview': typeof AppInfraOverviewRoute
   '/_app/infra/platform': typeof AppInfraPlatformRoute
   '/_app/infra/relays': typeof AppInfraRelaysRoute
@@ -1193,6 +1218,7 @@ export interface FileRoutesById {
   '/_app/db/$databaseId/network': typeof AppDbDatabaseIdNetworkRoute
   '/_app/db/$databaseId/terminal': typeof AppDbDatabaseIdTerminalRoute
   '/_app/db/$databaseId/viewer': typeof AppDbDatabaseIdViewerRoute
+  '/_app/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/_app/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
   '/_app/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
   '/_app/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
@@ -1223,6 +1249,7 @@ export interface FileRoutesById {
   '/api/telemetry/v1/$signal': typeof ApiTelemetryV1SignalRoute
   '/_app/app/$appId/': typeof AppAppAppIdIndexRoute
   '/_app/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
+  '/_app/infra/instances/': typeof AppInfraInstancesIndexRoute
   '/_app/infra/updates/': typeof AppInfraUpdatesIndexRoute
   '/_app/relay/$relayId/': typeof AppRelayRelayIdIndexRoute
   '/_app/server/$serverId/': typeof AppServerServerIdIndexRoute
@@ -1283,6 +1310,7 @@ export interface FileRouteTypes {
     | '/infra/databases'
     | '/infra/deployments'
     | '/infra/domains'
+    | '/infra/groups'
     | '/infra/overview'
     | '/infra/platform'
     | '/infra/relays'
@@ -1331,6 +1359,7 @@ export interface FileRouteTypes {
     | '/db/$databaseId/network'
     | '/db/$databaseId/terminal'
     | '/db/$databaseId/viewer'
+    | '/infra/groups/$groupId'
     | '/infra/updates/changelog'
     | '/relay/$relayId/$'
     | '/relay/$relayId/database'
@@ -1361,6 +1390,7 @@ export interface FileRouteTypes {
     | '/api/telemetry/v1/$signal'
     | '/app/$appId/'
     | '/db/$databaseId/'
+    | '/infra/instances/'
     | '/infra/updates/'
     | '/relay/$relayId/'
     | '/server/$serverId/'
@@ -1412,6 +1442,7 @@ export interface FileRouteTypes {
     | '/infra/databases'
     | '/infra/deployments'
     | '/infra/domains'
+    | '/infra/groups'
     | '/infra/overview'
     | '/infra/platform'
     | '/infra/relays'
@@ -1457,6 +1488,7 @@ export interface FileRouteTypes {
     | '/db/$databaseId/network'
     | '/db/$databaseId/terminal'
     | '/db/$databaseId/viewer'
+    | '/infra/groups/$groupId'
     | '/infra/updates/changelog'
     | '/relay/$relayId/$'
     | '/relay/$relayId/database'
@@ -1487,6 +1519,7 @@ export interface FileRouteTypes {
     | '/api/telemetry/v1/$signal'
     | '/app/$appId'
     | '/db/$databaseId'
+    | '/infra/instances'
     | '/infra/updates'
     | '/relay/$relayId'
     | '/server/$serverId'
@@ -1546,6 +1579,7 @@ export interface FileRouteTypes {
     | '/_app/infra/databases'
     | '/_app/infra/deployments'
     | '/_app/infra/domains'
+    | '/_app/infra/groups'
     | '/_app/infra/overview'
     | '/_app/infra/platform'
     | '/_app/infra/relays'
@@ -1594,6 +1628,7 @@ export interface FileRouteTypes {
     | '/_app/db/$databaseId/network'
     | '/_app/db/$databaseId/terminal'
     | '/_app/db/$databaseId/viewer'
+    | '/_app/infra/groups/$groupId'
     | '/_app/infra/updates/changelog'
     | '/_app/relay/$relayId/$'
     | '/_app/relay/$relayId/database'
@@ -1624,6 +1659,7 @@ export interface FileRouteTypes {
     | '/api/telemetry/v1/$signal'
     | '/_app/app/$appId/'
     | '/_app/db/$databaseId/'
+    | '/_app/infra/instances/'
     | '/_app/infra/updates/'
     | '/_app/relay/$relayId/'
     | '/_app/server/$serverId/'
@@ -2036,6 +2072,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInfraDomainsRouteImport
       parentRoute: typeof AppInfraRoute
     }
+    '/_app/infra/groups': {
+      id: '/_app/infra/groups'
+      path: '/groups'
+      fullPath: '/infra/groups'
+      preLoaderRoute: typeof AppInfraGroupsRouteImport
+      parentRoute: typeof AppInfraRoute
+    }
     '/_app/infra/overview': {
       id: '/_app/infra/overview'
       path: '/overview'
@@ -2365,6 +2408,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDbDatabaseIdViewerRouteImport
       parentRoute: typeof AppDbDatabaseIdRoute
     }
+    '/_app/infra/groups/$groupId': {
+      id: '/_app/infra/groups/$groupId'
+      path: '/$groupId'
+      fullPath: '/infra/groups/$groupId'
+      preLoaderRoute: typeof AppInfraGroupsGroupIdRouteImport
+      parentRoute: typeof AppInfraGroupsRoute
+    }
+    '/_app/infra/instances/': {
+      id: '/_app/infra/instances/'
+      path: '/instances'
+      fullPath: '/infra/instances/'
+      preLoaderRoute: typeof AppInfraInstancesIndexRouteImport
+      parentRoute: typeof AppInfraRoute
+    }
     '/_app/infra/updates/': {
       id: '/_app/infra/updates/'
       path: '/updates'
@@ -2665,11 +2722,24 @@ const AppBackupsRouteWithChildren = AppBackupsRoute._addFileChildren(
   AppBackupsRouteChildren,
 )
 
+interface AppInfraGroupsRouteChildren {
+  AppInfraGroupsGroupIdRoute: typeof AppInfraGroupsGroupIdRoute
+}
+
+const AppInfraGroupsRouteChildren: AppInfraGroupsRouteChildren = {
+  AppInfraGroupsGroupIdRoute: AppInfraGroupsGroupIdRoute,
+}
+
+const AppInfraGroupsRouteWithChildren = AppInfraGroupsRoute._addFileChildren(
+  AppInfraGroupsRouteChildren,
+)
+
 interface AppInfraRouteChildren {
   AppInfraAppsRoute: typeof AppInfraAppsRoute
   AppInfraDatabasesRoute: typeof AppInfraDatabasesRoute
   AppInfraDeploymentsRoute: typeof AppInfraDeploymentsRoute
   AppInfraDomainsRoute: typeof AppInfraDomainsRoute
+  AppInfraGroupsRoute: typeof AppInfraGroupsRouteWithChildren
   AppInfraOverviewRoute: typeof AppInfraOverviewRoute
   AppInfraPlatformRoute: typeof AppInfraPlatformRoute
   AppInfraRelaysRoute: typeof AppInfraRelaysRoute
@@ -2678,6 +2748,7 @@ interface AppInfraRouteChildren {
   AppInfraTunnelsRoute: typeof AppInfraTunnelsRoute
   AppInfraIndexRoute: typeof AppInfraIndexRoute
   AppInfraUpdatesChangelogRoute: typeof AppInfraUpdatesChangelogRoute
+  AppInfraInstancesIndexRoute: typeof AppInfraInstancesIndexRoute
   AppInfraUpdatesIndexRoute: typeof AppInfraUpdatesIndexRoute
 }
 
@@ -2686,6 +2757,7 @@ const AppInfraRouteChildren: AppInfraRouteChildren = {
   AppInfraDatabasesRoute: AppInfraDatabasesRoute,
   AppInfraDeploymentsRoute: AppInfraDeploymentsRoute,
   AppInfraDomainsRoute: AppInfraDomainsRoute,
+  AppInfraGroupsRoute: AppInfraGroupsRouteWithChildren,
   AppInfraOverviewRoute: AppInfraOverviewRoute,
   AppInfraPlatformRoute: AppInfraPlatformRoute,
   AppInfraRelaysRoute: AppInfraRelaysRoute,
@@ -2694,6 +2766,7 @@ const AppInfraRouteChildren: AppInfraRouteChildren = {
   AppInfraTunnelsRoute: AppInfraTunnelsRoute,
   AppInfraIndexRoute: AppInfraIndexRoute,
   AppInfraUpdatesChangelogRoute: AppInfraUpdatesChangelogRoute,
+  AppInfraInstancesIndexRoute: AppInfraInstancesIndexRoute,
   AppInfraUpdatesIndexRoute: AppInfraUpdatesIndexRoute,
 }
 

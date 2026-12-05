@@ -34,6 +34,8 @@ import {
 import {
   AppKindIcon,
   DatabaseKindIcon,
+  GroupKindIcon,
+  InstancesKindIcon,
   RelayKindIcon,
   ServerKindIcon,
   TunnelKindIcon,
@@ -56,6 +58,7 @@ export type InfrastructureDestinationAccess =
   | "deployments"
   | "domains"
   | "instance-read"
+  | "instances"
   | "manage-relays"
   | "sources"
   | "tunnels"
@@ -98,12 +101,30 @@ export const infrastructureDestinations = [
     to: "/infra/relays",
   },
   {
+    access: "instances",
+    group: "resources",
+    icon: InstancesKindIcon,
+    keywords: ["infrastructure", "all", "servers", "apps", "databases"],
+    label: "Instances",
+    to: "/infra/instances",
+  },
+  {
+    access: "instances",
+    group: "resources",
+    icon: GroupKindIcon,
+    keywords: ["infrastructure", "instance groups", "stacks"],
+    label: "Groups",
+    to: "/infra/groups",
+  },
+  {
     access: "database-read",
     group: "resources",
     icon: DatabaseKindIcon,
     keywords: ["infrastructure", "mysql"],
     label: "Databases",
     to: "/infra/databases",
+    // Listed under Instances; the link opens it filtered to this kind.
+    tab: false,
   },
   {
     access: "instance-read",
@@ -113,6 +134,8 @@ export const infrastructureDestinations = [
     // Users see "Game Servers"; the code keeps "servers". See AGENTS.md Naming.
     label: "Game Servers",
     to: "/infra/servers",
+    // Listed under Instances; the link opens it filtered to this kind.
+    tab: false,
   },
   {
     access: "app-read",
@@ -121,6 +144,8 @@ export const infrastructureDestinations = [
     keywords: ["infrastructure", "docker", "compose", "containers"],
     label: "Apps",
     to: "/infra/apps",
+    // Listed under Instances; the link opens it filtered to this kind.
+    tab: false,
   },
   {
     access: "tunnels",
@@ -158,6 +183,8 @@ export const infrastructureDestinations = [
   NavigationDestination & {
     access: InfrastructureDestinationAccess
     group: "network" | "overview" | "resources"
+    /** False for a list reached by its link but shown under another tab. */
+    tab?: boolean
   }
 >
 
@@ -856,6 +883,17 @@ export function canAccessInfrastructureDestination(
     return (
       hasScopedPermission(capabilities, "app.read", ["relay", "app"]) ||
       hasScopedPermission(capabilities, "instance.read", ["instance", "relay"])
+    )
+  }
+  if (destination.access === "instances") {
+    // Every game server, App and database together, and the groups they're
+    // in: open to anyone who can open any one kind's list.
+    return infrastructureDestinations.some(
+      (kind) =>
+        (kind.access === "app-read" ||
+          kind.access === "database-read" ||
+          kind.access === "instance-read") &&
+        canAccessInfrastructureDestination(capabilities, kind)
     )
   }
   // Each list also opens for people who can only create there; its create

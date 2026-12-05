@@ -1,12 +1,9 @@
 import * as React from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link, useNavigate } from "@tanstack/react-router"
-import { Boxes, CircleAlert, LoaderCircle, Trash2 } from "lucide-react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { CircleAlert, LoaderCircle, Trash2 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import {
-  Dialog,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -18,27 +15,17 @@ import {
   DeleteConfirmationFields,
   useDeleteConfirmation,
 } from "@/components/delete-confirmation-fields"
-import { InfoRailButton } from "@/components/info-page"
-import { InstanceCard } from "@/components/instance-card"
-import { instanceGroupQueryOptions, queryKeys } from "@/lib/query-options"
+import { queryKeys } from "@/lib/query-options"
 import {
   deleteInstanceGroup,
   type getInstanceGroup,
 } from "@/server/instance-groups"
 
-// The group an instance is part of, on its Info page: a row that names it,
-// and a dialog that lists what else is in it and deletes it. A group has no
-// page of its own yet.
+// Deleting a group, from its page: which members go with it, and the
+// confirmation.
 
 type Group = NonNullable<Awaited<ReturnType<typeof getInstanceGroup>>>
 type Member = Group["members"][number]
-
-/** Which instance's page this is. */
-export interface GroupMemberReference {
-  instanceId: string
-  kind: Member["kind"]
-  relayId: string
-}
 
 const kindNames = {
   app: "App",
@@ -49,186 +36,16 @@ const kindNames = {
 const memberName = (member: Member) =>
   member.name ?? `${kindNames[member.kind]} ${member.instanceId}`
 
-/** A rail row for an instance that is in a group. Nothing for one that isn't. */
-export const InfoRailGroupRow = React.memo(function InfoRailGroupRow({
-  member,
-}: {
-  member: GroupMemberReference
-}) {
-  const { data: group } = useQuery(instanceGroupQueryOptions(member))
-  const [open, setOpen] = React.useState(false)
-  if (!group) return null
-  return (
-    <>
-      <InfoRailButton
-        detail={<span className="truncate">{group.name}</span>}
-        leading={<Boxes />}
-        onClick={() => setOpen(true)}
-      >
-        Part of
-      </InfoRailButton>
-      {open ? (
-        <InstanceGroupDialog
-          current={member.instanceId}
-          group={group}
-          onOpenChange={setOpen}
-        />
-      ) : null}
-    </>
-  )
-})
-
-function InstanceGroupDialog({
-  current,
-  group,
-  onOpenChange,
-}: {
-  /** The member whose page it was opened from. */
-  current: string
-  group: Group
-  onOpenChange: (open: boolean) => void
-}) {
-  const [deleting, setDeleting] = React.useState(false)
-  return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
-        {deleting ? (
-          <DeleteGroupForm
-            current={current}
-            group={group}
-            onCancel={() => setDeleting(false)}
-            onDeleted={() => onOpenChange(false)}
-          />
-        ) : (
-          <>
-            <DialogHeader>
-              <DialogTitle>{group.name}</DialogTitle>
-              <DialogDescription>
-                Installed together, and kept together as a group.
-              </DialogDescription>
-            </DialogHeader>
-            <ul className="grid gap-1.5">
-              {group.members.map((member) => (
-                <li key={member.instanceId}>
-                  <MemberLink
-                    member={member}
-                    onNavigate={() => onOpenChange(false)}
-                  />
-                </li>
-              ))}
-            </ul>
-            {group.hidden > 0 ? (
-              <p className="type-meta text-muted-foreground">
-                {group.hidden === 1
-                  ? "One more member you can't see."
-                  : `${group.hidden} more members you can't see.`}
-              </p>
-            ) : null}
-            <DialogFooter>
-              {group.canDelete ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  className="text-destructive sm:mr-auto"
-                  onClick={() => setDeleting(true)}
-                >
-                  <Trash2 /> Delete group
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => onOpenChange(false)}
-              >
-                Close
-              </Button>
-            </DialogFooter>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-const memberRowClassName =
-  "flex w-full items-center rounded-lg border border-border/70 px-2.5 py-2 text-left transition-colors hover:bg-muted/40"
-
-function MemberLink({
-  member,
-  onNavigate,
-}: {
-  member: Member
-  onNavigate: () => void
-}) {
-  const card = (
-    <InstanceCard
-      instance={{
-        id: member.instanceId,
-        kind: member.kind,
-        relayId: member.relayId,
-      }}
-      meta={`${kindNames[member.kind]} · ${member.instanceId}`}
-      name={memberName(member)}
-      showFavorite={false}
-    />
-  )
-  switch (member.kind) {
-    case "app":
-      return (
-        <Link
-          className={memberRowClassName}
-          params={{ appId: member.instanceId }}
-          to="/app/$appId/info"
-          onClick={onNavigate}
-        >
-          {card}
-        </Link>
-      )
-    case "database":
-      return (
-        <Link
-          className={memberRowClassName}
-          params={{ databaseId: member.instanceId }}
-          to="/db/$databaseId/info"
-          onClick={onNavigate}
-        >
-          {card}
-        </Link>
-      )
-    case "server":
-      return (
-        <Link
-          className={memberRowClassName}
-          params={{ serverId: member.instanceId }}
-          to="/server/$serverId/info"
-          onClick={onNavigate}
-        >
-          {card}
-        </Link>
-      )
-  }
-}
-
-// Where each kind's list is, for when the page's own instance is deleted.
-const lists = {
-  app: "/infra/apps",
-  database: "/infra/databases",
-  server: "/infra/servers",
-} as const satisfies Record<Member["kind"], string>
-
-function DeleteGroupForm({
-  current,
+export function DeleteGroupForm({
   group,
   onCancel,
   onDeleted,
 }: {
-  current: string
-  group: Group
+  group: Pick<Group, "id" | "members" | "name">
   onCancel: () => void
   onDeleted: () => void
 }) {
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const confirmation = useDeleteConfirmation(group.name)
   // The members to delete with the group. None, until some are chosen:
   // forgetting a group mustn't cost a database by default.
@@ -244,9 +61,6 @@ function DeleteGroupForm({
         },
       }),
     onSuccess: async () => {
-      const here = doomed.find((member) => member.instanceId === current)
-      // Its own page has nothing left to show.
-      if (here) await navigate({ to: lists[here.kind] })
       onDeleted()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.apps.all }),

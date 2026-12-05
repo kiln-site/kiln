@@ -31,6 +31,7 @@ import {
 export type PendingInvitationCells = Readonly<
   Partial<Record<string, (invitation: ResourceInvitation) => ReactNode>>
 >
+type PendingResourceType = "instance" | "database" | "relay"
 type PendingInvitationColumns = ReadonlyArray<{
   id?: string
   meta?: DataTableColumnMeta
@@ -50,7 +51,8 @@ export const PendingResourceInvitations = memo(
     // the invitation; the rest show what each cell renders for it.
     cells: PendingInvitationCells
     columns: PendingInvitationColumns
-    resourceType: "instance" | "database" | "relay"
+    /** One kind of resource, or several in one table. */
+    resourceType: PendingResourceType | ReadonlyArray<PendingResourceType>
     searchStore: DataTableSearchStore
     visibleResourceKeys: ReadonlySet<string>
   }) {
@@ -59,10 +61,15 @@ export const PendingResourceInvitations = memo(
       searchStore.getNormalizedSnapshot,
       searchStore.getNormalizedServerSnapshot
     )
+    const types =
+      typeof resourceType === "string" ? [resourceType] : resourceType
+    const typesKey = types.join(",")
     const select = useMemo(
-      () => (rows: Array<ResourceInvitation>) =>
-        rows.filter((row) => row.scope.resourceType === resourceType),
-      [resourceType]
+      () => (rows: Array<ResourceInvitation>) => {
+        const wanted = typesKey.split(",")
+        return rows.filter((row) => wanted.includes(row.scope.resourceType))
+      },
+      [typesKey]
     )
     const query = useQuery({ ...myInvitationsQueryOptions(), select })
     const routeInvitation = useRouterState({
