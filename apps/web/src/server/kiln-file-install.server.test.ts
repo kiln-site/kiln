@@ -622,7 +622,28 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           const storeId = made?.database_id ?? ""
           relay.jobs.length = 0
 
+          // Another instance connected to it too: not the file's to move.
+          const member = (id: string, kind: string) => ({
+            attached: true,
+            hostnames: [],
+            id,
+            kind,
+            pendingHostnames: [],
+            saved: true,
+          })
+          const there = relay.databases.get(storeId) ?? {}
+          relay.databases.set(storeId, {
+            ...there,
+            members: [member(appId, "app"), member("d".repeat(12), "app")],
+          })
           kilnFile = store("11.8")
+          assert.include(yield* deployed(appId, "a"), "other instances")
+          assert.deepStrictEqual(relay.jobs, [])
+
+          relay.databases.set(storeId, {
+            ...there,
+            members: [member(appId, "app")],
+          })
           assert.isNull(yield* deployed(appId, "a"))
           assert.deepStrictEqual(relay.jobs, [`deploy:${storeId}:11.8`])
 

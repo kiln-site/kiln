@@ -282,14 +282,14 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     const bound: Record<string, string> = {}
     const make: Array<KilnDatabaseToMake> = []
     const move: Array<KilnDatabaseToMove> = []
-    // What each database there answers now, such as its version: its
-    // Relay's to say.
+    // Each database there as its Relay has it now: its answers, such as
+    // its version, and what else is connected to it.
     const relay = yield* promiseEffect(() => requiredRelay(relayId))
-    const answered = new Map(
+    const listed = new Map(
       Object.keys(follows.databases).length === 0
         ? []
         : (yield* listRelayDatabasesEffect(relay)).map(
-            ({ id, variables }) => [id, variables] as const
+            (database) => [database.id, database] as const
           )
     )
     for (const [key, { engine, source }] of Object.entries(bricks)) {
@@ -305,7 +305,8 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
             })
       if (databaseId !== undefined && kept !== null) {
         bound[key] = databaseId
-        const now = answered.get(databaseId) ?? {}
+        const there = listed.get(databaseId)
+        const now = there?.variables ?? {}
         for (const [name, value] of Object.entries(database.inputs)) {
           const was = now[name]
           if (was === undefined || String(was) === String(value)) continue
@@ -322,6 +323,16 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
           if (problem !== null) {
             return yield* new KilnFileError({
               message: `${path}: databases.${key}: ${problem}`,
+            })
+          }
+          // Another instance's database too isn't one App's file's to
+          // move: its owner moves it, from its own page.
+          const shared = there?.members.some(
+            (member) => member.kind !== "app" || member.id !== input.appId
+          )
+          if (shared) {
+            return yield* new KilnFileError({
+              message: `${path}: databases.${key} is connected to other instances too, so the file can't move its version. Move it from the database's page, or put the version back.`,
             })
           }
           // Its own Brick's revision now, which offers that version.

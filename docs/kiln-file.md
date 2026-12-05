@@ -269,7 +269,9 @@ A database moves to a newer `version` as its Brick's update does: the
 revision its catalog has now, which offers that version, is installed with
 the new answer, and its container is replaced over the same data, with
 the same login. It takes the database's `instance.deploy` of the App's
-owner. Nothing goes back to an older release, which may not open the data
+owner. A database other instances are connected to as well isn't one
+App's file's to move: the deployment fails, and its owner moves it from its
+own page. Nothing goes back to an older release, which may not open the data
 a newer one wrote, and a Postgres database keeps its major version: its
 data moves to another only through `pg_upgrade`. For that, make a new
 database under another key and move the data to it. Back up a database
