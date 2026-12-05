@@ -91,15 +91,12 @@ export function claimPreparedProvisioning(input: {
 }
 
 /**
- * Where the databases among `ids` stand on their Relay: those it is still
- * making, and those it failed to make, by name. One it doesn't list is
- * neither, and nothing is read for none.
+ * The databases a Relay runs, as it lists them now: none when what it
+ * answers can't be read as them.
  */
-export const databasesProvisioningEffect = Effect.fnUntraced(function* (
-  relay: PersistedRelay,
-  ids: ReadonlyArray<string>
+export const listRelayDatabasesEffect = Effect.fnUntraced(function* (
+  relay: PersistedRelay
 ) {
-  if (ids.length === 0) return { failed: [], waiting: [] }
   const { relayRpc } = yield* Effect.promise(
     () => import("@/lib/relay-connection")
   )
@@ -114,7 +111,20 @@ export const databasesProvisioningEffect = Effect.fnUntraced(function* (
       }),
   })
   const parsed = relayManagedDatabaseSchema.array().safeParse(response)
-  const listed = (parsed.success ? parsed.data : []).filter(({ id }) =>
+  return parsed.success ? parsed.data : []
+})
+
+/**
+ * Where the databases among `ids` stand on their Relay: those it is still
+ * making, and those it failed to make, by name. One it doesn't list is
+ * neither, and nothing is read for none.
+ */
+export const databasesProvisioningEffect = Effect.fnUntraced(function* (
+  relay: PersistedRelay,
+  ids: ReadonlyArray<string>
+) {
+  if (ids.length === 0) return { failed: [], waiting: [] }
+  const listed = (yield* listRelayDatabasesEffect(relay)).filter(({ id }) =>
     ids.includes(id)
   )
   return {
