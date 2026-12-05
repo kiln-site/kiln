@@ -24,3 +24,4 @@ recipes:
   - bricks/wordpress.yml
   - bricks/beszel.yml
   - bricks/beszel-agent.yml
+  - bricks/grafana-stack.yml

@@ -203,8 +203,11 @@ export function describeAppStorage(input: AppStorageInput): AppStorage {
   ]
   const mounts = unchecked.map((mount) => ({
     ...mount,
+    // What Compose copies in no container shows as a mount.
     awaitsDeploy:
-      !input.deploying && mountAwaitsDeploy(input.containers, mount.wanted),
+      !input.deploying &&
+      !(mount.origin.kind === "compose" && mount.origin.mount.copied) &&
+      mountAwaitsDeploy(input.containers, mount.wanted),
   }))
   // A Compose file's own anonymous volumes are mounts already.
   const unkept = input.unkept.filter(
