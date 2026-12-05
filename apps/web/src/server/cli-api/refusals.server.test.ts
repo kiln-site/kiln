@@ -13,7 +13,8 @@ import { cliRefusal } from "./errors.server"
 // the file; the CLI is told only what Hearth wrote.
 
 const marker = "kiln-marker-7f3a"
-const unclosed = `format: kiln.file/v1\nenvironment: { TOKEN: ${marker}\n`
+// A key given twice, which the parser names in its account.
+const twice = `format: kiln.file/v1\nenvironment:\n  ${marker}: a\n  ${marker}: b\n`
 
 // A file that parses, with a limit below what a container needs.
 const small = `format: kiln.file/v1\nbuild: { type: dockerfile, path: Dockerfile }\nlimits: { memory: 1K }\n`
@@ -35,7 +36,7 @@ const github = vi.fn(async (input: RequestInfo | URL) => {
         { status: 451 }
       )
     case "/repos/octo/site/contents/kiln.yaml":
-      return file(unclosed)
+      return file(twice)
     case "/repos/octo/site/contents/kiln.yml":
       return file(small)
     default:

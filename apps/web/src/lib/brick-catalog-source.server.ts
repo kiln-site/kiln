@@ -10,6 +10,7 @@ import {
   kilnDefaultEmberImage,
   brickCatalogDocumentSchema,
   brickRecipeSchema,
+  parseYaml,
   readBrickRecipe,
   relayCatalogSchema,
   resolveKilnGitRepository,
@@ -22,7 +23,6 @@ import type {
   RelayCatalog,
 } from "@workspace/contracts"
 import { Effect, Result } from "effect"
-import { parseDocument } from "yaml"
 
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import {
@@ -93,7 +93,7 @@ export async function loadBrickCatalogSource(
     deadline
   )
   const document = brickCatalogDocumentSchema.parse(
-    parseYaml(
+    readYaml(
       await readDocument(
         resolvedSource.catalogUrl,
         resolvedSource.catalogUrl,
@@ -190,7 +190,7 @@ async function readRecipe(
   signal: AbortSignal
 ): Promise<BrickRecipe> {
   const read = readBrickRecipe(
-    parseYaml(await readDocument(source, catalog, allowFile, signal), source)
+    readYaml(await readDocument(source, catalog, allowFile, signal), source)
   )
   if (!read.success) {
     throw new Error(
@@ -783,17 +783,11 @@ function githubCatalogRevisionUrl(
   return `${resolveKilnGitRepository(repository)}/blob/${sha}/${path.replace(/^\/+/, "")}`
 }
 
-function parseYaml(text: string, source: URL): unknown {
-  const document = parseDocument(text, {
-    prettyErrors: true,
-    uniqueKeys: true,
-  })
-  if (document.errors.length > 0) {
-    throw new Error(
-      `${source.href}: ${document.errors[0]?.message ?? "Invalid YAML"}`
-    )
-  }
-  return document.toJS({ maxAliasCount: 20 })
+function readYaml(text: string, source: URL): unknown {
+  return Result.getOrThrowWith(
+    parseYaml(text),
+    (reason) => new Error(`${source.href}: ${reason}`)
+  )
 }
 
 async function readDocument(

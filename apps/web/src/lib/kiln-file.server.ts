@@ -9,6 +9,7 @@ import {
   appEnvironmentVariables,
   appEnvironmentWith,
   kilnFileNames,
+  parseYaml,
   readKilnFile,
   type AppConfig,
   type AppMount,
@@ -16,7 +17,6 @@ import {
   type KilnMount,
 } from "@workspace/contracts"
 import { Effect, Result } from "effect"
-import { parseDocument } from "yaml"
 
 import { ExternalServiceError, KilnFileError } from "@/effect/errors"
 import {
@@ -74,31 +74,22 @@ function documentOf(
   path: string,
   text: string
 ): { document: unknown } | { problem: string; diagnostic: string } {
-  const unparsed = (problem: string) => (cause: unknown) => ({
-    diagnostic: cause instanceof Error ? cause.message : String(cause),
-    problem,
+  const format = path.endsWith(".json") ? "JSON" : "YAML"
+  const parsed =
+    format === "JSON"
+      ? Result.try({
+          try: () => JSON.parse(text) as unknown,
+          catch: (cause) =>
+            cause instanceof Error ? cause.message : String(cause),
+        })
+      : parseYaml(text)
+  return Result.match(parsed, {
+    onFailure: (diagnostic) => ({
+      diagnostic,
+      problem: `It isn't valid ${format}`,
+    }),
+    onSuccess: (document) => ({ document }),
   })
-  if (path.endsWith(".json")) {
-    return Result.try({
-      try: () => ({ document: JSON.parse(text) as unknown }),
-      catch: unparsed("It isn't valid JSON"),
-    }).pipe(Result.merge)
-  }
-  const document = parseDocument(text, { prettyErrors: true, uniqueKeys: true })
-  const [error] = document.errors
-  if (error) {
-    const at = error.linePos?.[0]
-    return {
-      diagnostic: error.message,
-      problem: at
-        ? `It isn't valid YAML at line ${at.line}, column ${at.col}`
-        : "It isn't valid YAML",
-    }
-  }
-  return Result.try({
-    try: () => ({ document: document.toJS({ maxAliasCount: 20 }) as unknown }),
-    catch: unparsed("It isn't valid YAML"),
-  }).pipe(Result.merge)
 }
 
 /** The Kiln file at a path of a repository, at a branch or commit. */
