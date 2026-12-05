@@ -108,7 +108,8 @@ async function composeConfigCommand(): Promise<() => Promise<void>> {
     join(bin, "docker-compose"),
     [
       "#!/usr/bin/env node",
-      `const { parse } = require("module").createRequire(${JSON.stringify(relay)})("yaml")`,
+      `const { Yaml } = require("module").createRequire(${JSON.stringify(relay)})("effect/encoding")`,
+      "const parse = (text) => Yaml.parse(text).success",
       "const args = process.argv.slice(2)",
       'if (args.at(-3) !== "config") process.exit(1)',
       'let input = ""',

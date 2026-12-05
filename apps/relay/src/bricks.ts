@@ -5,7 +5,6 @@ import { isIP } from "node:net"
 import { dirname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { parseDocument } from "yaml"
 import { Effect, Result } from "effect"
 import {
   brickAnswers,
@@ -17,6 +16,7 @@ import {
   brickRecipeV1Schema,
   fillBrickTemplate,
   latestVelocityVersion,
+  parseYaml,
   readBrickRecipe,
   relayCatalogSchema,
   databaseBrickProblem,
@@ -203,7 +203,7 @@ export class BrickCatalog {
       )
     }
     const parsed = readBrickRecipe(
-      parseYaml(await readDocument(source, this.#catalogUrl), source)
+      readYaml(await readDocument(source, this.#catalogUrl), source)
     )
     if (!parsed.success) {
       throw recipeFailure(
@@ -726,7 +726,7 @@ export function resolveBrick(
 
 function parseCatalog(text: string): BrickCatalogDocument {
   const source = new URL("https://catalog.invalid/catalog.yml")
-  const parsed = brickCatalogDocumentSchema.safeParse(parseYaml(text, source))
+  const parsed = brickCatalogDocumentSchema.safeParse(readYaml(text, source))
   if (!parsed.success) {
     throw recipeFailure(
       "invalid_catalog",
@@ -742,19 +742,10 @@ function parseCatalog(text: string): BrickCatalogDocument {
   return parsed.data
 }
 
-function parseYaml(text: string, source: URL): unknown {
-  const document = parseDocument(text, {
-    prettyErrors: true,
-    uniqueKeys: true,
-  })
-  if (document.errors.length > 0) {
-    throw recipeFailure(
-      "invalid_yaml",
-      source.href,
-      document.errors[0]?.message ?? "Invalid YAML"
-    )
-  }
-  return document.toJS({ maxAliasCount: 20 })
+function readYaml(text: string, source: URL): unknown {
+  return Result.getOrThrowWith(parseYaml(text), (reason) =>
+    recipeFailure("invalid_yaml", source.href, reason)
+  )
 }
 
 async function readDocument(

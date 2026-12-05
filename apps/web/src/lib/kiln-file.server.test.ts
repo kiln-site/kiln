@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs"
 import {
   defaultAppConfig,
+  parseYaml,
   readKilnFile,
   type AppConfig,
 } from "@workspace/contracts"
+import { Result } from "effect"
 import { assert, describe, it } from "vite-plus/test"
-import { parse } from "yaml"
 
 import {
   kilnConfiguration,
@@ -144,7 +145,7 @@ describe("the Kiln file's spec", () => {
       "utf8"
     )
     const example = /```yaml\n([\s\S]*?)```/u.exec(spec)?.[1] ?? ""
-    const read = readKilnFile(parse(example))
+    const read = readKilnFile(Result.getOrThrow(parseYaml(example)))
     if ("problem" in read) throw new Error(read.problem)
     const made = kilnConfiguration({
       app,
