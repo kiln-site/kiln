@@ -62,11 +62,11 @@ export const kilnDatabaseBricksEffect = Effect.fn("KilnFile.databases.bricks")(
 )
 
 /**
- * The engine of a database bound to one the file names, as Hearth keeps
- * it: null once it is deleted. One of another engine than the file says is
- * refused, since its data can't become that engine's.
+ * A database bound to one the file names, as Hearth keeps it: null once it
+ * is deleted. One of another engine than the file says is refused, since
+ * its data can't become that engine's.
  */
-export const kilnBoundEngineEffect = Effect.fn("KilnFile.databases.bound")(
+export const kilnBoundDatabaseEffect = Effect.fn("KilnFile.databases.bound")(
   function* (
     relayId: string,
     databaseId: string,
@@ -79,7 +79,7 @@ export const kilnBoundEngineEffect = Effect.fn("KilnFile.databases.bound")(
         message: `${expected.path}: ${expected.key} is a ${record.engine} database, so it can't become ${expected.engine}. Give the ${expected.engine} one another key.`,
       })
     }
-    return record.engine
+    return record
   }
 )
 
@@ -118,20 +118,25 @@ export const kilnDatabaseCreateInput = (
 
 /**
  * What the databases a Kiln file names take of whoever has them made,
- * connected or disconnected, as doing each by hand does: making one takes
- * `database.create`; connecting an App to one already there, and copying
- * its login into the App, takes its `database.network.write` and
- * `database.credentials.read`; disconnecting one, its
- * `database.network.write`.
+ * connected, disconnected or deployed again, as doing each by hand does:
+ * making one takes `database.create`; connecting an App to one already
+ * there, and copying its login into the App, takes its
+ * `database.network.write` and `database.credentials.read`; disconnecting
+ * one, its `database.network.write`; deploying one again on a newer
+ * version, its `instance.deploy`.
  */
 export async function requireKilnDatabaseAccess(
   user: AuthenticatedUser,
   relayId: string,
   changes: {
+    /** Those it deploys again. */
+    deploy?: ReadonlyArray<string>
     /** Those it disconnects. */
     disconnect?: ReadonlyArray<string>
     /** Whether any is made. */
     make: boolean
+    /** Those whose login is copied into an App again. */
+    read?: ReadonlyArray<string>
     /** Those already there that an App is connected to. */
     use?: ReadonlyArray<string>
   }
@@ -143,9 +148,17 @@ export async function requireKilnDatabaseAccess(
         { databaseId, permission: "database.network.write" as const },
         { databaseId, permission: "database.credentials.read" as const },
       ]),
+      ...(changes.read ?? []).map((databaseId) => ({
+        databaseId,
+        permission: "database.credentials.read" as const,
+      })),
       ...(changes.disconnect ?? []).map((databaseId) => ({
         databaseId,
         permission: "database.network.write" as const,
+      })),
+      ...(changes.deploy ?? []).map((databaseId) => ({
+        databaseId,
+        permission: "instance.deploy" as const,
       })),
     ]
   for (const need of required) {

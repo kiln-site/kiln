@@ -437,6 +437,7 @@ const seedFollowed = (followed: string, relayCreator: boolean) =>
       kilnFile: {
         commit: "",
         databases: {},
+        disconnect: {},
         environment: [],
         holds: [],
         limits: {},

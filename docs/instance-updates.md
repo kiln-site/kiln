@@ -163,7 +163,10 @@ source, with the answers the instance already has:
   first given it: the variables it takes its name, user, password and root
   password from are carried over, never made again. The Relay refuses a
   revision that keeps its data somewhere else, listens on another port, or
-  is another engine, and changes nothing.
+  is another engine, and changes nothing. A followed
+  [Kiln file](kiln-file.md#databases) that raises a database's version
+  installs the same way, with that one answer changed; the Relay refuses
+  an older version, and another Postgres major, the same way.
 
 A recipe the saved answers no longer fit is refused the same way before
 anything stops: a new question with no default, or an answer the Brick no

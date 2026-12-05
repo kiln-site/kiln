@@ -1,4 +1,7 @@
-import type { KilnFile } from "@workspace/contracts"
+import {
+  databaseVersionChangeProblem,
+  type KilnFile,
+} from "@workspace/contracts"
 import { Effect } from "effect"
 import {
   loadAppGitHubSourceEffect,
@@ -19,6 +22,7 @@ import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { developmentBypassUserId } from "@/lib/development-bypass"
 import { dnsKey } from "@/lib/dns-operations"
+import { listRelayDatabasesEffect } from "@/lib/provisioning.server"
 import {
   kilnConfiguration,
   kilnConfigurationProblem,
@@ -33,14 +37,18 @@ import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
 import { requireKilnSettings } from "@/server/kiln-file-install.server"
 import {
-  changeKilnFileDatabasesEffect,
+  disconnectKilnFileDatabasesEffect,
+  prepareKilnFileDatabasesEffect,
   type KilnDatabaseToMake,
+  type KilnDatabaseToMove,
 } from "@/server/kiln-file-database-changes.server"
+import { requiredRelay } from "@/server/managed-database-access"
 import {
-  kilnBoundEngineEffect,
+  kilnBoundDatabaseEffect,
   kilnConnectedEnvironmentEffect,
   kilnConnectedNames,
   kilnDatabaseBricksEffect,
+  requireKilnDatabaseAccess,
 } from "@/server/kiln-file-databases.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { usable } from "@/server/kiln-file.server"
@@ -149,18 +157,41 @@ const applyKilnFile = resourceOperation({
         )
       )
     )
+    const at = {
+      appId: app.appId,
+      appName: app.name,
+      path,
+      relayId: relay.id,
+    }
     // Before its configuration names them, and before anything else is
     // saved: one that can't be made or connected leaves the App as it was.
+    // The login of each is copied into it again, which takes what reading
+    // it does.
+    const made = new Set(databases.make.map(({ id }) => id))
     connected = await runAppEffect(
       "kilnFile.databases.change",
-      changeKilnFileDatabasesEffect(user, {
-        appId: app.appId,
-        appName: app.name,
-        disconnect: databases.disconnect,
-        make: databases.make,
-        path,
-        relayId: relay.id,
-      }).pipe(
+      promiseEffect(() =>
+        requireKilnDatabaseAccess(user, relay.id, {
+          make: false,
+          disconnect: Object.values(databases.disconnect).filter(
+            (id) => !Object.values(databases.bound).includes(id)
+          ),
+          read: Object.values(databases.bound).filter((id) => !made.has(id)),
+        })
+      ).pipe(
+        Effect.mapError(
+          () =>
+            new KilnFileError({
+              message: `${path} connects this App to databases whose logins its owner may not read, or disconnects one they may not. Give them that, or change the file.`,
+            })
+        ),
+        Effect.andThen(
+          prepareKilnFileDatabasesEffect(user, at, {
+            connect: databases.connect,
+            make: databases.make,
+            move: databases.move,
+          })
+        ),
         Effect.andThen(
           kilnConnectedEnvironmentEffect(
             relay.id,
@@ -175,7 +206,12 @@ const applyKilnFile = resourceOperation({
     planned = configured(follows, app.config)
     planned.changes.push(
       ...databases.make.map(({ key }) => `Makes and connects database ${key}`),
-      ...databases.dropped.map((key) => `Disconnects database ${key}`)
+      ...databases.dropped.map(
+        (key) => `Disconnects database ${key} once this deploys`
+      ),
+      ...databases.move.map(
+        ({ key, version }) => `Moves database ${key} to version ${version}`
+      )
     )
     // Before its configuration says it mounts them. A volume its Relay
     // won't make, as one being deleted just then, is said by the file.
@@ -227,6 +263,7 @@ const applyKilnFile = resourceOperation({
                   ...next.held,
                   commit: input.commit,
                   databases: databases.bound,
+                  disconnect: databases.disconnect,
                   path,
                   primary: input.file.routes.some((route) => route.primary),
                 },
@@ -258,50 +295,196 @@ const applyKilnFile = resourceOperation({
 
 // The database each key of a followed file is bound to: the same as when
 // it was made or chosen, or one this commit makes, by an ID reserved for
-// the App, the key and the commit, so this commit's deployment run again
+// the App, the key and the commit last applied, so a deployment run again
 // finds the one it made. One bound but deleted since is made again. One
-// the file no longer names is disconnected and kept. One it says is of
-// another engine is refused, and the App stays as it was.
+// the file no longer names, and no other key does, is disconnected and
+// kept. One it says is of
+// another engine is refused, and the App stays as it was. One it gives a
+// newer version moves to it, as its own Brick's revision does; any other
+// change to its inputs, which it was made with, is refused.
 const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
   function* (follows: AppKilnFile, input: ApplyKilnFileInput) {
     const { path } = follows
     const { file, relayId } = input
     const bricks = yield* kilnDatabaseBricksEffect(file, path)
     const bound: Record<string, string> = {}
+    const connect: Array<string> = []
     const make: Array<KilnDatabaseToMake> = []
+    const versions = new Map<string, unknown>()
+    const move: Array<KilnDatabaseToMove> = []
+    // Each database there as its Relay has it now: its answers, such as
+    // its version, and what else is connected to it.
+    const relay = yield* promiseEffect(() => requiredRelay(relayId))
+    const listed = new Map(
+      Object.keys(follows.databases).length === 0 &&
+        Object.keys(follows.disconnect).length === 0
+        ? []
+        : (yield* listRelayDatabasesEffect(relay)).map(
+            (database) => [database.id, database] as const
+          )
+    )
     for (const [key, { engine, source }] of Object.entries(bricks)) {
-      const databaseId = follows.databases[key]
+      const database = file.databases[key]!
+      // One dropped by a commit that never deployed is bound again.
+      const databaseId = follows.databases[key] ?? follows.disconnect[key]
       const kept =
         databaseId === undefined
           ? null
-          : yield* kilnBoundEngineEffect(relayId, databaseId, {
+          : yield* kilnBoundDatabaseEffect(relayId, databaseId, {
               engine,
               key,
               path,
             })
       if (databaseId !== undefined && kept !== null) {
         bound[key] = databaseId
+        const there = listed.get(databaseId)
+        // Connected again, as a deployment that stopped before it was
+        // left it.
+        if (
+          there !== undefined &&
+          !connect.includes(databaseId) &&
+          !there.members.some(
+            (member) =>
+              member.kind === "app" && member.id === input.appId && member.saved
+          )
+        ) {
+          connect.push(databaseId)
+        }
+        // Two keys naming one database name one version of it.
+        const version = database.inputs.version
+        const other =
+          version === undefined ? undefined : versions.get(databaseId)
+        if (other !== undefined && String(other) !== String(version)) {
+          return yield* new KilnFileError({
+            message: `${path}: databases.${key} is the database another key names, at another version. Give them the same one.`,
+          })
+        }
+        if (version !== undefined) versions.set(databaseId, version)
+        const now = there?.variables ?? {}
+        for (const [name, value] of Object.entries(database.inputs)) {
+          const was = now[name]
+          if (was === undefined || String(was) === String(value)) continue
+          if (name !== "version") {
+            return yield* new KilnFileError({
+              message: `${path}: databases.${key}.inputs.${name} is what the database was made with, and can't change. Put it back, or give a new one another key.`,
+            })
+          }
+          const problem = databaseVersionChangeProblem(
+            engine,
+            String(was),
+            String(value)
+          )
+          if (problem !== null) {
+            return yield* new KilnFileError({
+              message: `${path}: databases.${key}: ${problem}`,
+            })
+          }
+          // Its own Brick's revision now, which offers that version, once
+          // for a database two keys name.
+          if (move.some((other) => other.id === databaseId)) continue
+          move.push({
+            brick: kept.brickId,
+            id: databaseId,
+            key,
+            version: String(value),
+          })
+        }
         continue
       }
+      // The same one for every commit until one is applied, so a
+      // deployment that stopped after making it is followed by one that
+      // uses it; one deleted since is made anew.
       const id = yield* reserveInstanceIdEffect(
         "database",
-        `app.kilnFile.database:${input.appId}:${input.commit}:${key}`
+        `app.kilnFile.database:${input.appId}:${follows.commit}:${key}:${databaseId ?? ""}`
       )
-      make.push({ brick: source, database: file.databases[key]!, id, key })
+      // One made so, by a deployment that stopped, is what the file says.
+      yield* kilnBoundDatabaseEffect(relayId, id, { engine, key, path })
+      make.push({ brick: source, database, id, key })
+      connect.push(id)
       bound[key] = id
     }
-    const disconnect: Array<string> = []
+    // Those it no longer names, and those dropped before still connected,
+    // are disconnected once a deployment without them has succeeded, each
+    // kept by its key until then; one another key still names stays
+    // connected. One deleted since is let go.
+    const still = new Set(Object.values(bound))
+    const disconnect: Record<string, string> = {}
     const dropped: Array<string> = []
-    for (const [key, id] of Object.entries(follows.databases)) {
+    for (const [key, id] of Object.entries({
+      ...follows.disconnect,
+      ...follows.databases,
+    })) {
       if (Object.hasOwn(file.databases, key)) continue
-      if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) !== null) {
-        disconnect.push(id)
+      if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) === null) {
+        continue
+      }
+      disconnect[key] = id
+      if (Object.hasOwn(follows.databases, key) && !still.has(id)) {
         dropped.push(key)
       }
     }
-    return { bound, disconnect, dropped, make }
+    return {
+      bound,
+      connect,
+      disconnect,
+      dropped,
+      make,
+      move,
+    }
   }
 )
+
+/**
+ * Disconnects a followed App from the databases its file dropped, as its
+ * owner, once a deployment without them has succeeded: until then, what it
+ * still runs may use them. One that can't be is tried again after the next.
+ */
+export function disconnectDroppedKilnDatabases(
+  relayId: string,
+  appId: string,
+  /** The commit the deployment that succeeded deployed. */
+  commit: string
+) {
+  return traceAppPromise(
+    "kilnFile.databases.dropped",
+    async () => {
+      const app = await runAppEffect(
+        "apps.load",
+        loadAppConfigEffect(relayId, appId)
+      )
+      const follows = app?.kilnFile
+      // Those its file dropped by the commit that deployed: a newer one's
+      // are its own deployment's to disconnect.
+      if (!app || !follows || follows.commit !== commit) return
+      const bound = new Set(Object.values(follows.databases))
+      const dropped: Array<string> = []
+      for (const id of new Set(Object.values(follows.disconnect))) {
+        // Another key still names it: it stays connected.
+        if (bound.has(id)) continue
+        // One deleted since is let go by the next commit applied.
+        const there = await runAppEffect(
+          "managedDatabases.load",
+          loadManagedDatabaseRecordEffect(relayId, id)
+        )
+        if (there !== null) dropped.push(id)
+      }
+      // Settled even with nothing to disconnect, as a key dropped beside
+      // another naming its database.
+      if (Object.keys(follows.disconnect).length === 0) return
+      const user = await owner(relayId, appId, follows.path)
+      await runAppEffect(
+        "kilnFile.databases.disconnect",
+        disconnectKilnFileDatabasesEffect(
+          user,
+          { appId, appName: app.name, path: follows.path, relayId },
+          dropped
+        )
+      )
+    },
+    { "kiln.relay.id": relayId, "kiln.resource.id": appId }
+  )
+}
 
 // The person a followed Kiln file acts as: the App's owner, as their account
 // stands now.

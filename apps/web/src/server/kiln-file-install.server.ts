@@ -65,6 +65,7 @@ import {
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { errorText, usable } from "@/server/kiln-file.server"
 import { requiredRelay } from "@/server/managed-database-access"
+import { listRelayDatabasesEffect } from "@/lib/provisioning.server"
 
 // An App made from the Kiln file in a repository: what the file would set,
 // shown to whoever is adding the App, and the App itself, initialized with
@@ -399,6 +400,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
             ...input.made.held,
             ...input.follows,
             databases: bound,
+            disconnect: {},
             // Until a deployment has set one: a route that couldn't be
             // saved now would leave it held with nothing chosen.
             primary: false,
@@ -459,20 +461,60 @@ async function kilnDatabasesFor(
   relayId: string,
   input: PreparedKilnApp
 ): Promise<Record<string, string>> {
-  for (const { brick, existing, id, key } of input.databases) {
-    if (!existing) continue
-    const chosen = await runAppEffect(
+  const chosen = input.databases.filter(({ existing }) => existing)
+  // A followed file's inputs are what its databases are kept to, so one
+  // chosen for it must have been made with them.
+  const listed =
+    input.follows === null || chosen.length === 0
+      ? new Map<string, Readonly<Record<string, unknown>>>()
+      : new Map(
+          (
+            await runAppEffect(
+              "kilnFile.databases.list",
+              promiseEffect(() => requiredRelay(relayId)).pipe(
+                Effect.flatMap(listRelayDatabasesEffect)
+              )
+            )
+          ).map(({ id, variables }) => [id, variables ?? {}] as const)
+        )
+  for (const { brick, database, id, key } of chosen) {
+    const record = await runAppEffect(
       "managedDatabases.load",
       loadManagedDatabaseRecordEffect(relayId, id)
     )
-    if (chosen?.engine !== brick.engine) {
+    if (record?.engine !== brick.engine) {
       throw new InvalidRequestError({
         message: `${input.path} makes ${key} a ${brick.engine} database, and the one chosen for it isn't one`,
+      })
+    }
+    const now = listed.get(id)
+    const differs =
+      now &&
+      Object.entries(database.inputs).find(
+        ([name, value]) =>
+          now[name] !== undefined && String(now[name]) !== String(value)
+      )
+    if (differs) {
+      throw new InvalidRequestError({
+        message: `${input.path} makes ${key} with ${differs[0]} ${String(differs[1])}, and the one chosen has ${String(now[differs[0]])}. Choose another, or make a new one.`,
       })
     }
   }
   const made = input.databases.filter(({ existing }) => !existing)
   for (const { brick, database, id, key } of made) {
+    // Made already, by this request before it stopped.
+    const there = await runAppEffect(
+      "managedDatabases.load",
+      loadManagedDatabaseRecordEffect(relayId, id)
+    )
+    if (there !== null) {
+      if (there.engine !== brick.engine) {
+        throw new InvalidRequestError({
+          message: `${input.path} makes ${key} a ${brick.engine} database, and the one made for it before isn't one. Add the App again.`,
+        })
+      }
+      continue
+    }
     const name = await runAppEffect(
       "kilnFile.databases.name",
       kilnDatabaseNameEffect(relayId, input.name, key, made.length === 1)

@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { appEnvironmentVariables } from "@workspace/contracts"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
@@ -11,6 +12,7 @@ import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -40,7 +42,11 @@ vi.mock("@/lib/relay-connection", () => ({
     operation: string,
     payload: Record<string, unknown> & {
       databaseIds?: Array<string>
-      recipeDefinition?: { type?: string }
+      recipeDefinition?: {
+        inputs?: Array<{ default?: unknown; key: string }>
+        type?: string
+      }
+      variables?: Record<string, unknown>
     }
   ) => {
     switch (operation) {
@@ -76,11 +82,15 @@ vi.mock("@/lib/relay-connection", () => ({
           status: "Waiting for Hearth",
           supportsImportExport: true,
         }
-        // Made at once, once claimed.
+        // Made once claimed, on its version as its Brick resolves it.
+        const version =
+          payload.variables?.version ??
+          payload.recipeDefinition?.inputs?.find(({ key }) => key === "version")
+            ?.default
         relay.databases.set(String(payload.id), {
           ...database,
-          observedState: "running",
-          status: "Running",
+          provisioning: { attempt: 0, error: null, phase: "queued" },
+          variables: { version },
         })
         return database
       }
@@ -93,10 +103,56 @@ vi.mock("@/lib/relay-connection", () => ({
           routes: [],
           status: "ready",
         }
+      case "instance.deploy": {
+        const id = String(payload.id)
+        const database = relay.databases.get(id) ?? {}
+        relay.jobs.push(`deploy:${id}:${String(payload.variables?.version)}`)
+        const deployed = {
+          ...database,
+          variables: {
+            ...(database.variables as Record<string, unknown>),
+            ...payload.variables,
+          },
+        }
+        relay.databases.set(id, deployed)
+        return deployed
+      }
       case "database.list":
-        return [...relay.databases.values()]
+        for (const [id, database] of relay.databases) {
+          const phase = (database.provisioning as { phase?: string })?.phase
+          if (phase !== "pulling_image") continue
+          const { provisioning: _, ...made } = database
+          relay.databases.set(id, {
+            ...made,
+            observedState: "running",
+            status: "Running",
+          })
+        }
+        // With each App connected to it.
+        return [...relay.databases.values()].map((database) => {
+          const members = (database.members ?? []) as Array<{ id: string }>
+          const connected = [...relay.connected]
+            .filter(
+              ([app, ids]) =>
+                ids.includes(String(database.id)) &&
+                !members.some(({ id }) => id === app)
+            )
+            .map(([id]) => ({
+              attached: true,
+              hostnames: [],
+              id,
+              kind: "app",
+              pendingHostnames: [],
+              saved: true,
+            }))
+          return { ...database, members: [...members, ...connected] }
+        })
       case "database.network.write": {
         const databaseId = String(payload.databaseId)
+        // Its Relay finds no database until it is made.
+        if (relay.databases.get(databaseId)?.provisioning !== undefined) {
+          throw new Error("Database not found")
+        }
         const { id } = payload.member as { id: string }
         const connected = (relay.connected.get(id) ?? []).filter(
           (other) => other !== databaseId
@@ -107,8 +163,17 @@ vi.mock("@/lib/relay-connection", () => ({
         )
         return relay.databases.get(databaseId)
       }
+      case "database.provision.claim": {
+        // Made in the background: there by the time it is next listed.
+        const id = String(payload.databaseId)
+        const claimed = relay.databases.get(id) ?? {}
+        relay.databases.set(id, {
+          ...claimed,
+          provisioning: { attempt: 1, error: null, phase: "pulling_image" },
+        })
+        return { cancelled: false }
+      }
       case "app.provision.claim":
-      case "database.provision.claim":
         return { cancelled: false }
       default:
         return {}
@@ -124,7 +189,7 @@ vi.mock("@/server/brick-catalogs.server", async () => {
   const { readFileSync } = await import("node:fs")
   const { parse } = await import("yaml")
   const { brickSchema } = await import("@workspace/contracts")
-  const bricks = ["mysql", "postgres"].map((id) =>
+  const bricks = ["mariadb", "mysql", "postgres"].map((id) =>
     brickSchema.parse({
       ...parse(
         readFileSync(
@@ -142,7 +207,10 @@ vi.mock("@/server/web-hostname-access.server", () => ({
 }))
 
 import { encryptWithKeyring } from "../../keyring.mjs"
-import { applyFollowedKilnFile } from "./kiln-file-apply.server"
+import {
+  applyFollowedKilnFile,
+  disconnectDroppedKilnDatabases,
+} from "./kiln-file-apply.server"
 import { createAppFromKilnFile } from "./kiln-file-install.server"
 
 // GitHub, for octo/site: its Kiln file builds its Dockerfile beside a
@@ -425,6 +493,13 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
           )
           // Nothing was made with it, so nothing is grouped with it.
           assert.isNull(yield* instanceGroupOfEffect(appId))
+
+          // Its login is copied again at each commit, only while she may
+          // read it.
+          yield* saveSource(appId)
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`DELETE FROM ${sql(databaseTableName("access_selection"))} WHERE selection_key = ${"database.credentials.read"}`
+          assert.include(yield* deployed(appId, "a"), "logins")
         })
     )
 
@@ -472,6 +547,27 @@ connect:
     CACHE_URL: "{{ connection }}"
 `
 
+// A MariaDB database it calls store, on a version.
+const store = (version: string) => `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  store: { brick: mariadb, inputs: { version: "${version}" } }
+`
+
+// Its source, as a deployment finds it.
+const saveSource = (appId: string) =>
+  saveAppGitHubSourceEffect({
+    appId,
+    autoDeploy: true,
+    branch: "main",
+    build: "dockerfile",
+    connectionId,
+    createdBy: "alice",
+    path: "Dockerfile",
+    repository: "octo/site",
+    repositoryId: 100,
+  })
+
 const deployed = (appId: string, commit: string) =>
   Effect.promise(() =>
     applyFollowedKilnFile({
@@ -500,18 +596,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           ])
           const { created } = yield* create()
           const appId = created?.id ?? ""
-          // Its source, as a deployment finds it.
-          yield* saveAppGitHubSourceEffect({
-            appId,
-            autoDeploy: true,
-            branch: "main",
-            build: "dockerfile",
-            connectionId,
-            createdBy: "alice",
-            path: "Dockerfile",
-            repository: "octo/site",
-            repositoryId: 100,
-          })
+          yield* saveSource(appId)
           const [main] = yield* databases
           const mainId = main?.database_id ?? ""
 
@@ -543,7 +628,37 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
 
           kilnFile = cacheOnly("postgres")
           assert.isNull(yield* deployed(appId, "b"))
-          // Disconnected, and kept with its data.
+          // Still connected while what the App runs may use it.
+          assert.sameMembers(
+            [...(relay.connected.get(appId) ?? [])],
+            [mainId, cacheId]
+          )
+          // Put back before a deployment without it succeeded: the same
+          // one again, and nothing made.
+          kilnFile = withCache
+          assert.isNull(yield* deployed(appId, "c"))
+          assert.strictEqual((yield* databases).length, 2)
+          app = yield* loadAppConfigEffect(relayId, appId)
+          assert.deepStrictEqual(app?.kilnFile?.databases, {
+            cache: cacheId,
+            main: mainId,
+          })
+          assert.deepStrictEqual(app?.kilnFile?.disconnect, {})
+
+          kilnFile = cacheOnly("postgres")
+          assert.isNull(yield* deployed(appId, "d"))
+          // An older commit's deployment succeeding disconnects nothing;
+          // this one's does, and keeps it.
+          const settle = (commit: string) =>
+            Effect.promise(() =>
+              disconnectDroppedKilnDatabases(relayId, appId, commit.repeat(40))
+            )
+          yield* settle("c")
+          assert.sameMembers(
+            [...(relay.connected.get(appId) ?? [])],
+            [mainId, cacheId]
+          )
+          yield* settle("d")
           assert.deepStrictEqual(relay.connected.get(appId), [cacheId])
           assert.sameMembers(
             (yield* databases).map(({ database_id }) => database_id),
@@ -553,6 +668,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           assert.deepStrictEqual(app?.kilnFile?.databases, {
             cache: cacheId,
           })
+          assert.deepStrictEqual(app?.kilnFile?.disconnect, {})
           const variables = appEnvironmentVariables(
             app?.config.environment ?? ""
           )
@@ -560,13 +676,96 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
 
           // Its engine is what it was made as.
           kilnFile = cacheOnly("mysql")
-          assert.include(yield* deployed(appId, "c"), "Give the")
+          assert.include(yield* deployed(appId, "e"), "Give the")
           app = yield* loadAppConfigEffect(relayId, appId)
           assert.deepStrictEqual(app?.kilnFile?.databases, {
             cache: cacheId,
           })
           assert.strictEqual((yield* databases).length, 2)
         })
+    )
+
+    it.effect(
+      "moves a database to a newer version, and never back or to another Postgres major",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "database.network.write",
+            "instance.deploy",
+          ])
+          kilnFile = store("10.11")
+          const { created } = yield* create()
+          const appId = created?.id ?? ""
+          yield* saveSource(appId)
+          const [made] = yield* databases
+          const storeId = made?.database_id ?? ""
+          relay.jobs.length = 0
+
+          // Another instance connected to it too: not the file's to move.
+          const member = (id: string, kind: string) => ({
+            attached: true,
+            hostnames: [],
+            id,
+            kind,
+            pendingHostnames: [],
+            saved: true,
+          })
+          const there = relay.databases.get(storeId) ?? {}
+          relay.databases.set(storeId, {
+            ...there,
+            members: [member(appId, "app"), member("d".repeat(12), "app")],
+          })
+          kilnFile = store("11.8")
+          assert.include(yield* deployed(appId, "a"), "other instances")
+          assert.deepStrictEqual(relay.jobs, [])
+
+          relay.databases.set(storeId, {
+            ...there,
+            members: [member(appId, "app")],
+          })
+          assert.isNull(yield* deployed(appId, "a"))
+          assert.deepStrictEqual(relay.jobs, [`deploy:${storeId}:11.8`])
+
+          for (const [file, refusal] of [
+            [store("10.11"), "can't go back"],
+            [
+              store("11.8").replace("brick: mariadb", "brick: postgres"),
+              "can't become",
+            ],
+          ] as const) {
+            relay.jobs.length = 0
+            kilnFile = file
+            assert.include(yield* deployed(appId, "b"), refusal)
+            assert.deepStrictEqual(relay.jobs, [])
+          }
+        })
+    )
+
+    it.effect("keeps a Postgres database on its major version", () =>
+      Effect.gen(function* () {
+        yield* seed([
+          "app.create",
+          "app.manage",
+          "database.create",
+          "database.network.write",
+          "instance.deploy",
+        ])
+        kilnFile = cacheOnly("postgres")
+        const { created } = yield* create()
+        const appId = created?.id ?? ""
+        yield* saveSource(appId)
+        relay.jobs.length = 0
+
+        kilnFile = cacheOnly("postgres").replace(
+          "{ brick: postgres }",
+          '{ brick: postgres, inputs: { version: "16" } }'
+        )
+        assert.include(yield* deployed(appId, "a"), "Postgres can't move")
+        assert.deepStrictEqual(relay.jobs, [])
+      })
     )
   })
 })

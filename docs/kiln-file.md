@@ -182,7 +182,8 @@ then, and as its App and its key otherwise, with the first number free
 after a name another database on the Relay has. That name is its owner's to
 change. Making one takes `database.create`; using one already there takes
 its `database.network.write` and `database.credentials.read`, as choosing a
-database for a new App by hand does.
+database for a new App by hand does. A followed file keeps each database to
+its `inputs`, so one chosen for it must have been made with them.
 
 Hearth asks too whether to keep the App and the databases made with it in a
 group, named as the App is: they are, unless that is turned off. The
@@ -235,21 +236,24 @@ own keeps it when it follows a file that names none.
 
 ### What a commit may change
 
-| A commit                           | Then                                                  |
-| ---------------------------------- | ----------------------------------------------------- |
-| Adds or changes anything above     | It is applied, then the commit deploys                |
-| Removes a variable, mount or port  | It is removed                                         |
-| Moves a volume to another `path`   | The same volume is mounted there, with what it holds  |
-| Removes a volume's mount           | It is unmounted; the volume stays, with what it holds |
-| Removes `command` or `healthcheck` | The App goes back to its image's own                  |
-| Removes a limit                    | It stays as it last was, its owner's to change        |
-| Changes a database's `connect`     | Its variables are filled in again, then it deploys    |
-| Adds a database                    | It is made and connected, then the commit deploys     |
-| Removes a database                 | It is disconnected; it stays, with what it holds      |
-| Renames a database's key           | The old one is disconnected and a new one is made     |
-| Gives a database another `brick`   | The deployment fails: give the new one another key    |
-| Can't be read or applied           | The deployment fails, and the App stays as it was     |
-| Has no Kiln file                   | The deployment fails: put it back, or stop following  |
+| A commit                           | Then                                                   |
+| ---------------------------------- | ------------------------------------------------------ |
+| Adds or changes anything above     | It is applied, then the commit deploys                 |
+| Removes a variable, mount or port  | It is removed                                          |
+| Moves a volume to another `path`   | The same volume is mounted there, with what it holds   |
+| Removes a volume's mount           | It is unmounted; the volume stays, with what it holds  |
+| Removes `command` or `healthcheck` | The App goes back to its image's own                   |
+| Removes a limit                    | It stays as it last was, its owner's to change         |
+| Changes a database's `connect`     | Its variables are filled in again, then it deploys     |
+| Adds a database                    | It is made and connected, then the commit deploys      |
+| Removes a database                 | Once the commit deploys, it is disconnected and kept   |
+| Renames a database's key           | The old one is disconnected and a new one is made      |
+| Gives a database another `brick`   | The deployment fails: give the new one another key     |
+| Raises a database's `version`      | It deploys again on that version, then the commit does |
+| Lowers a database's `version`      | The deployment fails, and the database stays as it is  |
+| Changes a database's other inputs  | The deployment fails: they are what it was made with   |
+| Can't be read or applied           | The deployment fails, and the App stays as it was      |
+| Has no Kiln file                   | The deployment fails: put it back, or stop following   |
 
 A file never deletes a volume or a database, or what either holds.
 
@@ -257,10 +261,28 @@ A database a commit adds is made as its App's owner, which takes
 `database.create`, and named after the App and its key, as "Shop cache". The
 deployment waits for it to be made before its App joins its network, up to
 10 minutes, and fails if it isn't by then. A database the App was bound to
-that has since been deleted is made again. Removing one takes its
-`database.network.write`. An App that starts following a file has the
+that has since been deleted is made again. Each deployment copies every
+database's login into its App again, which takes its
+`database.credentials.read` of the App's owner. Removing one takes its
+`database.network.write`. The App stays connected to it until a deployment
+of a commit without it succeeds, since what it still runs may use it, and
+then it is disconnected, unless another key still names it. A commit that
+names it again before then, as a revert, keeps the same database. An App that starts following a file has the
 databases it names made by its first deployment. A database made by a
 deployment isn't put in a group.
+
+A database moves to a newer `version` as its Brick's update does: the
+revision its catalog has now, which offers that version, is installed with
+the new answer, and its container is replaced over the same data, with
+the same login. It takes the database's `instance.deploy` of the App's
+owner. A database other instances are connected to as well isn't one
+App's file's to move: the deployment fails, and its owner moves it from its
+own page. Nothing goes back to an older release, which may not open the data
+a newer one wrote, and a Postgres database keeps its major version: its
+data moves to another only through `pg_upgrade`. For that, make a new
+database under another key and move the data to it. Back up a database
+before moving it: a release that changes its data on start can't be
+undone but by a restore.
 
 Its routes are saved before its settings, since they are what another App
 or someone's DNS can refuse. A route the file set is marked as the file's

@@ -1587,6 +1587,37 @@ const afterDeployment = (
         )
       ),
     })
+    // A followed Kiln file's databases its commit dropped stay connected
+    // while what the App runs may use them, until a deployment of that
+    // commit succeeds. Best effort: one left is tried after the next.
+    yield* Activity.make({
+      name: named("disconnectDropped"),
+      execute: loadAppDeploymentEffect(record.id).pipe(
+        Effect.flatMap((ended) =>
+          ended?.status !== "succeeded" || ended.commitSha === null
+            ? Effect.void
+            : Effect.promise(
+                () => import("@/server/kiln-file-apply.server")
+              ).pipe(
+                Effect.flatMap(({ disconnectDroppedKilnDatabases }) =>
+                  promiseEffect(() =>
+                    disconnectDroppedKilnDatabases(
+                      record.relayId,
+                      record.appId,
+                      ended.commitSha ?? ""
+                    )
+                  )
+                )
+              )
+        ),
+        Effect.catchCause((cause) =>
+          logException(Cause.squash(cause), {
+            operation: "Apps.deployment.disconnectDropped",
+            attributes: { "app.deployment.id": record.id },
+          })
+        )
+      ),
+    })
     // What it runs now is checked for vulnerabilities at once, so a fix
     // shows without waiting for the next sweep.
     yield* Activity.make({

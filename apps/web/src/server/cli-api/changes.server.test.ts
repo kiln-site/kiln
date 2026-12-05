@@ -1533,6 +1533,7 @@ describeMysql("what the CLI API lets a caller change", () => {
           yield* githubApp(filed, "admin", {
             commit: "f".repeat(40),
             databases: {},
+            disconnect: {},
             environment: ["SECRET_KEY"],
             holds: ["command", "healthcheck"],
             limits: {},
@@ -1768,6 +1769,7 @@ describeMysql("what the CLI API lets a caller change", () => {
           yield* githubApp(filed, "admin", {
             commit: "f".repeat(40),
             databases: {},
+            disconnect: {},
             environment: [],
             holds: [],
             limits: {},
