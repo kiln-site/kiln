@@ -109,6 +109,14 @@ export interface Operation<Input, Context, A, E, R> {
    * anything is in its way.
    */
   readonly onlyIfFree?: boolean
+  /**
+   * Hearth's own work that an operation holding locks waits on, from
+   * outside it, such as a deployment making the databases its Kiln file
+   * names: it waits only for what holds its locks, not for what waits in
+   * line, which may be waiting for that operation in turn. Its locks must
+   * not overlap those of the operation waiting on it.
+   */
+  readonly continuation?: boolean
   readonly run: (
     args: OperationArgs<Input> & {
       readonly context: Context
@@ -405,6 +413,7 @@ const attempt = <Input, Context, A, E, R>(
         const ticket = (admitted = hearthLanes.admit({
           label,
           locks,
+          continuation: definition.continuation === true,
           whenBusy:
             initiator === "person"
               ? personWhenBusy

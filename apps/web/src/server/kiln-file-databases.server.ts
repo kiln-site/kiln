@@ -16,6 +16,7 @@ import {
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import type { AccessPermission } from "@/lib/permissions"
 import { requiredDatabaseBrick } from "@/server/database-bricks.server"
 import type { CreateDatabaseInput } from "@/server/database-create.server"
 import { groupDatabaseConnection } from "@/server/group-bricks.server"
@@ -116,36 +117,39 @@ export const kilnDatabaseCreateInput = (
 })
 
 /**
- * What the databases a Kiln file names take of whoever has them made or
- * connected, as doing each by hand does: making one takes
- * `database.create`, and connecting an App to one already there, and
- * copying its login into the App, takes its `database.network.write` and
- * `database.credentials.read`.
+ * What the databases a Kiln file names take of whoever has them made,
+ * connected or disconnected, as doing each by hand does: making one takes
+ * `database.create`; connecting an App to one already there, and copying
+ * its login into the App, takes its `database.network.write` and
+ * `database.credentials.read`; disconnecting one, its
+ * `database.network.write`.
  */
 export async function requireKilnDatabaseAccess(
   user: AuthenticatedUser,
   relayId: string,
   changes: {
+    /** Those it disconnects. */
+    disconnect?: ReadonlyArray<string>
     /** Whether any is made. */
     make: boolean
     /** Those already there that an App is connected to. */
-    use: ReadonlyArray<string>
+    use?: ReadonlyArray<string>
   }
 ) {
-  if (changes.make) {
-    await requireRelayPermission({
-      permission: "database.create",
-      relayId,
-      user,
-    })
-  }
-  for (const databaseId of changes.use) {
-    for (const permission of [
-      "database.network.write",
-      "database.credentials.read",
-    ] as const) {
-      await requireRelayPermission({ databaseId, permission, relayId, user })
-    }
+  const required: Array<{ databaseId?: string; permission: AccessPermission }> =
+    [
+      ...(changes.make ? [{ permission: "database.create" as const }] : []),
+      ...(changes.use ?? []).flatMap((databaseId) => [
+        { databaseId, permission: "database.network.write" as const },
+        { databaseId, permission: "database.credentials.read" as const },
+      ]),
+      ...(changes.disconnect ?? []).map((databaseId) => ({
+        databaseId,
+        permission: "database.network.write" as const,
+      })),
+    ]
+  for (const need of required) {
+    await requireRelayPermission({ ...need, relayId, user })
   }
 }
 
