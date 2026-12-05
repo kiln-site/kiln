@@ -18,7 +18,7 @@ import {
   InfoRailLink,
   InfoRailRow,
 } from "@/components/info-page"
-import { InfoRailGroupRow } from "@/components/instance-group"
+import { InstanceGroupRailCard } from "@/components/instance-groups/group-rail-card"
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import {
   InstanceUpdatesStatus,
@@ -75,24 +75,47 @@ export function InstanceInfoRail({
         <InfoRailActivityLink resource={resource} />
         <InfoRailBackupsLink resource={resource} />
         <InfoRailUpdatesRow resource={resource} />
-        <InfoRailGroupRow
-          member={{
-            instanceId: resource.id,
-            kind: instanceKind(resource.kind),
-            relayId: resource.relayId,
-          }}
-        />
         <InfoRailSecurityLink
           relayId={resource.relayId}
           resourceId={resource.id}
           resourceType={resource.kind}
         />
       </InfoRailGroup>
+      <InfoRailGroupCard resource={resource} />
       <InfoRailOwner resource={resource} />
       <InfoRailNotifications resource={resource} />
     </>
   )
 }
+
+// The group it is in, for anyone who can see it; changing that takes the
+// permission that renames it.
+const InfoRailGroupCard = React.memo(function InfoRailGroupCard({
+  resource,
+}: {
+  resource: RailResource
+}) {
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+  const { id, kind, name, relayId } = resource
+  const instance = React.useMemo(
+    () => ({ id, kind: instanceKind(kind), name, relayId }),
+    [id, kind, name, relayId]
+  )
+  const canGroup = capabilities
+    ? kind === "instance"
+      ? canAccessInstancePermission(
+          capabilities,
+          { id, relayId },
+          "instance.configuration.write"
+        )
+      : canAccessDatabasePermission(
+          capabilities,
+          { id, relayId },
+          "database.delete"
+        )
+    : false
+  return <InstanceGroupRailCard canGroup={canGroup} instance={instance} />
+})
 
 // What this person can hear about it depends on what they can do with it.
 const InfoRailNotifications = React.memo(function InfoRailNotifications({

@@ -47,7 +47,9 @@ const InfraNavigation = React.memo(function InfraNavigation() {
   const { data: capabilities } = useSuspenseQuery(
     accessCapabilitiesQueryOptions()
   )
-  const destinations = accessibleInfrastructureDestinations(capabilities)
+  const destinations = accessibleInfrastructureDestinations(
+    capabilities
+  ).filter((destination) => !("tab" in destination) || destination.tab)
 
   return (
     <SectionNavigation

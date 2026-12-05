@@ -112,6 +112,11 @@ export const instanceNouns = {
   tunnel: "tunnel",
 } as const satisfies Record<InstanceKind, string>
 
+/** A noun as a label starts with it: "Game server", "App". */
+export function nounLabel(noun: string): string {
+  return `${noun.charAt(0).toUpperCase()}${noun.slice(1)}`
+}
+
 /**
  * A noun as a sentence starts with it, after the article its sound takes:
  * "A game server", "An App".

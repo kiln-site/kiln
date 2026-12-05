@@ -29,6 +29,8 @@ export interface AddInstanceDialogStore {
   getSnapshot: () => AddInstanceDialogState
   /** Opens on the kind its page adds. */
   open: () => void
+  /** Opens on another kind, as a list showing several does. */
+  openOn: (kind: AddableKind) => void
   subscribe: (listener: () => void) => () => void
 }
 
@@ -51,6 +53,7 @@ export function createAddInstanceDialogStore(
     getServerSnapshot: () => closedState,
     getSnapshot: () => state,
     open: () => publish({ kind, open: true }),
+    openOn: (next) => publish({ kind: next, open: true }),
     subscribe: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)

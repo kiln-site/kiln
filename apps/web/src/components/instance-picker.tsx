@@ -32,6 +32,7 @@ import {
 import { cn } from "@workspace/ui/lib/utils"
 
 import { useDrawerPopoverIsDrawer } from "@/components/drawer-popover"
+import { GroupPickerCard } from "@/components/group-picker-card"
 import { useInstanceFavoriteKeys } from "@/components/instance-favorite"
 import { HearthMark } from "@/components/hearth-mark"
 import { InstanceCard, isKilnIdentity } from "@/components/instance-card"
@@ -82,6 +83,8 @@ interface InstancePickerContentProps<Item extends AnyInstancePickerItem> {
   filterBar?: boolean
   /** Stays below the list, whatever it's searched for or filtered by. */
   footer?: React.ReactNode
+  /** Off when another field above the picker should take focus first. */
+  focusSearch?: boolean
   /** Stays above the list, whatever it's searched for or filtered by. */
   header?: React.ReactNode
   items: ReadonlyArray<Item>
@@ -158,6 +161,7 @@ function InstancePickerContentView<
   emptyMessage = "No instances found",
   favoritesFilter = true,
   filterBar: showFilterBar = true,
+  focusSearch = true,
   footer,
   header,
   includeAllGroup = false,
@@ -387,7 +391,7 @@ function InstancePickerContentView<
         <Input
           ref={searchInputRef}
           // On phones, wait for a tap so the keyboard doesn't cover the list.
-          autoFocus={!searchAtBottom}
+          autoFocus={focusSearch && !searchAtBottom}
           type="search"
           role="combobox"
           aria-autocomplete="list"
@@ -1027,7 +1031,9 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
     >
       {multiple ? <InstancePickerCheckbox state={checked} /> : null}
       {item.card ??
-        (identity.kind === "volume" || identity.kind === "group" ? null : (
+        (identity.kind === "group" ? (
+          <GroupPickerCard meta={item.meta} name={item.name} />
+        ) : identity.kind === "volume" ? null : (
           <InstanceCard
             className="min-w-0 flex-1 gap-2"
             iconClassName="border-0 bg-muted/55"

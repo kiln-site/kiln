@@ -135,7 +135,11 @@ import {
   getDeploymentLog,
   getDeployments,
 } from "@/server/app-deployments"
-import { getInstanceGroup, getInstanceGroups } from "@/server/instance-groups"
+import {
+  getInstanceGroup,
+  getInstanceGroupById,
+  getInstanceGroups,
+} from "@/server/instance-groups"
 import { getRepositoryKilnFile } from "@/server/kiln-file"
 import {
   getAppBricks,
@@ -264,6 +268,7 @@ export const queryKeys = {
   instanceGroups: {
     all: ["instance-groups"] as const,
     list: ["instance-groups", "list"] as const,
+    group: (groupId: string) => ["instance-groups", "group", groupId] as const,
     of: (kind: string, relayId: string, instanceId: string) =>
       ["instance-groups", relayId, kind, instanceId] as const,
   },
@@ -1197,6 +1202,15 @@ export function instanceGroupQueryOptions(member: {
     ),
     queryFn: () => getInstanceGroup({ data: member }),
     staleTime: 60_000,
+  })
+}
+
+/** One group by its ID, as this person may see it, for its page. */
+export function instanceGroupByIdQueryOptions(groupId: string) {
+  return queryOptions({
+    queryKey: queryKeys.instanceGroups.group(groupId),
+    queryFn: () => getInstanceGroupById({ data: { groupId } }),
+    staleTime: 30_000,
   })
 }
 

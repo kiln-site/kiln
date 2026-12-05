@@ -183,21 +183,60 @@ an ID of its own in the instance directory, an instance is in one group at
 most, and a group goes when its last member does. Deleting an instance, or
 removing its Relay, takes it out of its group.
 
-A Brick makes one today, and only that:
+A Brick or a person makes one:
 
 - Installing a group Brick (`createInstanceGroupFor`) makes its databases,
   then its Apps connected to them, each with the variables the Brick's
   `connect` gives it for reaching a database, and keeps them as a group. It
   takes the permission making each member alone does. A member that can't
   be made ends it; what was made before it stays, in the group.
-- A group has no people of its own. Someone sees the members they may read,
-  and may delete the group when they may delete every member.
+- A person makes one from instances that already exist, on Groups, on
+  Instances, on a member's Info page, or with `kiln group create`
+  (`apps/web/src/server/instance-group-change.server.ts`). They can add
+  instances to it, remove one, split some off into a group of their own, and
+  rename it or give it an icon. Members may be on different Relays. Grouping an
+  instance that is in another group moves it, and a group left with no
+  members goes. Each change holds the groups it changes and each member's
+  `#group` lane, so two changes that move one instance go in turn
+  ([Hearth operations](hearth-operations.md#lane-keys)).
+- A group has no people of its own. Someone sees the members they may read.
+  Grouping an instance takes the permission renaming it does (`app.manage`,
+  `database.delete`, or `instance.configuration.write` for a game server);
+  renaming a group or changing its icon takes it on every member, removing
+  one takes it on that
+  one, and deleting the group takes deleting every member.
+- Infrastructure → Instances lists every game server, App and database in
+  one table, each with its kind's icon and what it was made from under its
+  name (a game server's software, an App's Brick, a database's engine), its
+  primary address, the group it's in and its owner; it replaces the Game Servers, Apps
+  and Databases tabs, whose links open it filtered to their kind (`?kind=`).
+  Its filters (kind, status, group or none, Relay, favorites) are kept in the
+  address, so `?group=<id>` lists one group's members. Its + adds an instance
+  of the kind filtered to. Checking rows floats their actions over the
+  table's foot: power, Add to group, and Remove from group.
+- A group's icon is kept as every instance's is (`kiln_icon`, subject kind
+  `group`, with an empty Relay ID, as a person's picture has) and changed
+  with the same icon editor; without one, a group shows the group icon. Its
+  icon is seen by whoever sees a member and goes with the group.
+- Infrastructure → Groups (`/infra/groups`) lists the groups: each one's
+  icon, a count of its members by kind, and who made it (its owner). New
+  group makes one from a name and the instances checked for it. A group
+  opens as a dialog over the table, at `/infra/groups/$groupId`: its icon
+  (which opens the icon editor), name, member counts, ID and owner,
+  then its members in the Instances table, each with its primary address to
+  copy, or open on a second click. Add puts more in it; checking members
+  powers them, moves them, splits them off or removes them.
+- Choosing a group is the instance picker listing groups
+  (`components/instance-groups/group-picker.tsx`): pick one to move
+  instances into it, or type a name to make a new group of them. A group's
+  Add opens the same picker over instances, ticked for its members.
 - New Backup lists a group as a row that ticks what its members keep
   (`getInstanceGroups`): each is still a backup of its own, and the group
   is never backed up itself. See [Backups](backups.md).
-- A member's Info page says which group it is part of, lists the rest, and
-  deletes the group from there: the members checked are deleted with it, the
-  others stay in no group.
+- A member's Info rail has a card for its group, listing the rest with their
+  state; one in no group has a card that puts it in one. Deleting the group
+  from its page deletes the members checked with it; the others stay in no
+  group.
 
 A group a Brick made keeps the Brick, its answers, and which of the Brick's
 members each instance is, so its Apps can be made again from a newer
@@ -206,9 +245,7 @@ App was given to reach its database is written at install and again when
 the App takes a revision of its Brick; it doesn't follow a password rotated
 in between.
 
-Still to come: a group's page, a group someone makes by hand, an icon,
-members on more than one Relay, and the group Kiln makes itself for its own
-services.
+Still to come: the group Kiln makes itself for its own services.
 
 ## Tunnels
 
