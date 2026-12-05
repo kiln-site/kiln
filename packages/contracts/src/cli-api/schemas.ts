@@ -152,6 +152,9 @@ const CliLimits = Schema.Struct({
   diskBytes: Bytes,
 })
 
+// The group it is in, or null for none.
+const GroupRef = Schema.NullOr(Schema.Struct({ id: InstanceId, name: Name }))
+
 /** One instance, by its kind. */
 export const CliInstanceInfo = Schema.Union([
   Schema.Struct({
@@ -160,6 +163,7 @@ export const CliInstanceInfo = Schema.Union([
     name: Name,
     relay: RelayRef,
     state: State,
+    group: GroupRef,
     desiredState: Schema.String,
     stateReason: Schema.NullOr(Schema.String),
     game: Schema.String,
@@ -188,6 +192,7 @@ export const CliInstanceInfo = Schema.Union([
     name: Name,
     relay: RelayRef,
     state: State,
+    group: GroupRef,
     createdAt: Timestamp,
     deployment: Schema.NullOr(
       Schema.Struct({
@@ -221,6 +226,7 @@ export const CliInstanceInfo = Schema.Union([
     name: Name,
     relay: RelayRef,
     state: State,
+    group: GroupRef,
     createdAt: Timestamp,
     engine: Schema.String,
     image: Schema.String,
@@ -1633,3 +1639,120 @@ export const CliPortChange = Schema.Struct({
   changed: Schema.Boolean,
 })
 export type CliPortChange = typeof CliPortChange.Type
+
+// Groups: a named set of game servers, Apps and databases, on any Relay
+// (docs/instances.md). Each instance is in one group at most, and a group
+// ends when its last member leaves it.
+
+/** Most instances one change to a group names, as Hearth takes them. */
+export const MAXIMUM_CLI_GROUPED = 64
+
+const CliGroupName = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(120)
+)
+
+const CliGroupedIds = Schema.Array(InstanceId).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAXIMUM_CLI_GROUPED)
+)
+
+/** A member of a group, among those the caller may read. */
+export const CliGroupMember = Schema.Struct({
+  id: InstanceId,
+  kind: ResourceKind,
+  // Null for one whose name Hearth doesn't know yet.
+  name: Schema.NullOr(Name),
+  relayId: InstanceId,
+})
+
+const groupFields = {
+  id: InstanceId,
+  name: Name,
+  // The Brick that made it, as an HTTPS URL without its credentials, query
+  // or fragment; null for one a person made.
+  brick: Schema.NullOr(Schema.String),
+  // Members the caller may not read, so isn't shown.
+  hidden: Schema.Number,
+}
+
+/** Every group with a member the caller may read. */
+export const CliGroups = Schema.Struct({
+  groups: Schema.Array(
+    Schema.Struct({ ...groupFields, members: Schema.Array(CliGroupMember) })
+  ),
+})
+export type CliGroups = typeof CliGroups.Type
+
+/** One group, and what the caller may do with it and each member. */
+export const CliGroupInfo = Schema.Struct({
+  ...groupFields,
+  members: Schema.Array(
+    Schema.Struct({ ...CliGroupMember.fields, canRemove: Schema.Boolean })
+  ),
+  // Renaming takes changing every member; deleting, deleting every one.
+  canRename: Schema.Boolean,
+  canDelete: Schema.Boolean,
+})
+export type CliGroupInfo = typeof CliGroupInfo.Type
+
+/**
+ * A group of instances the caller has, by their IDs; each leaves any group
+ * it was in.
+ */
+export const CliGroupCreateRequest = Schema.Struct({
+  name: CliGroupName,
+  members: CliGroupedIds,
+  idempotencyKey: CliIdempotencyKey,
+})
+
+/** Instances put in a group, by their IDs; each leaves any group it was in. */
+export const CliGroupMembersRequest = Schema.Struct({
+  members: CliGroupedIds,
+})
+
+/** Some of a group's members, moved to a new group of their own. */
+export const CliGroupSplitRequest = Schema.Struct({
+  name: CliGroupName,
+  members: CliGroupedIds,
+  idempotencyKey: CliIdempotencyKey,
+})
+
+export const CliGroupRenameRequest = Schema.Struct({ name: CliGroupName })
+
+/**
+ * Deleting a group, as Hearth asks it: its name typed and the account
+ * password. The members named in `delete` are deleted with it; the rest
+ * stay, in no group.
+ */
+export const CliGroupDeleteRequest = Schema.Struct({
+  ...confirmed,
+  delete: Schema.optionalKey(
+    Schema.Array(InstanceId).check(Schema.isMaxLength(MAXIMUM_CLI_GROUPED))
+  ),
+})
+
+/** One member taken out; `ended` when it was the last, which ends it. */
+export const CliGroupMemberRemoved = Schema.Struct({
+  id: InstanceId,
+  instanceId: InstanceId,
+  ended: Schema.Boolean,
+})
+
+/**
+ * The group split off, and the one it left; `ended` when every member
+ * left, which ends that one.
+ */
+export const CliGroupSplit = Schema.Struct({
+  group: CliGroupInfo,
+  from: InstanceId,
+  ended: Schema.Boolean,
+})
+
+export const CliGroupRenamed = Schema.Struct({ id: InstanceId, name: Name })
+
+/** Deleted, with how many members' own deletions it started. */
+export const CliGroupDeleted = Schema.Struct({
+  deleted: Schema.Literal(true),
+  deleting: Schema.Number,
+})

@@ -141,6 +141,7 @@ function describe(info: CliInstanceInfo): string {
       return lines([
         ...common,
         `Relay: ${info.relay.name}`,
+        ...groupLine(info.group),
         `State: ${info.state ?? "unknown"} (desired ${info.desiredState})`,
         ...(info.stateReason ? [`Reason: ${info.stateReason}`] : []),
         `Game: ${info.game}`,
@@ -166,6 +167,7 @@ function describe(info: CliInstanceInfo): string {
       return lines([
         ...common,
         `Relay: ${info.relay.name}`,
+        ...groupLine(info.group),
         `State: ${info.state ?? "unknown"}`,
         `Created: ${info.createdAt}`,
         ...(info.deployment
@@ -195,6 +197,7 @@ function describe(info: CliInstanceInfo): string {
       return lines([
         ...common,
         `Relay: ${info.relay.name}`,
+        ...groupLine(info.group),
         `State: ${info.state ?? "unknown"}`,
         `Engine: ${info.engine}`,
         `Image: ${info.image}`,
@@ -231,6 +234,13 @@ function describe(info: CliInstanceInfo): string {
         `Tunnel: ${info.tunnel.name} (${info.tunnel.id})`,
       ])
   }
+}
+
+// The group it is in, which `kiln group info` shows.
+function groupLine(
+  group: { readonly id: string; readonly name: string } | null
+): Array<string> {
+  return group ? [`Group: ${group.name} (${group.id})`] : []
 }
 
 // The volumes an App uses, each with its size; what it mounts, and where,

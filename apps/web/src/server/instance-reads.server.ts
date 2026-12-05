@@ -22,6 +22,7 @@ import {
   locateInstanceEffect,
   type InstanceLocation,
 } from "@/effect/instance-ids"
+import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -275,6 +276,16 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
 ) {
   const target = yield* locateReadableInstance(user, id)
   const notFound = new InstanceNotFoundError({ id })
+  // The group it is in, as its Info page names it: anyone who may read a
+  // member may read its group's name.
+  const group =
+    target.kind === "server" ||
+    target.kind === "app" ||
+    target.kind === "database"
+      ? yield* Effect.map(instanceGroupOfEffect(id), (found) =>
+          found ? { id: found.id, name: found.name } : null
+        )
+      : null
   switch (target.kind) {
     case "server": {
       const workspace = yield* promiseEffect(() =>
@@ -289,6 +300,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         name: server.name,
         relay: { id: server.relayId, name: server.relayName },
         state: server.relayStatus === "connected" ? server.observedState : null,
+        group,
         desiredState: server.desiredState,
         stateReason: server.stateReason
           ? formatRelayInstanceStateReason(server.stateReason)
@@ -363,6 +375,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         relay: { id: app.relayId, name: app.relayName },
         state: stateOf(detail),
         createdAt: app.createdAt,
+        group,
         deployment:
           relayApp && "deployment" in relayApp && relayApp.deployment
             ? {
@@ -405,6 +418,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         relay: { id: database.relayId, name: database.relayName },
         state: stateOf(detail),
         createdAt: database.createdAt,
+        group,
         engine: database.engine,
         image: database.image,
         databaseName: database.databaseName,
