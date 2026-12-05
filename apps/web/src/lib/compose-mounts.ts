@@ -1,9 +1,9 @@
-import { Document, isNode, parseDocument } from "yaml"
-import { Result } from "effect"
+import { parseYaml } from "@workspace/contracts"
+import { Predicate, Result } from "effect"
 
 // What a Compose file mounts into its services, read from the file as
 // written, with where each is in it, so it can be opened there. Loaded on
-// demand: the yaml parser stays out of the pages that don't show a Compose
+// demand: the YAML parser stays out of the pages that don't show a Compose
 // file's mounts.
 
 export type ComposeMountKind = "bind" | "config" | "secret" | "volume"
@@ -25,9 +25,10 @@ export interface ComposeMount {
   dockerName: string | null
   // Where a config or secret is read from, as the file says.
   origin: string | null
-  // Where its definition is in the text, or null for one a YAML merge
-  // brings in, which has no place of its own.
-  range: { from: number; to: number } | null
+  // Where its definition ends in the text, for the editor's cursor, or null
+  // for one the file doesn't write out as a block under its service, such
+  // as one a YAML merge brings in.
+  end: number | null
 }
 
 type Section = "configs" | "secrets" | "volumes"
@@ -40,34 +41,30 @@ export function composeMounts(
   text: string,
   project: string
 ): ReadonlyArray<ComposeMount> | null {
-  const document = parseFile(text)
-  if (document.errors.length > 0) return null
-  const file = resolved(document)
-  if (!isRecord(file) || !isRecord(file.services)) return null
+  const parsed = parseYaml(text)
+  if (Result.isFailure(parsed)) return null
+  const file = parsed.success
+  if (!Predicate.isObject(file) || !Predicate.isObject(file.services)) {
+    return null
+  }
+  const written = blockUnder(linesOf(text), "services")
   const mounts: Array<ComposeMount> = []
   for (const [service, definition] of Object.entries(file.services)) {
-    if (!isRecord(definition)) continue
+    if (!Predicate.isObject(definition)) continue
     for (const section of sections) {
       const entries = definition[section]
       if (!Array.isArray(entries)) continue
+      const ends = entryEnds(written, service, section, entries.length)
       entries.forEach((entry: unknown, index) => {
-        const key = mountKey(service, section, index)
         const mount =
           section === "volumes"
             ? volumeMount(file, project, entry)
             : fileMount(file, section, entry)
         if (mount) {
-          const node = document.getIn(
-            ["services", service, section, index],
-            true
-          )
           mounts.push({
             ...mount,
-            key,
-            range:
-              isNode(node) && node.range
-                ? definitionRange(text, node.range)
-                : null,
+            end: ends?.[index] ?? null,
+            key: mountKey(service, section, index),
             service,
           })
         }
@@ -77,32 +74,87 @@ export function composeMounts(
   return mounts
 }
 
-// The file as plain values, or null when its aliases expand past what the
-// parser allows.
-function resolved(document: Document): unknown {
-  const result = Result.try(() => document.toJS() as unknown)
-  return Result.isSuccess(result) ? result.success : null
+// Where each entry of a service's section ends, found in the lines under
+// `services:` as a block sequence under the service. Null when the section
+// isn't written that way, or the entries found aren't the ones parsed.
+function entryEnds(
+  services: ReadonlyArray<Line> | null,
+  service: string,
+  section: Section,
+  count: number
+): ReadonlyArray<number> | null {
+  const definition = services && blockUnder(services, service)
+  const entries = definition && blockUnder(definition, section)
+  if (!entries || entries.length === 0) return null
+  const indent = entries[0]!.indent
+  const starts = entries.flatMap((line, at) =>
+    line.indent === indent && isItem(line) ? [at] : []
+  )
+  if (starts.length !== count) return null
+  return starts.map(
+    (_, index) => entries[(starts[index + 1] ?? entries.length) - 1]!.end
+  )
 }
 
-// A block's range runs on to where whatever follows it starts; the
-// definition ends with its text.
-function definitionRange(
-  text: string,
-  [from, end]: readonly [number, number, number]
-) {
-  return { from, to: from + text.slice(from, end).trimEnd().length }
+// A line of the text with content: not blank, not only a comment.
+interface Line {
+  content: string
+  // Where its content ends, without trailing white space.
+  end: number
+  indent: number
 }
 
-function parseFile(text: string) {
-  // Compose reads YAML merge keys (<<), so their entries count.
-  return parseDocument(text, { merge: true })
+function linesOf(text: string): ReadonlyArray<Line> {
+  const lines: Array<Line> = []
+  let start = 0
+  for (const raw of text.split("\n")) {
+    const trimmed = raw.trimEnd()
+    const content = trimmed.trimStart()
+    if (content && !content.startsWith("#")) {
+      lines.push({
+        content,
+        end: start + trimmed.length,
+        indent: trimmed.length - content.length,
+      })
+    }
+    start += raw.length + 1
+  }
+  return lines
+}
+
+// The lines under a block's key, or null when the block has no such key.
+// A sequence may sit at its key's indentation.
+function blockUnder(
+  block: ReadonlyArray<Line>,
+  key: string
+): ReadonlyArray<Line> | null {
+  const indent = block[0]?.indent
+  const at = block.findIndex(
+    (line) => line.indent === indent && keyOf(line) === key
+  )
+  if (at === -1) return null
+  const end = block.findIndex(
+    (line, index) => index > at && line.indent === indent && !isItem(line)
+  )
+  return block.slice(at + 1, end === -1 ? undefined : end)
+}
+
+function keyOf(line: Line): string | undefined {
+  const key = /^(?:"([^"]*)"|'([^']*)'|([^\s"'#][^:#]*?))\s*:(?:\s|$)/u.exec(
+    line.content
+  )
+  return key ? (key[1] ?? key[2] ?? key[3]) : undefined
+}
+
+function isItem(line: Line) {
+  return line.content === "-" || line.content.startsWith("- ")
 }
 
 function volumeMount(
   file: Record<string, unknown>,
   project: string,
   entry: unknown
-): Omit<ComposeMount, "key" | "range" | "service"> | null {
+): Omit<ComposeMount, "end" | "key" | "service"> | null {
   if (typeof entry === "string") {
     const [first, second, mode] = splitShort(entry)
     // "/data" alone: an anonymous volume.
@@ -118,7 +170,8 @@ function volumeMount(
       target,
     }
   }
-  if (!isRecord(entry) || typeof entry.target !== "string") return null
+  if (!Predicate.isObject(entry) || typeof entry.target !== "string")
+    return null
   const source = typeof entry.source === "string" ? entry.source : ""
   if (entry.type !== "bind" && entry.type !== "volume") return null
   return {
@@ -137,23 +190,25 @@ function fileMount(
   file: Record<string, unknown>,
   section: "configs" | "secrets",
   entry: unknown
-): Omit<ComposeMount, "key" | "range" | "service"> | null {
+): Omit<ComposeMount, "end" | "key" | "service"> | null {
   const name =
     typeof entry === "string"
       ? entry
-      : isRecord(entry) && typeof entry.source === "string"
+      : Predicate.isObject(entry) && typeof entry.source === "string"
         ? entry.source
         : null
   if (name === null) return null
   const target =
-    isRecord(entry) && typeof entry.target === "string"
+    Predicate.isObject(entry) && typeof entry.target === "string"
       ? entry.target
       : defaultFileTarget(section, name)
-  const declared = isRecord(file[section]) ? file[section][name] : undefined
+  const declared = Predicate.isObject(file[section])
+    ? file[section][name]
+    : undefined
   return {
     dockerName: null,
     kind: section === "configs" ? "config" : "secret",
-    origin: !isRecord(declared)
+    origin: !Predicate.isObject(declared)
       ? null
       : typeof declared.file === "string"
         ? declared.file
@@ -174,23 +229,27 @@ function volumeName(
   source: string
 ): string | null {
   if (!source) return null
-  const declared = isRecord(file.volumes) ? file.volumes[source] : undefined
+  const declared = Predicate.isObject(file.volumes)
+    ? file.volumes[source]
+    : undefined
   // Named as Compose would name it anyway, it is still left to be made.
   // That is under the project the Relay runs it as, whatever name the file
   // gives itself.
   if (
-    isRecord(declared) &&
+    Predicate.isObject(declared) &&
     typeof declared.name === "string" &&
     declared.name !== `${project}_${source}`
   ) {
     return declared.name
   }
-  if (isRecord(declared) && declared.external) return source
+  if (Predicate.isObject(declared) && declared.external) return source
   // One with a driver of its own is Compose's to make, under the project.
-  const options = isRecord(declared) ? declared.driver_opts : undefined
-  return isRecord(declared) &&
+  const options = Predicate.isObject(declared)
+    ? declared.driver_opts
+    : undefined
+  return Predicate.isObject(declared) &&
     ((declared.driver !== undefined && declared.driver !== "local") ||
-      (isRecord(options) && Object.keys(options).length > 0))
+      (Predicate.isObject(options) && Object.keys(options).length > 0))
     ? `${project}_${source}`
     : null
 }
@@ -235,8 +294,4 @@ function splitShort(entry: string): Array<string> {
 
 function mountKey(service: string, section: Section, index: number) {
   return JSON.stringify([service, section, index])
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
 }
