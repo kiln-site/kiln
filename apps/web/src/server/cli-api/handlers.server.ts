@@ -130,7 +130,7 @@ import {
 import { createAppFromKilnFile } from "@/server/kiln-file-install.server"
 import {
   deleteInstanceGroup,
-  listInstanceGroupsHandler,
+  listInstanceGroupsForEffect,
 } from "@/server/instance-group-access.server"
 import {
   addInstanceGroupMembers,
@@ -2740,9 +2740,7 @@ const groups = HttpApiBuilder.group(CliApi, "groups", (handlers) =>
   handlers
     .handle("list", () =>
       person.pipe(
-        Effect.flatMap((user) =>
-          promiseEffect(() => listInstanceGroupsHandler(user))
-        ),
+        Effect.flatMap(listInstanceGroupsForEffect),
         Effect.map((found) => ({
           groups: found.map((group) => ({
             id: group.id,
