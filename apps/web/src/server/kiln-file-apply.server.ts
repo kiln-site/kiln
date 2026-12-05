@@ -469,7 +469,9 @@ export function disconnectDroppedKilnDatabases(
         )
         if (there !== null) dropped.push(id)
       }
-      if (dropped.length === 0) return
+      // Settled even with nothing to disconnect, as a key dropped beside
+      // another naming its database.
+      if (Object.keys(follows.disconnect).length === 0) return
       const user = await owner(relayId, appId, follows.path)
       await runAppEffect(
         "kilnFile.databases.disconnect",

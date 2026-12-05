@@ -69,6 +69,8 @@ interface KilnDatabaseChanges {
   move: ReadonlyArray<KilnDatabaseToMove>
   path: string
   relayId: string
+  /** Whether those the App deployed without are settled. */
+  settle: boolean
 }
 
 const databaseKey = (relayId: string, id: string) =>
@@ -186,7 +188,7 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
           caller
         )
       }
-      if (input.disconnect.length === 0) return
+      if (!input.settle) return
       for (const databaseId of input.disconnect) {
         // One deleted since has nothing left to disconnect.
         const there = yield* loadManagedDatabaseRecordEffect(
@@ -232,6 +234,7 @@ const noChanges = {
   disconnect: [],
   make: [],
   move: [],
+  settle: false,
 } satisfies Partial<KilnDatabaseChanges>
 
 type KilnDatabasesAt = Omit<KilnDatabaseChanges, keyof typeof noChanges>
@@ -279,7 +282,8 @@ const changeOutsideEffect = (
   changes.make.length === 0 &&
   changes.move.length === 0 &&
   changes.connect.length === 0 &&
-  changes.disconnect.length === 0
+  changes.disconnect.length === 0 &&
+  !changes.settle
     ? Effect.void
     : promiseEffect(() =>
         outsideOperation(() =>
@@ -331,5 +335,10 @@ export const disconnectKilnFileDatabasesEffect = Effect.fn(
   at: KilnDatabasesAt,
   disconnect: ReadonlyArray<string>
 ) {
-  yield* changeOutsideEffect(user, { ...at, ...noChanges, disconnect })
+  yield* changeOutsideEffect(user, {
+    ...at,
+    ...noChanges,
+    disconnect,
+    settle: true,
+  })
 })
