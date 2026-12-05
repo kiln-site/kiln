@@ -200,7 +200,8 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
           caller
         )
       }
-      // Settled: no deployment disconnects them again.
+      // Settled, with those another key still names: no deployment
+      // disconnects them again.
       const done = new Set(input.disconnect)
       yield* changeAppEffect(input.relayId, input.appId, (app) =>
         Effect.succeed({
@@ -210,7 +211,9 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
             ...app.kilnFile,
             disconnect: Object.fromEntries(
               Object.entries(app.kilnFile.disconnect).filter(
-                ([, id]) => !done.has(id)
+                ([, id]) =>
+                  !done.has(id) &&
+                  !Object.values(app.kilnFile?.databases ?? {}).includes(id)
               )
             ),
           },

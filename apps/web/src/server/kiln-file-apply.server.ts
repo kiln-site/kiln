@@ -173,7 +173,9 @@ const applyKilnFile = resourceOperation({
       promiseEffect(() =>
         requireKilnDatabaseAccess(user, relay.id, {
           make: false,
-          disconnect: Object.values(databases.disconnect),
+          disconnect: Object.values(databases.disconnect).filter(
+            (id) => !Object.values(databases.bound).includes(id)
+          ),
           read: Object.values(databases.bound).filter((id) => !made.has(id)),
         })
       ).pipe(
@@ -314,7 +316,8 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     // its version, and what else is connected to it.
     const relay = yield* promiseEffect(() => requiredRelay(relayId))
     const listed = new Map(
-      Object.keys(follows.databases).length === 0
+      Object.keys(follows.databases).length === 0 &&
+        Object.keys(follows.disconnect).length === 0
         ? []
         : (yield* listRelayDatabasesEffect(relay)).map(
             (database) => [database.id, database] as const
@@ -402,8 +405,9 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
       bound[key] = id
     }
     // Those it no longer names, and those dropped before still connected,
-    // are disconnected once a deployment without them has succeeded. One
-    // another key still names stays, and one deleted since is let go.
+    // are disconnected once a deployment without them has succeeded, each
+    // kept by its key until then; one another key still names stays
+    // connected. One deleted since is let go.
     const still = new Set(Object.values(bound))
     const disconnect: Record<string, string> = {}
     const dropped: Array<string> = []
@@ -411,12 +415,14 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
       ...follows.disconnect,
       ...follows.databases,
     })) {
-      if (Object.hasOwn(file.databases, key) || still.has(id)) continue
+      if (Object.hasOwn(file.databases, key)) continue
       if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) === null) {
         continue
       }
       disconnect[key] = id
-      if (Object.hasOwn(follows.databases, key)) dropped.push(key)
+      if (Object.hasOwn(follows.databases, key) && !still.has(id)) {
+        dropped.push(key)
+      }
     }
     return {
       bound,
@@ -451,8 +457,11 @@ export function disconnectDroppedKilnDatabases(
       // Those its file dropped by the commit that deployed: a newer one's
       // are its own deployment's to disconnect.
       if (!app || !follows || follows.commit !== commit) return
+      const bound = new Set(Object.values(follows.databases))
       const dropped: Array<string> = []
       for (const id of new Set(Object.values(follows.disconnect))) {
+        // Another key still names it: it stays connected.
+        if (bound.has(id)) continue
         // One deleted since is let go by the next commit applied.
         const there = await runAppEffect(
           "managedDatabases.load",
