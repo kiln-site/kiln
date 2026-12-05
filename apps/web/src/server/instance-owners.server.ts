@@ -1,20 +1,16 @@
+import type { ResourceKind } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Effect } from "effect"
 
 import { Database } from "@/effect/database"
-import { attachRelayOwnersEffect } from "@/effect/relay-owners"
-import { isPlatformAdmin } from "@/lib/access-control"
+import { viewedOwnersEffect, type ViewedOwner } from "@/effect/relay-owners"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
-import { resolveDisplayName } from "@/lib/display-name"
 
-// Who owns each instance a directory lists, named as a Relay's owner is:
-// their email, and names made from it, only for platform administrators.
+// Who owns each instance a directory lists, named as a Relay's owner is
+// (`viewedOwnersEffect`), as a group's owner is too.
 
-export interface InstanceOwner {
-  id: string
-  name: string
-}
+export type InstanceOwner = ViewedOwner
 
 interface OwnerRow extends RowDataPacket {
   id: string
@@ -26,7 +22,7 @@ const ownerTables = {
   app: { id: "app_id", table: "app" },
   database: { id: "database_id", table: "database" },
   server: { id: "instance_id", table: "instance" },
-} as const
+} as const satisfies Record<ResourceKind, { id: string; table: string }>
 
 export const instanceOwnerKey = (relayId: string, id: string) =>
   `${relayId}:${id}`
@@ -37,11 +33,15 @@ export const instanceOwnerKey = (relayId: string, id: string) =>
  */
 export const instanceOwnersEffect = Effect.fn("instances.owners")(function* (
   user: AuthenticatedUser,
-  kind: keyof typeof ownerTables,
+  kind: ResourceKind,
   instances: ReadonlyArray<{ id: string; relayId: string }>
 ) {
   const owners = new Map<string, InstanceOwner>()
   if (instances.length === 0) return owners
+  yield* Effect.annotateCurrentSpan({
+    "instance.count": instances.length,
+    "instance.kind": kind,
+  })
   const { id, table } = ownerTables[kind]
   const database = yield* Database
   const rows = yield* database.queryRows<OwnerRow>(
@@ -58,16 +58,10 @@ export const instanceOwnersEffect = Effect.fn("instances.owners")(function* (
       key: instanceOwnerKey(row.relay_id, row.id),
     }))
     .filter((row) => listed.has(row.key))
-  const named = yield* attachRelayOwnersEffect(owned, isPlatformAdmin(user))
-  for (const row of named) {
-    if (row.createdBy === user.id) {
-      owners.set(row.key, {
-        id: user.id,
-        name: resolveDisplayName(user.name, user.email),
-      })
-    } else if (row.createdBy && row.ownerName) {
-      owners.set(row.key, { id: row.createdBy, name: row.ownerName })
-    }
-  }
+  const named = yield* viewedOwnersEffect(user, owned)
+  owned.forEach((row, index) => {
+    const owner = named[index]
+    if (owner) owners.set(row.key, owner)
+  })
   return owners
 })
