@@ -1,3 +1,4 @@
+import type { ResourceKind } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 
@@ -75,6 +76,25 @@ export function grantsAllowPermission(
         grant.resourceId === target.appId)
     )
   })
+}
+
+/**
+ * A game server, App or database as a permission check targets it: its
+ * Relay and itself, by the field its kind is checked through.
+ */
+export function resourceTarget(
+  kind: ResourceKind,
+  relayId: string,
+  id: string
+): {
+  relayId: string
+  appId?: string
+  databaseId?: string
+  instanceId?: string
+} {
+  if (kind === "app") return { appId: id, relayId }
+  if (kind === "database") return { databaseId: id, relayId }
+  return { instanceId: id, relayId }
 }
 
 export async function listUserGrants(

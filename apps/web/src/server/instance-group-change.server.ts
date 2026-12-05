@@ -1,10 +1,10 @@
+import { instanceNouns } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import {
   createInstanceGroupEffect,
   existingInstancesEffect,
   instanceGroupIdsOfEffect,
-  loadInstanceGroupEffect,
   moveInstanceGroupMembersEffect,
   removeInstanceGroupMemberEffect,
   renameInstanceGroupEffect,
@@ -13,16 +13,16 @@ import {
 } from "@/effect/instance-groups"
 import { InvalidRequestError, PermissionDeniedError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
-import { requireRelayPermissionEffect } from "@/lib/access-control"
+import { viewedOwnersEffect } from "@/effect/relay-owners"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import type { AccessPermission } from "@/lib/permissions"
 import { exclusive, instanceGroupKey } from "@/operations/lanes"
 import { operation, signedIn } from "@/operations/operation"
 import {
-  groupOwnersEffect,
-  mayGroupMember,
+  memberAccessEffect,
+  memberGroupLock,
   publishGroupChange,
-  requireGroupPermission,
+  visibleGroupEffect,
+  type MemberAccess,
 } from "@/server/instance-group-access.server"
 import { locateReadableInstance } from "@/server/instance-reads.server"
 
@@ -34,15 +34,14 @@ import { locateReadableInstance } from "@/server/instance-reads.server"
 // Grouping an instance changes how it is kept, as its name does, so it
 // takes the permission that renames it. Someone may rename a group when
 // they may group every member.
+//
+// Each change holds the group it changes, each group its members leave,
+// and each member's `#group`, so two changes that move one instance go in
+// turn. Which groups those are is read before the change takes its turn,
+// and read again once it has.
 
 /** Most instances one change groups. */
 export const MAXIMUM_GROUPED = 64
-
-const kindNames = {
-  app: "App",
-  database: "database",
-  server: "game server",
-} as const
 
 /**
  * The instances asked for by ID, each one this person may read and group,
@@ -64,25 +63,23 @@ const groupable = Effect.fn("instanceGroups.groupable")(function* (
       message: `A change groups at most ${MAXIMUM_GROUPED} instances`,
     })
   }
+  yield* Effect.annotateCurrentSpan("instance.count", unique.length)
+  const can = yield* memberAccessEffect(user)
   const members: Array<InstanceGroupMember> = []
   for (const id of unique) {
     const found = yield* locateReadableInstance(user, id)
     const kind = found.kind
     if (kind !== "app" && kind !== "database" && kind !== "server") {
       return yield* new InvalidRequestError({
-        message: `${id} is a ${kind === "relay" ? "Relay" : kind}: only game servers, Apps and databases join a group`,
+        message: `${id} is a ${instanceNouns[kind === "gateway" ? "tunnel" : kind]}: only game servers, Apps and databases join a group`,
       })
     }
     const member = { instanceId: id, kind, relayId: found.relayId as string }
-    yield* requireGroupPermission(user, member).pipe(
-      Effect.catchTag("PermissionDeniedError", () =>
-        Effect.fail(
-          new PermissionDeniedError({
-            message: `You may not group ${kindNames[kind]} ${id}`,
-          })
-        )
-      )
-    )
+    if (!can(member, "group")) {
+      return yield* new PermissionDeniedError({
+        message: `You may not group ${instanceNouns[kind]} ${id}`,
+      })
+    }
     members.push(member)
   }
   const existing = yield* existingInstancesEffect(members)
@@ -96,45 +93,38 @@ const groupable = Effect.fn("instanceGroups.groupable")(function* (
 })
 
 // A group this person can see: one with a member they may read.
-const visibleGroup = Effect.fn("instanceGroups.visible")(function* (
-  user: AuthenticatedUser,
-  groupId: string
-) {
-  const group = yield* loadInstanceGroupEffect(groupId)
-  const missing = new InvalidRequestError({
-    message: "This group no longer exists",
-  })
-  if (!group) return yield* missing
-  for (const member of group.members) {
-    const seen = yield* locateReadableInstance(user, member.instanceId).pipe(
-      Effect.as(true),
-      Effect.catchTag("InstanceNotFoundError", () => Effect.succeed(false))
-    )
-    if (seen) return group
-  }
-  return yield* missing
-})
+const visibleGroup = (user: AuthenticatedUser, groupId: string) =>
+  Effect.map(visibleGroupEffect(user, groupId), ({ group }) => group)
 
 // The groups these members are in now, besides the one they go to.
-const groupsLeft = (
+const groupsLeft = Effect.fn("instanceGroups.left")(function* (
   members: ReadonlyArray<InstanceGroupMember>,
   to: string | null
-) =>
-  Effect.map(
-    instanceGroupIdsOfEffect(members.map((member) => member.instanceId)),
-    (found) => [...new Set(found.values())].filter((group) => group !== to)
+) {
+  const found = yield* instanceGroupIdsOfEffect(
+    members.map((member) => member.instanceId)
   )
+  return [...new Set(found.values())].filter((group) => group !== to)
+})
 
-const groupName = (name: string) =>
-  Effect.gen(function* () {
-    const trimmed = name.trim()
-    if (trimmed.length === 0 || trimmed.length > 120) {
-      return yield* new InvalidRequestError({
-        message: "A group's name is 1 to 120 characters",
-      })
-    }
-    return trimmed
-  })
+// What a change holds: the groups it changes, and each member's place.
+const groupLocks = (
+  groups: ReadonlyArray<string>,
+  members: ReadonlyArray<InstanceGroupMember>
+) => [
+  ...groups.map((id) => exclusive(instanceGroupKey(id))),
+  ...members.map(memberGroupLock),
+]
+
+const groupName = Effect.fnUntraced(function* (name: string) {
+  const trimmed = name.trim()
+  if (trimmed.length === 0 || trimmed.length > 120) {
+    return yield* new InvalidRequestError({
+      message: "A group's name is 1 to 120 characters",
+    })
+  }
+  return trimmed
+})
 
 // A group with no Brick, which has nothing to encrypt.
 const createGroup = (group: {
@@ -179,9 +169,7 @@ export const createManualInstanceGroup =
         return { id, left, members, name, person }
       }),
     locks: ({ context }) =>
-      [context.id, ...context.left].map((id) =>
-        exclusive(instanceGroupKey(id))
-      ),
+      groupLocks([context.id, ...context.left], context.members),
     run: ({ context }) =>
       Effect.gen(function* () {
         yield* createGroup(context)
@@ -212,9 +200,7 @@ export const addInstanceGroupMembers =
         return { group, left, members }
       }),
     locks: ({ context }) =>
-      [context.group.id, ...context.left].map((id) =>
-        exclusive(instanceGroupKey(id))
-      ),
+      groupLocks([context.group.id, ...context.left], context.members),
     run: ({ context }) =>
       Effect.gen(function* () {
         const added = context.members.filter(
@@ -261,7 +247,7 @@ export const removeInstanceGroupMember =
         yield* groupable(person, [member.instanceId])
         return { group, member }
       }),
-    locks: ({ context }) => [exclusive(instanceGroupKey(context.group.id))],
+    locks: ({ context }) => groupLocks([context.group.id], [context.member]),
     run: ({ context }) =>
       Effect.gen(function* () {
         yield* removeInstanceGroupMemberEffect(context.member.instanceId)
@@ -312,10 +298,8 @@ export const splitInstanceGroup = operation<SplitInstanceGroupInput>()({
       )
       return { group, id, members, name, person }
     }),
-  locks: ({ context }) => [
-    exclusive(instanceGroupKey(context.group.id)),
-    exclusive(instanceGroupKey(context.id)),
-  ],
+  locks: ({ context }) =>
+    groupLocks([context.group.id, context.id], context.members),
   run: ({ context }) =>
     Effect.gen(function* () {
       yield* createGroup(context)
@@ -344,12 +328,12 @@ export const renameInstanceGroup = operation<RenameInstanceGroupInput>()({
     Effect.gen(function* () {
       const person = yield* signedIn(user)
       const name = yield* groupName(input.name)
-      const group = yield* visibleGroup(person, input.groupId)
-      yield* requireChangeAll(
-        person,
-        group,
-        "Renaming a group takes changing every member of it"
-      )
+      const { can, group } = yield* visibleGroupEffect(person, input.groupId)
+      if (!changesAll(can, group)) {
+        return yield* new PermissionDeniedError({
+          message: "Renaming a group takes changing every member of it",
+        })
+      }
       return { group, name }
     }),
   locks: ({ context }) => [exclusive(instanceGroupKey(context.group.id))],
@@ -364,18 +348,8 @@ export const renameInstanceGroup = operation<RenameInstanceGroupInput>()({
 })
 
 // Renaming a group takes changing every member.
-const requireChangeAll = (
-  person: AuthenticatedUser,
-  group: InstanceGroup,
-  message: string
-) =>
-  Effect.gen(function* () {
-    for (const member of group.members) {
-      if (!(yield* mayGroupMember(person, member))) {
-        return yield* new PermissionDeniedError({ message })
-      }
-    }
-  })
+const changesAll = (can: MemberAccess, group: InstanceGroup) =>
+  group.members.every((member) => can(member, "group"))
 
 /**
  * One group as this person may see it, by its ID: its members they may
@@ -384,48 +358,24 @@ const requireChangeAll = (
  */
 export const readInstanceGroupViewEffect = Effect.fn("instanceGroups.view")(
   function* (user: AuthenticatedUser, groupId: string) {
-    const group = yield* visibleGroup(user, groupId)
-    return yield* viewOf(user, group)
+    const { can, group } = yield* visibleGroupEffect(user, groupId)
+    return yield* viewOf(user, can, group)
   }
 )
 
-const viewOf = Effect.fn("instanceGroups.viewOf")(function* (
+const viewOf = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
+  can: MemberAccess,
   group: InstanceGroup
 ) {
-  const members = []
-  let canChangeAll = true
-  let canDelete = true
-  for (const member of group.members) {
-    const readable = yield* locateReadableInstance(
-      user,
-      member.instanceId
-    ).pipe(
-      Effect.as(true),
-      Effect.catchTag("InstanceNotFoundError", () => Effect.succeed(false))
-    )
-    const canGroup = yield* mayGroupMember(user, member)
-    canChangeAll &&= canGroup
-    canDelete &&= yield* requireRelayPermissionEffect({
-      permission: deletes[member.kind],
-      relayId: member.relayId,
-      user,
-      ...(member.kind === "app"
-        ? { appId: member.instanceId }
-        : member.kind === "database"
-          ? { databaseId: member.instanceId }
-          : { instanceId: member.instanceId }),
-    }).pipe(
-      Effect.as(true),
-      Effect.catchTag("PermissionDeniedError", () => Effect.succeed(false))
-    )
-    if (readable) members.push({ ...member, canRemove: canGroup })
-  }
-  const [owner] = yield* groupOwnersEffect(user, [group])
+  const members = group.members
+    .filter((member) => can(member, "read"))
+    .map((member) => ({ ...member, canRemove: can(member, "group") }))
+  const [owner] = yield* viewedOwnersEffect(user, [group])
   return {
     brick: group.brick,
-    canDelete,
-    canRename: canChangeAll,
+    canDelete: group.members.every((member) => can(member, "delete")),
+    canRename: changesAll(can, group),
     /** Members this person may not see. */
     hidden: group.members.length - members.length,
     id: group.id,
@@ -434,12 +384,6 @@ const viewOf = Effect.fn("instanceGroups.viewOf")(function* (
     owner: owner ?? null,
   }
 })
-
-const deletes = {
-  app: "app.delete",
-  database: "database.delete",
-  server: "instance.delete",
-} as const satisfies Record<InstanceGroupMember["kind"], AccessPermission>
 
 /** What a group page and `kiln group info` show of a group. */
 export type InstanceGroupView = Effect.Success<ReturnType<typeof viewOf>>

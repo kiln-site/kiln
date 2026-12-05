@@ -234,6 +234,7 @@ request is answered once.
 | `tunnel:<id>`                       | A tunnel; `#settings` its members and DNS              |
 | `gateway:<id>`                      | A tunnel's gateway: its power, or deploying it again   |
 | `instance-group:<id>`               | A group of instances: who is in it, and its name       |
+| `instance:<relay>/<id>#group`       | The group it's in: joining or leaving one              |
 | `brick-catalog:<id>`                | A Brick catalog: deleting it; `#visibility` publishing |
 | `brick-library:<user>#contents`     | A person's catalogs and custom Bricks: adding them     |
 | `brick-catalogs#names`              | The names Bricks go by: adding or publishing a catalog |
