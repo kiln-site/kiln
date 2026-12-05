@@ -12,7 +12,7 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { usageError } from "../errors.js"
-import { readText, variableFlag } from "../inputs.js"
+import { kilnDatabaseFlag, readText, variableFlag } from "../inputs.js"
 import { answer, line, lines } from "../output.js"
 import { brickArgument, brickFlag, instanceName, relayId } from "../params.js"
 
@@ -55,7 +55,7 @@ const created = (app: typeof CliCreatedApp.Type) =>
     // Made either way: what didn't happen after is a warning.
     (made) =>
       lines(
-        [made.sourceError, made.routeError, made.deployError]
+        [made.sourceError, made.routeError, made.groupError, made.deployError]
           .filter((error) => error !== null)
           .map((error) => `Warning: ${error}`)
       )
@@ -129,6 +129,14 @@ export const createApp = Command.make(
       "new-database",
       "Make a database for it from this Brick, named after it"
     ),
+    kilnDatabase: kilnDatabaseFlag,
+    noGroup: Flag.Boolean("no-group").pipe(
+      Flag.withDescription(
+        "With --kiln-file, don't put the App and the databases made with it in a group"
+      ),
+      Flag.withoutNegation,
+      Flag.withDefault(false)
+    ),
   },
   asking((input) =>
     Effect.gen(function* () {
@@ -147,6 +155,18 @@ export const createApp = Command.make(
         ...(input.noAutoDeploy ? ["--no-auto-deploy"] : []),
         ...(Option.isSome(input.kilnFile) ? ["--kiln-file"] : []),
       ]
+      // What only a Kiln file takes.
+      const kilnOnly = [
+        ...(Object.keys(input.kilnDatabase).length > 0
+          ? ["--kiln-database"]
+          : []),
+        ...(input.noGroup ? ["--no-group"] : []),
+      ]
+      if (Option.isNone(input.kilnFile) && kilnOnly.length > 0) {
+        return yield* usageError(
+          `${kilnOnly.join(", ")} ${kilnOnly.length === 1 ? "needs" : "need"} --kiln-file.`
+        )
+      }
       if (Option.isNone(input.repo) && repositoryOnly.length > 0) {
         return yield* usageError(
           `${repositoryOnly.join(", ")} ${repositoryOnly.length === 1 ? "needs" : "need"} --repo.`
@@ -187,6 +207,10 @@ export const createApp = Command.make(
                   onSome: (branch) => ({ branch }),
                 }),
                 ...(input.noAutoDeploy ? { autoDeploy: false } : {}),
+                ...(Object.keys(input.kilnDatabase).length > 0
+                  ? { databases: input.kilnDatabase }
+                  : {}),
+                ...(input.noGroup ? { group: false } : {}),
                 // Made once for this command: a request sent again
                 // reserves the same ID and is refused, rather than making
                 // a second App.
@@ -288,6 +312,12 @@ export const createApp = Command.make(
       command:
         "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow",
       description: "From the Kiln file in a repository, following it",
+    },
+    {
+      command:
+        "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow --kiln-database main=<database-id>",
+      description:
+        "With a database already on the Relay for the one its Kiln file calls main",
     },
   ])
 )

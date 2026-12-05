@@ -917,6 +917,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
             created.deployFailure,
             "Its first deployment could not be asked for."
           ),
+          groupError: null,
           routeError: null,
           sourceError: failureFor(
             created.sourceFailure,
@@ -937,6 +938,10 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           ...(payload.source === undefined
             ? {}
             : { connectionId: payload.source }),
+          ...(payload.databases === undefined
+            ? {}
+            : { databases: payload.databases }),
+          ...(payload.group === undefined ? {} : { group: payload.group }),
           idempotencyKey: payload.idempotencyKey,
           mode: payload.mode,
           name: payload.name,
@@ -955,6 +960,10 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           databaseId: null,
           // Asked for as its source is saved.
           deployError: null,
+          groupError: failureFor(
+            created.groupFailure,
+            "It could not be put in a group."
+          ),
           routeError: failureFor(
             created.routeFailure,
             "Its routes could not be saved."

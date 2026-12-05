@@ -1,6 +1,7 @@
 import {
   appEnvironmentWith,
   groupConnectionEnvironment,
+  memberInstanceName,
   type BrickVariableValue,
   type GroupConnection,
 } from "@workspace/contracts"
@@ -18,7 +19,7 @@ import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { appNameExistsEffect, loadAppConfigEffect } from "@/effect/managed-apps"
 import {
-  loadManagedDatabaseCredentialEffect,
+  loadManagedDatabaseRecordEffect,
   managedDatabaseNameExistsEffect,
 } from "@/effect/managed-databases"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
@@ -85,13 +86,12 @@ interface GroupPlan {
   id: string
 }
 
-// A member takes the group's name while it is the only one of its kind,
-// and the name its Brick calls it after the group's otherwise.
+// The name its Brick gives it, or the group's (`memberInstanceName`).
 const memberName = (
   group: string,
   member: { key: string; name?: string },
   alone: boolean
-) => (member.name ?? (alone ? group : `${group} ${member.key}`)).slice(0, 120)
+) => member.name?.slice(0, 120) ?? memberInstanceName(group, member.key, alone)
 
 // Settled before the operation, as an App's IDs are: what it makes decides
 // its lanes and who may run it.
@@ -304,8 +304,8 @@ async function makeMembers(
         ),
       () =>
         runAppEffect(
-          "managedDatabases.credential.internal",
-          loadManagedDatabaseCredentialEffect(relay.id, database.id)
+          "managedDatabases.load",
+          loadManagedDatabaseRecordEffect(relay.id, database.id)
         ).then((kept) => kept !== null)
     )
     ids[database.key] = database.id

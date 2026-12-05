@@ -48,6 +48,8 @@ describe("readKilnFile", () => {
     assert.deepEqual(file, {
       build: { path: "Dockerfile", type: "dockerfile" },
       command: "npm start",
+      connect: {},
+      databases: {},
       environment: { DEBUG: "false", LEVEL: "info", WORKERS: "4" },
       healthcheck: { command: "wget -qO- localhost:8080" },
       limits: { "": { cpuMillis: 1500, memoryBytes: 512 * 1024 ** 2 } },
@@ -112,6 +114,52 @@ describe("readKilnFile", () => {
         },
       ],
     })
+  })
+
+  it("reads the databases it makes and what its App gets for each", () => {
+    const file = read({
+      databases: {
+        main: { brick: "mysql", inputs: { version: "8.4" } },
+        cache: { brick: "valkey" },
+      },
+      connect: {
+        main: {
+          DB_HOST: "{{ host }}:{{port}}",
+          DATABASE_URL: "{{ connection }}",
+        },
+      },
+      environment: { LEVEL: "info" },
+    })
+    assert.deepEqual(file.databases, {
+      cache: { brick: "valkey", inputs: {} },
+      main: { brick: "mysql", inputs: { version: "8.4" } },
+    })
+    assert.deepEqual(file.connect, {
+      main: {
+        DATABASE_URL: "{{ connection }}",
+        DB_HOST: "{{ host }}:{{port}}",
+      },
+    })
+  })
+
+  it("refuses what a database can't give, or a variable set twice", () => {
+    const databases = { main: { brick: "mysql" } }
+    for (const connect of [
+      { cache: { DB_HOST: "{{ host }}" } },
+      { main: { DB_HOST: "{{ secret }}" } },
+      { main: { DB_HOST: "{{ host }" } },
+      { main: { DB_HOST: "{{ host }}\nEVIL=1" } },
+      { main: { LEVEL: "{{ host }}" } },
+    ]) {
+      assert.isNotNull(
+        problem({ connect, databases, environment: { LEVEL: "info" } }),
+        JSON.stringify(connect)
+      )
+    }
+    assert.isNotNull(problem({ databases: { Main: { brick: "mysql" } } }))
+    assert.isNotNull(
+      problem({ databases: { main: { brick: "mysql", root: "x" } } })
+    )
   })
 
   it("refuses a file that doesn't say its format, or says another", () => {

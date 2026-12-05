@@ -427,7 +427,10 @@ takes both:
   the source's installation doesn't include, one without a Kiln file, or
   with one Kiln can't use, is refused, the last two with the file's
   problem. Routes the file says that couldn't be saved are answered as
-  `routeError`, beside `sourceError`.
+  `routeError`, and a group that couldn't be made as `groupError`, beside
+  `sourceError`. `databases` names, by key, a database already on the Relay
+  to use for one the file names; the rest are made. `group: false` keeps
+  the App and the databases made with it out of a group.
 - A Kiln file's problem is answered in Hearth's words alone, which quote
   nothing the file holds. What its parser says of a file it can't read
   quotes the file, a setting it refuses is said with the value written,

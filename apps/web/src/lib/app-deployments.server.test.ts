@@ -436,6 +436,7 @@ const seedFollowed = (followed: string, relayCreator: boolean) =>
       deploys: { sourceType: "github" },
       kilnFile: {
         commit: "",
+        databases: {},
         environment: [],
         holds: [],
         limits: {},
@@ -940,7 +941,9 @@ describeMysql("App deployments", () => {
               "build: { type: dockerfile, path: Dockerfile }",
               "mounts: [{ path: /data, volume: data }]",
               `routes: [${hostnames
-                .map((hostname) => `{ hostname: ${hostname}, targetPort: 3000 }`)
+                .map(
+                  (hostname) => `{ hostname: ${hostname}, targetPort: 3000 }`
+                )
                 .join(", ")}]`,
             ].join("\n")
           // A route its owner added themselves.

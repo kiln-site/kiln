@@ -2,6 +2,8 @@ import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
   appNameSchema,
+  brickNamePattern,
+  databaseIdSchema,
   githubBranchNameSchema,
   githubRepositoryNameSchema,
   relayIdSchema,
@@ -43,6 +45,15 @@ export const createKilnFileAppInputSchema = z.strictObject({
   autoDeploy: z.boolean().optional(),
   branch: githubBranchNameSchema.optional(),
   connectionId: z.uuid().optional(),
+  /**
+   * The databases the file names that are ones already on its Relay, by
+   * key; the rest are made.
+   */
+  databases: z
+    .record(z.string().regex(brickNamePattern), databaseIdSchema)
+    .optional(),
+  /** The App and the databases made with it are a group unless false. */
+  group: z.boolean().optional(),
   idempotencyKey: z.uuid(),
   mode: z.enum(["follow", "init"]),
   name: appNameSchema,
@@ -59,10 +70,11 @@ export const createKilnFileApp = createServerFn({ method: "POST" })
       import("@/server/kiln-file-install.server"),
       import("@/server/app-create.server"),
     ])
-    const { routeFailure, sourceFailure, ...created } =
+    const { groupFailure, routeFailure, sourceFailure, ...created } =
       await createAppFromKilnFile({ user }, data)
     return {
       ...created,
+      groupError: failureMessage(groupFailure),
       routeError: failureMessage(routeFailure),
       sourceError: failureMessage(sourceFailure),
     }

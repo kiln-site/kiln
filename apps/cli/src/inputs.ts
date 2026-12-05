@@ -5,6 +5,7 @@ import { basename } from "node:path"
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   CliFilePath,
+  CliKilnDatabaseKey,
   CliVariableName,
   isInstanceId,
   MINIMUM_CPU_LIMIT_MILLIS,
@@ -161,22 +162,49 @@ const isVariableName = Schema.is(CliVariableName)
  * hold `=` itself, and is sent as the text it is: Hearth reads it as its
  * Brick's input holds it, a number or a boolean where that is what it asks.
  */
-function parseVariableAssignments(
-  assignments: ReadonlyArray<string>
-): Record<string, string> {
-  const variables: Record<string, string> = {}
-  for (const assignment of assignments) {
-    const separator = assignment.indexOf("=")
-    const name = assignment.slice(0, separator).trim()
-    if (separator <= 0 || !isVariableName(name)) {
-      throw new Refused(
-        "name=value, with the name a Brick gives the variable (lowercase letters, digits and underscores, up to 48), such as max_players=20"
-      )
+const parseVariableAssignments = assignmentsOf(
+  (name) => isVariableName(name),
+  "name=value, with the name a Brick gives the variable (lowercase letters, digits and underscores, up to 48), such as max_players=20"
+)
+
+const isKilnDatabaseKey = Schema.is(CliKilnDatabaseKey)
+
+// `key=database-id` pairs: a database a Kiln file names, and the one on
+// the Relay used for it.
+const parseKilnDatabases = assignmentsOf(
+  (key, id) => isKilnDatabaseKey(key) && isInstanceId(id),
+  "key=database-id, with the key the Kiln file gives the database and its full 12-character ID, such as main=a1b2c3d4e5f6"
+)
+
+/**
+ * Reads `name=value` pairs, each one `valid` takes, refusing any other
+ * with `refusal`.
+ */
+function assignmentsOf(
+  valid: (name: string, value: string) => boolean,
+  refusal: string
+) {
+  return (assignments: ReadonlyArray<string>): Record<string, string> => {
+    const read: Record<string, string> = {}
+    for (const assignment of assignments) {
+      const separator = assignment.indexOf("=")
+      const name = assignment.slice(0, separator).trim()
+      const value = assignment.slice(separator + 1)
+      if (separator <= 0 || !valid(name, value)) throw new Refused(refusal)
+      read[name] = value
     }
-    variables[name] = assignment.slice(separator + 1)
+    return read
   }
-  return variables
 }
+
+/** `--kiln-database key=id`, repeatable: a Kiln file's databases. */
+export const kilnDatabaseFlag = Flag.String("kiln-database").pipe(
+  Flag.withDescription(
+    "With --kiln-file, use a database already on its Relay for one the file names, key=database-id; the file's other databases are made"
+  ),
+  Flag.atLeast(0),
+  Flag.mapTryCatch(parseKilnDatabases, refusedMessage)
+)
 
 /** `--variable name=value`, repeatable: a Brick's inputs. */
 export const variableFlag = Flag.String("variable").pipe(

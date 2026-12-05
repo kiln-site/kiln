@@ -32,6 +32,15 @@ mounts:
   - { path: /etc/app/flags, content: "beta=true\n" }
   - { path: /var/run/docker.sock, host: /var/run/docker.sock, readOnly: true }
 limits: { memory: 1G, cpu: 2 }
+databases:
+  main: { brick: mysql, inputs: { version: "8.4" } }
+connect:
+  main:
+    DB_HOST: "{{ host }}"
+    DB_PORT: "{{ port }}"
+    DB_NAME: "{{ name }}"
+    DB_USER: "{{ username }}"
+    DB_PASS: "{{ password }}"
 routes:
   - hostname: acme.com
     targetPort: 3000
@@ -60,14 +69,17 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 | `mounts`      | Volumes, files and paths on the node | See below                                 |
 | `limits`      | Memory and CPU                       | See below                                 |
 | `routes`      | Web routes                           | See below                                 |
+| `databases`   | Databases it is connected to         | See below                                 |
+| `connect`     | Variables for reaching each database | See below                                 |
 
 A Compose file says how each of its services starts, is checked and is
 published, as Hearth's pages leave those to it, so a file that builds one
 is refused `command`, `healthcheck` and `ports`.
 
 A Kiln file never holds a secret. A secret is a variable its owner sets in
-Hearth, which the file leaves alone because it doesn't name it. A file sets
-1,024 variables at most.
+Hearth, which the file leaves alone because it doesn't name it, or one
+Kiln fills in for it, as a database's password. A file sets 1,024
+variables at most, its `connect` ones among them.
 
 ### Ports
 
@@ -131,6 +143,52 @@ switch is off for one. `primary` is the star on the Network page: one route
 at most has it, and never one that redirects. A file that names none leaves
 the App's primary address its owner's to choose.
 
+### Databases
+
+`databases` are the databases its App is connected to, each by a key the
+file knows it by: lowercase letters, digits and dashes, eight at most. A key
+is the database's identity, as a volume's name is: the same key is the
+same database, whatever it is called in Hearth.
+
+| Field          |                                                         | Left out        |
+| -------------- | ------------------------------------------------------- | --------------- |
+| `brick`        | One of Kiln's database Bricks: `mysql`, `postgres`, ... | Required        |
+| `inputs`       | That Brick's answers, such as its `version`             | Its defaults    |
+| `databaseName` | The database's name inside it                           | `kiln_<its ID>` |
+| `username`     | Its login's name                                        | `kiln_<random>` |
+
+`connect` gives the App its variables for reaching each, under its key:
+each a template of what Kiln gives for a database, as a group Brick's
+`connect` is, filled in when the App is made and again at each deployment
+that follows the file, so a password rotated since is the new one.
+
+| Template           |                                                 |
+| ------------------ | ----------------------------------------------- |
+| `{{ host }}`       | Its address on the Relay, `database-<id>`       |
+| `{{ port }}`       | The port it listens on                          |
+| `{{ name }}`       | The database's name inside it                   |
+| `{{ username }}`   | Its login                                       |
+| `{{ password }}`   | Its login's password                            |
+| `{{ connection }}` | All of them as the URL its engine is reached by |
+
+A variable is set once in a file: in `environment` or in one database's
+`connect`, never both.
+
+Making the App, whoever adds it chooses, for each database the file names,
+a new one, or one already on its Relay of the same engine. A new one is
+made from its Brick, with its `inputs`, `databaseName` and `username`,
+before the App, and is named as its App is when it is the only one made
+then, and as its App and its key otherwise, with the first number free
+after a name another database on the Relay has. That name is its owner's to
+change. Making one takes `database.create`; using one already there takes
+its `database.network.write` and `database.credentials.read`, as choosing a
+database for a new App by hand does.
+
+Hearth asks too whether to keep the App and the databases made with it in a
+group, named as the App is: they are, unless that is turned off. The
+choice is Hearth's and the file never says it: a group is how its owner
+keeps instances, and the file would put back what they moved.
+
 ## Initialized, or followed
 
 Whoever adds an App from a repository with a Kiln file chooses, in Hearth:
@@ -166,6 +224,7 @@ something it set is refused, and says where to change it:
 | A published port         | That port; other ports are free                    |
 | A route                  | That route, whole; other routes are free           |
 | A route's `primary`      | The App's primary address, a tunnel name included  |
+| A database's `connect`   | Those variables, as for any variable it sets       |
 | A limit                  | That field of that service                         |
 | `build`                  | The source's build file; its branch stays free     |
 | Anything                 | That it deploys from a repository at all           |
@@ -176,16 +235,19 @@ own keeps it when it follows a file that names none.
 
 ### What a commit may change
 
-| A commit                           | Then                                                  |
-| ---------------------------------- | ----------------------------------------------------- |
-| Adds or changes anything above     | It is applied, then the commit deploys                |
-| Removes a variable, mount or port  | It is removed                                         |
-| Moves a volume to another `path`   | The same volume is mounted there, with what it holds  |
-| Removes a volume's mount           | It is unmounted; the volume stays, with what it holds |
-| Removes `command` or `healthcheck` | The App goes back to its image's own                  |
-| Removes a limit                    | It stays as it last was, its owner's to change        |
-| Can't be read or applied           | The deployment fails, and the App stays as it was     |
-| Has no Kiln file                   | The deployment fails: put it back, or stop following  |
+| A commit                            | Then                                                  |
+| ----------------------------------- | ----------------------------------------------------- |
+| Adds or changes anything above      | It is applied, then the commit deploys                |
+| Removes a variable, mount or port   | It is removed                                         |
+| Moves a volume to another `path`    | The same volume is mounted there, with what it holds  |
+| Removes a volume's mount            | It is unmounted; the volume stays, with what it holds |
+| Removes `command` or `healthcheck`  | The App goes back to its image's own                  |
+| Removes a limit                     | It stays as it last was, its owner's to change        |
+| Changes a database's `connect`      | Its variables are filled in again, then it deploys    |
+| Adds, removes or renames a database | Not made by a deployment yet: it fails, saying so     |
+| Gives a database another `brick`    | The deployment fails: give the new one another key    |
+| Can't be read or applied            | The deployment fails, and the App stays as it was     |
+| Has no Kiln file                    | The deployment fails: put it back, or stop following  |
 
 A file never deletes a volume or what one holds.
 

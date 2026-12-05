@@ -200,6 +200,24 @@ export const setManagedDatabaseImageEffect = Effect.fn(
   )
 })
 
+/** A database Hearth keeps on a Relay, without its login; null if none. */
+export const loadManagedDatabaseRecordEffect = Effect.fn(
+  "managedDatabases.load"
+)(function* (relayId: string, databaseId: string) {
+  const database = yield* Database
+  const rows = yield* database.queryRows<ManagedDatabaseRow>(
+    "managed_database_load",
+    `SELECT database_id, relay_id, name, engine, brick_id, image,
+            internal_port, database_name, created_by, created_at
+       FROM ${databaseTable("database")}
+      WHERE relay_id = ? AND database_id = ?
+      LIMIT 1`,
+    [relayId, databaseId]
+  )
+  const row = rows.at(0)
+  return row ? toRecord(row) : null
+})
+
 export const loadManagedDatabaseCredentialEffect = Effect.fn(
   "managedDatabases.credential"
 )(function* (relayId: string, databaseId: string) {

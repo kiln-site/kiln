@@ -37,7 +37,12 @@ export type BrickType = (typeof brickTypes)[BrickKind][number]
 
 /** A Brick input's key, which is the name its variable is given by. */
 export const brickInputKeyPattern = /^[a-z][a-z0-9_]{0,47}$/u
-const namePattern = /^[a-z][a-z0-9-]{0,31}$/u
+/**
+ * What a recipe names its parts by, such as a group's members, and what a
+ * Kiln file names its databases by: lowercase letters, digits and dashes.
+ */
+export const brickNamePattern = /^[a-z][a-z0-9-]{0,31}$/u
+const namePattern = brickNamePattern
 const environmentNamePattern = /^[A-Z_][A-Z0-9_]*$/u
 
 const inputKeySchema = z.string().regex(brickInputKeyPattern)
@@ -454,6 +459,18 @@ export const brickConnectionTemplateNames = [
   "password",
 ] as const
 
+/**
+ * What an instance made beside others is called: its owner's name while it
+ * is the only one of its kind made, and its owner's name and its key
+ * otherwise, as "Shop cache". A group names its members so, and a Kiln
+ * file the databases its App makes.
+ */
+export const memberInstanceName = (
+  owner: string,
+  key: string,
+  alone: boolean
+): string => (alone ? owner : `${owner} ${key}`).slice(0, 120).trim()
+
 /** What Kiln supplies to a database Brick's templates. */
 const databaseTemplateNames = [
   "database.name",
@@ -491,6 +508,21 @@ export function brickTemplateInput(template: string): string | null {
 function malformedTemplate(template: string): boolean {
   const rest = template.replace(templateExpression, "")
   return rest.includes("{{") || rest.includes("}}")
+}
+
+/**
+ * What is wrong with a template that may name only `known`, or null: one
+ * written other than `{{ name }}`, or naming something else.
+ */
+export function brickTemplateProblem(
+  template: string,
+  known: ReadonlySet<string>
+): string | null {
+  if (malformedTemplate(template)) return "Templates are written {{ name }}"
+  const unknown = brickTemplateReferences(template).find(
+    (name) => !known.has(name)
+  )
+  return unknown === undefined ? null : `Nothing is named ${unknown}`
 }
 
 type Issue = (path: ReadonlyArray<PropertyKey>, message: string) => void
@@ -617,13 +649,8 @@ function checkTemplates(
   issue: Issue
 ): void {
   if (typeof value === "string") {
-    if (malformedTemplate(value)) {
-      issue(path, "Templates are written {{ name }}")
-      return
-    }
-    for (const name of brickTemplateReferences(value)) {
-      if (!known.has(name)) issue(path, `Nothing is named ${name}`)
-    }
+    const problem = brickTemplateProblem(value, known)
+    if (problem !== null) issue(path, problem)
     return
   }
   if (Array.isArray(value)) {
