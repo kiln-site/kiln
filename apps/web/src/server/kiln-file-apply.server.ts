@@ -37,7 +37,8 @@ import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
 import { requireKilnSettings } from "@/server/kiln-file-install.server"
 import {
-  changeKilnFileDatabasesEffect,
+  disconnectKilnFileDatabasesEffect,
+  prepareKilnFileDatabasesEffect,
   type KilnDatabaseToMake,
   type KilnDatabaseToMove,
 } from "@/server/kiln-file-database-changes.server"
@@ -47,6 +48,7 @@ import {
   kilnConnectedEnvironmentEffect,
   kilnConnectedNames,
   kilnDatabaseBricksEffect,
+  requireKilnDatabaseAccess,
 } from "@/server/kiln-file-databases.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { usable } from "@/server/kiln-file.server"
@@ -155,19 +157,38 @@ const applyKilnFile = resourceOperation({
         )
       )
     )
+    const at = {
+      appId: app.appId,
+      appName: app.name,
+      path,
+      relayId: relay.id,
+    }
     // Before its configuration names them, and before anything else is
     // saved: one that can't be made or connected leaves the App as it was.
+    // The login of each is copied into it again, which takes what reading
+    // it does.
+    const made = new Set(databases.make.map(({ id }) => id))
     connected = await runAppEffect(
       "kilnFile.databases.change",
-      changeKilnFileDatabasesEffect(user, {
-        appId: app.appId,
-        appName: app.name,
-        disconnect: databases.disconnect,
-        make: databases.make,
-        move: databases.move,
-        path,
-        relayId: relay.id,
-      }).pipe(
+      promiseEffect(() =>
+        requireKilnDatabaseAccess(user, relay.id, {
+          make: false,
+          read: Object.values(databases.bound).filter((id) => !made.has(id)),
+        })
+      ).pipe(
+        Effect.mapError(
+          () =>
+            new KilnFileError({
+              message: `${path} connects this App to databases whose logins its owner may not read. Give them that, or take the connection out of the file.`,
+            })
+        ),
+        Effect.andThen(
+          prepareKilnFileDatabasesEffect(user, at, {
+            connect: databases.connect,
+            make: databases.make,
+            move: databases.move,
+          })
+        ),
         Effect.andThen(
           kilnConnectedEnvironmentEffect(
             relay.id,
@@ -261,6 +282,11 @@ const applyKilnFile = resourceOperation({
       )
       planned.changes.push(`Builds ${input.file.build.path} now`)
     }
+    // Last, once nothing the App still runs with could stay unsaved.
+    await runAppEffect(
+      "kilnFile.databases.disconnect",
+      disconnectKilnFileDatabasesEffect(user, at, databases.disconnect)
+    )
     publishAppChange(relay.id, false)
     return { changes: [...planned.changes, ...routed] }
   },
@@ -268,9 +294,10 @@ const applyKilnFile = resourceOperation({
 
 // The database each key of a followed file is bound to: the same as when
 // it was made or chosen, or one this commit makes, by an ID reserved for
-// the App, the key and the commit, so this commit's deployment run again
+// the App, the key and the commit last applied, so a deployment run again
 // finds the one it made. One bound but deleted since is made again. One
-// the file no longer names is disconnected and kept. One it says is of
+// the file no longer names, and no other key does, is disconnected and
+// kept. One it says is of
 // another engine is refused, and the App stays as it was. One it gives a
 // newer version moves to it, as its own Brick's revision does; any other
 // change to its inputs, which it was made with, is refused.
@@ -280,6 +307,7 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     const { file, relayId } = input
     const bricks = yield* kilnDatabaseBricksEffect(file, path)
     const bound: Record<string, string> = {}
+    const connect: Array<string> = []
     const make: Array<KilnDatabaseToMake> = []
     const move: Array<KilnDatabaseToMove> = []
     // Each database there as its Relay has it now: its answers, such as
@@ -306,6 +334,16 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
       if (databaseId !== undefined && kept !== null) {
         bound[key] = databaseId
         const there = listed.get(databaseId)
+        // Connected again, as a deployment that stopped before it was
+        // left it.
+        if (
+          there !== undefined &&
+          !there.members.some(
+            (member) => member.kind === "app" && member.id === input.appId
+          )
+        ) {
+          connect.push(databaseId)
+        }
         const now = there?.variables ?? {}
         for (const [name, value] of Object.entries(database.inputs)) {
           const was = now[name]
@@ -345,23 +383,30 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
         }
         continue
       }
+      // The same one for every commit until one is applied, so a
+      // deployment that stopped after making it is followed by one that
+      // uses it; one deleted since is made anew.
       const id = yield* reserveInstanceIdEffect(
         "database",
-        `app.kilnFile.database:${input.appId}:${input.commit}:${key}`
+        `app.kilnFile.database:${input.appId}:${follows.commit}:${key}:${databaseId ?? ""}`
       )
       make.push({ brick: source, database, id, key })
+      connect.push(id)
       bound[key] = id
     }
     const disconnect: Array<string> = []
     const dropped: Array<string> = []
+    const still = new Set(Object.values(bound))
     for (const [key, id] of Object.entries(follows.databases)) {
       if (Object.hasOwn(file.databases, key)) continue
+      // Another key still names it: the App stays connected.
+      if (still.has(id)) continue
       if ((yield* loadManagedDatabaseRecordEffect(relayId, id)) !== null) {
         disconnect.push(id)
         dropped.push(key)
       }
     }
-    return { bound, disconnect, dropped, make, move }
+    return { bound, connect, disconnect, dropped, make, move }
   }
 )
 

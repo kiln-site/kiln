@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto"
 import { assert, layer } from "@effect/vitest"
 import { appEnvironmentVariables } from "@workspace/contracts"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
@@ -11,6 +12,7 @@ import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -80,16 +82,14 @@ vi.mock("@/lib/relay-connection", () => ({
           status: "Waiting for Hearth",
           supportsImportExport: true,
         }
-        // Made at once, once claimed, on its version as its Brick
-        // resolves it.
+        // Made once claimed, on its version as its Brick resolves it.
         const version =
           payload.variables?.version ??
           payload.recipeDefinition?.inputs?.find(({ key }) => key === "version")
             ?.default
         relay.databases.set(String(payload.id), {
           ...database,
-          observedState: "running",
-          status: "Running",
+          provisioning: { attempt: 0, error: null, phase: "queued" },
           variables: { version },
         })
         return database
@@ -118,9 +118,41 @@ vi.mock("@/lib/relay-connection", () => ({
         return deployed
       }
       case "database.list":
-        return [...relay.databases.values()]
+        for (const [id, database] of relay.databases) {
+          const phase = (database.provisioning as { phase?: string })?.phase
+          if (phase !== "pulling_image") continue
+          const { provisioning: _, ...made } = database
+          relay.databases.set(id, {
+            ...made,
+            observedState: "running",
+            status: "Running",
+          })
+        }
+        // With each App connected to it.
+        return [...relay.databases.values()].map((database) => {
+          const members = (database.members ?? []) as Array<{ id: string }>
+          const connected = [...relay.connected]
+            .filter(
+              ([app, ids]) =>
+                ids.includes(String(database.id)) &&
+                !members.some(({ id }) => id === app)
+            )
+            .map(([id]) => ({
+              attached: true,
+              hostnames: [],
+              id,
+              kind: "app",
+              pendingHostnames: [],
+              saved: true,
+            }))
+          return { ...database, members: [...members, ...connected] }
+        })
       case "database.network.write": {
         const databaseId = String(payload.databaseId)
+        // Its Relay finds no database until it is made.
+        if (relay.databases.get(databaseId)?.provisioning !== undefined) {
+          throw new Error("Database not found")
+        }
         const { id } = payload.member as { id: string }
         const connected = (relay.connected.get(id) ?? []).filter(
           (other) => other !== databaseId
@@ -131,8 +163,17 @@ vi.mock("@/lib/relay-connection", () => ({
         )
         return relay.databases.get(databaseId)
       }
+      case "database.provision.claim": {
+        // Made in the background: there by the time it is next listed.
+        const id = String(payload.databaseId)
+        const claimed = relay.databases.get(id) ?? {}
+        relay.databases.set(id, {
+          ...claimed,
+          provisioning: { attempt: 1, error: null, phase: "pulling_image" },
+        })
+        return { cancelled: false }
+      }
       case "app.provision.claim":
-      case "database.provision.claim":
         return { cancelled: false }
       default:
         return {}
@@ -449,6 +490,13 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
           )
           // Nothing was made with it, so nothing is grouped with it.
           assert.isNull(yield* instanceGroupOfEffect(appId))
+
+          // Its login is copied again at each commit, only while she may
+          // read it.
+          yield* saveSource(appId)
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`DELETE FROM ${sql(databaseTableName("access_selection"))} WHERE selection_key = ${"database.credentials.read"}`
+          assert.include(yield* deployed(appId, "a"), "logins")
         })
     )
 

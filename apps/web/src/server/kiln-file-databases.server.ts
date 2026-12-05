@@ -135,6 +135,8 @@ export async function requireKilnDatabaseAccess(
     disconnect?: ReadonlyArray<string>
     /** Whether any is made. */
     make: boolean
+    /** Those whose login is copied into an App again. */
+    read?: ReadonlyArray<string>
     /** Those already there that an App is connected to. */
     use?: ReadonlyArray<string>
   }
@@ -146,6 +148,10 @@ export async function requireKilnDatabaseAccess(
         { databaseId, permission: "database.network.write" as const },
         { databaseId, permission: "database.credentials.read" as const },
       ]),
+      ...(changes.read ?? []).map((databaseId) => ({
+        databaseId,
+        permission: "database.credentials.read" as const,
+      })),
       ...(changes.disconnect ?? []).map((databaseId) => ({
         databaseId,
         permission: "database.network.write" as const,

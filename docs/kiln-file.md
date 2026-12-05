@@ -182,7 +182,8 @@ then, and as its App and its key otherwise, with the first number free
 after a name another database on the Relay has. That name is its owner's to
 change. Making one takes `database.create`; using one already there takes
 its `database.network.write` and `database.credentials.read`, as choosing a
-database for a new App by hand does.
+database for a new App by hand does. A followed file keeps each database to
+its `inputs`, so one chosen for it must have been made with them.
 
 Hearth asks too whether to keep the App and the databases made with it in a
 group, named as the App is: they are, unless that is turned off. The
@@ -260,8 +261,12 @@ A database a commit adds is made as its App's owner, which takes
 `database.create`, and named after the App and its key, as "Shop cache". The
 deployment waits for it to be made before its App joins its network, up to
 10 minutes, and fails if it isn't by then. A database the App was bound to
-that has since been deleted is made again. Removing one takes its
-`database.network.write`. An App that starts following a file has the
+that has since been deleted is made again. Each deployment copies every
+database's login into its App again, which takes its
+`database.credentials.read` of the App's owner. Removing one takes its
+`database.network.write`, and the App is disconnected from it once
+everything else the commit says is saved, unless another key still names
+it. An App that starts following a file has the
 databases it names made by its first deployment. A database made by a
 deployment isn't put in a group.
 

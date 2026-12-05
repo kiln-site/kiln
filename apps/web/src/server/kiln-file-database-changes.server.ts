@@ -31,10 +31,10 @@ import {
 } from "@/server/kiln-file-databases.server"
 import { requiredRelay } from "@/server/managed-database-access"
 
-// The databases a commit of a followed Kiln file adds to its App, made and
-// connected, those it no longer names, disconnected and kept, and those it
-// moves to a newer version, deployed again on it, while the App's
-// deployment waits.
+// The databases a commit of a followed Kiln file adds to its App, made,
+// and once running connected, those it no longer names, disconnected and
+// kept, and those it moves to a newer version, deployed again on it, while
+// the App's deployment waits.
 
 /** A database a commit adds, by the ID reserved for it at that commit. */
 export interface KilnDatabaseToMake {
@@ -57,6 +57,8 @@ export interface KilnDatabaseToMove {
 interface KilnDatabaseChanges {
   appId: string
   appName: string
+  /** Bound databases the App isn't connected to yet, each running. */
+  connect: ReadonlyArray<string>
   /** Bound databases the file no longer names, each still there. */
   disconnect: ReadonlyArray<string>
   make: ReadonlyArray<KilnDatabaseToMake>
@@ -71,9 +73,9 @@ const databaseKey = (relayId: string, id: string) =>
 // Its own work, apart from the deployment that waits on it, which holds
 // the App's `#deploy`, `#config` and `#dns`: it takes none of those, and
 // waits only for what holds its own locks. Each database it makes or
-// deploys again is held whole, each it disconnects by its connections; the
-// App shared, and its Relay's handover of Apps' connections, as connecting
-// any App takes.
+// deploys again is held whole, each it connects or disconnects by its
+// connections; the App shared, and its Relay's handover of Apps'
+// connections, as connecting any App takes.
 const changeKilnDatabases = operation<KilnDatabaseChanges>()({
   name: "app.kilnFile.databases",
   doing: "Changing the databases its Kiln file names",
@@ -86,6 +88,7 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
             deploy: args.input.move.map(({ id }) => id),
             disconnect: args.input.disconnect,
             make: args.input.make.length > 0,
+            use: args.input.connect,
           })
         )
       ),
@@ -103,7 +106,7 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
     ...[...input.make, ...input.move].map(({ id }) =>
       exclusive(databaseKey(input.relayId, id))
     ),
-    ...input.disconnect.map((id) =>
+    ...[...input.connect, ...input.disconnect].map((id) =>
       exclusive(partKey(databaseKey(input.relayId, id), "connections"))
     ),
   ],
@@ -133,41 +136,40 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
         initiator: "system" as const,
         user: person,
       }
-      const member = { id: input.appId, kind: "app" as const }
       for (const { brick, database, id, key } of input.make) {
         // Made already, by this commit's deployment before it stopped.
         const made = yield* loadManagedDatabaseRecordEffect(input.relayId, id)
-        if (made === null) {
-          // Beside an App made before, it is one of its own.
-          const name = yield* kilnDatabaseNameEffect(
-            input.relayId,
-            input.appName,
-            key,
-            false
-          )
-          yield* runOperation(
-            createDatabase,
-            kilnDatabaseCreateInput(database, {
-              brick,
-              id,
-              name,
-              relayId: input.relayId,
-            }),
-            caller
-          )
-        }
+        if (made !== null) continue
+        // Beside an App made before, it is one of its own.
+        const name = yield* kilnDatabaseNameEffect(
+          input.relayId,
+          input.appName,
+          key,
+          false
+        )
         yield* runOperation(
-          connectDatabase,
-          { connected: true, databaseId: id, member, relayId: input.relayId },
+          createDatabase,
+          kilnDatabaseCreateInput(database, {
+            brick,
+            id,
+            name,
+            relayId: input.relayId,
+          }),
           caller
         )
       }
-      for (const id of input.disconnect) {
-        yield* runOperation(
-          connectDatabase,
-          { connected: false, databaseId: id, member, relayId: input.relayId },
-          caller
-        )
+      const member = { id: input.appId, kind: "app" as const }
+      for (const [ids, connected] of [
+        [input.connect, true],
+        [input.disconnect, false],
+      ] as const) {
+        for (const id of ids) {
+          yield* runOperation(
+            connectDatabase,
+            { connected, databaseId: id, member, relayId: input.relayId },
+            caller
+          )
+        }
       }
     }),
   audit: ({ input }) => ({
@@ -177,6 +179,15 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
   }),
 })
 
+const noChanges = {
+  connect: [],
+  disconnect: [],
+  make: [],
+  move: [],
+} satisfies Partial<KilnDatabaseChanges>
+
+type KilnDatabasesAt = Omit<KilnDatabaseChanges, keyof typeof noChanges>
+
 // How long a deployment waits for the databases its commit adds, each made
 // in the background by its Relay, before it joins their network.
 const PROVISION_WAIT = "10 minutes"
@@ -184,11 +195,11 @@ const PROVISION_POLL = Schedule.spaced("2 seconds")
 
 // Until each database made is running, or failed to be made.
 const provisionedEffect = Effect.fn("KilnFile.databases.provisioned")(
-  function* (changes: KilnDatabaseChanges) {
-    const relay = yield* promiseEffect(() => requiredRelay(changes.relayId))
+  function* (at: KilnDatabasesAt, made: ReadonlyArray<KilnDatabaseToMake>) {
+    const relay = yield* promiseEffect(() => requiredRelay(at.relayId))
     const found = yield* databasesProvisioningEffect(
       relay,
-      changes.make.map(({ id }) => id)
+      made.map(({ id }) => id)
     ).pipe(
       Effect.repeat({
         schedule: PROVISION_POLL,
@@ -199,43 +210,78 @@ const provisionedEffect = Effect.fn("KilnFile.databases.provisioned")(
     )
     if (Option.isNone(found)) {
       return yield* new KilnFileError({
-        message: `${changes.path}: its new databases are still being made. Deploy again once they are.`,
+        message: `${at.path}: its new databases are still being made. Deploy again once they are.`,
       })
     }
     const [failed] = found.value.failed
     if (failed !== undefined) {
       return yield* new KilnFileError({
-        message: `${changes.path}: the database ${failed} couldn't be made. Delete it, and deploy again.`,
+        message: `${at.path}: the database ${failed} couldn't be made. Delete it, and deploy again.`,
       })
     }
   }
 )
 
+// Its own lanes, apart from the deployment's: promise code started outside
+// it, as other work an operation waits on but doesn't hold.
+const changeOutsideEffect = (
+  user: AuthenticatedUser,
+  changes: KilnDatabaseChanges
+) =>
+  changes.make.length === 0 &&
+  changes.move.length === 0 &&
+  changes.connect.length === 0 &&
+  changes.disconnect.length === 0
+    ? Effect.void
+    : promiseEffect(() =>
+        outsideOperation(() =>
+          runOperationPromise(changeKilnDatabases, changes, {
+            initiator: "system",
+            user,
+          })
+        )
+      )
+
 /**
- * Makes and connects the databases a followed App's commit adds,
- * disconnects those it no longer names, and moves those it gives a newer
- * version to it, as its owner, then waits until those made are running,
- * for the deployment that waits on it to join their network.
+ * Makes the databases a followed App's commit adds, and moves those it
+ * gives a newer version to it, as its owner. Once those made are running,
+ * connects the App to them, and to any bound one it isn't connected to:
+ * all of it before its configuration names them, so one that can't be
+ * leaves the App as it was.
  */
-export const changeKilnFileDatabasesEffect = Effect.fn(
-  "KilnFile.databases.change"
-)(function* (user: AuthenticatedUser, changes: KilnDatabaseChanges) {
-  if (
-    changes.make.length === 0 &&
-    changes.disconnect.length === 0 &&
-    changes.move.length === 0
-  ) {
-    return
+export const prepareKilnFileDatabasesEffect = Effect.fn(
+  "KilnFile.databases.prepare"
+)(function* (
+  user: AuthenticatedUser,
+  at: KilnDatabasesAt,
+  changes: Pick<KilnDatabaseChanges, "connect" | "make" | "move">
+) {
+  yield* changeOutsideEffect(user, {
+    ...at,
+    ...noChanges,
+    make: changes.make,
+    move: changes.move,
+  })
+  if (changes.make.length > 0) {
+    yield* provisionedEffect(at, changes.make)
   }
-  // Its own lanes, apart from the deployment's: promise code started
-  // outside it, as other work an operation waits on but doesn't hold.
-  yield* promiseEffect(() =>
-    outsideOperation(() =>
-      runOperationPromise(changeKilnDatabases, changes, {
-        initiator: "system",
-        user,
-      })
-    )
-  )
-  if (changes.make.length > 0) yield* provisionedEffect(changes)
+  yield* changeOutsideEffect(user, {
+    ...at,
+    ...noChanges,
+    connect: changes.connect,
+  })
+})
+
+/**
+ * Disconnects a followed App from the databases its commit no longer
+ * names, keeping each, once everything else the commit says is saved.
+ */
+export const disconnectKilnFileDatabasesEffect = Effect.fn(
+  "KilnFile.databases.disconnect"
+)(function* (
+  user: AuthenticatedUser,
+  at: KilnDatabasesAt,
+  disconnect: ReadonlyArray<string>
+) {
+  yield* changeOutsideEffect(user, { ...at, ...noChanges, disconnect })
 })
