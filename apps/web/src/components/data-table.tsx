@@ -1250,7 +1250,7 @@ export function DataTableCheckbox({
 
 export function DataTableSelectAllCheckbox<TData extends RowData>({
   ariaLabel,
-  className = "grid size-7 place-items-center",
+  className = "grid size-7 shrink-0 place-items-center",
   id,
   table,
 }: {
