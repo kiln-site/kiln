@@ -134,8 +134,10 @@ vi.mock("@/lib/realtime-source.server", () => ({
 // database is created from. This one, as the repository has it.
 vi.mock("@/server/brick-catalogs.server", async (importOriginal) => {
   const { readFileSync } = await import("node:fs")
-  const { parse } = await import("yaml")
-  const { brickSchema } = await import("@workspace/contracts")
+  const { Result } = await import("effect")
+  const { brickSchema, parseYaml } = await import("@workspace/contracts")
+  const parse = (text: string) =>
+    Result.getOrThrow(parseYaml(text)) as Record<string, unknown>
   return {
     ...(await importOriginal<
       typeof import("@/server/brick-catalogs.server")
