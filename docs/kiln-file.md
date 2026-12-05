@@ -235,21 +235,32 @@ own keeps it when it follows a file that names none.
 
 ### What a commit may change
 
-| A commit                            | Then                                                  |
-| ----------------------------------- | ----------------------------------------------------- |
-| Adds or changes anything above      | It is applied, then the commit deploys                |
-| Removes a variable, mount or port   | It is removed                                         |
-| Moves a volume to another `path`    | The same volume is mounted there, with what it holds  |
-| Removes a volume's mount            | It is unmounted; the volume stays, with what it holds |
-| Removes `command` or `healthcheck`  | The App goes back to its image's own                  |
-| Removes a limit                     | It stays as it last was, its owner's to change        |
-| Changes a database's `connect`      | Its variables are filled in again, then it deploys    |
-| Adds, removes or renames a database | Not made by a deployment yet: it fails, saying so     |
-| Gives a database another `brick`    | The deployment fails: give the new one another key    |
-| Can't be read or applied            | The deployment fails, and the App stays as it was     |
-| Has no Kiln file                    | The deployment fails: put it back, or stop following  |
+| A commit                           | Then                                                  |
+| ---------------------------------- | ----------------------------------------------------- |
+| Adds or changes anything above     | It is applied, then the commit deploys                |
+| Removes a variable, mount or port  | It is removed                                         |
+| Moves a volume to another `path`   | The same volume is mounted there, with what it holds  |
+| Removes a volume's mount           | It is unmounted; the volume stays, with what it holds |
+| Removes `command` or `healthcheck` | The App goes back to its image's own                  |
+| Removes a limit                    | It stays as it last was, its owner's to change        |
+| Changes a database's `connect`     | Its variables are filled in again, then it deploys    |
+| Adds a database                    | It is made and connected, then the commit deploys     |
+| Removes a database                 | It is disconnected; it stays, with what it holds      |
+| Renames a database's key           | The old one is disconnected and a new one is made     |
+| Gives a database another `brick`   | The deployment fails: give the new one another key    |
+| Can't be read or applied           | The deployment fails, and the App stays as it was     |
+| Has no Kiln file                   | The deployment fails: put it back, or stop following  |
 
-A file never deletes a volume or what one holds.
+A file never deletes a volume or a database, or what either holds.
+
+A database a commit adds is made as its App's owner, which takes
+`database.create`, and named after the App and its key, as "Shop cache". The
+deployment waits for it to be made before its App joins its network, up to
+10 minutes, and fails if it isn't by then. A database the App was bound to
+that has since been deleted is made again. Removing one takes its
+`database.network.write`. An App that starts following a file has the
+databases it names made by its first deployment. A database made by a
+deployment isn't put in a group.
 
 Its routes are saved before its settings, since they are what another App
 or someone's DNS can refuse. A route the file set is marked as the file's

@@ -1,7 +1,6 @@
 import {
   relayDeploymentLogSchema,
   relayAppSchema,
-  relayManagedDatabaseSchema,
   type AppConfig,
   type RelayApp,
 } from "@workspace/contracts"
@@ -78,6 +77,7 @@ import { loadOperation } from "@/operations/records"
 import { RelayCommandError, relayCommand } from "@/operations/relay-command"
 import { appDeploymentLocks } from "@/lib/app-lanes"
 import { appDatabaseConnectionsHandedOverEffect } from "@/lib/app-database-connections.server"
+import { databasesProvisioningEffect } from "@/lib/provisioning.server"
 import type { NotificationContent } from "@/lib/notifications"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { relayConnected, relayRpc } from "@/lib/relay-connection"
@@ -1181,32 +1181,10 @@ const provisioningState = (input: DeployInput) =>
 
 // Whether a database the app is connected to is still being created. One
 // whose provisioning failed won't get a network, so nothing waits for it.
-const awaitsDatabase = Effect.fnUntraced(function* (
-  relay: PersistedRelay,
-  app: RelayApp
-) {
-  if (app.savedDatabaseIds.length === 0) return false
-  const response = yield* Effect.tryPromise({
-    try: (signal) =>
-      relayRpc(relay, "database.list", {}, 10_000, undefined, signal),
-    catch: (cause) =>
-      ExternalServiceError.make({
-        cause,
-        message: "Could not read the app's databases from its Relay",
-        service: "Relay",
-      }),
-  })
-  const parsed = relayManagedDatabaseSchema.array().safeParse(response)
-  return (
-    parsed.success &&
-    parsed.data.some(
-      ({ id, provisioning }) =>
-        app.savedDatabaseIds.includes(id) &&
-        provisioning !== undefined &&
-        provisioning.phase !== "failed"
-    )
+const awaitsDatabase = (relay: PersistedRelay, app: RelayApp) =>
+  databasesProvisioningEffect(relay, app.savedDatabaseIds).pipe(
+    Effect.map(({ waiting }) => waiting.length > 0)
   )
-})
 
 // Takes what the app's request asks and decides what that deploys, as one
 // step: nothing for an app being deleted, which settles what was asked, so

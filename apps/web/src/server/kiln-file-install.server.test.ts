@@ -5,6 +5,7 @@ import { appEnvironmentVariables } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
+import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
@@ -29,6 +30,7 @@ afterAll(() => disposeAppRuntime())
 // made connected to.
 const relay = vi.hoisted(() => ({
   connected: new Map<string, ReadonlyArray<string>>(),
+  databases: new Map<string, Record<string, unknown>>(),
   jobs: [] as Array<string>,
 }))
 
@@ -57,9 +59,9 @@ vi.mock("@/lib/relay-connection", () => ({
           savedDatabaseIds: [],
           status: "Waiting for Hearth",
         }
-      case "database.provision.prepare":
+      case "database.provision.prepare": {
         relay.jobs.push(`database:${String(payload.id)}`)
-        return {
+        const database = {
           containerId: null,
           createdAt: new Date(0).toISOString(),
           databaseName: payload.databaseName,
@@ -74,6 +76,37 @@ vi.mock("@/lib/relay-connection", () => ({
           status: "Waiting for Hearth",
           supportsImportExport: true,
         }
+        // Made at once, once claimed.
+        relay.databases.set(String(payload.id), {
+          ...database,
+          observedState: "running",
+          status: "Running",
+        })
+        return database
+      }
+      case "instance.network.routes.read":
+        return {
+          edgeConnected: true,
+          message: "Ready",
+          proxyConnected: true,
+          requiresRestart: false,
+          routes: [],
+          status: "ready",
+        }
+      case "database.list":
+        return [...relay.databases.values()]
+      case "database.network.write": {
+        const databaseId = String(payload.databaseId)
+        const { id } = payload.member as { id: string }
+        const connected = (relay.connected.get(id) ?? []).filter(
+          (other) => other !== databaseId
+        )
+        relay.connected.set(
+          id,
+          payload.connected ? [...connected, databaseId] : connected
+        )
+        return relay.databases.get(databaseId)
+      }
       case "app.provision.claim":
       case "database.provision.claim":
         return { cancelled: false }
@@ -109,11 +142,12 @@ vi.mock("@/server/web-hostname-access.server", () => ({
 }))
 
 import { encryptWithKeyring } from "../../keyring.mjs"
+import { applyFollowedKilnFile } from "./kiln-file-apply.server"
 import { createAppFromKilnFile } from "./kiln-file-install.server"
 
 // GitHub, for octo/site: its Kiln file builds its Dockerfile beside a
 // MySQL database it calls main, and gives its App the variables to reach it.
-const kilnFile = `format: kiln.file/v1
+const mainOnly = `format: kiln.file/v1
 build: { type: dockerfile, path: Dockerfile }
 databases:
   main: { brick: mysql }
@@ -122,6 +156,8 @@ connect:
     DB_HOST: "{{ host }}"
     DB_PASS: "{{ password }}"
 `
+// What it says at the commit a deployment reads.
+let kilnFile = mainOnly
 const head = "f".repeat(40)
 const github = vi.fn(async (input: RequestInfo | URL) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
@@ -244,9 +280,11 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
   Effect.gen(function* () {
     yield* resetDatabase
     relay.connected.clear()
+    relay.databases.clear()
     relay.jobs.length = 0
+    kilnFile = mainOnly
     yield* insertRelay(relayId, { enabled: 1 })
-    yield* insertUser("alice")
+    yield* insertUser("alice", { emailVerifiedAt: new Date(0) })
     yield* insertUser("bob")
     yield* insertGitHubConnection
     const id = randomUUID()
@@ -407,6 +445,128 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
         assert.deepStrictEqual(yield* apps, [])
         assert.deepStrictEqual(relay.jobs, [])
       })
+    )
+  })
+})
+
+// Its main database, and a Postgres one it calls cache.
+const withCache = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: mysql }
+  cache: { brick: postgres }
+connect:
+  main:
+    DB_HOST: "{{ host }}"
+    DB_PASS: "{{ password }}"
+  cache:
+    CACHE_URL: "{{ connection }}"
+`
+
+const cacheOnly = (brick: "mysql" | "postgres") => `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  cache: { brick: ${brick} }
+connect:
+  cache:
+    CACHE_URL: "{{ connection }}"
+`
+
+const deployed = (appId: string, commit: string) =>
+  Effect.promise(() =>
+    applyFollowedKilnFile({
+      appId,
+      commit: commit.repeat(40),
+      relayId,
+      repository: "octo/site",
+      token: "installation-token",
+    }).then(
+      () => null,
+      (refused: unknown) => String(refused)
+    )
+  )
+
+describeMysql("Deploying a commit of a followed Kiln file", () => {
+  layer(TestDatabase)((it) => {
+    it.effect(
+      "makes and connects a database a commit adds, and disconnects and keeps one it drops",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "database.network.write",
+          ])
+          const { created } = yield* create()
+          const appId = created?.id ?? ""
+          // Its source, as a deployment finds it.
+          yield* saveAppGitHubSourceEffect({
+            appId,
+            autoDeploy: true,
+            branch: "main",
+            build: "dockerfile",
+            connectionId,
+            createdBy: "alice",
+            path: "Dockerfile",
+            repository: "octo/site",
+            repositoryId: 100,
+          })
+          const [main] = yield* databases
+          const mainId = main?.database_id ?? ""
+
+          kilnFile = withCache
+          assert.isNull(yield* deployed(appId, "a"))
+          // Run again, as a deployment cut off is: nothing more is made.
+          assert.isNull(yield* deployed(appId, "a"))
+          const cache = (yield* databases).find(
+            ({ database_id }) => database_id !== mainId
+          )
+          const cacheId = cache?.database_id ?? ""
+          // Beside an App made before, it is named for its key.
+          assert.strictEqual(cache?.name, "Shop cache")
+          assert.sameMembers(
+            [...(relay.connected.get(appId) ?? [])],
+            [mainId, cacheId]
+          )
+          let app = yield* loadAppConfigEffect(relayId, appId)
+          assert.deepStrictEqual(app?.kilnFile?.databases, {
+            cache: cacheId,
+            main: mainId,
+          })
+          assert.include(
+            appEnvironmentVariables(app?.config.environment ?? "").get(
+              "CACHE_URL"
+            ),
+            `database-${cacheId}`
+          )
+
+          kilnFile = cacheOnly("postgres")
+          assert.isNull(yield* deployed(appId, "b"))
+          // Disconnected, and kept with its data.
+          assert.deepStrictEqual(relay.connected.get(appId), [cacheId])
+          assert.sameMembers(
+            (yield* databases).map(({ database_id }) => database_id),
+            [mainId, cacheId]
+          )
+          app = yield* loadAppConfigEffect(relayId, appId)
+          assert.deepStrictEqual(app?.kilnFile?.databases, {
+            cache: cacheId,
+          })
+          const variables = appEnvironmentVariables(
+            app?.config.environment ?? ""
+          )
+          assert.isFalse(variables.has("DB_HOST"))
+
+          // Its engine is what it was made as.
+          kilnFile = cacheOnly("mysql")
+          assert.include(yield* deployed(appId, "c"), "Give the")
+          app = yield* loadAppConfigEffect(relayId, appId)
+          assert.deepStrictEqual(app?.kilnFile?.databases, {
+            cache: cacheId,
+          })
+          assert.strictEqual((yield* databases).length, 2)
+        })
     )
   })
 })

@@ -78,7 +78,12 @@ Every run goes through the same steps, in one `Operations.<name>` span:
      including promise code through `promiseEffect` and the effects it starts
      with `runAppEffect`. Work it only wakes and doesn't wait for, such as
      Relay authorization delivery, starts with `outsideOperation` and takes
-     its own lanes.
+     its own lanes. Work an operation must wait for, but that needs locks
+     its parent doesn't hold, such as a followed App's deployment making
+     the databases its Kiln file adds, starts the same way, as an operation
+     marked `continuation`: it waits only for what holds its locks, never
+     for what waits in line, which may be waiting for its parent in turn.
+     Its locks must not overlap its parent's.
 3. **Run.** Once it starts it finishes, even if the person leaves; one still
    waiting is withdrawn.
 4. **After.** Whatever the outcome, `publish` sends realtime updates. The
