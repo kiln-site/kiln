@@ -23,6 +23,7 @@ import { GITHUB_REPOSITORY_NAME_PATTERN } from "./git-repository.js"
 import {
   brickIdSchema,
   brickInputValueSchema,
+  brickInputValuesSchema,
   brickRecipeSchema,
   brickSchema,
   brickSourceSchema,
@@ -1323,8 +1324,15 @@ export const relayDeployInstanceSchema = z.discriminatedUnion("kind", [
       // of deploying it again as it is.
       recipe: brickSourceSchema.optional(),
       recipeDefinition: brickRecipeSchema.optional(),
+      // Answers it takes in place of those it has, with that revision: its
+      // version, as its Kiln file moves it to another. None secret.
+      variables: brickInputValuesSchema.optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      (deploy) => deploy.variables === undefined || deploy.recipeDefinition,
+      "New answers come with the revision of its Brick they answer"
+    ),
   relayDeployAppSchema
     .omit({ appId: true })
     .extend({ id: appIdSchema, kind: z.literal("app") })

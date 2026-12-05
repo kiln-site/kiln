@@ -40,7 +40,11 @@ vi.mock("@/lib/relay-connection", () => ({
     operation: string,
     payload: Record<string, unknown> & {
       databaseIds?: Array<string>
-      recipeDefinition?: { type?: string }
+      recipeDefinition?: {
+        inputs?: Array<{ default?: unknown; key: string }>
+        type?: string
+      }
+      variables?: Record<string, unknown>
     }
   ) => {
     switch (operation) {
@@ -76,11 +80,17 @@ vi.mock("@/lib/relay-connection", () => ({
           status: "Waiting for Hearth",
           supportsImportExport: true,
         }
-        // Made at once, once claimed.
+        // Made at once, once claimed, on its version as its Brick
+        // resolves it.
+        const version =
+          payload.variables?.version ??
+          payload.recipeDefinition?.inputs?.find(({ key }) => key === "version")
+            ?.default
         relay.databases.set(String(payload.id), {
           ...database,
           observedState: "running",
           status: "Running",
+          variables: { version },
         })
         return database
       }
@@ -93,6 +103,20 @@ vi.mock("@/lib/relay-connection", () => ({
           routes: [],
           status: "ready",
         }
+      case "instance.deploy": {
+        const id = String(payload.id)
+        const database = relay.databases.get(id) ?? {}
+        relay.jobs.push(`deploy:${id}:${String(payload.variables?.version)}`)
+        const deployed = {
+          ...database,
+          variables: {
+            ...(database.variables as Record<string, unknown>),
+            ...payload.variables,
+          },
+        }
+        relay.databases.set(id, deployed)
+        return deployed
+      }
       case "database.list":
         return [...relay.databases.values()]
       case "database.network.write": {
@@ -124,7 +148,7 @@ vi.mock("@/server/brick-catalogs.server", async () => {
   const { readFileSync } = await import("node:fs")
   const { parse } = await import("yaml")
   const { brickSchema } = await import("@workspace/contracts")
-  const bricks = ["mysql", "postgres"].map((id) =>
+  const bricks = ["mariadb", "mysql", "postgres"].map((id) =>
     brickSchema.parse({
       ...parse(
         readFileSync(
@@ -472,6 +496,27 @@ connect:
     CACHE_URL: "{{ connection }}"
 `
 
+// A MariaDB database it calls store, on a version.
+const store = (version: string) => `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  store: { brick: mariadb, inputs: { version: "${version}" } }
+`
+
+// Its source, as a deployment finds it.
+const saveSource = (appId: string) =>
+  saveAppGitHubSourceEffect({
+    appId,
+    autoDeploy: true,
+    branch: "main",
+    build: "dockerfile",
+    connectionId,
+    createdBy: "alice",
+    path: "Dockerfile",
+    repository: "octo/site",
+    repositoryId: 100,
+  })
+
 const deployed = (appId: string, commit: string) =>
   Effect.promise(() =>
     applyFollowedKilnFile({
@@ -500,18 +545,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           ])
           const { created } = yield* create()
           const appId = created?.id ?? ""
-          // Its source, as a deployment finds it.
-          yield* saveAppGitHubSourceEffect({
-            appId,
-            autoDeploy: true,
-            branch: "main",
-            build: "dockerfile",
-            connectionId,
-            createdBy: "alice",
-            path: "Dockerfile",
-            repository: "octo/site",
-            repositoryId: 100,
-          })
+          yield* saveSource(appId)
           const [main] = yield* databases
           const mainId = main?.database_id ?? ""
 
@@ -567,6 +601,68 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           })
           assert.strictEqual((yield* databases).length, 2)
         })
+    )
+
+    it.effect(
+      "moves a database to a newer version, and never back or to another Postgres major",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "database.network.write",
+            "instance.deploy",
+          ])
+          kilnFile = store("10.11")
+          const { created } = yield* create()
+          const appId = created?.id ?? ""
+          yield* saveSource(appId)
+          const [made] = yield* databases
+          const storeId = made?.database_id ?? ""
+          relay.jobs.length = 0
+
+          kilnFile = store("11.8")
+          assert.isNull(yield* deployed(appId, "a"))
+          assert.deepStrictEqual(relay.jobs, [`deploy:${storeId}:11.8`])
+
+          for (const [file, refusal] of [
+            [store("10.11"), "can't go back"],
+            [
+              store("11.8").replace("brick: mariadb", "brick: postgres"),
+              "can't become",
+            ],
+          ] as const) {
+            relay.jobs.length = 0
+            kilnFile = file
+            assert.include(yield* deployed(appId, "b"), refusal)
+            assert.deepStrictEqual(relay.jobs, [])
+          }
+        })
+    )
+
+    it.effect("keeps a Postgres database on its major version", () =>
+      Effect.gen(function* () {
+        yield* seed([
+          "app.create",
+          "app.manage",
+          "database.create",
+          "database.network.write",
+          "instance.deploy",
+        ])
+        kilnFile = cacheOnly("postgres")
+        const { created } = yield* create()
+        const appId = created?.id ?? ""
+        yield* saveSource(appId)
+        relay.jobs.length = 0
+
+        kilnFile = cacheOnly("postgres").replace(
+          "{ brick: postgres }",
+          '{ brick: postgres, inputs: { version: "16" } }'
+        )
+        assert.include(yield* deployed(appId, "a"), "Postgres can't move")
+        assert.deepStrictEqual(relay.jobs, [])
+      })
     )
   })
 })
