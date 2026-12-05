@@ -54,11 +54,7 @@ import { GroupMemberTable } from "@/components/instance-groups/instances-page"
 import { SelectionOverlay } from "@/components/instance-groups/selection-overlay"
 import { InfoCopyValue } from "@/components/info-page"
 import { changeInstancePower } from "@/lib/instance-actions"
-import {
-  instanceGroupByIdQueryOptions,
-  queryKeys,
-  relaysQueryOptions,
-} from "@/lib/query-options"
+import { instanceGroupByIdQueryOptions, queryKeys } from "@/lib/query-options"
 import type { InstanceGroupView } from "@/server/instance-group-change.server"
 import { removeInstanceGroupMember } from "@/server/instance-groups"
 
@@ -239,11 +235,6 @@ function GroupHeader({
   onRename: () => void
   onSplit: () => void
 }) {
-  const { data: relays } = useSuspenseQuery(relaysQueryOptions())
-  const relayIds = [...new Set(group.members.map((member) => member.relayId))]
-  const relayNames = relayIds.map(
-    (id) => relays.find((relay) => relay.id === id)?.name ?? id
-  )
   return (
     <header className="flex shrink-0 items-center gap-4 border-b px-6 py-5 pr-14">
       <GroupIconEditor
@@ -278,18 +269,6 @@ function GroupHeader({
             |
           </span>
           <InfoCopyValue label="group ID" value={group.id} />
-          <span aria-hidden="true" className="text-border">
-            |
-          </span>
-          {relayNames.length === 1 ? (
-            <InfoCopyValue
-              label="Relay name"
-              mono={false}
-              value={relayNames[0] ?? ""}
-            />
-          ) : (
-            <span className="truncate">{relayNames.length} Relays</span>
-          )}
           <span aria-hidden="true" className="text-border">
             |
           </span>

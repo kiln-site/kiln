@@ -222,7 +222,7 @@ A Brick or a person makes one:
   icon, a count of its members by kind, and who made it (its owner). New
   group makes one from a name and the instances checked for it. A group
   opens as a dialog over the table, at `/infra/groups/$groupId`: its icon
-  (which opens the icon editor), name, member counts, ID, Relay and owner,
+  (which opens the icon editor), name, member counts, ID and owner,
   then its members in the Instances table, each with its primary address to
   copy, or open on a second click. Add puts more in it; checking members
   powers them, moves them, splits them off or removes them.
