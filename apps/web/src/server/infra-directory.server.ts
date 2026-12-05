@@ -10,6 +10,10 @@ import {
   loadManagedDomainAddressesEffect,
   managedAddressForInstance,
 } from "@/server/addresses.server"
+import {
+  instanceOwnerKey,
+  instanceOwnersEffect,
+} from "@/server/instance-owners.server"
 
 export const readInfraServerDirectory = Effect.fn("Infra.directory.servers")(
   function* (user: AuthenticatedUser) {
@@ -29,22 +33,26 @@ export const readInfraServerDirectory = Effect.fn("Infra.directory.servers")(
         .filter((relay) => relay.enabled)
         .map((relay) => [relay.id, relay.name])
     )
-    return records.flatMap((record) => {
+    const readable = records.filter(
+      (record) =>
+        relayNames.has(record.relayId) &&
+        (isPlatformAdmin(user) ||
+          effectiveScopePermissions(grants, {
+            relayId: record.relayId,
+            resourceType: "instance",
+            resourceId: record.id,
+          }).has("instance.read"))
+    )
+    const owners = yield* instanceOwnersEffect(user, "server", readable)
+    return readable.flatMap((record) => {
       const relayName = relayNames.get(record.relayId)
       if (!relayName) return []
-      if (
-        !isPlatformAdmin(user) &&
-        !effectiveScopePermissions(grants, {
-          relayId: record.relayId,
-          resourceType: "instance",
-          resourceId: record.id,
-        }).has("instance.read")
-      )
-        return []
       const { publicHost: _host, publicPort: _port, ...metadata } = record
       return [
         {
           ...metadata,
+          owner:
+            owners.get(instanceOwnerKey(record.relayId, record.id)) ?? null,
           // A managed domain applies only while it still points at this
           // server's public endpoint.
           connectAddress: managedAddressForInstance(addresses, record),

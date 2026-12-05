@@ -26,6 +26,10 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { activeRelay, listPersistedRelays } from "@/lib/relay-registry"
 import { requireEligibleResourceUser } from "@/server/auth"
+import {
+  instanceOwnerKey,
+  instanceOwnersEffect,
+} from "@/server/instance-owners.server"
 
 // Server-only helpers for managed database requests. They live apart from
 // the server functions in databases.ts: plain exports there would keep these
@@ -119,20 +123,31 @@ export async function readManagedDatabaseDirectory(user: AuthenticatedUser) {
   ])
   const relays = persistedRelays.filter((relay) => relay.enabled)
   const relayNames = new Map(relays.map((relay) => [relay.id, relay.name]))
-  return records.flatMap((record) => {
-    const relayName = relayNames.get(record.relayId)
-    if (
-      !relayName ||
-      !hasDatabasePermission(
+  const readable = records.filter(
+    (record) =>
+      relayNames.has(record.relayId) &&
+      hasDatabasePermission(
         user,
         grants,
         record.relayId,
         record.databaseId,
         "database.read"
       )
-    ) {
-      return []
-    }
+  )
+  const owners = await runAppEffect(
+    "managedDatabases.directory.owners",
+    instanceOwnersEffect(
+      user,
+      "database",
+      readable.map((record) => ({
+        id: record.databaseId,
+        relayId: record.relayId,
+      }))
+    )
+  )
+  return readable.flatMap((record) => {
+    const relayName = relayNames.get(record.relayId)
+    if (!relayName) return []
     return [
       {
         createdAt: record.createdAt,
@@ -154,6 +169,9 @@ export async function readManagedDatabaseDirectory(user: AuthenticatedUser) {
         ),
         id: record.databaseId,
         name: record.name,
+        owner:
+          owners.get(instanceOwnerKey(record.relayId, record.databaseId)) ??
+          null,
         relayId: record.relayId,
         relayName,
         supportsImportExport: record.supportsImportExport,
