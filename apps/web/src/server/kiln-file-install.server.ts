@@ -10,6 +10,7 @@ import { Effect, Schedule } from "effect"
 import { getGitHubBranchHeadEffect } from "@/effect/github-api"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { appNameExistsEffect } from "@/effect/managed-apps"
+import { loadManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import {
   InvalidRequestError,
   KilnFileError,
@@ -53,18 +54,17 @@ import {
 } from "@/server/github-sync.server"
 import { createManualInstanceGroup } from "@/server/instance-group-change.server"
 import {
-  kilnConnectedEnvironment,
+  kilnConnectedEnvironmentEffect,
   kilnConnectedNames,
-  kilnDatabaseBricks,
-  kilnDatabaseName,
+  kilnDatabaseBricksEffect,
+  kilnDatabaseCreateInput,
+  kilnDatabaseNameEffect,
+  requireKilnDatabaseAccess,
   type KilnDatabaseBrick,
 } from "@/server/kiln-file-databases.server"
 import { saveKilnRoutesEffect } from "@/server/kiln-file-routes.server"
 import { errorText, usable } from "@/server/kiln-file.server"
-import {
-  requiredCredential,
-  requiredRelay,
-} from "@/server/managed-database-access"
+import { requiredRelay } from "@/server/managed-database-access"
 
 // An App made from the Kiln file in a repository: what the file would set,
 // shown to whoever is adding the App, and the App itself, initialized with
@@ -154,7 +154,11 @@ async function previewed(
   if ("problem" in read) return unusable(kilnFileProblemShown(read))
   // A database it names that isn't one of Kiln's is its problem too.
   const bricks = await recoverPromise(
-    () => kilnDatabaseBricks(read.file, read.path),
+    () =>
+      runAppEffect(
+        "kilnFile.databases.bricks",
+        kilnDatabaseBricksEffect(read.file, read.path)
+      ),
     (cause) => (cause instanceof KilnFileError ? cause : null)
   )
   if (bricks === null || bricks instanceof KilnFileError) {
@@ -322,29 +326,12 @@ const createKilnApp = operation<PreparedKilnApp>()({
               routes: input.routes.length > 0,
             }
           )
-          // Its databases take what making one, or connecting an App to
-          // one there and copying its login, takes by hand.
-          for (const database of input.databases) {
-            if (!database.existing) {
-              await requireRelayPermission({
-                permission: "database.create",
-                relayId: input.relayId,
-                user: person,
-              })
-              continue
-            }
-            for (const permission of [
-              "database.network.write",
-              "database.credentials.read",
-            ] as const) {
-              await requireRelayPermission({
-                databaseId: database.id,
-                permission,
-                relayId: input.relayId,
-                user: person,
-              })
-            }
-          }
+          await requireKilnDatabaseAccess(person, input.relayId, {
+            make: input.databases.some(({ existing }) => !existing),
+            use: input.databases.flatMap(({ existing, id }) =>
+              existing ? [id] : []
+            ),
+          })
         })
       )
     ),
@@ -385,11 +372,14 @@ const createKilnApp = operation<PreparedKilnApp>()({
       // leaves no App, and its first deployment already has the variables
       // it reaches them by.
       const bound = await kilnDatabasesFor(caller, relay.id, input)
-      const connected = await kilnConnectedEnvironment(
-        relay.id,
-        { connect: input.connect },
-        bound,
-        input.path
+      const connected = await runAppEffect(
+        "kilnFile.databases.connected",
+        kilnConnectedEnvironmentEffect(
+          relay.id,
+          { connect: input.connect },
+          bound,
+          input.path
+        )
       )
       const { mounts, ...deploys } = input.made.config
       const environment = appEnvironmentWith(
@@ -408,12 +398,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
           kilnFile: {
             ...input.made.held,
             ...input.follows,
-            databases: Object.fromEntries(
-              input.databases.map(({ database, id, key }) => [
-                key,
-                { brick: database.brick, id },
-              ])
-            ),
+            databases: bound,
             // Until a deployment has set one: a route that couldn't be
             // saved now would leave it held with nothing chosen.
             primary: false,
@@ -476,8 +461,11 @@ async function kilnDatabasesFor(
 ): Promise<Record<string, string>> {
   for (const { brick, existing, id, key } of input.databases) {
     if (!existing) continue
-    const { engine } = await requiredCredential(relayId, id)
-    if (engine !== brick.engine) {
+    const chosen = await runAppEffect(
+      "managedDatabases.load",
+      loadManagedDatabaseRecordEffect(relayId, id)
+    )
+    if (chosen?.engine !== brick.engine) {
       throw new InvalidRequestError({
         message: `${input.path} makes ${key} a ${brick.engine} database, and the one chosen for it isn't one`,
       })
@@ -485,26 +473,18 @@ async function kilnDatabasesFor(
   }
   const made = input.databases.filter(({ existing }) => !existing)
   for (const { brick, database, id, key } of made) {
+    const name = await runAppEffect(
+      "kilnFile.databases.name",
+      kilnDatabaseNameEffect(relayId, input.name, key, made.length === 1)
+    )
     await runOperationPromise(
       createDatabase,
-      {
+      kilnDatabaseCreateInput(database, {
         brick: brick.source,
-        ...(database.databaseName === undefined
-          ? {}
-          : { databaseName: database.databaseName }),
         id,
-        name: await kilnDatabaseName(
-          relayId,
-          input.name,
-          key,
-          made.length === 1
-        ),
+        name,
         relayId,
-        ...(database.username === undefined
-          ? {}
-          : { username: database.username }),
-        variables: database.inputs,
-      },
+      }),
       caller
     )
   }
@@ -578,7 +558,10 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   )
   // Its databases, each one already on its Relay or one reserved for it,
   // so a retry makes the same.
-  const bricks = await kilnDatabaseBricks(file, path)
+  const bricks = await runAppEffect(
+    "kilnFile.databases.bricks",
+    kilnDatabaseBricksEffect(file, path)
+  )
   const chosen = data.databases ?? {}
   const unknown = Object.keys(chosen).find(
     (key) => !Object.hasOwn(file.databases, key)

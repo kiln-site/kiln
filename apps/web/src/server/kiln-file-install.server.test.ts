@@ -328,7 +328,7 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
             "DB_PASS",
           ])
           assert.deepStrictEqual(app?.kilnFile?.databases, {
-            main: { brick: "mysql", id: databaseId },
+            main: databaseId,
           })
 
           const group = yield* instanceGroupOfEffect(appId)

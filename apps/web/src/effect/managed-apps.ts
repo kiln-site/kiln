@@ -7,6 +7,7 @@ import {
   appConfigSchema,
   appEnvironmentVariables,
   brickInputValueSchema,
+  brickNamePattern,
   brickSourceSchema,
   databaseIdSchema,
   defaultAppConfig,
@@ -78,14 +79,12 @@ export const appKilnFileSchema = z.strictObject({
   /** Empty until a deployment has read it. */
   commit: z.string().max(64),
   /**
-   * The databases it makes or connects, by the key the file knows each by:
-   * the database, and the Brick the file said it is made from.
+   * The database each one it makes or connects is, by the key the file
+   * knows it by. What each is, its engine and its Brick, is the database's
+   * own to say.
    */
   databases: z
-    .record(
-      z.string().max(32),
-      z.strictObject({ brick: z.string().max(64), id: databaseIdSchema })
-    )
+    .record(z.string().regex(brickNamePattern), databaseIdSchema)
     .default({}),
   environment: z.array(z.string().max(256)).max(1_024).default([]),
   holds: z.array(z.enum(["command", "healthcheck"])).default([]),

@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 
 import { APP_ENVIRONMENT_NAME_PATTERN } from "../app-environment.js"
-import { brickInputKeyPattern } from "../brick-recipe.js"
+import { brickInputKeyPattern, brickNamePattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
@@ -825,7 +825,7 @@ export const CliVariableName = Schema.String.check(
 
 /** What a Kiln file calls a database it names. */
 export const CliKilnDatabaseKey = Schema.String.check(
-  Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/u)
+  Schema.isPattern(brickNamePattern)
 )
 
 const CliVariables = Schema.Record(

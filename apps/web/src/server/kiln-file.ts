@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
   appNameSchema,
+  brickNamePattern,
   databaseIdSchema,
   githubBranchNameSchema,
   githubRepositoryNameSchema,
@@ -49,7 +50,7 @@ export const createKilnFileAppInputSchema = z.strictObject({
    * key; the rest are made.
    */
   databases: z
-    .record(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/u), databaseIdSchema)
+    .record(z.string().regex(brickNamePattern), databaseIdSchema)
     .optional(),
   /** The App and the databases made with it are a group unless false. */
   group: z.boolean().optional(),

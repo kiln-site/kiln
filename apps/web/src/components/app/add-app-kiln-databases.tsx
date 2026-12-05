@@ -1,15 +1,15 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import type { DatabaseEngine } from "@workspace/contracts"
+import { memberInstanceName, type DatabaseEngine } from "@workspace/contracts"
 
 import { Switch } from "@workspace/ui/components/switch"
 
 import {
+  ChosenDatabase,
   connectableOn,
   databaseItem,
 } from "@/components/app/app-database-fields"
 import { engineLabel } from "@/components/database/database-presentation"
-import { InstanceCard } from "@/components/instance-card"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import {
   InstancePickerField,
@@ -141,7 +141,8 @@ function KilnDatabaseField({
     () => new Set(chosen ? [chosen.id] : []),
     [chosen]
   )
-  const newName = madeAlone ? appName : appName && `${appName} ${key}`
+  // Named as it will be made, unless the name is taken by then.
+  const newName = appName && memberInstanceName(appName, key, madeAlone)
   return (
     <div>
       <InstancePickerField
@@ -150,16 +151,7 @@ function KilnDatabaseField({
         title="Databases"
         value={
           chosen ? (
-            <InstanceCard
-              className="min-w-0 flex-1 gap-2 text-left"
-              iconClassName="size-7 border-0 bg-muted/55"
-              instance={{ id: chosen.id, kind: "database", relayId }}
-              meta={engineLabel(chosen.engine)}
-              name={chosen.name}
-              nameClassName="type-control-sm"
-              showFavorite={false}
-              showStatus={false}
-            />
+            <ChosenDatabase database={chosen} relayId={relayId} />
           ) : (
             <PickerPlaceholder
               icon={<DatabaseKindIcon className="size-3.5" />}

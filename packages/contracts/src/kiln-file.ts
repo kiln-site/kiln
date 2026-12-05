@@ -6,8 +6,9 @@ import { appServiceNameSchema } from "./app-keys.js"
 import {
   brickConnectionTemplateNames,
   brickIdSchema,
-  brickInputValueSchema,
-  brickTemplateReferences,
+  brickInputValuesSchema,
+  brickNamePattern,
+  brickTemplateProblem,
   type BrickInputValue,
 } from "./brick-recipe.js"
 import {
@@ -78,11 +79,11 @@ const variableNameSchema = z
     "Name a variable in letters, digits and underscores"
   )
 
-// What the file knows a database by, as a volume by its name.
+// What the file knows a database by, as a group its members.
 const databaseKeySchema = z
   .string()
   .regex(
-    /^[a-z][a-z0-9-]{0,31}$/u,
+    brickNamePattern,
     "Name a database in lowercase letters, digits and dashes"
   )
 
@@ -91,9 +92,7 @@ const databaseKeySchema = z
 const databaseSchema = z.strictObject({
   brick: brickIdSchema,
   databaseName: z.string().min(1).max(64).optional(),
-  inputs: z
-    .record(z.string().regex(/^[a-z][a-z0-9_]{0,47}$/u), brickInputValueSchema)
-    .optional(),
+  inputs: brickInputValuesSchema.optional(),
   username: z.string().min(1).max(64).optional(),
 })
 
@@ -324,18 +323,11 @@ function problemOf(
     : { problem: `${at}${issue.message}` }
 }
 
+// What a `connect` template may name: what reaching a database gives, as a
+// group member's may.
 const connectionNames: ReadonlySet<string> = new Set(
   brickConnectionTemplateNames
 )
-
-// Whether a template names only what reaching a database gives, each in
-// `{{ }}`, with no brace left over.
-function connectionTemplate(template: string): boolean {
-  const names = brickTemplateReferences(template)
-  if (!names.every((name) => connectionNames.has(name))) return false
-  const rest = template.replace(/\{\{\s*[a-z][a-z0-9_.]{0,63}\s*\}\}/gu, "")
-  return !rest.includes("{{") && !rest.includes("}}")
-}
 
 // A volume's ID only while a mount is checked: which volume a name is, is
 // its App's to say.
@@ -412,9 +404,10 @@ export function readKilnFile(
       if (/[\r\n]/u.test(template)) {
         return { problem: `${at}: A variable is one line` }
       }
-      if (!connectionTemplate(template)) {
+      const problem = brickTemplateProblem(template, connectionNames)
+      if (problem !== null) {
         return {
-          problem: `${at}: A database gives only ${brickConnectionTemplateNames.join(", ")}, each written like {{ host }}`,
+          problem: `${at}: ${problem}. A database gives ${brickConnectionTemplateNames.join(", ")}`,
         }
       }
     }

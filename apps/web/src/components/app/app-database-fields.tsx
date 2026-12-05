@@ -195,6 +195,28 @@ export const AppDatabaseFields = React.memo(function AppDatabaseFields({
   )
 })
 
+/** A database already on the Relay, as a picker's trigger shows it chosen. */
+export function ChosenDatabase({
+  database,
+  relayId,
+}: {
+  database: { engine: DatabaseEngine; id: string; name: string }
+  relayId: string
+}) {
+  return (
+    <InstanceCard
+      className="min-w-0 flex-1 gap-2 text-left"
+      iconClassName="size-7 border-0 bg-muted/55"
+      instance={{ id: database.id, kind: "database", relayId }}
+      meta={engineLabel(database.engine)}
+      name={database.name}
+      nameClassName="type-control-sm"
+      showFavorite={false}
+      showStatus={false}
+    />
+  )
+}
+
 // What the trigger shows: always an icon and two lines, so that what's
 // chosen never changes the dialog's height.
 function AppDatabaseSummary({
@@ -207,18 +229,7 @@ function AppDatabaseSummary({
   relayId: string
 }) {
   if (draft.kind === "existing") {
-    return (
-      <InstanceCard
-        className="min-w-0 flex-1 gap-2 text-left"
-        iconClassName="size-7 border-0 bg-muted/55"
-        instance={{ id: draft.id, kind: "database", relayId }}
-        meta={engineLabel(draft.engine)}
-        name={draft.name}
-        nameClassName="type-control-sm"
-        showFavorite={false}
-        showStatus={false}
-      />
-    )
+    return <ChosenDatabase database={draft} relayId={relayId} />
   }
   const creating = draft.kind === "new"
   return (
