@@ -2334,19 +2334,24 @@ function existingWebRecord(
   return addresses.length === 1 ? (addresses[0] ?? null) : null
 }
 
+// Records that don't say where a name's traffic goes: its mail and
+// verification records, and which authorities may issue its certificates.
+const recordTypesBesideAddress = new Set(["CAA", "MX", "TXT"])
+
 /**
  * Whether the records Cloudflare has under a name keep Kiln from adding its
- * own `type` beside them: an address record already there, or anything at
- * all beside a CNAME, which can't share its name. Mail and verification
- * records (MX, TXT) sit beside an A or AAAA record.
+ * own `type` beside them. An A or AAAA record goes in beside mail,
+ * verification and CAA records only; anything else, such as another address
+ * record or an NS delegation, already decides where the name goes. Kiln adds
+ * a CNAME only to a name with no records at all.
  */
 function holdsName(
   records: ReadonlyArray<{ type: string }>,
   type: CloudflareAddressRecordType
 ): boolean {
-  return type === "CNAME"
-    ? records.length > 0
-    : records.some((found) => isCloudflareAddressRecordType(found.type))
+  return records.some(
+    (found) => type === "CNAME" || !recordTypesBesideAddress.has(found.type)
+  )
 }
 
 function addressRecords(
@@ -2478,8 +2483,8 @@ export const adoptExistingWebRecordEffect = Effect.fn(
             found
           )
         } else {
-          // Gone: the next sync makes Kiln's own, beside any other records
-          // that can share its name.
+          // Gone: the next sync makes Kiln's own, beside any records that
+          // can stay.
           yield* setAddressPendingEffect(current.id)
         }
         return yield* DomainConfigurationError.make({
