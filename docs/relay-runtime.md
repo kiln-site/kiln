@@ -570,10 +570,16 @@ and closes after the configured terminal idle timeout.
 
 The Files page browses and edits the host's files with the same browser and
 editor as game server and App files, protected by `relay.files.read` and
-`relay.files.write`. It needs the host's filesystem mounted at `/host`. Someone
-with `relay.files.mount` (Relay owners and platform admins by default) can turn
-that on from the Files page, which restarts the Relay with the mount and puts it
-back as it was if that fails. With Compose, start it with
+`relay.files.write`. It needs the host's filesystem mounted at `/host`. The
+install script mounts it, unless given `--no-host-files`: shared with the
+host's later mounts where the host's root is a shared mount, and without them
+elsewhere. It lifts SELinux's label where SELinux confines containers, skips
+the mount under Docker Desktop, and starts the Relay without it when Docker
+won't start it with the mount. On a Relay without it, someone with
+`relay.files.mount` (Relay owners and platform admins by default) can turn it
+on from the Files page or with `kiln relay mount-host-files <relay-id>`, which
+restart the Relay with the mount and put it back as it was if that fails.
+With Compose, start it with
 `docker compose -f compose.yaml -f compose.host-files.yaml up -d` instead.
 Recreating the Relay from a Compose file without it removes the mount. Saving a
 host file overwrites it in place, as editors do, so its hard links and
