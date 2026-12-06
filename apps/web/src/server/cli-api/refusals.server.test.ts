@@ -81,7 +81,7 @@ describe("what the CLI is told of someone else's words", () => {
       // One its parser can't read, and one that sets what it can't: the
       // whole account quotes the file, for Hearth's pages.
       for (const [path, said, quoted] of [
-        ["kiln.yaml", "kiln.yaml: It isn't valid YAML", marker],
+        ["kiln.yaml", "kiln.yaml: It isn't valid YAML at line 4", marker],
         ["kiln.yml", "kiln.yml: limits: memory is below", "1K"],
       ] as const) {
         const refused = yield* unusable(path)
