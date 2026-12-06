@@ -22,6 +22,7 @@ import {
   replaceCloudflareWebRecordEffect,
   updateCloudflareSrvRecordEffect,
   updateCloudflareWebRecordEffect,
+  type CloudflareAddressRecordType,
 } from "@/effect/cloudflare-api"
 import {
   activateAddressEffect,
@@ -848,7 +849,7 @@ const syncRecordsEffect = Effect.fnUntraced(function* (
     const lost = existing.find((found) => found.comment?.includes(marker))
     if (lost) {
       addressRecordId = (yield* pointAt(lost.id, lost.type))?.id ?? null
-    } else if (existing.length > 0) {
+    } else if (holdsName(existing, record.type)) {
       // Players can't be sent to a record Kiln doesn't keep, and nothing on
       // a game server's page takes one over, so its address fails instead.
       if (row.game) {
@@ -2333,6 +2334,21 @@ function existingWebRecord(
   return addresses.length === 1 ? (addresses[0] ?? null) : null
 }
 
+/**
+ * Whether the records Cloudflare has under a name keep Kiln from adding its
+ * own `type` beside them: an address record already there, or anything at
+ * all beside a CNAME, which can't share its name. Mail and verification
+ * records (MX, TXT) sit beside an A or AAAA record.
+ */
+function holdsName(
+  records: ReadonlyArray<{ type: string }>,
+  type: CloudflareAddressRecordType
+): boolean {
+  return type === "CNAME"
+    ? records.length > 0
+    : records.some((found) => isCloudflareAddressRecordType(found.type))
+}
+
 function addressRecords(
   records: ReadonlyArray<{
     content?: string
@@ -2455,25 +2471,24 @@ export const adoptExistingWebRecordEffect = Effect.fn(
         found.content !== confirmed.content ||
         found.proxied !== confirmed.proxied
       ) {
-        if (records.length > 0) {
+        if (addresses.length > 0) {
           yield* markWebHostnameExternalEffect(
             current.id,
             externalRecordMessage(current),
             found
           )
         } else {
-          // Gone: the next sync makes Kiln's own.
+          // Gone: the next sync makes Kiln's own, beside any other records
+          // that can share its name.
           yield* setAddressPendingEffect(current.id)
         }
         return yield* DomainConfigurationError.make({
           message:
-            records.length === 0
+            addresses.length === 0
               ? `The record for ${current.hostname} is gone from Cloudflare, so Kiln will create its own.`
               : addresses.length > 1
                 ? `Cloudflare has more than one A, AAAA, or CNAME record for ${current.hostname}. Delete the extra ones there first.`
-                : found
-                  ? `The record for ${current.hostname} changed in Cloudflare. Review it and try again.`
-                  : `Cloudflare has no A, AAAA, or CNAME record for ${current.hostname} to take over. Delete its other records there for Kiln to create its own.`,
+                : `The record for ${current.hostname} changed in Cloudflare. Review it and try again.`,
         })
       }
       yield* adoptWebHostnameRecordEffect({

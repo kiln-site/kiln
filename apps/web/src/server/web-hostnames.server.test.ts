@@ -430,6 +430,57 @@ describeMysql("web route hostnames", () => {
     )
 
     it.effect(
+      "adds its A record beside a name's mail records, and leaves them when it goes",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const cloudflare = fakeCloudflare([ownerZone])
+          for (const [type, content] of [
+            ["MX", "route1.mx.cloudflare.net"],
+            ["TXT", "v=spf1 include:_spf.mx.cloudflare.net ~all"],
+          ] as const) {
+            cloudflare.seed({
+              content,
+              name: "shop.owner.example",
+              type,
+              zoneId: ownerZone.id,
+            })
+          }
+          const mail = [
+            "MX shop.owner.example route1.mx.cloudflare.net",
+            "TXT shop.owner.example v=spf1 include:_spf.mx.cloudflare.net ~all",
+          ]
+
+          // A CNAME can't share its name, so Kiln leaves the name alone.
+          yield* save(owner, ["shop.owner.example"])
+          assert.deepEqual(yield* hostnameRows, {
+            "shop.owner.example": "external@relay-one",
+          })
+          assert.deepEqual(cloudflare.records(), mail)
+          yield* save(owner, [])
+
+          // An A record can.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql.unsafe(
+            `UPDATE \`${databaseTableName("relay")}\`
+                SET hostname = '203.0.113.10'
+              WHERE id = '${relayId}'`
+          )
+          yield* save(owner, ["shop.owner.example"])
+          assert.deepEqual(yield* hostnameRows, {
+            "shop.owner.example": "active@relay-one",
+          })
+          assert.deepEqual(cloudflare.records(), [
+            "A shop.owner.example 203.0.113.10",
+            ...mail,
+          ])
+
+          yield* save(owner, [])
+          assert.deepEqual(cloudflare.records(), mail)
+        })
+    )
+
+    it.effect(
       "takes over an existing record only for its connection's owner, then keeps and deletes it as its own",
       () =>
         Effect.gen(function* () {

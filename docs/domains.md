@@ -97,8 +97,11 @@ for every hostname a route answers on, its `www` counterpart included:
 - moving a game server to another Relay, with its web routes, points their
   records at the new Relay.
 
-Kiln never touches a record it didn't make on its own. A hostname
-Cloudflare already has a record for shows as **Existing record**, and Kiln
+Kiln never touches a record it didn't make on its own. Its `A` or `AAAA`
+record goes in beside other records under the name, such as the `MX` and
+`TXT` records of a domain's email. A hostname that already has an `A`,
+`AAAA`, or `CNAME` record, or any record at all where Kiln's would be a
+`CNAME`, which can't share its name, shows as **Existing record**, and Kiln
 checks it again on the next Sync, remembering the one `A`, `AAAA`, or
 `CNAME` record there, if there's exactly one.
 
