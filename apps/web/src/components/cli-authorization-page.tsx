@@ -8,7 +8,6 @@ import {
   LoaderCircle,
   ShieldCheck,
   Terminal,
-  UserRound,
   UserRoundPlus,
 } from "lucide-react"
 
@@ -32,7 +31,6 @@ import {
 } from "@workspace/ui/components/select"
 import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
-import { cn } from "@workspace/ui/lib/utils"
 
 import { UserAvatar } from "@/components/account-avatar"
 import { HearthMark } from "@/components/hearth-mark"
@@ -46,10 +44,6 @@ import {
 import { approveCliAuthorization, denyCliAuthorization } from "@/server/cli"
 
 type AuthorizationResult = "approved" | "denied" | null
-
-// The choice that stands for the hinted account while it isn't signed in
-// on this browser: choosing it signs that account in first.
-const hintChoice = "hint"
 
 /** An account the CLI can be linked as. */
 interface LinkableAccount {
@@ -106,17 +100,34 @@ export function CliAuthorizationPage({
   const canAdd =
     linkable.some((account) => account.sessionId !== null) &&
     linkable.length < maximumBrowserAccounts
-  const missingHint = accountHint && !hinted && canAdd ? accountHint : null
-  const [choice, setChoice] = React.useState(() =>
-    missingHint
-      ? hintChoice
-      : (hinted ?? linkable.find((account) => account.active) ?? linkable[0])
-          ?.userId
+  // The hinted account when it's signed in here, else the active one.
+  const [choice, setChoice] = React.useState(
+    () =>
+      (hinted ?? linkable.find((account) => account.active) ?? linkable[0])
+        ?.userId
   )
   const selected =
-    choice === hintChoice
-      ? undefined
-      : (linkable.find((account) => account.userId === choice) ?? linkable[0])
+    linkable.find((account) => account.userId === choice) ?? linkable[0]
+  const missingHint = request && accountHint && !hinted ? accountHint : null
+  // A toast, so the page doesn't move to say so.
+  React.useEffect(() => {
+    if (!missingHint) return
+    showToast({
+      id: `cli-account-hint:${missingHint}`,
+      type: "warning",
+      message: `The CLI asked for ${missingHint}, which isn't signed in on this browser.`,
+      duration: 10_000,
+      ...(canAdd
+        ? {
+            action: {
+              label: "Sign in",
+              onClick: () =>
+                window.location.assign(addAccountHref(returnTo, missingHint)),
+            },
+          }
+        : {}),
+    })
+  }, [canAdd, missingHint, returnTo])
   const [mode, setMode] = React.useState<CliAccessMode>("full_access")
   const [duration, setDuration] = React.useState<CliAccessDuration>("30d")
   const [pending, setPending] = React.useState<"approve" | "deny" | null>(null)
@@ -225,8 +236,6 @@ export function CliAuthorizationPage({
           canAdd={canAdd}
           choice={choice}
           disabled={pending !== null}
-          hinted={hinted}
-          missingHint={missingHint}
           returnTo={returnTo}
           onChoose={setChoice}
         />
@@ -308,31 +317,24 @@ export function CliAuthorizationPage({
           ) : null}
           Deny
         </Button>
-        {missingHint && choice === hintChoice ? (
-          <Button asChild className="w-36">
-            <a href={addAccountHref(returnTo, missingHint)}>Sign in to link</a>
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            className="w-36"
-            disabled={pending !== null}
-            onClick={() => void approve()}
-          >
-            {pending === "approve" ? (
-              <LoaderCircle className="animate-spin" />
-            ) : null}
-            Authorize CLI
-          </Button>
-        )}
+        <Button
+          type="button"
+          className="w-36"
+          disabled={pending !== null}
+          onClick={() => void approve()}
+        >
+          {pending === "approve" ? (
+            <LoaderCircle className="animate-spin" />
+          ) : null}
+          Authorize CLI
+        </Button>
       </div>
     </CliAuthorizationShell>
   )
 }
 
 /**
- * Which account the CLI is linked as: any signed in on this browser, the
- * one the CLI hinted at first. Choosing one here leaves every tab on the
+ * Which account the CLI is linked as: any signed in on this browser. Choosing one here leaves every tab on the
  * account it uses. A dropdown, so choosing never moves the page.
  */
 function AccountChoice({
@@ -340,8 +342,6 @@ function AccountChoice({
   canAdd,
   choice,
   disabled,
-  hinted,
-  missingHint,
   returnTo,
   onChoose,
 }: {
@@ -349,21 +349,12 @@ function AccountChoice({
   canAdd: boolean
   choice: string | undefined
   disabled: boolean
-  hinted: LinkableAccount | null
-  /** The hinted account, when it isn't signed in here but could be. */
-  missingHint: string | null
   returnTo: string
   onChoose: (choice: string) => void
 }) {
   const several = accounts.length > 1
-  const badge = (account: LinkableAccount) =>
-    account === hinted
-      ? "Requested"
-      : several && account.active
-        ? "Active"
-        : null
   const chosen = accounts.find((account) => account.userId === choice)
-  const onlyChoice = !several && !canAdd && !missingHint
+  const onlyChoice = !several && !canAdd
   return (
     <div className="grid gap-2">
       <span id="cli-account-label" className="text-xs font-medium">
@@ -375,17 +366,9 @@ function AccountChoice({
           disabled={disabled || onlyChoice}
           className="flex h-14 w-full items-center gap-3 border border-input/90 bg-input/20 px-3 text-left transition-colors outline-none hover:bg-accent/40 focus-visible:border-ring/75 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none data-[state=open]:bg-accent/40 [&:disabled_[data-chevron]]:invisible"
         >
-          {missingHint && choice === hintChoice ? (
-            <AccountRow
-              avatar={<MissingAvatar />}
-              badge="Requested"
-              title={missingHint}
-              subtitle="Not signed in on this browser"
-            />
-          ) : chosen ? (
+          {chosen ? (
             <AccountRow
               avatar={<UserAvatar name={chosen.name} userId={chosen.userId} />}
-              badge={badge(chosen)}
               title={chosen.name}
               subtitle={chosen.email}
             />
@@ -398,16 +381,6 @@ function AccountChoice({
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width)">
           <DropdownMenuRadioGroup value={choice ?? ""} onValueChange={onChoose}>
-            {missingHint ? (
-              <DropdownMenuRadioItem value={hintChoice} className="gap-3 py-2">
-                <AccountRow
-                  avatar={<MissingAvatar />}
-                  badge="Requested"
-                  title={missingHint}
-                  subtitle="Not signed in on this browser"
-                />
-              </DropdownMenuRadioItem>
-            ) : null}
             {accounts.map((account) => (
               <DropdownMenuRadioItem
                 key={account.userId}
@@ -418,7 +391,6 @@ function AccountChoice({
                   avatar={
                     <UserAvatar name={account.name} userId={account.userId} />
                   }
-                  badge={badge(account)}
                   title={account.name}
                   subtitle={account.email}
                 />
@@ -452,12 +424,10 @@ function AccountChoice({
 /** One account, on one fixed-height row: in the trigger and the menu. */
 function AccountRow({
   avatar,
-  badge,
   subtitle,
   title,
 }: {
   avatar: React.ReactNode
-  badge: "Requested" | "Active" | null
   subtitle: string
   title: string
 }) {
@@ -465,34 +435,12 @@ function AccountRow({
     <>
       {avatar}
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{title}</span>
-          {badge ? (
-            <span
-              className={cn(
-                "type-technical-label shrink-0 border px-1.5 py-0.5",
-                badge === "Requested"
-                  ? "border-primary/25 bg-primary/8 text-primary-ink"
-                  : "border-border text-muted-foreground"
-              )}
-            >
-              {badge}
-            </span>
-          ) : null}
-        </span>
+        <span className="block truncate text-sm font-medium">{title}</span>
         <span className="block truncate text-xs text-muted-foreground">
           {subtitle}
         </span>
       </span>
     </>
-  )
-}
-
-function MissingAvatar() {
-  return (
-    <span className="grid size-6 shrink-0 place-items-center border border-dashed text-muted-foreground">
-      <UserRound className="size-3.5" />
-    </span>
   )
 }
 
