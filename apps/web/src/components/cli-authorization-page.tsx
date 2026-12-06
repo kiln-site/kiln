@@ -3,13 +3,24 @@ import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
 import { cliAccessDurationSchema } from "@workspace/contracts"
 import {
   Check,
+  ChevronsUpDown,
   KeyRound,
   LoaderCircle,
   ShieldCheck,
   Terminal,
+  UserRoundPlus,
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
 import {
   Select,
@@ -18,31 +29,109 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
+import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 
+import { UserAvatar } from "@/components/account-avatar"
 import { HearthMark } from "@/components/hearth-mark"
 import type { CliAuthorizationRequest } from "@/effect/cli-access"
 import { recoverPromise } from "@/effect/promise"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  maximumBrowserAccounts,
+  type BrowserAccount,
+} from "@/lib/browser-accounts"
 import { approveCliAuthorization, denyCliAuthorization } from "@/server/cli"
 
 type AuthorizationResult = "approved" | "denied" | null
 
+/** An account the CLI can be linked as. */
+interface LinkableAccount {
+  email: string
+  name: string
+  // The browser session to act as; none for the active account when this
+  // browser holds no other.
+  sessionId: string | null
+  userId: string
+  active: boolean
+}
+
 export function CliAuthorizationPage({
+  accountHint,
+  accounts,
   defaultAccessDays,
   request,
   requestError,
+  returnTo,
+  user,
   onCodeSubmit,
 }: {
+  accountHint: string | null
+  accounts: ReadonlyArray<BrowserAccount>
   defaultAccessDays: number
   request: CliAuthorizationRequest | null
   requestError: string | null
+  /** This page's own path, to come back to after adding an account. */
+  returnTo: string
+  user: AuthenticatedUser
   onCodeSubmit: (code: string) => void
 }) {
+  const linkable = React.useMemo<ReadonlyArray<LinkableAccount>>(
+    () =>
+      accounts.length > 0
+        ? accounts
+        : [
+            {
+              active: true,
+              email: user.email,
+              name: user.name,
+              sessionId: null,
+              userId: user.id,
+            },
+          ],
+    [accounts, user.email, user.id, user.name]
+  )
+  const hinted = accountHint
+    ? (linkable.find((account) => sameEmail(account.email, accountHint)) ??
+      null)
+    : null
+  // Another account can be signed in only beside a real browser session,
+  // and only up to the browser's limit.
+  const canAdd =
+    linkable.some((account) => account.sessionId !== null) &&
+    linkable.length < maximumBrowserAccounts
+  // The hinted account when it's signed in here, else the active one.
+  const [choice, setChoice] = React.useState(
+    () =>
+      (hinted ?? linkable.find((account) => account.active) ?? linkable[0])
+        ?.userId
+  )
+  const selected =
+    linkable.find((account) => account.userId === choice) ?? linkable[0]
+  const missingHint = request && accountHint && !hinted ? accountHint : null
+  // A toast, so the page doesn't move to say so.
+  React.useEffect(() => {
+    if (!missingHint) return
+    showToast({
+      id: `cli-account-hint:${missingHint}`,
+      type: "warning",
+      message: `The CLI asked for ${missingHint}, which isn't signed in on this browser.`,
+      duration: 10_000,
+      ...(canAdd
+        ? {
+            action: {
+              label: "Sign in",
+              onClick: () =>
+                window.location.assign(addAccountHref(returnTo, missingHint)),
+            },
+          }
+        : {}),
+    })
+  }, [canAdd, missingHint, returnTo])
   const [mode, setMode] = React.useState<CliAccessMode>("full_access")
   const [duration, setDuration] = React.useState<CliAccessDuration>("30d")
   const [pending, setPending] = React.useState<"approve" | "deny" | null>(null)
   const [result, setResult] = React.useState<AuthorizationResult>(null)
-  const [error, setError] = React.useState<string | null>(null)
 
   if (!request) {
     return <CliCodeEntry error={requestError} onSubmit={onCodeSubmit} />
@@ -51,11 +140,17 @@ export function CliAuthorizationPage({
   async function approve() {
     if (!request || pending) return
     setPending("approve")
-    setError(null)
     const failure = await recoverPromise(
       async () => {
         await approveCliAuthorization({
-          data: { duration, mode, userCode: request.userCode },
+          data: {
+            duration,
+            mode,
+            userCode: request.userCode,
+            // Named even for the active account: another tab may have
+            // switched accounts since this page loaded.
+            ...(selected?.sessionId ? { sessionId: selected.sessionId } : {}),
+          },
         })
         return null
       },
@@ -63,7 +158,10 @@ export function CliAuthorizationPage({
     )
     setPending(null)
     if (failure) {
-      setError(errorMessage(failure, "Could not link this CLI."))
+      showToast({
+        type: "error",
+        message: errorMessage(failure, "Could not link this CLI."),
+      })
       return
     }
     setResult("approved")
@@ -72,7 +170,6 @@ export function CliAuthorizationPage({
   async function deny() {
     if (!request || pending) return
     setPending("deny")
-    setError(null)
     const failure = await recoverPromise(
       async () => {
         await denyCliAuthorization({ data: { userCode: request.userCode } })
@@ -82,7 +179,10 @@ export function CliAuthorizationPage({
     )
     setPending(null)
     if (failure) {
-      setError(errorMessage(failure, "Could not deny this request."))
+      showToast({
+        type: "error",
+        message: errorMessage(failure, "Could not deny this request."),
+      })
       return
     }
     setResult("denied")
@@ -100,7 +200,7 @@ export function CliAuthorizationPage({
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
             {result === "approved"
-              ? `${request.name} can finish signing in. You can close this window.`
+              ? `${request.name} is signed in as ${selected?.email ?? "your account"}. You can close this window.`
               : `${request.name} was not given access. You can close this window.`}
           </p>
         </div>
@@ -122,13 +222,22 @@ export function CliAuthorizationPage({
             Link {request.name}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            This CLI will act as your account and keep the permissions you
-            already have in Hearth.
+            This CLI will act as the account you choose and keep the permissions
+            it already has in Hearth.
           </p>
         </div>
       </div>
 
       <div className="grid gap-5 py-5">
+        <AccountChoice
+          accounts={linkable}
+          canAdd={canAdd}
+          choice={choice}
+          disabled={pending !== null}
+          returnTo={returnTo}
+          onChoose={setChoice}
+        />
+
         <div className="flex items-center justify-between border bg-muted/25 px-3 py-2.5">
           <span className="type-code flex items-center gap-2 text-muted-foreground">
             <KeyRound className="size-3.5" /> Authorization code
@@ -192,16 +301,12 @@ export function CliAuthorizationPage({
         </div>
       </div>
 
-      {error ? (
-        <p role="alert" className="mb-4 text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-
+      {/* Fixed widths, so no label or spinner moves the other button. */}
       <div className="flex items-center justify-end gap-2 border-t pt-4">
         <Button
           type="button"
           variant="ghost"
+          className="w-20"
           disabled={pending !== null}
           onClick={() => void deny()}
         >
@@ -212,6 +317,7 @@ export function CliAuthorizationPage({
         </Button>
         <Button
           type="button"
+          className="w-36"
           disabled={pending !== null}
           onClick={() => void approve()}
         >
@@ -223,6 +329,129 @@ export function CliAuthorizationPage({
       </div>
     </CliAuthorizationShell>
   )
+}
+
+/**
+ * Which account the CLI is linked as: any signed in on this browser. Choosing one here leaves every tab on the
+ * account it uses. A dropdown, so choosing never moves the page.
+ */
+function AccountChoice({
+  accounts,
+  canAdd,
+  choice,
+  disabled,
+  returnTo,
+  onChoose,
+}: {
+  accounts: ReadonlyArray<LinkableAccount>
+  canAdd: boolean
+  choice: string | undefined
+  disabled: boolean
+  returnTo: string
+  onChoose: (choice: string) => void
+}) {
+  const several = accounts.length > 1
+  const chosen = accounts.find((account) => account.userId === choice)
+  const onlyChoice = !several && !canAdd
+  return (
+    <div className="grid gap-2">
+      <span id="cli-account-label" className="text-xs font-medium">
+        Link as
+      </span>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger
+          aria-labelledby="cli-account-label"
+          disabled={disabled || onlyChoice}
+          className="flex h-14 w-full items-center gap-3 border border-input/90 bg-input/20 px-3 text-left transition-colors outline-none hover:bg-accent/40 focus-visible:border-ring/75 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none data-[state=open]:bg-accent/40 [&:disabled_[data-chevron]]:invisible"
+        >
+          {chosen ? (
+            <AccountRow
+              avatar={<UserAvatar name={chosen.name} userId={chosen.userId} />}
+              title={chosen.name}
+              subtitle={chosen.email}
+            />
+          ) : null}
+          <ChevronsUpDown
+            data-chevron
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width)">
+          <DropdownMenuRadioGroup value={choice ?? ""} onValueChange={onChoose}>
+            {accounts.map((account) => (
+              <DropdownMenuRadioItem
+                key={account.userId}
+                value={account.userId}
+                className="gap-3 py-2"
+              >
+                <AccountRow
+                  avatar={
+                    <UserAvatar name={account.name} userId={account.userId} />
+                  }
+                  title={account.name}
+                  subtitle={account.email}
+                />
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          {canAdd ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild className="gap-3 py-2">
+                <a href={addAccountHref(returnTo)}>
+                  <span className="grid size-6 shrink-0 place-items-center border border-dashed">
+                    <UserRoundPlus className="size-3.5" />
+                  </span>
+                  Use another account
+                </a>
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {several || canAdd ? (
+        <p className="text-xs text-muted-foreground">
+          Choosing an account here doesn't switch your Kiln tabs.
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** One account, on one fixed-height row: in the trigger and the menu. */
+function AccountRow({
+  avatar,
+  subtitle,
+  title,
+}: {
+  avatar: React.ReactNode
+  subtitle: string
+  title: string
+}) {
+  return (
+    <>
+      {avatar}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{title}</span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {subtitle}
+        </span>
+      </span>
+    </>
+  )
+}
+
+/** Signs another account in, then comes back here. */
+function addAccountHref(returnTo: string, email?: string) {
+  const search = new URLSearchParams({ addAccount: "true" })
+  if (email) search.set("email", email)
+  search.set("redirect", returnTo)
+  return `/?${search}`
+}
+
+function sameEmail(left: string, right: string) {
+  return left.trim().toLowerCase() === right.trim().toLowerCase()
 }
 
 function CliCodeEntry({
@@ -273,7 +502,7 @@ function CliCodeEntry({
 
 function CliAuthorizationShell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="relative grid min-h-dvh place-items-center overflow-hidden bg-background p-5">
+    <main className="relative grid min-h-dvh grid-cols-[minmax(0,1fr)] place-items-center overflow-hidden bg-background p-5">
       <div className="pointer-events-none absolute inset-0 bg-[image:var(--ambient-grid)] [mask-image:radial-gradient(ellipse_75%_75%_at_50%_45%,black,transparent)] bg-[size:64px_64px]" />
       <section className="relative w-full max-w-lg border bg-card/92 p-5 shadow-xl backdrop-blur-sm sm:p-7">
         <HearthMark className="absolute top-4 right-4 size-7 rounded-lg opacity-75" />

@@ -1,6 +1,10 @@
 import { parseCookies } from "better-auth/cookies"
 
-import { auth } from "@/lib/auth"
+import { auth, type AuthSession } from "@/lib/auth"
+import {
+  authenticatedUserFromSession,
+  type AuthenticatedUser,
+} from "@/lib/auth-session"
 import type { BrowserAccount } from "@/lib/browser-accounts"
 import { resolveDisplayName } from "@/lib/display-name"
 
@@ -63,6 +67,28 @@ export async function switchBrowserAccount(
     body: { sessionToken: target.session.token },
   })
   return { userId: target.user.id }
+}
+
+/**
+ * The person one of the accounts signed in on this browser is, to act as
+ * them without making them the active account: only a session this browser
+ * holds a cookie for, remembered for switching or the active one.
+ */
+export async function findBrowserAccountUser(
+  headers: Headers,
+  sessionId: string
+): Promise<AuthenticatedUser> {
+  const [sessions, current] = await Promise.all([
+    auth.api.listDeviceSessions({ headers }),
+    auth.api.getSession({ headers }),
+  ])
+  const target =
+    sessions.find(({ session }) => session.id === sessionId) ??
+    (current?.session.id === sessionId ? current : null)
+  if (!target) throw new BrowserAccountMissingError()
+  // Device sessions carry the whole user, as `getSession` does, though
+  // their type names only Better Auth's own fields.
+  return authenticatedUserFromSession(target.user as AuthSession["user"])
 }
 
 /**

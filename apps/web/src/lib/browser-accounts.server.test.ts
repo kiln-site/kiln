@@ -157,6 +157,52 @@ describeMysql("browser accounts", () => {
       { timeout: 30_000 }
     )
 
+    // A CLI can be linked as any account signed in on the browser, without
+    // switching to it, and as no account another browser holds.
+    it.effect(
+      "acts as another account only when this browser holds its session",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* seedAccount("alice")
+          yield* seedAccount("bob")
+          yield* seedAccount("mallory")
+          const owner = new Browser()
+          const attacker = new Browser()
+          yield* Effect.promise(() => owner.signIn("alice@example.test"))
+          yield* Effect.promise(() => owner.signIn("bob@example.test"))
+          yield* Effect.promise(() => attacker.signIn("mallory@example.test"))
+
+          const { findBrowserAccountUser, listBrowserAccounts } =
+            yield* Effect.promise(() => import("@/lib/browser-accounts.server"))
+          const [alice, bob] = yield* Effect.promise(() =>
+            listBrowserAccounts(owner.headers())
+          )
+          const actingAsAlice = yield* Effect.promise(() =>
+            findBrowserAccountUser(owner.headers(), alice.sessionId)
+          )
+          expect(actingAsAlice.id).toBe("alice")
+          const actingAsBob = yield* Effect.promise(() =>
+            findBrowserAccountUser(owner.headers(), bob.sessionId)
+          )
+          expect(actingAsBob.id).toBe("bob")
+          // Acting as Alice left Bob the account every tab uses.
+          const session = yield* Effect.promise(() =>
+            owner.request("/get-session").then((response) => response.json())
+          )
+          expect(session.user.id).toBe("bob")
+
+          const error = yield* Effect.promise(() =>
+            findBrowserAccountUser(attacker.headers(), alice.sessionId).then(
+              () => null,
+              (cause: unknown) => cause
+            )
+          )
+          expect(error).toBeInstanceOf(Error)
+        }),
+      { timeout: 30_000 }
+    )
+
     it.effect(
       "signs out only the chosen account, and only on its own browser",
       () =>

@@ -772,6 +772,12 @@ export function AuthPage({
             <a
               href="/"
               className="mt-3 block text-center text-xs text-muted-foreground transition-colors hover:text-foreground"
+              // Back to the page that asked for another account, such as a
+              // CLI's sign-in, when it is one of Hearth's own.
+              onClick={(event) => {
+                event.preventDefault()
+                window.location.assign(destination(redirectPath))
+              }}
             >
               Cancel
             </a>

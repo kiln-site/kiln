@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start"
+import { getRequestHeaders } from "@tanstack/react-start/server"
 import {
   cliAccessDurationSchema,
   cliAccessModeSchema,
@@ -11,6 +12,8 @@ import {
   listCliCredentialsEffect,
 } from "@/effect/cli-access"
 import { runAppEffect } from "@/effect/runtime"
+import { requireEligibleAccount } from "@/lib/account-policy"
+import { findBrowserAccountUser } from "@/lib/browser-accounts.server"
 import { cliDefaultAccessDays } from "@/lib/environment"
 import { runOperationPromise } from "@/operations/operation"
 import {
@@ -18,7 +21,11 @@ import {
   denyCliAuthorizationOperation,
   revokeCliCredentialOperation,
 } from "@/server/account-access.server"
-import { requireVerifiedUser, requireEligibleResourceUser } from "@/server/auth"
+import {
+  requireAuthenticatedUser,
+  requireEligibleResourceUser,
+  requireVerifiedUser,
+} from "@/server/auth"
 
 const userCodeInputSchema = z.object({
   userCode: z.string().min(8).max(12),
@@ -51,13 +58,26 @@ export const approveCliAuthorization = createServerFn({ method: "POST" })
     userCodeInputSchema.extend({
       duration: cliAccessDurationSchema,
       mode: cliAccessModeSchema,
+      // Another account signed in on this browser to link the CLI as,
+      // without making it the account every tab uses.
+      sessionId: z.string().min(1).max(128).optional(),
     })
   )
-  .handler(async ({ data }) =>
-    runOperationPromise(approveCliAuthorizationOperation, data, {
-      user: await requireEligibleResourceUser(),
+  .handler(async ({ data: { sessionId, ...data } }) => {
+    // Linking as another browser account needs only this browser signed in:
+    // the account the CLI gets is the one that has to be eligible.
+    let user
+    if (sessionId) {
+      await requireAuthenticatedUser()
+      user = await findBrowserAccountUser(getRequestHeaders(), sessionId)
+      requireEligibleAccount(user)
+    } else {
+      user = await requireEligibleResourceUser()
+    }
+    return runOperationPromise(approveCliAuthorizationOperation, data, {
+      user,
     })
-  )
+  })
 
 export const denyCliAuthorization = createServerFn({ method: "POST" })
   .validator(userCodeInputSchema)
