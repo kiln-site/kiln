@@ -60,7 +60,12 @@ replaces the running Relay, keeping its settings and data (or leaves it as it
 is when it can't), then prints the installation's status and setup link.
 
 The script runs one container, `kiln-relay`, on the `kiln-relay-data`
-volume. [`compose.yaml`](../compose.yaml) runs the same container with
+volume, with the machine's filesystem mounted at `/host` so the Relay's
+Files page can browse and edit it. Anyone with `relay.files.write` on that
+Relay can then change any file on the machine, which the installer says
+when it finishes. `--no-host-files` only skips that first mount: someone
+with `relay.files.mount` can still mount it later from the Files page or
+with `kiln relay mount-host-files <relay-id>`. [`compose.yaml`](../compose.yaml) runs the same container with
 Compose, for those who keep their services there: copy `.env.example` to
 `.env`, set `KILN_URL`, then
 
@@ -114,7 +119,8 @@ reply only once it saved the Relay, which then connects at once: adding it
 takes about a second after confirming. For another
 address, such as a domain or an internal address,
 add `--relay-host <address>` to the command; for another SFTP port, add
-`--sftp-port <port>`. The installer stops before starting anything when a
+`--sftp-port <port>`; to keep the machine's filesystem out of the Relay, add
+`--no-host-files`. The installer stops before starting anything when a
 port it needs is taken, and names what has it. A machine whose Relay data
 is already there keeps the way it was reached.
 

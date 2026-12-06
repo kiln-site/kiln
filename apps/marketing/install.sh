@@ -57,6 +57,9 @@ public_route=""
 connects_itself=1
 # A platform backup to restore Kiln from, instead of installing it new.
 restore=""
+# 1 mounts the host's filesystem in the Relay, for its Files page; empty with
+# --no-host-files.
+host_files=1
 
 usage() {
   cat <<'EOF'
@@ -100,6 +103,9 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
                      Kiln from this computer (Linux or macOS). With
                      --nightly, the newest nightly; with --url, it shows
                      how to sign in to that Kiln
+  --no-host-files    Don't mount this machine's filesystem in the Relay.
+                     Its Files page then can't browse or edit the host's
+                     files until someone mounts them from Hearth
   --skip-docker-install
                      Don't install Docker if it's missing; stop instead
   -y, --yes          Don't ask; use the defaults for anything not given,
@@ -129,6 +135,7 @@ while [ "$#" -gt 0 ]; do
     --node) mode="node"; shift ;;
     --restore) restore="${2:?--restore needs a value}"; shift 2 ;;
     --cli) cli=1; shift ;;
+    --no-host-files) host_files=""; shift ;;
     --skip-docker-install) install_docker_allowed=0; shift ;;
     -y | --yes) assume_yes=1; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -694,10 +701,64 @@ remove_unstarted() {
   return 1
 }
 
+# Starts the Relay's container with these `docker run` flags and image. The
+# host's filesystem goes at /host for the Relay's Files page, as Hearth's
+# Mount host files button puts it, unless --no-host-files: Docker shares the
+# host's later mounts with the Relay where the host's root is a shared mount,
+# and mounts it without them elsewhere. SELinux would keep the Relay from
+# reading most host files, so its label is lifted there. Docker Desktop's
+# host is its own VM, so a Relay there goes without, as does one Docker
+# won't start with the mount.
+run_relay() {
+  mount_host=$host_files
+  security=""
+  if [ -n "$mount_host" ]; then
+    case "$(dk info --format '{{.OperatingSystem}}' 2>/dev/null || true)" in
+      *"Docker Desktop"*)
+        log "Docker Desktop runs in its own VM; not mounting host files"
+        mount_host=""
+        ;;
+    esac
+  fi
+  if [ -n "$mount_host" ]; then
+    case "$(dk info --format '{{.SecurityOptions}}' 2>/dev/null || true)" in
+      *selinux*) security="label=disable" ;;
+    esac
+  fi
+  propagation=rslave
+  run_errors=$(mktemp)
+  while :; do
+    new_relay_cidfile
+    if dk run --detach --cidfile "$relay_cidfile" --name "$container" --restart unless-stopped \
+      ${mount_host:+--mount "type=bind,source=/,target=/host,bind-propagation=$propagation"} \
+      ${security:+--security-opt "$security"} \
+      "$@" 2>"$run_errors"; then
+      cat "$run_errors" >&2
+      rm -f "$run_errors"
+      remove_relay_cidfile
+      return 0
+    fi
+    cat "$run_errors" >&2
+    remove_unstarted || true
+    if [ -z "$mount_host" ]; then
+      rm -f "$run_errors"
+      return 1
+    fi
+    if [ "$propagation" = rslave ] && grep -q "not a shared or slave mount" "$run_errors"; then
+      log "the host's root isn't a shared mount; mounting host files without the host's later mounts"
+      propagation=rprivate
+    else
+      # Host files can be mounted from Hearth later; the Relay comes first.
+      log "the Relay didn't start with host files mounted; starting it without them"
+      mount_host=""
+      security=""
+    fi
+  done
+}
+
 start_platform_relay() {
   dk volume create "$volume" >/dev/null
-  new_relay_cidfile
-  dk run --detach --cidfile "$relay_cidfile" --name "$container" --restart unless-stopped \
+  run_relay \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$volume:/data" \
     --publish "$sftp_port:2022" \
@@ -711,8 +772,7 @@ start_platform_relay() {
     ${hearth_image:+--env KILN_PLATFORM_HEARTH_IMAGE="$hearth_image"} \
     ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \
     ${game_host:+--env KILN_RELAY_GAME_HOST="$game_host"} \
-    "$image" || remove_unstarted
-  remove_relay_cidfile
+    "$image"
 }
 
 # Kiln's recovery code, from KILN_RECOVERY_CODE or typed without showing.
@@ -762,9 +822,8 @@ start_node_relay() {
   fi
   # Connecting to Kiln itself, the Relay needs no port of its own.
   [ "$proxy" != "hearth" ] || relay_port=""
-  new_relay_cidfile
   # shellcheck disable=SC2086 # the port's flag and value
-  dk run --detach --cidfile "$relay_cidfile" --name "$container" --restart unless-stopped \
+  run_relay \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$volume:/data" \
     $relay_port --publish "$sftp_port:2022" \
@@ -775,8 +834,7 @@ start_node_relay() {
     ${relay_join:+--env KILN_RELAY_JOIN="$relay_join"} \
     ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \
     ${game_host:+--env KILN_RELAY_GAME_HOST="$game_host"} \
-    "$image" || remove_unstarted
-  remove_relay_cidfile
+    "$image"
   waited=0
   until [ "$(dk inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null)" = "healthy" ]; do
     waited=$((waited + 2))
@@ -843,7 +901,17 @@ join_hearth() {
     say "  ${dim}internet can reach this machine.$reset"
     say ""
   fi
+  host_files_note
   say "  ${dim}Install log: $log_file$reset"
+  say ""
+}
+
+# Says so when the Relay has this machine's files mounted, since that gives
+# whoever may edit its host files in Kiln the run of them.
+host_files_note() {
+  [ "$(dk inspect --format '{{range .Mounts}}{{if eq .Destination "/host"}}1{{end}}{{end}}' "$container" 2>/dev/null || true)" = 1 ] || return 0
+  say "  ${dim}The Relay has this machine's files mounted: anyone allowed to$reset"
+  say "  ${dim}edit its host files in Kiln can change any file here.$reset"
   say ""
 }
 
@@ -1605,6 +1673,7 @@ if [ "$mode" = "node" ]; then
   say ""
   say "  $invitation"
   say ""
+  host_files_note
   say "  ${dim}Install log: $log_file$reset"
   say ""
   exit 0
@@ -1650,6 +1719,7 @@ if [ "$https_ok" -eq 0 ]; then
   say "  ${dim}http://$address:$port$reset"
   say ""
 fi
+host_files_note
 say "  ${dim}Install log: $log_file$reset"
 say ""
 }
