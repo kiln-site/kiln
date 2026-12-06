@@ -25,6 +25,9 @@ deploy:
     POSTGRES_DB: "{{ database.name }}"
     POSTGRES_USER: "{{ database.username }}"
     POSTGRES_PASSWORD: "{{ database.password }}"
+    # Where 17 and older keep it already. 18 moved it outside this volume,
+    # and won't start with this volume mounted unless it is told.
+    PGDATA: /var/lib/postgresql/data
   ports:
     - { name: postgres, port: 5432 }
   volumes: [/var/lib/postgresql/data]
