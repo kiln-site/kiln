@@ -490,7 +490,7 @@ export function AppVolumesSection({
         composeFile?.github ? (
           <AppGitHubFileDialog
             app={app}
-            cursorAt={dialog.mount?.range?.to}
+            cursorAt={dialog.mount?.end ?? undefined}
             source={composeFile.github}
             onOpenChange={close}
           />
@@ -499,7 +499,7 @@ export function AppVolumesSection({
             app={app}
             canManage={canManage && !composeFile?.brick}
             deploying={deploying}
-            cursorAt={dialog.mount?.range?.to}
+            cursorAt={dialog.mount?.end ?? undefined}
             kind="compose"
             saved={config.compose}
             onOpenChange={close}
