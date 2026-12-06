@@ -24,6 +24,7 @@ import {
 import { requireEligibleResourceUser } from "@/server/auth"
 import { databaseRpc, requiredRelay } from "@/server/managed-database-access"
 import { authorizedRelay } from "@/server/relay-access"
+import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 
 const targetSchema = z.object({ relayId: relayIdSchema })
 const restartHostSchema = targetSchema.extend({
@@ -65,25 +66,10 @@ export const getRelayHostAccess = createServerFn({ method: "GET" })
     )
   })
 
-const mountHostFiles = operation<z.infer<typeof targetSchema>>()({
-  name: "relay.hostFiles.mount",
-  doing: "Opening this Relay's host files",
-  authorize: ({ input, user }) =>
-    relayFor(user, input.relayId, "relay.files.mount"),
-  locks: ({ input }) => [
-    exclusive(partKey(relayKey(input.relayId), "host-files")),
-  ],
-  run: ({ context: { relay }, subject }) =>
-    promiseEffect(() =>
-      databaseRpc(relay, "relay.host.files.mount", {}, 60_000, subject)
-    ).pipe(Effect.as({ started: true })),
-  audit: ({ input }) => relayAudit(input.relayId),
-})
-
 export const mountRelayHostFiles = createServerFn({ method: "POST" })
   .validator(targetSchema)
   .handler(async ({ data }) =>
-    runOperationPromise(mountHostFiles, data, {
+    runOperationPromise(mountRelayHostFilesOperation, data, {
       user: await requireEligibleResourceUser(),
     })
   )

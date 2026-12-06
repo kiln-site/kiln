@@ -1,13 +1,13 @@
 import { access, constants, readFile, rm, stat } from "node:fs/promises"
 import { hostname } from "node:os"
 import { dirname, extname, join } from "node:path"
-import type { RelayHostFiles } from "@workspace/contracts"
+import type { RelayHostFiles, RelayHostFilesMount } from "@workspace/contracts"
 import { Effect, Schedule } from "effect"
 
 import type { RelayConfig } from "./config.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
+import { RelayRefusalError } from "./effect/errors.js"
 import { recoverPromise } from "./effect/promise.js"
-import { HostAccessDisabledError } from "./host-shell.js"
 import {
   isDockerGeneratedHostname,
   networkAliases,
@@ -71,10 +71,18 @@ export class HostFiles {
     return this.#config.hostAccess && (await this.#mounted())
   }
 
-  // Starts the helper, which stops this Relay once it has answered.
-  async mount(): Promise<void> {
-    if (!this.#config.hostAccess) throw new HostAccessDisabledError()
-    if ((await this.#mounted()) || (await this.#helperRunning())) return
+  // Starts the helper, which stops this Relay once it has answered. Already
+  // mounted, or already mounting, it says so and starts nothing.
+  async mount(): Promise<RelayHostFilesMount> {
+    if (!this.#config.hostAccess) {
+      throw RelayRefusalError.make({
+        code: "operation_refused",
+        message:
+          "Host access is turned off on this Relay. Set KILN_RELAY_HOST_ACCESS=true to allow it.",
+      })
+    }
+    if (await this.#mounted()) return { status: "ready" }
+    if (await this.#helperRunning()) return { status: "mounting" }
     const relay = await Effect.runPromise(
       this.#engine.inspectContainer<ContainerInspect>(hostname())
     )
@@ -112,6 +120,7 @@ export class HostFiles {
       })
     )
     await Effect.runPromise(this.#engine.startContainer(helper.Id))
+    return { status: "mounting" }
   }
 
   #mounted(): Promise<boolean> {

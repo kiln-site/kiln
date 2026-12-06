@@ -84,6 +84,7 @@ import {
   CliPortUpdateRequest,
   CliPorts,
   CliPowerRequest,
+  CliRelayHostFiles,
   CliRelayInfo,
   CliRelays,
   CliRenameRequest,
@@ -140,7 +141,13 @@ export class CliRelaysApi extends HttpApiGroup.make("relays").add(
   HttpApiEndpoint.get("info", "/relays/:relayId", {
     params: { relayId: InstanceId },
     success: CliRelayInfo,
-  })
+  }),
+  // Restarts the Relay with its host's filesystem mounted, as its Files
+  // page's Mount host files button does.
+  HttpApiEndpoint.post("mountHostFiles", "/relays/:relayId/host-files", {
+    params: { relayId: InstanceId },
+    success: CliRelayHostFiles,
+  }).middleware(CliChanges)
 ) {}
 
 export class CliInstancesApi extends HttpApiGroup.make("instances").add(

@@ -2688,8 +2688,7 @@ async function executeControlRequest(
     case "relay.host.packages.update":
       return hostPackages.update()
     case "relay.host.files.mount":
-      await hostFiles.mount()
-      return { started: true }
+      return hostFiles.mount()
     // Every terminal is one person's session on its target, whatever it runs
     // in. Heartbeats and detaching only reach the person's attachments to
     // that target.

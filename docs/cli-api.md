@@ -137,7 +137,10 @@ restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
 `backup.delete` for backups; `database.network.update` for a database's
 connections; `volume.create`, `volume.rename` and `volume.delete` for a
-Relay's volumes; and `cli.credentials.revoke` for the credential that asks.
+Relay's volumes; `relay.hostFiles.mount` to mount a Relay's host files, as
+its Files page does, answering whether it is restarting with them or
+already had them; and `cli.credentials.revoke` for the credential that
+asks.
 Run for a credential, an operation's audit and the Relay's record the
 change as the CLI's (`cli/<credential>/<user>`).
 
