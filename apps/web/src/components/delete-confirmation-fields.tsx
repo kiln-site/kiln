@@ -100,7 +100,7 @@ export function DeleteConfirmationFields({
           <AccountUsernameField email={email} />
           <label
             htmlFor={`${id}-password`}
-            className="type-technical-label text-muted-foreground"
+            className="type-technical-label pb-1 text-sm text-muted-foreground"
           >
             Account password
           </label>
