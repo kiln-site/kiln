@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start"
+import { getRequestHeaders } from "@tanstack/react-start/server"
 import {
   cliAccessDurationSchema,
   cliAccessModeSchema,
@@ -11,6 +12,8 @@ import {
   listCliCredentialsEffect,
 } from "@/effect/cli-access"
 import { runAppEffect } from "@/effect/runtime"
+import { requireEligibleAccount } from "@/lib/account-policy"
+import { findBrowserAccountUser } from "@/lib/browser-accounts.server"
 import { cliDefaultAccessDays } from "@/lib/environment"
 import { runOperationPromise } from "@/operations/operation"
 import {
@@ -51,13 +54,21 @@ export const approveCliAuthorization = createServerFn({ method: "POST" })
     userCodeInputSchema.extend({
       duration: cliAccessDurationSchema,
       mode: cliAccessModeSchema,
+      // Another account signed in on this browser to link the CLI as,
+      // without making it the account every tab uses.
+      sessionId: z.string().min(1).max(128).optional(),
     })
   )
-  .handler(async ({ data }) =>
-    runOperationPromise(approveCliAuthorizationOperation, data, {
-      user: await requireEligibleResourceUser(),
+  .handler(async ({ data: { sessionId, ...data } }) => {
+    const active = await requireEligibleResourceUser()
+    const user = sessionId
+      ? await findBrowserAccountUser(getRequestHeaders(), sessionId)
+      : active
+    requireEligibleAccount(user)
+    return runOperationPromise(approveCliAuthorizationOperation, data, {
+      user,
     })
-  )
+  })
 
 export const denyCliAuthorization = createServerFn({ method: "POST" })
   .validator(userCodeInputSchema)

@@ -3,10 +3,12 @@ import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
 import { cliAccessDurationSchema } from "@workspace/contracts"
 import {
   Check,
+  CircleAlert,
   KeyRound,
   LoaderCircle,
   ShieldCheck,
   Terminal,
+  UserRoundPlus,
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -19,25 +21,78 @@ import {
   SelectValue,
 } from "@workspace/ui/components/select"
 import { Switch } from "@workspace/ui/components/switch"
+import { cn } from "@workspace/ui/lib/utils"
 
+import { UserAvatar } from "@/components/account-avatar"
 import { HearthMark } from "@/components/hearth-mark"
 import type { CliAuthorizationRequest } from "@/effect/cli-access"
 import { recoverPromise } from "@/effect/promise"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import {
+  maximumBrowserAccounts,
+  type BrowserAccount,
+} from "@/lib/browser-accounts"
 import { approveCliAuthorization, denyCliAuthorization } from "@/server/cli"
 
 type AuthorizationResult = "approved" | "denied" | null
 
+/** An account the CLI can be linked as. */
+interface LinkableAccount {
+  email: string
+  name: string
+  // The browser session to act as; none for the active account when this
+  // browser holds no other.
+  sessionId: string | null
+  userId: string
+  active: boolean
+}
+
 export function CliAuthorizationPage({
+  accountHint,
+  accounts,
   defaultAccessDays,
   request,
   requestError,
+  returnTo,
+  user,
   onCodeSubmit,
 }: {
+  accountHint: string | null
+  accounts: ReadonlyArray<BrowserAccount>
   defaultAccessDays: number
   request: CliAuthorizationRequest | null
   requestError: string | null
+  /** This page's own path, to come back to after adding an account. */
+  returnTo: string
+  user: AuthenticatedUser
   onCodeSubmit: (code: string) => void
 }) {
+  const linkable = React.useMemo<ReadonlyArray<LinkableAccount>>(
+    () =>
+      accounts.length > 0
+        ? accounts
+        : [
+            {
+              active: true,
+              email: user.email,
+              name: user.name,
+              sessionId: null,
+              userId: user.id,
+            },
+          ],
+    [accounts, user.email, user.id, user.name]
+  )
+  const hinted = accountHint
+    ? (linkable.find((account) => sameEmail(account.email, accountHint)) ??
+      null)
+    : null
+  const [selectedUserId, setSelectedUserId] = React.useState(
+    () =>
+      (hinted ?? linkable.find((account) => account.active) ?? linkable[0])
+        ?.userId
+  )
+  const selected =
+    linkable.find((account) => account.userId === selectedUserId) ?? linkable[0]
   const [mode, setMode] = React.useState<CliAccessMode>("full_access")
   const [duration, setDuration] = React.useState<CliAccessDuration>("30d")
   const [pending, setPending] = React.useState<"approve" | "deny" | null>(null)
@@ -55,7 +110,16 @@ export function CliAuthorizationPage({
     const failure = await recoverPromise(
       async () => {
         await approveCliAuthorization({
-          data: { duration, mode, userCode: request.userCode },
+          data: {
+            duration,
+            mode,
+            userCode: request.userCode,
+            // The active account needs no session named: it is the one
+            // every request already carries.
+            ...(selected && !selected.active && selected.sessionId
+              ? { sessionId: selected.sessionId }
+              : {}),
+          },
         })
         return null
       },
@@ -100,7 +164,7 @@ export function CliAuthorizationPage({
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
             {result === "approved"
-              ? `${request.name} can finish signing in. You can close this window.`
+              ? `${request.name} is signed in as ${selected?.email ?? "your account"}. You can close this window.`
               : `${request.name} was not given access. You can close this window.`}
           </p>
         </div>
@@ -122,13 +186,23 @@ export function CliAuthorizationPage({
             Link {request.name}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            This CLI will act as your account and keep the permissions you
-            already have in Hearth.
+            This CLI will act as the account you choose and keep the permissions
+            it already has in Hearth.
           </p>
         </div>
       </div>
 
       <div className="grid gap-5 py-5">
+        <AccountChoice
+          accountHint={accountHint}
+          accounts={linkable}
+          disabled={pending !== null}
+          hinted={hinted}
+          returnTo={returnTo}
+          selected={selected}
+          onSelect={setSelectedUserId}
+        />
+
         <div className="flex items-center justify-between border bg-muted/25 px-3 py-2.5">
           <span className="type-code flex items-center gap-2 text-muted-foreground">
             <KeyRound className="size-3.5" /> Authorization code
@@ -218,11 +292,149 @@ export function CliAuthorizationPage({
           {pending === "approve" ? (
             <LoaderCircle className="animate-spin" />
           ) : null}
-          Authorize CLI
+          {selected && linkable.length > 1
+            ? `Authorize as ${selected.name}`
+            : "Authorize CLI"}
         </Button>
       </div>
     </CliAuthorizationShell>
   )
+}
+
+/**
+ * Which account the CLI is linked as: any signed in on this browser, the
+ * one the CLI hinted at first. Choosing one here leaves every tab on the
+ * account it uses.
+ */
+function AccountChoice({
+  accountHint,
+  accounts,
+  disabled,
+  hinted,
+  returnTo,
+  selected,
+  onSelect,
+}: {
+  accountHint: string | null
+  accounts: ReadonlyArray<LinkableAccount>
+  disabled: boolean
+  hinted: LinkableAccount | null
+  returnTo: string
+  selected: LinkableAccount | undefined
+  onSelect: (userId: string) => void
+}) {
+  const active = accounts.find((account) => account.active)
+  const canAdd =
+    accounts.some((account) => account.sessionId !== null) &&
+    accounts.length < maximumBrowserAccounts
+  return (
+    <div className="grid gap-2">
+      <span id="cli-account-label" className="text-xs font-medium">
+        Link as
+      </span>
+      {accountHint && !hinted ? (
+        <div className="flex items-start gap-2.5 border border-amber-400/30 bg-amber-400/8 px-3 py-2.5 text-xs leading-relaxed">
+          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-300 light:text-amber-700" />
+          <span className="min-w-0 flex-1">
+            The CLI asked for{" "}
+            <span className="font-medium break-all">{accountHint}</span>, which
+            isn't signed in on this browser.
+            {canAdd ? (
+              <>
+                {" "}
+                <a
+                  className="font-medium text-primary-ink underline-offset-2 hover:underline"
+                  href={addAccountHref(returnTo, accountHint)}
+                >
+                  Sign in as {accountHint}
+                </a>
+              </>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
+      <div
+        role="radiogroup"
+        aria-labelledby="cli-account-label"
+        className="divide-y border"
+      >
+        {accounts.map((account) => {
+          const checked = account.userId === selected?.userId
+          return (
+            <button
+              key={account.userId}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              disabled={disabled}
+              className={cn(
+                "flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60",
+                checked ? "bg-primary/6" : "hover:bg-accent/60"
+              )}
+              onClick={() => onSelect(account.userId)}
+            >
+              <UserAvatar name={account.name} userId={account.userId} />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className="truncate text-sm font-medium">
+                    {account.name}
+                  </span>
+                  {account === hinted ? (
+                    <span className="type-technical-label shrink-0 border border-primary/25 bg-primary/8 px-1.5 py-0.5 text-primary-ink">
+                      Requested
+                    </span>
+                  ) : null}
+                </span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {account.email}
+                </span>
+              </span>
+              <span
+                aria-hidden
+                className={cn(
+                  "grid size-4 shrink-0 place-items-center rounded-full border",
+                  checked
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-input"
+                )}
+              >
+                {checked ? <Check className="size-3" strokeWidth={3} /> : null}
+              </span>
+            </button>
+          )
+        })}
+        {canAdd ? (
+          <a
+            href={addAccountHref(returnTo)}
+            className="flex items-center gap-3 px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none focus-visible:ring-inset"
+          >
+            <span className="grid size-8 place-items-center border border-dashed">
+              <UserRoundPlus className="size-4" />
+            </span>
+            Use another account
+          </a>
+        ) : null}
+      </div>
+      {selected && active && selected !== active ? (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Only this CLI uses {selected.email}. Your Kiln tabs stay on{" "}
+          {active.email}.
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** Signs another account in, then comes back here. */
+function addAccountHref(returnTo: string, email?: string) {
+  const search = new URLSearchParams({ addAccount: "true" })
+  if (email) search.set("email", email)
+  search.set("redirect", returnTo)
+  return `/?${search}`
+}
+
+function sameEmail(left: string, right: string) {
+  return left.trim().toLowerCase() === right.trim().toLowerCase()
 }
 
 function CliCodeEntry({

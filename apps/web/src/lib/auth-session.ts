@@ -70,34 +70,37 @@ export async function getAuthenticatedRealtimeIdentityFromHeaders(
   if (!session) return null
   return {
     sessionId: session.session.id,
-    user: {
-      status: isAccountEnabled({
-        status: session.user.status === "disabled" ? "disabled" : "enabled",
-        statusExpiresAt: session.user.statusExpiresAt,
-      })
-        ? "enabled"
-        : "disabled",
-      statusExpiresAt: dateString(session.user.statusExpiresAt),
-      statusChangedAt: dateString(session.user.statusChangedAt),
-      statusReason: session.user.statusReason ?? null,
-      emailVerifiedAt: dateString(session.user.emailVerifiedAt),
-      manuallyVerifiedAt: dateString(session.user.manuallyVerifiedAt),
-      manuallyVerifiedBy: session.user.manuallyVerifiedBy ?? null,
-      legacyVerificationRecordedAt: dateString(
-        session.user.legacyVerificationRecordedAt
-      ),
-      email: session.user.email,
-      emailVerified: session.user.emailVerified,
-      id: session.user.id,
-      isDevelopmentBypass: false,
-      name: resolveDisplayName(session.user.name, session.user.email),
-      role: platformRole(
-        (session.user as typeof session.user & { role?: string }).role
-      ),
-      twoFactorEnabled:
-        (session.user as typeof session.user & { twoFactorEnabled?: boolean })
-          .twoFactorEnabled ?? false,
-    },
+    user: authenticatedUserFromSession(session.user),
+  }
+}
+
+/** The person a Better Auth session's user is, as Hearth checks them. */
+export function authenticatedUserFromSession(
+  user: AuthSession["user"]
+): AuthenticatedUser {
+  return {
+    status: isAccountEnabled({
+      status: user.status === "disabled" ? "disabled" : "enabled",
+      statusExpiresAt: user.statusExpiresAt,
+    })
+      ? "enabled"
+      : "disabled",
+    statusExpiresAt: dateString(user.statusExpiresAt),
+    statusChangedAt: dateString(user.statusChangedAt),
+    statusReason: user.statusReason ?? null,
+    emailVerifiedAt: dateString(user.emailVerifiedAt),
+    manuallyVerifiedAt: dateString(user.manuallyVerifiedAt),
+    manuallyVerifiedBy: user.manuallyVerifiedBy ?? null,
+    legacyVerificationRecordedAt: dateString(user.legacyVerificationRecordedAt),
+    email: user.email,
+    emailVerified: user.emailVerified,
+    id: user.id,
+    isDevelopmentBypass: false,
+    name: resolveDisplayName(user.name, user.email),
+    role: platformRole((user as typeof user & { role?: string }).role),
+    twoFactorEnabled:
+      (user as typeof user & { twoFactorEnabled?: boolean }).twoFactorEnabled ??
+      false,
   }
 }
 
