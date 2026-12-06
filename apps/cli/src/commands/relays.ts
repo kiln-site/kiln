@@ -2,11 +2,12 @@ import type { CliRelay, CliRelayInfo } from "@workspace/contracts"
 import { Effect } from "effect"
 import { Command } from "effect/cli"
 
-import { asking, Hearth } from "../api.js"
-import { answer, formatBytes, lines, tableOr } from "../output.js"
+import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import { answer, formatBytes, line, lines, tableOr } from "../output.js"
 import { relayId } from "../params.js"
 
-// `kiln relays list` and `kiln relay info <relay-id>`.
+// `kiln relays list`, `kiln relay info <relay-id>` and
+// `kiln relay mount-host-files <relay-id>`.
 
 const platformOf = (relay: CliRelay) =>
   [relay.platform, relay.arch].filter(Boolean).join("/")
@@ -47,6 +48,33 @@ const info = Command.make(
   )
 ).pipe(Command.withDescription("Show a Relay, and its node's capacity"))
 
+// As the Files page's Mount host files button: the Relay restarts with its
+// host's filesystem mounted, and puts itself back if that fails.
+const mountHostFiles = Command.make(
+  "mount-host-files",
+  { relayId },
+  asking(({ relayId }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      // Hearth waits on the Relay, longer than an ordinary request.
+      const mounted = yield* api.relays
+        .mountHostFiles({ params: { relayId } })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(mounted, ({ status }) =>
+        line(
+          status === "ready"
+            ? `Relay ${relayId} already has its host files mounted.`
+            : `Relay ${relayId} is restarting with its host files mounted. Its game servers, Apps and databases keep running.`
+        )
+      )
+    })
+  )
+).pipe(
+  Command.withDescription(
+    "Restart a Relay with its host's filesystem mounted, for its Files page"
+  )
+)
+
 function describe({ node, relay }: CliRelayInfo): string {
   return lines([
     `Name: ${relay.name}`,
@@ -80,5 +108,5 @@ export const relays = Command.make("relays").pipe(
 
 export const relay = Command.make("relay").pipe(
   Command.withDescription("One Relay"),
-  Command.withSubcommands([info])
+  Command.withSubcommands([info, mountHostFiles])
 )

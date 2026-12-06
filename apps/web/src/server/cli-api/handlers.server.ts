@@ -169,6 +169,7 @@ import {
 } from "@/server/instance-domains.server"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
+import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 import {
   appVolumesFor,
   createVolume,
@@ -323,6 +324,11 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
               }
             : null,
         }
+      }).pipe(refusals)
+    )
+    .handle("mountHostFiles", ({ params }) =>
+      operationFor(mountRelayHostFilesOperation, {
+        relayId: params.relayId,
       }).pipe(refusals)
     )
 )

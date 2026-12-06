@@ -671,6 +671,12 @@ export const relayHostFilesSchema = z.object({
   mountError: z.string().nullable(),
 })
 export type RelayHostFiles = z.infer<typeof relayHostFilesSchema>
+// What asking the Relay to mount its host's filesystem did: `mounting` while
+// it restarts with it, `ready` when it was already mounted.
+export const relayHostFilesMountSchema = z.object({
+  status: z.enum(["mounting", "ready"]),
+})
+export type RelayHostFilesMount = z.infer<typeof relayHostFilesMountSchema>
 export const relayHostAccessSchema = z.object({
   terminal: z.boolean(),
   files: relayHostFilesSchema,

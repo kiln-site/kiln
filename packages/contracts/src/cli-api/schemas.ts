@@ -83,6 +83,15 @@ export const CliRelayInfo = Schema.Struct({
 })
 export type CliRelayInfo = typeof CliRelayInfo.Type
 
+/**
+ * What mounting a Relay's host files did: `mounting` while the Relay
+ * restarts with its host's filesystem, `ready` when it already had it.
+ */
+export const CliRelayHostFiles = Schema.Struct({
+  status: Schema.Literals(["mounting", "ready"]),
+})
+export type CliRelayHostFiles = typeof CliRelayHostFiles.Type
+
 /** The kinds `GET /instances` lists; a tunnel lists its gateways with it. */
 export const CliListKind = Schema.Literals([
   "server",

@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -230,6 +230,21 @@ kiln relay info <relay-id>
 
 The account must have Relay-level read access. An instance-only grant does not
 grant access to node metadata.
+
+Reading a Relay's volumes' files needs its host's filesystem mounted. Mount
+it as the Relay Files page's Mount host files button does:
+
+```sh
+kiln relay mount-host-files <relay-id>
+```
+
+The Relay restarts with the mount and is offline for a few seconds; its game
+servers, Apps and databases keep running, and it puts itself back as it was if
+the restart fails. It says when the files were already mounted. It takes
+`relay.files.mount` (Relay owners and platform admins by default) and is
+refused (`conflict`) on a Relay with host access turned off
+(`KILN_RELAY_HOST_ACCESS=false`). Anyone with `relay.files.write` can then
+change any file on that host, so mount it only when asked.
 
 ## Volumes
 
@@ -953,7 +968,7 @@ rather than the instance's own files: with an App's ID, one of the volumes
 it uses, as that App's files (`instance.files.read`); with a Relay's ID,
 any of its volumes, through the Relay's own files (`relay.files.read`).
 Paths stay relative to the volume. A Relay without host files mounted
-refuses it (`conflict`).
+refuses it (`conflict`); `kiln relay mount-host-files <relay-id>` mounts them.
 
 ```sh
 kiln files list <app-id> . --volume uploads
