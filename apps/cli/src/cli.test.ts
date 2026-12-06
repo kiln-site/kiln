@@ -953,6 +953,37 @@ describe("kiln profiles", () => {
       })
   )
 
+  it.effect("removes a profile by revoking its own credential", () =>
+    Effect.gen(function* () {
+      const workToken = "kiln_cli_work-token-for-tests"
+      yield* saveConfig({
+        activeProfile: "default",
+        profiles: {
+          default: { credential: { kind: "file", token: TOKEN }, url: HEARTH },
+          work: { credential: { kind: "file", token: workToken }, url: HEARTH },
+        },
+        version: 2,
+      })
+      // Another credential in the environment is never the one revoked.
+      vi.stubEnv("KILN_TOKEN", TOKEN)
+
+      const removed = yield* kiln(["profile", "remove", "work"], {
+        status: 204,
+        body: null,
+        raw: true,
+      })
+
+      assert.strictEqual(removed.exitCode, 0, removed.stderr)
+      assert.deepStrictEqual(
+        removed.requests.map((request) => request.headers.authorization),
+        [`Bearer ${workToken}`]
+      )
+      assert.deepStrictEqual(Object.keys((yield* readConfig).profiles), [
+        "default",
+      ])
+    })
+  )
+
   it.effect("switches only to a saved profile", () =>
     Effect.gen(function* () {
       const saved = { credential: { kind: "file", token: TOKEN }, url: HEARTH }

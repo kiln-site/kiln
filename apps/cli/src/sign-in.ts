@@ -154,6 +154,8 @@ export const signIn = Effect.fn("cli.signIn")(function* (input: SignIn) {
  */
 export const signOut = Effect.fn("cli.signOut")(function* (chosen: {
   profile?: string
+  /** Revoke only the profile's own credential, never KILN_TOKEN's. */
+  savedOnly?: boolean
   token?: string
   url?: string
 }) {

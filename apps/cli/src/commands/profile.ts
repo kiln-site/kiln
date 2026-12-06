@@ -89,7 +89,7 @@ const add = Command.make(
 const remove = Command.make(
   "remove",
   { name: profileName },
-  answering(({ name }) => signOut({ profile: name }))
+  answering(({ name }) => signOut({ profile: name, savedOnly: true }))
 ).pipe(Command.withDescription("Sign out of a profile and forget it"))
 
 export const profile = Command.make("profile").pipe(

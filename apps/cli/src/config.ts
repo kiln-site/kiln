@@ -288,6 +288,8 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
   function* (input: {
     migrateStoredCredential?: boolean
     profile?: string
+    /** Only the profile's own saved URL and credential: none from KILN_*. */
+    savedOnly?: boolean
     token?: string
     url?: string
   }) {
@@ -295,9 +297,14 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
     const profile = input.profile || config.activeProfile || "default"
     const stored = config.profiles[profile]
     const url = normalizeKilnUrl(
-      input.url || setting(settings.url) || stored?.url || DEFAULT_KILN_URL
+      input.url ||
+        (input.savedOnly ? undefined : setting(settings.url)) ||
+        stored?.url ||
+        DEFAULT_KILN_URL
     )
-    const environmentToken = setting(settings.token)
+    const environmentToken = input.savedOnly
+      ? undefined
+      : setting(settings.token)
     const explicitToken =
       input.token ||
       (environmentToken ? Redacted.value(environmentToken) : undefined)
@@ -369,7 +376,12 @@ export const saveSessionEffect = Effect.fn("cli.config.saveSession")(function* (
     session.token,
     "allow-on-failure"
   )
-  if (storedConfig.version === 1 && saved.credential.kind === "file") {
+  // Version 1 has nowhere to keep the account.
+  if (
+    storedConfig.version === 1 &&
+    saved.credential.kind === "file" &&
+    !session.account
+  ) {
     yield* writeConfigEffect({
       activeProfile: session.profile,
       profiles: {
