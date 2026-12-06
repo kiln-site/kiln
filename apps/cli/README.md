@@ -150,7 +150,8 @@ kiln profile remove work                   # sign out and forget it
 `kiln profile add` signs in the same way as `kiln login --profile <name>`,
 on the active profile's Hearth unless given a URL, and refuses a name that
 is already saved. `kiln profile remove` signs out the same way as
-`kiln logout`.
+`kiln logout`, but always revokes the profile's own saved credential, never
+one from `KILN_TOKEN`.
 
 `KILN_URL` and `KILN_TOKEN` can bypass the saved profile in CI or scripts.
 A saved credential is sent only to the Hearth it was saved for: a `--url` or

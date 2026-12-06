@@ -112,14 +112,14 @@ kiln profile list                          # * marks the active profile
 kiln profile use work                      # the profile every command uses
 kiln profile add work --email me@work.com  # sign in as a new profile, and use it
 kiln profile add play https://other.example.com
-kiln profile remove work                   # as `kiln logout --profile work`
+kiln profile remove work                   # sign out and forget it
 ```
 
 `profile add` signs in exactly as `kiln login --profile <name>` does (same
 flags: `--email`, `--name`, `--no-open`) but refuses a name already saved
 (`profile_exists`, exit 2); sign in to an existing profile again with
 `kiln login --profile <name>`. Its URL defaults to the active profile's
-Hearth. `profile remove` signs out exactly as `kiln logout` does. A new
+Hearth. `profile remove` signs out as `kiln logout` does, but always revokes the profile's own saved credential, never `KILN_TOKEN`'s. A new
 profile's name is 1–32 letters, digits, dots, dashes or underscores.
 `profile list --json` answers `{ activeProfile, profiles: [{ name, url,
 account: { email, name } | null, active }] }`; `account` is null for a
