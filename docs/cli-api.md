@@ -11,6 +11,16 @@ else. It is the one thing Hearth keeps for an older CLI, for the reason it
 keeps an outdated Relay able to connect: a client too old to know better
 must still learn it has to update.
 
+## Signing in
+
+`kiln login` asks `/api/cli/auth/device` for a code and opens
+`/cli/authorize`, where someone signed in to Hearth approves it, then polls
+`/api/cli/auth/token` for the credential. The request may carry an
+`accountHint`, an email: the link Hearth answers with names it, and the page
+chooses that account first among those signed in on the browser. It is only
+a hint. The CLI is linked as whichever account approves it, and the token's
+answer says which (`account`), so the CLI can say who it signed in as.
+
 ## Defined once
 
 The API is defined in `packages/contracts/src/cli-api` with

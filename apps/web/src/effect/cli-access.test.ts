@@ -106,5 +106,46 @@ describeMysql("CLI identity eligibility", () => {
           assert.strictEqual(Number(used?.last_used_at), now)
         })
     )
+
+    // The hint only chooses which account the page offers first: the CLI
+    // is linked as whoever approves it, and says so.
+    it.effect(
+      "links the CLI as the account that approves it, not the hinted one",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(now)
+          yield* insertUser(principal.user.id, { manuallyVerifiedAt })
+          const device = yield* issueCliDeviceCodeEffect({
+            accountHint: "someone-else@example.test",
+            baseUrl: new URL("https://hearth.example.test"),
+            ipAddress: null,
+            name: "Agent CLI",
+            userAgent: null,
+          })
+          assert.strictEqual(
+            new URL(device.verificationUriComplete).searchParams.get("account"),
+            "someone-else@example.test"
+          )
+          yield* approveCliAuthorizationEffect({
+            duration: "1d",
+            mode: "read_only",
+            user: {
+              ...principal.user,
+              manuallyVerifiedAt: manuallyVerifiedAt.toISOString(),
+            },
+            userCode: device.userCode,
+          })
+
+          const token = yield* pollCliDeviceTokenEffect(device.deviceCode)
+
+          assert.deepStrictEqual(token.account, {
+            email: `${principal.user.id}@example.test`,
+            name: principal.user.id,
+          })
+          const linked = yield* authenticateCliTokenEffect(token.accessToken)
+          assert.strictEqual(linked.user.id, principal.user.id)
+        })
+    )
   })
 })

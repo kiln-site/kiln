@@ -19,8 +19,16 @@ export const cliAccessDurations = [
 ] as const
 export const cliAccessDurationSchema = z.enum(cliAccessDurations)
 
+/**
+ * The account someone expects to link a CLI as. Hearth's page chooses it
+ * first among the accounts signed in on the browser, but they can link
+ * another.
+ */
+export const cliAccountHintSchema = z.email().max(254)
+
 export const cliDeviceCodeRequestSchema = z
   .object({
+    accountHint: cliAccountHintSchema.optional(),
     name: z.string().trim().min(1).max(120),
   })
   .strict()
@@ -45,6 +53,12 @@ export const cliDeviceTokenRequestSchema = z
 export const cliDeviceTokenResponseSchema = z
   .object({
     accessToken: z.string().startsWith(cliAccessTokenPrefix),
+    // Whom the browser linked the CLI as, which can be another account than
+    // the one hinted.
+    account: z.object({
+      email: z.string().min(1).max(320),
+      name: z.string().min(1).max(320),
+    }),
     credential: z.object({
       expiresAt: z.iso.datetime().nullable(),
       id: z.uuid(),
