@@ -8,7 +8,7 @@
  * It travels inside a platform backup's encryption, in format 2 and later.
  * The format is read by later Kiln versions; change it only by adding to it.
  */
-import { Effect, Schema } from "effect"
+import { Effect, Redacted, Schema } from "effect"
 
 import type { RelayConfig } from "./config.js"
 import { readRelayIdentityMaterial } from "./effect/identity.js"
@@ -142,12 +142,12 @@ function hostedPlatformState(
   const state = newPlatformState(
     {
       advertisedHost: config.advertisedHost,
-      platformBackupKey: backupKey,
+      platformBackupKey: Redacted.make(backupKey),
       port: config.port,
       resourceNamespace: null,
     },
     {
-      authSecrets: kiln.authSecrets,
+      authSecrets: Redacted.make(kiln.authSecrets),
       bindAddress: null,
       cacheImage: undefined,
       databaseImage: kiln.databaseImage,

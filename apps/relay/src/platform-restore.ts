@@ -18,7 +18,7 @@ import { mkdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 
 import { decodeRecoveryCode } from "@workspace/contracts"
-import { Effect, Predicate } from "effect"
+import { Effect, Predicate, Redacted } from "effect"
 
 import type { RelayConfig } from "./config.js"
 import type { DockerEngine } from "./docker-engine.js"
@@ -136,7 +136,7 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
     ...config,
     installationId: installed.installationId,
     installationIdConfigured: true,
-    platformBackupKey: key,
+    platformBackupKey: Redacted.make(key),
   }
   yield* updatePlatformState(config.dataDirectory, (current) => ({
     ...current,
@@ -368,7 +368,10 @@ const restoreBeside = Effect.fnUntraced(function* (
     })
   }
   // What's saved to undo this opens with the key Kiln has afterwards.
-  const restoreConfig: RelayConfig = { ...config, platformBackupKey: key }
+  const restoreConfig: RelayConfig = {
+    ...config,
+    platformBackupKey: Redacted.make(key),
+  }
   const earlier = yield* state.getMetadata(UNDO_METADATA_KEY)
   const undo = withoutUndo
     ? null
@@ -589,7 +592,7 @@ const saveDatabase = Effect.fnUntraced(function* (
 // that's what this is encrypted with, so it's also the one to come back with.
 function withBackupKey(
   recovery: PlatformRecovery,
-  platformBackupKey: string | null
+  platformBackupKey: Redacted.Redacted<string> | null
 ): PlatformRecovery {
   if (!platformBackupKey) return recovery
   const { installation } = recovery
@@ -597,7 +600,10 @@ function withBackupKey(
     ...recovery,
     installation: {
       ...installation,
-      secrets: { ...installation.secrets, platformBackupKey },
+      secrets: {
+        ...installation.secrets,
+        platformBackupKey: Redacted.value(platformBackupKey),
+      },
     },
   }
 }

@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 
 import type { RelayConfig } from "./config.js"
 import type { RelayStateStore } from "./effect/state.js"
@@ -48,7 +48,7 @@ export const ensurePlatformBackupKey = Effect.fn(
   const configured = config.platformBackupKey
   const saved = yield* platformBackupKey(config, state)
   if (saved) {
-    if (configured && configured !== saved) {
+    if (configured && Redacted.value(configured) !== saved) {
       yield* Effect.logWarning(
         "KILN_PLATFORM_BACKUP_KEY differs from Kiln's saved backup key; keeping the saved key, which opens Kiln's backups"
       )
@@ -58,7 +58,7 @@ export const ensurePlatformBackupKey = Effect.fn(
   yield* savePlatformBackupKey(
     state,
     installationId,
-    configured ?? platformSecret()
+    configured ? Redacted.value(configured) : platformSecret()
   )
   yield* Effect.logInfo("Saved the key Kiln's backups are encrypted with")
 })

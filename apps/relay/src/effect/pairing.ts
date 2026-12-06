@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Redacted, Schema } from "effect"
 
 import {
   type RelayJoinEnvelope,
@@ -138,7 +138,7 @@ export const initializePairing = Effect.fn("RelayPairing.initialize")(
         const invitation = yield* createPairingInvitation({
           ...input,
           role: "full_access",
-          token: input.config.bootstrapToken,
+          token: Redacted.value(input.config.bootstrapToken),
         })
         yield* input.state.setMetadata(
           "networking_initial_invitation",
@@ -158,7 +158,9 @@ export const initializePairing = Effect.fn("RelayPairing.initialize")(
     const invitation = yield* createPairingInvitation({
       ...input,
       role: "full_access",
-      token: input.config.bootstrapToken ?? undefined,
+      token: input.config.bootstrapToken
+        ? Redacted.value(input.config.bootstrapToken)
+        : undefined,
     })
     const kind = input.config.bootstrapToken ? "automatic" : "manual"
     yield* input.state.setMetadata(
@@ -226,7 +228,7 @@ export const pairHearth = Effect.fn("RelayPairing.pairHearth")(
     readonly identity: RelayIdentity
     readonly request: PairingRequest
     readonly state: RelayStateStore["Service"]
-    readonly bootstrapToken?: string | null
+    readonly bootstrapToken?: Redacted.Redacted<string> | null
   }) {
     validatePairingRequest(input.request)
     const publicKey = yield* Effect.try({
@@ -467,13 +469,14 @@ function normalizeOrigin(value: string): string {
 function matchesPairingCredential(
   invitation: RelayInvitation,
   request: PairingRequest,
-  bootstrapToken: string | null
+  bootstrapToken: Redacted.Redacted<string> | null
 ): boolean {
   if (request.token) return matchesToken(invitation, request.token)
   if (!bootstrapToken || !request.bootstrapProof) return false
-  if (!matchesToken(invitation, bootstrapToken)) return false
+  const token = Redacted.value(bootstrapToken)
+  if (!matchesToken(invitation, token)) return false
   const expected = Buffer.from(
-    createHmac("sha256", bootstrapToken)
+    createHmac("sha256", token)
       .update(relayBootstrapEnrollmentTranscript(request))
       .digest("hex"),
     "hex"
@@ -500,6 +503,7 @@ const restoreAutomaticInvitation = Effect.fn(
   metadata: string
 ) {
   if (!input.config.bootstrapToken) return null
+  const token = Redacted.value(input.config.bootstrapToken)
   const parsed = yield* Effect.try({
     try: () => JSON.parse(metadata) as unknown,
     catch: () => null,
@@ -514,7 +518,7 @@ const restoreAutomaticInvitation = Effect.fn(
     Date.now()
   )
   if (!invitation) return null
-  if (!matchesToken(invitation, input.config.bootstrapToken)) return null
+  if (!matchesToken(invitation, token)) return null
   const envelope = pairingEnvelope({
     config: input.config,
     expiresAt: invitation.expiresAt,
@@ -522,12 +526,12 @@ const restoreAutomaticInvitation = Effect.fn(
     installation: yield* pairingInstallation(input.config),
     invitationId: invitation.id,
     tls: input.tls,
-    token: input.config.bootstrapToken,
+    token,
   })
   return {
     invitation: {
       envelope,
-      token: input.config.bootstrapToken,
+      token,
       uri: encodePairingUri(envelope),
     },
     kind: "automatic",

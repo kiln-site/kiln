@@ -67,7 +67,11 @@ import {
   webRouteService,
 } from "@workspace/contracts"
 import type { BrickCatalog, GameServerBrick } from "./bricks.js"
-import type { RelayConfig, RelayInstanceConfig } from "./config.js"
+import {
+  relayContainerId,
+  type RelayConfig,
+  type RelayInstanceConfig,
+} from "./config.js"
 import type { DockerDriver } from "./docker.js"
 import {
   type ContainerSpec,
@@ -1376,7 +1380,7 @@ export class LifecycleDriver {
 
   // Where the host publishes the Relay's listener, beyond its own loopback.
   async #publishedListenerBindings() {
-    const reference = process.env.HOSTNAME?.trim()
+    const reference = relayContainerId()
     if (!reference) {
       throw new Error(
         "Proxy TLS mode could not identify the Relay container to verify that private HTTP port 4100 is not published."
@@ -3519,7 +3523,7 @@ export class LifecycleDriver {
 
   async #removeBundledTraefik(): Promise<void> {
     await this.#removeOwnedContainer(this.#resources.traefikContainer)
-    const relayContainer = process.env.HOSTNAME?.trim()
+    const relayContainer = relayContainerId()
     if (relayContainer) {
       await disconnectNetwork(
         this.#engine,
@@ -4767,7 +4771,7 @@ export class LifecycleDriver {
   }
 
   async #resolveHostDataDirectory(): Promise<string> {
-    const containerId = process.env.HOSTNAME?.trim()
+    const containerId = relayContainerId()
     if (containerId) {
       const source = await runLifecycle(
         this.#engine.inspectContainer(containerId).pipe(
@@ -4943,7 +4947,7 @@ function formatPublicHost(hostname: string): string {
 }
 
 function requiredRelayContainerReference(): string {
-  const reference = process.env.HOSTNAME?.trim()
+  const reference = relayContainerId()
   if (reference) return reference
   throw new Error(
     "Bundled Traefik could not identify the Relay container through HOSTNAME"

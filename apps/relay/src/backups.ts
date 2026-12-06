@@ -31,7 +31,16 @@ import {
 import { pipeline } from "node:stream"
 import { constants as zlibConstants, createGunzip } from "node:zlib"
 import { logException } from "@workspace/telemetry"
-import { Deferred, Effect, Fiber, Option, Queue, Result, Schema } from "effect"
+import {
+  Deferred,
+  Effect,
+  Fiber,
+  Option,
+  Queue,
+  Redacted,
+  Result,
+  Schema,
+} from "effect"
 import ZipStream from "zip-stream"
 
 import {
@@ -2266,7 +2275,10 @@ export class BackupManager {
             return yield* Effect.tryPromise({
               try: () =>
                 createEncryptedPlatformBackup(
-                  { ...this.#config, platformBackupKey: key },
+                  {
+                    ...this.#config,
+                    platformBackupKey: key ? Redacted.make(key) : null,
+                  },
                   input,
                   destination,
                   progress,
