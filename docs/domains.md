@@ -99,9 +99,10 @@ for every hostname a route answers on, its `www` counterpart included:
 
 Kiln never touches a record it didn't make on its own. Its `A` or `AAAA`
 record goes in beside a name's `MX`, `TXT`, and `CAA` records, such as those
-of a domain's email. Any other record under the name, and any record at all
-where Kiln's would be a `CNAME`, makes the hostname show as
-**Existing record**, and Kiln
+of a domain's email, and so does its `CNAME` at a domain's root, which
+Cloudflare flattens to addresses. Any other record under the name, and any
+record at all where Kiln's would be a `CNAME` below the root, makes the
+hostname show as **Existing record**, and Kiln
 checks it again on the next Sync, remembering the one `A`, `AAAA`, or
 `CNAME` record there, if there's exactly one.
 

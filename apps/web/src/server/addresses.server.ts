@@ -804,7 +804,7 @@ const syncRecordsEffect = Effect.fnUntraced(function* (
   desired: Desired
 ) {
   const zoneId = yield* zoneOfEffect(row)
-  const { apiToken } = yield* loadDomainConnectionCredentialEffect(
+  const { apiToken, zones } = yield* loadDomainConnectionCredentialEffect(
     yield* connectionOf(row)
   )
   const comment = recordComment(row)
@@ -849,7 +849,17 @@ const syncRecordsEffect = Effect.fnUntraced(function* (
     const lost = existing.find((found) => found.comment?.includes(marker))
     if (lost) {
       addressRecordId = (yield* pointAt(lost.id, lost.type))?.id ?? null
-    } else if (holdsName(existing, record.type)) {
+    } else if (
+      holdsName(
+        existing,
+        record.type,
+        zones.some(
+          (zone) =>
+            zone.id === zoneId &&
+            zone.name.toLowerCase() === row.hostname.toLowerCase()
+        )
+      )
+    ) {
       // Players can't be sent to a record Kiln doesn't keep, and nothing on
       // a game server's page takes one over, so its address fails instead.
       if (row.game) {
@@ -2340,17 +2350,20 @@ const recordTypesBesideAddress = new Set(["CAA", "MX", "TXT"])
 
 /**
  * Whether the records Cloudflare has under a name keep Kiln from adding its
- * own `type` beside them. An A or AAAA record goes in beside mail,
- * verification and CAA records only; anything else, such as another address
- * record or an NS delegation, already decides where the name goes. Kiln adds
- * a CNAME only to a name with no records at all.
+ * own `type` beside them. Kiln's record goes in beside mail, verification
+ * and CAA records only; anything else, such as another address record or an
+ * NS delegation, already decides where the name goes. A CNAME can't share
+ * its name, except at a zone's root (`root`), where Cloudflare flattens it to
+ * addresses: elsewhere Kiln adds one only to a name with no records at all.
  */
 function holdsName(
   records: ReadonlyArray<{ type: string }>,
-  type: CloudflareAddressRecordType
+  type: CloudflareAddressRecordType,
+  root: boolean
 ): boolean {
   return records.some(
-    (found) => type === "CNAME" || !recordTypesBesideAddress.has(found.type)
+    (found) =>
+      (type === "CNAME" && !root) || !recordTypesBesideAddress.has(found.type)
   )
 }
 

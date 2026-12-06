@@ -481,6 +481,42 @@ describeMysql("web route hostnames", () => {
     )
 
     it.effect(
+      "adds its CNAME beside a domain root's mail records, which Cloudflare flattens",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const cloudflare = fakeCloudflare([ownerZone])
+          for (const [type, content] of [
+            ["MX", "route1.mx.cloudflare.net"],
+            ["TXT", "v=spf1 include:_spf.mx.cloudflare.net ~all"],
+          ] as const) {
+            cloudflare.seed({
+              content,
+              name: "owner.example",
+              type,
+              zoneId: ownerZone.id,
+            })
+          }
+          const mail = [
+            "MX owner.example route1.mx.cloudflare.net",
+            "TXT owner.example v=spf1 include:_spf.mx.cloudflare.net ~all",
+          ]
+
+          yield* save(owner, ["owner.example"])
+          assert.deepEqual(yield* hostnameRows, {
+            "owner.example": "active@relay-one",
+          })
+          assert.deepEqual(cloudflare.records(), [
+            "CNAME owner.example relay-one.relay.test",
+            ...mail,
+          ])
+
+          yield* save(owner, [])
+          assert.deepEqual(cloudflare.records(), mail)
+        })
+    )
+
+    it.effect(
       "takes over an existing record only for its connection's owner, then keeps and deletes it as its own",
       () =>
         Effect.gen(function* () {
