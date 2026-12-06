@@ -166,12 +166,18 @@ export function databaseEngineRunsImage(
 const versionParts = (version: string) =>
   version.split(".").map((part) => Number.parseInt(part, 10) || 0)
 
+// The release a tag names, without the variant after it, as the `17` of
+// `17-alpine`.
+const NUMBERED_TAG = /^(\d+(?:\.\d+)*)(?:-.+)?$/u
+
 /**
  * Why a database can't move from one version of its engine to another in
- * place, over the data it has, or null when it can. Nothing goes back to
- * an older release, whose engine may not open the data a newer one wrote,
- * and Postgres keeps its major version: its data moves to another only
- * through `pg_upgrade`, which its image doesn't run.
+ * place, over the data it has, or null when it can. Between numbered tags,
+ * whatever variant each names, nothing goes back to an older release, whose
+ * engine may not open the data a newer one wrote, and Postgres keeps its
+ * major version: its data moves to another only through `pg_upgrade`, which
+ * its image doesn't run. A tag that names no release, like `lts`, is its
+ * owner's call.
  */
 export function databaseVersionChangeProblem(
   engine: DatabaseEngine,
@@ -179,11 +185,14 @@ export function databaseVersionChangeProblem(
   to: string
 ): string | null {
   if (from === to) return null
-  if (engine === "postgres") {
+  const was = NUMBERED_TAG.exec(from)
+  const now = NUMBERED_TAG.exec(to)
+  if (!was?.[1] || !now?.[1]) return null
+  const older = versionParts(was[1])
+  const newer = versionParts(now[1])
+  if (engine === "postgres" && older[0] !== newer[0]) {
     return `Postgres can't move from ${from} to ${to} over the data it has. Make a new database on ${to}, and move the data to it.`
   }
-  const older = versionParts(from)
-  const newer = versionParts(to)
   for (let index = 0; index < Math.max(older.length, newer.length); index++) {
     const difference = (newer[index] ?? 0) - (older[index] ?? 0)
     if (difference > 0) return null
