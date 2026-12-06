@@ -901,7 +901,17 @@ join_hearth() {
     say "  ${dim}internet can reach this machine.$reset"
     say ""
   fi
+  host_files_note
   say "  ${dim}Install log: $log_file$reset"
+  say ""
+}
+
+# Says so when the Relay has this machine's files mounted, since that gives
+# whoever may edit its host files in Kiln the run of them.
+host_files_note() {
+  [ "$(dk inspect --format '{{range .Mounts}}{{if eq .Destination "/host"}}1{{end}}{{end}}' "$container" 2>/dev/null || true)" = 1 ] || return 0
+  say "  ${dim}The Relay has this machine's files mounted: anyone allowed to$reset"
+  say "  ${dim}edit its host files in Kiln can change any file here.$reset"
   say ""
 }
 
@@ -1663,6 +1673,7 @@ if [ "$mode" = "node" ]; then
   say ""
   say "  $invitation"
   say ""
+  host_files_note
   say "  ${dim}Install log: $log_file$reset"
   say ""
   exit 0
@@ -1708,6 +1719,7 @@ if [ "$https_ok" -eq 0 ]; then
   say "  ${dim}http://$address:$port$reset"
   say ""
 fi
+host_files_note
 say "  ${dim}Install log: $log_file$reset"
 say ""
 }

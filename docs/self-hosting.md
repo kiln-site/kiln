@@ -62,9 +62,10 @@ is when it can't), then prints the installation's status and setup link.
 The script runs one container, `kiln-relay`, on the `kiln-relay-data`
 volume, with the machine's filesystem mounted at `/host` so the Relay's
 Files page can browse and edit it. Anyone with `relay.files.write` on that
-Relay can then change any file on the machine; pass `--no-host-files` to
-leave it out, and mount it later from the Files page or with
-`kiln relay mount-host-files <relay-id>` if you change your mind. [`compose.yaml`](../compose.yaml) runs the same container with
+Relay can then change any file on the machine, which the installer says
+when it finishes. `--no-host-files` only skips that first mount: someone
+with `relay.files.mount` can still mount it later from the Files page or
+with `kiln relay mount-host-files <relay-id>`. [`compose.yaml`](../compose.yaml) runs the same container with
 Compose, for those who keep their services there: copy `.env.example` to
 `.env`, set `KILN_URL`, then
 
