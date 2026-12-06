@@ -1,9 +1,16 @@
 import * as React from "react"
 import { useRouteContext } from "@tanstack/react-router"
+import { Check, Copy } from "lucide-react"
 
 import { Input } from "@workspace/ui/components/input"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 
 import { AccountUsernameField } from "@/components/account-username-field"
+import { useCopyFeedback } from "@/components/workspace-header"
 import {
   confirmationMatches,
   type DeleteConfirmation,
@@ -68,11 +75,8 @@ export function DeleteConfirmationFields({
           htmlFor={`${id}-name`}
           className="type-technical-label text-muted-foreground"
         >
-          Type{" "}
-          <span className="font-mono text-foreground normal-case">
-            {confirmation.name}
-          </span>{" "}
-          to confirm
+          Type <ConfirmationNameCopyButton name={confirmation.name} /> to
+          confirm
         </label>
         <Input
           id={`${id}-name`}
@@ -116,5 +120,33 @@ export function DeleteConfirmationFields({
         </div>
       ) : null}
     </div>
+  )
+}
+
+// The name inside the label copies itself. It has no aria-label of its own,
+// so the input's accessible name stays "Type <name> to confirm"; a click on
+// a button inside a label stays with the button.
+function ConfirmationNameCopyButton({ name }: { name: string }) {
+  const { copied, copy } = useCopyFeedback(name)
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className={`inline-flex items-center gap-1 font-mono normal-case transition-colors ${copied ? "text-emerald-400" : "text-foreground hover:text-primary-ink"}`}
+          onClick={() => void copy()}
+        >
+          {name}
+          {copied ? (
+            <Check className="size-3 shrink-0" aria-hidden="true" />
+          ) : (
+            <Copy className="size-3 shrink-0 opacity-55" aria-hidden="true" />
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={6}>
+        {copied ? "Name copied" : "Copy name"}
+      </TooltipContent>
+    </Tooltip>
   )
 }
