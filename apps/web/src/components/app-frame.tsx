@@ -11,6 +11,7 @@ import {
 
 import { AppRouteContent } from "@/components/app-route-content"
 import { AppSidebar } from "@/components/app-sidebar"
+import { HearthUpdateReloadNotice } from "@/components/hearth-update-reload"
 import { InfraUpdateDialogProvider } from "@/components/infra-update-dialog-provider"
 import { NotificationsProvider } from "@/components/notifications"
 import { PanelFooter } from "@/components/panel-footer"
@@ -54,6 +55,7 @@ export const AppFrame = React.memo(function AppFrame({
         <NotificationsProvider>
           <AccountStatusSync />
           <RealtimeSync />
+          <HearthUpdateReloadNotice />
           <RelayConnectionToastMonitor />
           <ResourceMigrationToasts />
           <PushNotificationsPrompt />

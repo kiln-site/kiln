@@ -204,18 +204,20 @@ export const notifyLatestKilnReleaseEffect = Effect.fn(
   const releases = yield* listKilnReleasesEffect()
   const latest = newerStableRelease(currentVersion, releases)
   const admins = yield* platformAdminIdsEffect()
-  if (latest)
-    yield* notifyUsersEffect(
-      admins,
-      releaseSourceKey(latest.version),
-      {
-        kind: "kiln.release",
-        name: latest.name,
-        url: latest.url,
-        version: latest.version,
-      },
-      { actorUserId }
-    )
+  // Admins already told of it get nothing new on the next check.
+  const notified = latest
+    ? yield* notifyUsersEffect(
+        admins,
+        releaseSourceKey(latest.version),
+        {
+          kind: "kiln.release",
+          name: latest.name,
+          url: latest.url,
+          version: latest.version,
+        },
+        { actorUserId }
+      )
+    : 0
   const stale = (version: string) =>
     version === currentVersion ||
     // Stable images keep the nightly version they were promoted from.
@@ -227,7 +229,7 @@ export const notifyLatestKilnReleaseEffect = Effect.fn(
     (latest !== null &&
       compareKilnReleaseVersions(version, latest.version) === -1)
   const cleared = yield* clearReleaseNotificationsEffect(stale)
-  if (latest || cleared.length)
+  if (notified || cleared.length)
     publishNotificationChange([...admins, ...cleared])
 })
 
@@ -356,7 +358,10 @@ export function startKilnUpdateNotifications() {
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not check for Kiln releases", cause)
           ),
-          Effect.repeat(Schedule.spaced("6 hours"))
+          // Also how the sidebar's update button, which reads only what
+          // Hearth has, learns of a release while nobody opens the updater.
+          // One GitHub request each, well inside its hourly limit.
+          Effect.repeat(Schedule.spaced("15 minutes"))
         )
       )
     )

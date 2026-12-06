@@ -64,8 +64,10 @@ without being asked, and the dialog reads it again when it comes back.
 Meanwhile Hearth checks for newer releases, asking GitHub at most every five
 minutes however many people open it, and the dialog shows "Checking for
 updates…" until that answers, or that the check failed. The check button asks
-GitHub now. The changelog reads Hearth's copy too, and reloads when the check
-finds a newer release. Hearth refuses to start an update when its latest
+GitHub now, then reads everything the dialog shows again. The changelog reads
+Hearth's copy too, and reloads when the check finds a newer release. Hearth
+also checks by itself every 15 minutes, so the sidebar's update button shows a
+new release without anyone opening the dialog. Hearth refuses to start an update when its latest
 release is no longer the one the person confirmed.
 
 One-click updates are enabled only when all of these are true:
@@ -109,6 +111,10 @@ refuses to start their updates.
 - The page reloads as soon as the new Hearth is ready, without waiting for
   other updates. The reloaded updater then starts the Relays Update all held
   back, from the same browser tab.
+- Every other open page reloads too, after a five-second countdown, once its
+  realtime stream reconnects to the new Hearth: the stream names Hearth's
+  build first, and a page built for another one is running code, and asking
+  for chunks, that the new Hearth no longer has.
 - If Hearth's update fails, the other Relays aren't updated.
 
 ## Container replacement

@@ -87,7 +87,7 @@ describe("authorized realtime stream", () => {
       user,
     })
     const reader = stream.getReader()
-    await reader.read()
+    await readOpeningFrames(reader)
     const instance = relayInstanceSchema.parse({
       connectAddress: "server.test",
       containerId: null,
@@ -179,7 +179,7 @@ describe("authorized realtime stream", () => {
           user: { ...user, role: "user" },
         })
         const reader = stream.getReader()
-        await reader.read()
+        await readOpeningFrames(reader)
         publishRealtimeChange({
           type: "relay.snapshot.delta",
           relayId: "relay-one",
@@ -233,4 +233,15 @@ function decodeEvent(frame: Uint8Array): Record<string, unknown> {
     .find((line) => line.startsWith("data: "))
   if (!data) throw new Error("SSE data frame is missing")
   return JSON.parse(data.slice("data: ".length)) as Record<string, unknown>
+}
+
+// Every stream opens with Hearth's build and then a reset.
+async function readOpeningFrames(
+  reader: ReadableStreamDefaultReader<Uint8Array>
+) {
+  const build = await reader.read()
+  expect(new TextDecoder().decode(build.value!)).toContain("event: hearth")
+  expect(decodeEvent((await reader.read()).value!)).toMatchObject({
+    type: "reset",
+  })
 }

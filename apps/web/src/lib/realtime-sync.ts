@@ -8,7 +8,9 @@ import {
   authStateQueryOptions,
   type RelayConnection,
 } from "@/lib/query-options"
+import { hearthBuildEvent, isOtherHearthBuild } from "@/lib/hearth-build"
 import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
+import { hearthUpdateReload } from "@/lib/hearth-update-reload"
 import {
   type HearthRealtimeScope,
   hearthRealtimeTopics,
@@ -393,6 +395,12 @@ export function startRealtimeSync(
   const handleActivity = () => {
     if (!closed) lastStreamActivityAt = Date.now()
   }
+  // Hearth was updated while this page was open: its code, and the chunks it
+  // would load next, belong to the Hearth that was replaced.
+  const handleHearthBuild = (event: MessageEvent) => {
+    handleActivity()
+    if (!closed && isOtherHearthBuild(event.data)) hearthUpdateReload.start()
+  }
   const handleError = () => {
     if (closed || checkingAuthentication) return
     checkingAuthentication = ensuringPromise(
@@ -418,6 +426,7 @@ export function startRealtimeSync(
     if (!activeSource) return
     source = null
     activeSource.removeEventListener("kiln", handleEvent)
+    activeSource.removeEventListener(hearthBuildEvent, handleHearthBuild)
     activeSource.removeEventListener("open", handleActivity)
     activeSource.removeEventListener("ping", handleActivity)
     activeSource.removeEventListener("error", handleError)
@@ -429,6 +438,7 @@ export function startRealtimeSync(
     source = nextSource
     lastStreamActivityAt = Date.now()
     nextSource.addEventListener("kiln", handleEvent)
+    nextSource.addEventListener(hearthBuildEvent, handleHearthBuild)
     nextSource.addEventListener("open", handleActivity)
     nextSource.addEventListener("ping", handleActivity)
     nextSource.addEventListener("error", handleError)
