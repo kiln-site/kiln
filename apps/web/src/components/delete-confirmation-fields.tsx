@@ -73,7 +73,7 @@ export function DeleteConfirmationFields({
       <div className="grid gap-1.5">
         <label
           htmlFor={`${id}-name`}
-          className="type-technical-label text-muted-foreground"
+          className="type-technical-label pb-1 text-sm text-muted-foreground"
         >
           Type <ConfirmationNameCopyButton name={confirmation.name} /> to
           confirm
@@ -138,9 +138,9 @@ function ConfirmationNameCopyButton({ name }: { name: string }) {
         >
           {name}
           {copied ? (
-            <Check className="size-3 shrink-0" aria-hidden="true" />
+            <Check className="size-3.5 shrink-0" aria-hidden="true" />
           ) : (
-            <Copy className="size-3 shrink-0 opacity-55" aria-hidden="true" />
+            <Copy className="size-3.5 shrink-0 opacity-55" aria-hidden="true" />
           )}
         </button>
       </TooltipTrigger>
