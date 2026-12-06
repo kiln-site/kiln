@@ -83,10 +83,6 @@ const defaultHearthUrl = orbstack
 const hearthUrl = process.env.KILN_URL?.trim() || defaultHearthUrl
 const relayHost = orbstack ? `relay.${stack}.orb.local` : "relay"
 const relayUrl = orbstack ? `https://${relayHost}` : `https://${relayHost}:4100`
-const composeFiles = [
-  resolve(worktreeRoot, "compose.dev.yaml"),
-  ...(orbstack ? [resolve(worktreeRoot, "compose.dev.orbstack.yaml")] : []),
-]
 const sharedComposeFile = resolve(worktreeRoot, "compose.dev.shared.yaml")
 const resources = stackResources(stack)
 
@@ -99,6 +95,14 @@ if (command === "setup") {
 
 requireEnvironment()
 const settings = parseEnvironment(readFileSync(environmentFile, "utf8"))
+const hostFilesOverlay =
+  process.env.KILN_DEV_HOST_FILES_OVERLAY?.trim() ||
+  settings.get("KILN_DEV_HOST_FILES_OVERLAY")?.trim()
+const composeFiles = [
+  resolve(worktreeRoot, "compose.dev.yaml"),
+  ...(hostFilesOverlay ? [resolve(worktreeRoot, hostFilesOverlay)] : []),
+  ...(orbstack ? [resolve(worktreeRoot, "compose.dev.orbstack.yaml")] : []),
+]
 if (["start", "up", "down", "destroy", "refresh"].includes(command)) {
   requireProjectOwnership()
 }

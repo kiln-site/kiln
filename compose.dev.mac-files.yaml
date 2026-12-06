@@ -1,0 +1,11 @@
+# Compose merges volumes by target: the volume replaces the Linux / bind.
+services:
+  relay:
+    volumes:
+      - host-files-root:/host
+      - /Users:/host/Users
+      - /Volumes:/host/Volumes
+      - /private:/host/private
+
+volumes:
+  host-files-root:

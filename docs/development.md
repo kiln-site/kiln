@@ -1,9 +1,14 @@
 # Development
 
 Use the Node version in `.node-version`, pnpm/Vite+, Git, and a local Docker
-engine with Compose v2.24.4+ and Linux containers. The dev Relay mounts the
-engine host’s root at `/host`; the engine must support `/:/host:rw,rslave`.
-On a Mac the engine host is a Linux VM.
+engine with Compose v2.24.4+ and Linux containers. By default the Relay’s Files page shows the engine host
+through `/:/host:rw,rslave`. For a Mac engine that shares individual folders,
+put `KILN_DEV_HOST_FILES_OVERLAY=compose.dev.mac-files.yaml` in the primary
+checkout’s `.env` before starting the stack. Files then exposes the Mac’s
+`/Users`, `/Volumes`, and `/private` with write access. Other files created at
+the top level of that view live in a per-stack Docker volume. A fork can
+supply its own Compose overlay path relative to the worktree. Keep the base
+layout for Linux hosts.
 
 ```sh
 vp install --frozen-lockfile
