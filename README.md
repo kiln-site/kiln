@@ -65,7 +65,7 @@ health and reports memory.
 ## Development
 
 Requires the Node version in `.node-version`, pnpm/Vite+, and Docker with
-Compose v2. OrbStack is optional.
+Compose v2.24.4 or later.
 
 ```sh
 vp install --frozen-lockfile
@@ -74,7 +74,7 @@ pnpm dev:docker
 ```
 
 Open the URL printed by `dev:docker`. See the [development guide](docs/development.md)
-for worktrees, localhost ports, optional OrbStack HTTPS, and cleanup.
+for worktrees, localhost ports, optional HTTPS reverse proxies, and cleanup.
 
 ## License
 

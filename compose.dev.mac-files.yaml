@@ -1,0 +1,9 @@
+# Compose merges volumes by target, replacing the default / bind at /host.
+services:
+  relay:
+    extends:
+      file: compose.mac-files.yaml
+      service: kiln-relay
+
+volumes:
+  host-files-root:

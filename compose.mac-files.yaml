@@ -1,0 +1,11 @@
+# Host Files on Mac engines with directory sharing. Apply after compose.yaml.
+services:
+  kiln-relay:
+    volumes:
+      - host-files-root:/host
+      - /Users:/host/Users
+      - /Volumes:/host/Volumes
+      - /private:/host/private
+
+volumes:
+  host-files-root:

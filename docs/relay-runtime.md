@@ -581,6 +581,10 @@ on from the Files page or with `kiln relay mount-host-files <relay-id>`, which
 restart the Relay with the mount and put it back as it was if that fails.
 With Compose, start it with
 `docker compose -f compose.yaml -f compose.host-files.yaml up -d` instead.
+On a Mac engine that shares individual folders, use `compose.mac-files.yaml`
+as the overlay instead. The Files page can read and edit the shared Mac
+directories `/Users`, `/Volumes`, and `/private`. Other entries at the top
+level of its view live in a Relay volume.
 Recreating the Relay from a Compose file without it removes the mount. Saving a
 host file overwrites it in place, as editors do, so its hard links and
 containers that bind-mount it see the change. Where Docker is rootless, remaps
