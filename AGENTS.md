@@ -182,7 +182,7 @@ guide doesn't cover, search through the source code in `node_modules/effect/src`
 ## Development and pull requests
 
 - Follow [Development](docs/development.md) for prerequisites, commands,
-  worktree naming, optional OrbStack access, and cleanup.
+  worktree naming, local dev access, and cleanup.
 - Before changing core components, start `pnpm dev:docker` and confirm Hearth
   loads at the printed URL. Validate user-visible changes in the browser.
   Docs-only work does not need a stack.

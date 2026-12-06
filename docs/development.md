@@ -1,7 +1,9 @@
 # Development
 
 Use the Node version in `.node-version`, pnpm/Vite+, Git, and a local Docker
-engine with Compose v2.24.4+ and Linux containers. OrbStack is optional.
+engine with Compose v2.24.4+ and Linux containers. The dev Relay mounts the
+engine host’s root at `/host`; the engine must support `/:/host:rw,rslave`.
+On a Mac the engine host is a Linux VM.
 
 ```sh
 vp install --frozen-lockfile
@@ -29,18 +31,19 @@ Kiln → Security. To work on the reminder itself, start with
 
 ## Access and worktrees
 
-Standard Docker uses `http://localhost:3000`, with the shared MySQL on port 3307
-and SFTP on port 2022. All published ports bind to loopback. OrbStack is detected
-automatically and uses HTTPS container domains instead of fixed host ports.
-Override detection with `KILN_DEV_NETWORK=localhost` or `orbstack`.
+Every engine uses loopback ports by default: Hearth at `http://localhost:3000`,
+shared MySQL on 3307, and SFTP on 2022. To share Hearth through your own
+HTTPS reverse proxy, point it at the published web port and set `KILN_URL`
+in the shell to its external origin when starting the stack. The Relay stays
+on the Compose network. Existing OrbStack domain stacks can keep their original
+endpoints with `KILN_DEV_NETWORK=orbstack`.
 
 The primary checkout uses project `kiln`. Linked worktrees use the branch name:
-`chore/repo-cleanup` becomes `kiln-repo-cleanup`, with the OrbStack URL
-`https://kiln-repo-cleanup.orb.local`. The name is saved on first start so
-branch switches keep the same stack and data. Set `KILN_DEV_PROJECT` before
-first start to choose a different name; keep names unique across checkouts.
+`chore/repo-cleanup` becomes `kiln-repo-cleanup`. The name is saved on first
+start so branch switches keep the same stack and data. Set `KILN_DEV_PROJECT`
+before first start to choose a different name.
 
-For concurrent stacks without OrbStack, choose free host ports:
+For concurrent loopback stacks, choose free host ports:
 
 ```sh
 KILN_DEV_WEB_PORT=3001 KILN_DEV_SFTP_PORT=2023 pnpm dev:docker:up

@@ -77,9 +77,10 @@ const webPort = developmentPort("KILN_DEV_WEB_PORT", 3000)
 // Not 3306, which a stack from before shared services may still hold.
 const mysqlPort = developmentPort("KILN_DEV_MYSQL_PORT", 3307)
 const sftpPort = developmentPort("KILN_DEV_SFTP_PORT", 2022)
-const hearthUrl = orbstack
+const defaultHearthUrl = orbstack
   ? `https://${stack}.orb.local`
   : `http://localhost:${webPort}`
+const hearthUrl = process.env.KILN_URL?.trim() || defaultHearthUrl
 const relayHost = orbstack ? `relay.${stack}.orb.local` : "relay"
 const relayUrl = orbstack ? `https://${relayHost}` : `https://${relayHost}:4100`
 const composeFiles = [
@@ -1285,22 +1286,11 @@ function projectName() {
 }
 
 function developmentNetwork() {
-  const configured = process.env.KILN_DEV_NETWORK?.trim() || "auto"
-  if (configured === "localhost" || configured === "orbstack") return configured
-  if (configured !== "auto")
-    fail("KILN_DEV_NETWORK must be auto, localhost, or orbstack.")
-  const result = spawnSync(
-    "docker",
-    ["info", "--format", "{{.OperatingSystem}}"],
-    {
-      cwd: worktreeRoot,
-      encoding: "utf8",
-      env: process.env,
-    }
-  )
-  return result.status === 0 && /orbstack/iu.test(result.stdout)
-    ? "orbstack"
-    : "localhost"
+  const configured = process.env.KILN_DEV_NETWORK?.trim()
+  if (configured === "orbstack") return configured
+  if (!configured || configured === "auto" || configured === "localhost")
+    return "localhost"
+  fail("KILN_DEV_NETWORK must be auto, localhost, or orbstack.")
 }
 
 function developmentPort(name, fallback) {
