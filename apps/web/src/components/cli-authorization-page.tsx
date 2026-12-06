@@ -485,7 +485,7 @@ function CliCodeEntry({
 
 function CliAuthorizationShell({ children }: { children: React.ReactNode }) {
   return (
-    <main className="relative grid min-h-dvh place-items-center overflow-hidden bg-background p-5">
+    <main className="relative grid min-h-dvh grid-cols-[minmax(0,1fr)] place-items-center overflow-hidden bg-background p-5">
       <div className="pointer-events-none absolute inset-0 bg-[image:var(--ambient-grid)] [mask-image:radial-gradient(ellipse_75%_75%_at_50%_45%,black,transparent)] bg-[size:64px_64px]" />
       <section className="relative w-full max-w-lg border bg-card/92 p-5 shadow-xl backdrop-blur-sm sm:p-7">
         <HearthMark className="absolute top-4 right-4 size-7 rounded-lg opacity-75" />

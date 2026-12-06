@@ -21,7 +21,11 @@ import {
   denyCliAuthorizationOperation,
   revokeCliCredentialOperation,
 } from "@/server/account-access.server"
-import { requireVerifiedUser, requireEligibleResourceUser } from "@/server/auth"
+import {
+  requireAuthenticatedUser,
+  requireEligibleResourceUser,
+  requireVerifiedUser,
+} from "@/server/auth"
 
 const userCodeInputSchema = z.object({
   userCode: z.string().min(8).max(12),
@@ -60,11 +64,16 @@ export const approveCliAuthorization = createServerFn({ method: "POST" })
     })
   )
   .handler(async ({ data: { sessionId, ...data } }) => {
-    const active = await requireEligibleResourceUser()
-    const user = sessionId
-      ? await findBrowserAccountUser(getRequestHeaders(), sessionId)
-      : active
-    requireEligibleAccount(user)
+    // Linking as another browser account needs only this browser signed in:
+    // the account the CLI gets is the one that has to be eligible.
+    let user
+    if (sessionId) {
+      await requireAuthenticatedUser()
+      user = await findBrowserAccountUser(getRequestHeaders(), sessionId)
+      requireEligibleAccount(user)
+    } else {
+      user = await requireEligibleResourceUser()
+    }
     return runOperationPromise(approveCliAuthorizationOperation, data, {
       user,
     })
