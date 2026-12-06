@@ -2,7 +2,7 @@ import type { CliRelay, CliRelayInfo } from "@workspace/contracts"
 import { Effect } from "effect"
 import { Command } from "effect/cli"
 
-import { asking, Hearth } from "../api.js"
+import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { answer, formatBytes, line, lines, tableOr } from "../output.js"
 import { relayId } from "../params.js"
 
@@ -56,7 +56,10 @@ const mountHostFiles = Command.make(
   asking(({ relayId }) =>
     Effect.gen(function* () {
       const { api } = yield* Hearth
-      const mounted = yield* api.relays.mountHostFiles({ params: { relayId } })
+      // Hearth waits on the Relay, longer than an ordinary request.
+      const mounted = yield* api.relays
+        .mountHostFiles({ params: { relayId } })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
       return answer(mounted, ({ status }) =>
         line(
           status === "ready"
