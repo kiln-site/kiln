@@ -84,10 +84,17 @@ function documentOf(
         })
       : parseYaml(text)
   return Result.match(parsed, {
-    onFailure: (diagnostic) => ({
-      diagnostic,
-      problem: `It isn't valid ${format}`,
-    }),
+    onFailure: (diagnostic) => {
+      // The YAML parser ends its account with the line, when it knows one.
+      // The number is all the problem takes from it: the rest may quote the
+      // file.
+      const line =
+        format === "YAML" ? / at line (\d+)$/u.exec(diagnostic)?.[1] : undefined
+      return {
+        diagnostic,
+        problem: `It isn't valid ${format}${line ? ` at line ${line}` : ""}`,
+      }
+    },
     onSuccess: (document) => ({ document }),
   })
 }
