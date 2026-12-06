@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import type { RelayProxySettings } from "@workspace/contracts"
+import { parseYaml, type RelayProxySettings } from "@workspace/contracts"
+import { Result } from "effect"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
-import { parse } from "yaml"
 
 import type { RelayConfig } from "./config.js"
 import type { RelayStoredWebRoute } from "./effect/state.js"
@@ -75,7 +75,10 @@ describe("bundled Traefik certificates", () => {
 
   // The HTTPS router's TLS settings for the route.
   function routerTls(routes: ReadonlyArray<RelayStoredWebRoute> = [route]) {
-    return parse(traefik(routes)).http.routers[routerName].tls
+    const configuration = Result.getOrThrow(parseYaml(traefik(routes))) as {
+      http: { routers: Record<string, { tls?: unknown }> }
+    }
+    return configuration.http.routers[routerName]?.tls
   }
 
   async function issue(...hostnames: Array<string>) {
