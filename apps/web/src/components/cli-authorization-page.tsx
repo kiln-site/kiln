@@ -147,11 +147,9 @@ export function CliAuthorizationPage({
             duration,
             mode,
             userCode: request.userCode,
-            // The active account needs no session named: it is the one
-            // every request already carries.
-            ...(selected && !selected.active && selected.sessionId
-              ? { sessionId: selected.sessionId }
-              : {}),
+            // Named even for the active account: another tab may have
+            // switched accounts since this page loaded.
+            ...(selected?.sessionId ? { sessionId: selected.sessionId } : {}),
           },
         })
         return null
