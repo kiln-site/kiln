@@ -50,6 +50,10 @@ dashboard of what Hearth, its database and cache, and each Relay spend. It
 expects a Prometheus data source with the UID `prometheus`, and needs
 `kiln.installation_id` and `kiln.relay.name` among the receiver's promoted
 resource attributes.
+The official `grafana-stack` Brick runs such a backend as one App: Grafana,
+Loki, Tempo and Prometheus behind an OpenTelemetry Collector that takes a
+bearer token, with those attributes promoted and the Kiln Relays dashboard
+provisioned.
 
 Normal GitHub `ubuntu-24.04` / `ubuntu-24.04-arm` runners are the default.
 Image PRs, manual image runs, and scheduled image builds retain GitHub runners.
