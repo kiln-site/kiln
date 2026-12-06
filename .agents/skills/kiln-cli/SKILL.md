@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, select profiles, list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -84,20 +84,46 @@ If authentication is missing, use the appropriate login flow:
 ```sh
 kiln login
 kiln login https://hearth.example.com --profile staging --name workstation
+kiln login --email me@example.com
 ```
 
 `kiln login` uses an explicit URL, `KILN_URL`, the selected saved profile, then
-the distribution's default URL, and opens a browser when run in a terminal. Official builds
+the active profile's URL (for a profile not saved yet), then the
+distribution's default URL, and opens a browser when run in a terminal. The
+browser page lists every account signed in on that browser and links the CLI
+as the one chosen there, without switching the browser's own account.
+`--email` names the account to choose first; it is only a hint, and the CLI
+says which account it signed in as. Official builds
 default to `https://kiln.site`; forks without a default require a panel URL. Add `--no-open` when the environment cannot launch one. Do not start a
 new login when an authenticated profile already targets the requested Hearth.
 `kiln logout` tries to revoke the credential, then removes both the saved
 profile and its system credential even if revoking failed. If native credential
 deletion fails, the CLI reports a warning after removing the profile.
 Logging out of the active profile leaves no other profile active: until
-`--profile <name>` names a saved one or `kiln login` signs in again, a
-command says the profile isn't saved and lists the saved ones (exit 3). The
-same answer comes for `--profile` naming a profile that isn't saved; pick a
-listed one rather than signing in again.
+`kiln profile use <name>` or `--profile <name>` names a saved one, or
+`kiln login` signs in again, a command says the profile isn't saved and lists
+the saved ones (exit 3). The same answer comes for `--profile` naming a
+profile that isn't saved; pick a listed one rather than signing in again.
+
+Profiles are one signed-in account each, managed with `kiln profile`:
+
+```sh
+kiln profile list                          # * marks the active profile
+kiln profile use work                      # the profile every command uses
+kiln profile add work --email me@work.com  # sign in as a new profile, and use it
+kiln profile add play https://other.example.com
+kiln profile remove work                   # as `kiln logout --profile work`
+```
+
+`profile add` signs in exactly as `kiln login --profile <name>` does (same
+flags: `--email`, `--name`, `--no-open`) but refuses a name already saved
+(`profile_exists`, exit 2); sign in to an existing profile again with
+`kiln login --profile <name>`. Its URL defaults to the active profile's
+Hearth. `profile remove` signs out exactly as `kiln logout` does. A new
+profile's name is 1–32 letters, digits, dots, dashes or underscores.
+`profile list --json` answers `{ activeProfile, profiles: [{ name, url,
+account: { email, name } | null, active }] }`; `account` is null for a
+profile saved before profiles recorded it.
 
 Use `--profile <name>` on any command to select a saved profile, or `--url` and
 `--token` to target a Hearth directly. `KILN_URL`, `KILN_TOKEN`, and

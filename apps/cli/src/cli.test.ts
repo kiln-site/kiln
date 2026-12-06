@@ -15,7 +15,8 @@ import { join } from "node:path"
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Layer, Sink, Stdio, Stream } from "effect"
+import { Effect, Fiber, Layer, Sink, Stdio, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import {
   FetchHttpClient,
   HttpClient,
@@ -26,6 +27,7 @@ import {
 import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import { runCli } from "./cli.js"
+import { CredentialManagers } from "./config.js"
 
 // The CLI's contract with scripts: how it exits, what `--json` prints, what
 // it refuses before asking Hearth anything, and where the credential goes.
@@ -822,6 +824,155 @@ describe("kiln's secrets", () => {
       assert.strictEqual(result.exitCode, 3)
       assert.strictEqual(result.requests.length, 0)
       assert.notInclude(result.stdout + result.stderr, TOKEN)
+    })
+  )
+})
+
+// `kiln login` and `kiln profile add` are one way of signing in; these run
+// it through `profile add`, against a Hearth whose browser approves at once.
+describe("kiln profiles", () => {
+  const DEVICE_CODE = "d".repeat(43)
+  const signedIn = (email: string) => ({
+    accessToken: TOKEN,
+    account: { email, name: email.split("@")[0] },
+    credential: {
+      expiresAt: null,
+      id: "4b0c9c4e-0a63-4e0b-9a45-1f0f2b9cbb71",
+      mode: "full_access",
+      name: "laptop",
+    },
+    tokenType: "Bearer",
+  })
+  const hearth =
+    (linkedAs: string) =>
+    (request: HttpClientRequest.HttpClientRequest): Answer =>
+      request.url.endsWith("/api/cli/auth/device")
+        ? {
+            status: 201,
+            body: {
+              deviceCode: DEVICE_CODE,
+              expiresAt: "2026-12-06T18:00:00.000Z",
+              interval: 2,
+              userCode: "ABCD-2345",
+              verificationUri: `${HEARTH}/cli/authorize`,
+              verificationUriComplete: `${HEARTH}/cli/authorize?code=ABCD-2345`,
+            },
+          }
+        : { status: 200, body: signedIn(linkedAs) }
+
+  const saveConfig = (config: unknown) =>
+    Effect.promise(() =>
+      writeFile(process.env.KILN_CONFIG!, JSON.stringify(config), {
+        mode: 0o600,
+      })
+    )
+  const readConfig = Effect.promise(async () =>
+    JSON.parse(await readFile(process.env.KILN_CONFIG!, "utf8"))
+  )
+
+  /** Runs `kiln <args>`, moving the clock on while the device flow polls. */
+  const signingIn = (
+    args: ReadonlyArray<string>,
+    answers: (request: HttpClientRequest.HttpClientRequest) => Answer
+  ) =>
+    Effect.gen(function* () {
+      const running = yield* kiln(args, answers).pipe(
+        Effect.provideService(CredentialManagers, []),
+        Effect.forkChild
+      )
+      // The command reads files before it polls, so it may not be waiting
+      // yet when the clock first moves.
+      while (running.pollUnsafe() === undefined) {
+        yield* TestClock.adjust("1 second")
+        yield* Effect.promise(
+          () => new Promise((resolve) => setImmediate(resolve))
+        )
+      }
+      return yield* Fiber.join(running)
+    })
+
+  it.effect(
+    "adds a profile on the active profile's Hearth as the account the browser chose, and uses it",
+    () =>
+      Effect.gen(function* () {
+        // Saved before profiles said whom they signed in as.
+        yield* saveConfig({
+          activeProfile: "default",
+          profiles: {
+            default: {
+              credential: { kind: "file", token: TOKEN },
+              url: HEARTH,
+            },
+          },
+          version: 2,
+        })
+
+        const added = yield* signingIn(
+          ["profile", "add", "work", "--email", "cleo@work.test", "--json"],
+          hearth("ben@kiln.test")
+        )
+
+        assert.strictEqual(added.exitCode, 0, added.stderr)
+        const [device] = added.requests
+        assert.strictEqual(device?.url, `${HEARTH}/api/cli/auth/device`)
+        assert.strictEqual(
+          JSON.parse(bodyOf(device!)).accountHint,
+          "cleo@work.test"
+        )
+        // The hint chose nothing: the profile is whom the browser linked.
+        assert.deepStrictEqual(JSON.parse(added.stdout).account, {
+          email: "ben@kiln.test",
+          name: "ben",
+        })
+        const config = yield* readConfig
+        assert.strictEqual(config.activeProfile, "work")
+        assert.strictEqual(config.profiles.work.url, HEARTH)
+
+        const listed = yield* kiln(["profile", "list", "--json"], {
+          unreachable: true,
+        })
+        assert.deepStrictEqual(JSON.parse(listed.stdout), {
+          activeProfile: "work",
+          profiles: [
+            { account: null, active: false, name: "default", url: HEARTH },
+            {
+              account: { email: "ben@kiln.test", name: "ben" },
+              active: true,
+              name: "work",
+              url: HEARTH,
+            },
+          ],
+        })
+
+        // Adding it again would sign another account in over it.
+        const again = yield* kiln(["profile", "add", "work"], {
+          unreachable: true,
+        })
+        assert.strictEqual(again.exitCode, 2)
+        assert.strictEqual(again.requests.length, 0)
+      })
+  )
+
+  it.effect("switches only to a saved profile", () =>
+    Effect.gen(function* () {
+      const saved = { credential: { kind: "file", token: TOKEN }, url: HEARTH }
+      yield* saveConfig({
+        activeProfile: "default",
+        profiles: { default: saved, work: saved },
+        version: 2,
+      })
+
+      const missing = yield* kiln(["profile", "use", "play"], {
+        unreachable: true,
+      })
+      assert.strictEqual(missing.exitCode, 3)
+      assert.strictEqual((yield* readConfig).activeProfile, "default")
+
+      const used = yield* kiln(["profile", "use", "work"], {
+        unreachable: true,
+      })
+      assert.strictEqual(used.exitCode, 0, used.stderr)
+      assert.strictEqual((yield* readConfig).activeProfile, "work")
     })
   )
 })

@@ -2,6 +2,7 @@ import { Cause, Effect, Stdio } from "effect"
 import { CliConfig, CliError, CliOutput, Command, GlobalFlag } from "effect/cli"
 
 import { accountCommands } from "./commands/account.js"
+import { profile } from "./commands/profile.js"
 import { activity } from "./commands/activity.js"
 import { autoDeploy, config, env, kilnFile, source } from "./commands/apps.js"
 import { backup, backups } from "./commands/backups.js"
@@ -89,7 +90,7 @@ const settings = { version: cliVersion }
 export const kiln = Command.make("kiln").pipe(
   Command.withDescription("Manage Kiln and self-hosted Hearth instances."),
   Command.withSubcommands([
-    { group: "Account", commands: accountCommands },
+    { group: "Account", commands: [...accountCommands, profile] },
     {
       group: "Instances",
       commands: [
