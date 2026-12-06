@@ -123,12 +123,35 @@ environment variables cannot redirect a published binary's updates.
 ```sh
 kiln login
 kiln login https://hearth.example.com --name workstation --no-open
+kiln login --email me@example.com
 ```
 
-Login honors `KILN_URL` and the selected saved profile before the build's default URL. Official builds default to `https://kiln.site`; fork builds can set their own default. In a terminal the command opens a
+Login honors `KILN_URL`, the selected saved profile and, for a new profile, the
+active profile's URL before the build's default URL. Official builds default to `https://kiln.site`; fork builds can set their own default. In a terminal the command opens a
 browser (unless `--no-open`) and waits while you approve the sign-in. Self-hosted Hearth installations are
-selected with the positional URL or `--url`. Named profiles are available
-through `--profile`.
+selected with the positional URL or `--url`. The browser page shows every
+account signed in on that browser, links the CLI as the one you choose there
+(without switching the browser's own account), and can sign in another.
+`--email` names the account the page chooses first; it is only a hint, and
+the CLI says which account it signed in as.
+
+### Profiles
+
+Each profile is one signed-in account. `--profile <name>` picks one for a
+single command; `kiln profile` manages them:
+
+```sh
+kiln profile list                          # * marks the active profile
+kiln profile use work                      # use it for every command
+kiln profile add work --email me@work.com  # sign in to another account
+kiln profile remove work                   # sign out and forget it
+```
+
+`kiln profile add` signs in the same way as `kiln login --profile <name>`,
+on the active profile's Hearth unless given a URL, and refuses a name that
+is already saved. `kiln profile remove` signs out the same way as
+`kiln logout`, but always revokes the profile's own saved credential, never
+one from `KILN_TOKEN`.
 
 `KILN_URL` and `KILN_TOKEN` can bypass the saved profile in CI or scripts.
 A saved credential is sent only to the Hearth it was saved for: a `--url` or
@@ -149,8 +172,8 @@ but cannot store the credential, the warning identifies that failure instead.
 `kiln logout` tries to revoke the active credential, then removes its profile
 and deletes its system credential, even if Hearth couldn't be reached to
 revoke it. No other profile becomes active: later commands say the profile
-isn't saved and list the saved ones until you choose one with `--profile` or
-run `kiln login`.
+isn't saved and list the saved ones until you choose one with
+`kiln profile use` or run `kiln login`.
 
 ## Discover and operate
 
