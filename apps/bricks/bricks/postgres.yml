@@ -4,7 +4,7 @@ type: postgres
 metadata:
   id: postgres
   name: PostgreSQL
-  revision: 1
+  revision: 2
   summary: A relational database, with Kiln's table viewer, dumps and restores.
   author: Kiln
   icon: ../icons/postgres.svg
@@ -13,10 +13,11 @@ metadata:
 inputs:
   - key: version
     label: Version
-    help: The major version it runs. A redeploy takes that version's newer releases.
-    type: select
-    options: ["17", "16", "15"]
+    help: The postgres image tag it runs, like 17 or 17-alpine. A redeploy takes that tag's newer releases.
+    type: text
     default: "17"
+    pattern: "^[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,127}$"
+    max: 128
 deploy:
   type: image
   image: postgres:{{ version }}
@@ -24,6 +25,9 @@ deploy:
     POSTGRES_DB: "{{ database.name }}"
     POSTGRES_USER: "{{ database.username }}"
     POSTGRES_PASSWORD: "{{ database.password }}"
+    # Where 17 and older keep it already. 18 moved it outside this volume,
+    # and won't start with this volume mounted unless it is told.
+    PGDATA: /var/lib/postgresql/data
   ports:
     - { name: postgres, port: 5432 }
   volumes: [/var/lib/postgresql/data]

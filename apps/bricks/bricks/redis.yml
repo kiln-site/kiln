@@ -4,7 +4,7 @@ type: redis
 metadata:
   id: redis
   name: Redis
-  revision: 1
+  revision: 2
   summary: An in-memory key-value store that keeps its data on disk.
   author: Kiln
   icon: ../icons/redis.svg
@@ -13,10 +13,11 @@ metadata:
 inputs:
   - key: version
     label: Version
-    help: The major version it runs. A redeploy takes that version's newer releases.
-    type: select
-    options: ["8", "7"]
+    help: The redis image tag it runs, like 8 or 8-alpine. A redeploy takes that tag's newer releases.
+    type: text
     default: "8"
+    pattern: "^[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,127}$"
+    max: 128
 deploy:
   type: image
   image: redis:{{ version }}

@@ -4,7 +4,7 @@ type: mysql
 metadata:
   id: mysql
   name: MySQL
-  revision: 1
+  revision: 2
   summary: A relational database, with Kiln's table viewer, dumps and restores.
   author: Kiln
   icon: ../icons/mysql.svg
@@ -13,10 +13,11 @@ metadata:
 inputs:
   - key: version
     label: Version
-    help: The release line it runs. A redeploy takes that line's newer releases.
-    type: select
-    options: ["8.4"]
+    help: The mysql image tag it runs, like 8.4 or 9.1. A redeploy takes that tag's newer releases.
+    type: text
     default: "8.4"
+    pattern: "^[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,127}$"
+    max: 128
   - key: root_password
     label: Root password
     help: Kiln makes one and uses the database's own login for everything else.

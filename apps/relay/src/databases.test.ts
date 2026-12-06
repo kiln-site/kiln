@@ -298,6 +298,28 @@ describe("managed database redeploy", () => {
     ).rejects.toThrow(/Postgres can't move/u)
 
     expect(databaseContainer(id).id).toBe(before.id)
+
+    // Any tag the image publishes: a newer release of the same major, and
+    // another variant of it.
+    for (const version of ["17.9", "17.9-alpine"]) {
+      await harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version },
+      })
+      expect(databaseContainer(id).image).toBe(`postgres:${version}`)
+    }
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version: "16" },
+      })
+    ).rejects.toThrow(/Postgres can't move/u)
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, {
+        ...databaseBrick("postgres"),
+        variables: { version: "17.2-alpine" },
+      })
+    ).rejects.toThrow(/can't go back/u)
   })
 
   it("leaves a database as it is when a newer revision would leave its data behind", async () => {
