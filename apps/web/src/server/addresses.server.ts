@@ -2490,7 +2490,7 @@ export const adoptExistingWebRecordEffect = Effect.fn(
         return yield* DomainConfigurationError.make({
           message:
             addresses.length === 0
-              ? `The record for ${current.hostname} is gone from Cloudflare, so Kiln will create its own.`
+              ? `The record for ${current.hostname} is gone from Cloudflare. Kiln will create its own on the next sync if nothing else under the name stops it.`
               : addresses.length > 1
                 ? `Cloudflare has more than one A, AAAA, or CNAME record for ${current.hostname}. Delete the extra ones there first.`
                 : `The record for ${current.hostname} changed in Cloudflare. Review it and try again.`,
