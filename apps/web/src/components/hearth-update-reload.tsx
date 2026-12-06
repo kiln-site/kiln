@@ -58,18 +58,21 @@ export const HearthUpdateReloadNotice = React.memo(
 
 /**
  * Starts the reload countdown once the Hearth this page runs on has been
- * updated (`ready`), and hides its toast while the updater (`open`) shows the
- * countdown itself.
+ * updated (`ready`), and hides its toast while the updater's footer
+ * (`footerShown`) shows the countdown itself.
  */
-export function useHearthUpdateReload(ready: boolean, open: boolean): void {
+export function useHearthUpdateReload(
+  ready: boolean,
+  footerShown: boolean
+): void {
   React.useEffect(() => {
     if (ready) store.start()
   }, [ready])
 
   React.useEffect(() => {
-    store.setToastHidden(open)
+    store.setToastHidden(footerShown)
     return () => store.setToastHidden(false)
-  }, [open])
+  }, [footerShown])
 }
 
 export function HearthReloadCountdown() {

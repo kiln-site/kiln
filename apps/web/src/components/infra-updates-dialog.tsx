@@ -1087,7 +1087,8 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     [handleOperationComplete, handleOperationReconnectingChange]
   )
 
-  useHearthUpdateReload(hearthCompletion !== null, open)
+  const hearthReloadRequired = useHearthReloadRequired(activityStore)
+  useHearthUpdateReload(hearthCompletion !== null, open && hearthReloadRequired)
 
   return (
     <>
@@ -1441,12 +1442,13 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
     )
     const newest = history?.pages[0]?.releases
     // A page still loading may have been read before the check saved the
-    // release, so it's read again too.
+    // release, so it's cancelled and read again: invalidating alone would
+    // reuse a first read still in flight.
     if (!newest?.some((release) => release.tag === latestTag)) {
-      void queryClient.invalidateQueries({
-        exact: true,
-        queryKey: queryKeys.releaseHistory,
-      })
+      const filters = { exact: true, queryKey: queryKeys.releaseHistory }
+      void queryClient
+        .cancelQueries(filters)
+        .then(() => queryClient.invalidateQueries(filters))
     }
   }, [latestTag, queryClient])
   // The sidebar's update button reads what Hearth has, so whatever the check
