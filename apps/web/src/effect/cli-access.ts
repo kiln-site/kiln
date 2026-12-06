@@ -17,6 +17,7 @@ import { CliAccessError } from "@/effect/errors"
 import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
+import { resolveDisplayName } from "@/lib/display-name"
 import {
   advanceAuthorizationRevisionEffect,
   enabledRelayTargetsEffect,
@@ -31,6 +32,8 @@ const TOKEN_ENCRYPTION_PURPOSE = "cli-device-access-token"
 
 interface CliDeviceRow extends RowDataPacket {
   access_mode: CliAccessMode | null
+  account_email?: string | null
+  account_name?: string | null
   authorized_at: number | null
   client_name: string
   credential_expires_at: number | null
@@ -95,6 +98,7 @@ function cliPlatformRole(role: string | null): PlatformRole {
 
 export const issueCliDeviceCodeEffect = Effect.fn("cli.device.issue")(
   function* (input: {
+    accountHint?: string
     baseUrl: URL
     ipAddress: string | null
     name: string
@@ -160,6 +164,11 @@ export const issueCliDeviceCodeEffect = Effect.fn("cli.device.issue")(
     const verificationUri = new URL("/cli/authorize", input.baseUrl)
     const verificationUriComplete = new URL(verificationUri)
     verificationUriComplete.searchParams.set("code", userCode)
+    // Only the page reads it, to choose that account first: the link goes
+    // to whoever signs in, whichever account they pick.
+    if (input.accountHint) {
+      verificationUriComplete.searchParams.set("account", input.accountHint)
+    }
     return {
       deviceCode,
       expiresAt: new Date(expiresAt).toISOString(),
@@ -384,11 +393,15 @@ export const pollCliDeviceTokenEffect = Effect.fn("cli.device.poll")(function* (
   const database = yield* Database
   const rows = yield* database.queryRows<CliDeviceRow>(
     "cli.device.poll",
-    `SELECT client_name, expires_at, status, access_mode, authorized_at,
-              credential_expires_at, credential_id, last_polled_at,
-              token_ciphertext, user_id
-         FROM ${databaseTable("cli_device")}
-        WHERE device_code_hash = ?
+    `SELECT device.client_name, device.expires_at, device.status,
+              device.access_mode, device.authorized_at,
+              device.credential_expires_at, device.credential_id,
+              device.last_polled_at, device.token_ciphertext, device.user_id,
+              account.email AS account_email, account.name AS account_name
+         FROM ${databaseTable("cli_device")} device
+         LEFT JOIN ${databaseTable("user")} account
+           ON account.id = device.user_id
+        WHERE device.device_code_hash = ?
         LIMIT 1`,
     [digest(deviceCode)]
   )
@@ -433,7 +446,11 @@ export const pollCliDeviceTokenEffect = Effect.fn("cli.device.poll")(function* (
       retryable: false,
     })
   }
-  if (!request.credential_id || !request.access_mode) {
+  if (
+    !request.credential_id ||
+    !request.access_mode ||
+    !request.account_email
+  ) {
     return yield* CliAccessError.make({
       code: "unexpected_error",
       message: "The approved CLI credential is incomplete.",
@@ -476,6 +493,10 @@ export const pollCliDeviceTokenEffect = Effect.fn("cli.device.poll")(function* (
   }
   return {
     accessToken,
+    account: {
+      email: request.account_email,
+      name: resolveDisplayName(request.account_name, request.account_email),
+    },
     credential: {
       expiresAt: isoOrNull(request.credential_expires_at),
       id: request.credential_id,

@@ -28,7 +28,8 @@ export const Route = createFileRoute("/api/cli/auth/device")({
               catch: (cause) =>
                 CliAccessError.make({
                   code: "invalid_request",
-                  message: "A CLI name is required.",
+                  message:
+                    "A CLI name is required, and an account hint must be an email address.",
                   retryable: false,
                   cause,
                 }),
@@ -36,6 +37,7 @@ export const Route = createFileRoute("/api/cli/auth/device")({
           ),
           Effect.flatMap((input) =>
             issueCliDeviceCodeEffect({
+              ...(input.accountHint ? { accountHint: input.accountHint } : {}),
               baseUrl: kilnPublicUrl(),
               ipAddress: requestIp(request.headers),
               name: input.name,
