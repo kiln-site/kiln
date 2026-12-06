@@ -3,15 +3,25 @@ import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
 import { cliAccessDurationSchema } from "@workspace/contracts"
 import {
   Check,
-  CircleAlert,
+  ChevronsUpDown,
   KeyRound,
   LoaderCircle,
   ShieldCheck,
   Terminal,
+  UserRound,
   UserRoundPlus,
 } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
 import {
   Select,
@@ -20,6 +30,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
+import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -35,6 +46,10 @@ import {
 import { approveCliAuthorization, denyCliAuthorization } from "@/server/cli"
 
 type AuthorizationResult = "approved" | "denied" | null
+
+// The choice that stands for the hinted account while it isn't signed in
+// on this browser: choosing it signs that account in first.
+const hintChoice = "hint"
 
 /** An account the CLI can be linked as. */
 interface LinkableAccount {
@@ -86,18 +101,26 @@ export function CliAuthorizationPage({
     ? (linkable.find((account) => sameEmail(account.email, accountHint)) ??
       null)
     : null
-  const [selectedUserId, setSelectedUserId] = React.useState(
-    () =>
-      (hinted ?? linkable.find((account) => account.active) ?? linkable[0])
-        ?.userId
+  // Another account can be signed in only beside a real browser session,
+  // and only up to the browser's limit.
+  const canAdd =
+    linkable.some((account) => account.sessionId !== null) &&
+    linkable.length < maximumBrowserAccounts
+  const missingHint = accountHint && !hinted && canAdd ? accountHint : null
+  const [choice, setChoice] = React.useState(() =>
+    missingHint
+      ? hintChoice
+      : (hinted ?? linkable.find((account) => account.active) ?? linkable[0])
+          ?.userId
   )
   const selected =
-    linkable.find((account) => account.userId === selectedUserId) ?? linkable[0]
+    choice === hintChoice
+      ? undefined
+      : (linkable.find((account) => account.userId === choice) ?? linkable[0])
   const [mode, setMode] = React.useState<CliAccessMode>("full_access")
   const [duration, setDuration] = React.useState<CliAccessDuration>("30d")
   const [pending, setPending] = React.useState<"approve" | "deny" | null>(null)
   const [result, setResult] = React.useState<AuthorizationResult>(null)
-  const [error, setError] = React.useState<string | null>(null)
 
   if (!request) {
     return <CliCodeEntry error={requestError} onSubmit={onCodeSubmit} />
@@ -106,7 +129,6 @@ export function CliAuthorizationPage({
   async function approve() {
     if (!request || pending) return
     setPending("approve")
-    setError(null)
     const failure = await recoverPromise(
       async () => {
         await approveCliAuthorization({
@@ -127,7 +149,10 @@ export function CliAuthorizationPage({
     )
     setPending(null)
     if (failure) {
-      setError(errorMessage(failure, "Could not link this CLI."))
+      showToast({
+        type: "error",
+        message: errorMessage(failure, "Could not link this CLI."),
+      })
       return
     }
     setResult("approved")
@@ -136,7 +161,6 @@ export function CliAuthorizationPage({
   async function deny() {
     if (!request || pending) return
     setPending("deny")
-    setError(null)
     const failure = await recoverPromise(
       async () => {
         await denyCliAuthorization({ data: { userCode: request.userCode } })
@@ -146,7 +170,10 @@ export function CliAuthorizationPage({
     )
     setPending(null)
     if (failure) {
-      setError(errorMessage(failure, "Could not deny this request."))
+      showToast({
+        type: "error",
+        message: errorMessage(failure, "Could not deny this request."),
+      })
       return
     }
     setResult("denied")
@@ -194,13 +221,14 @@ export function CliAuthorizationPage({
 
       <div className="grid gap-5 py-5">
         <AccountChoice
-          accountHint={accountHint}
           accounts={linkable}
+          canAdd={canAdd}
+          choice={choice}
           disabled={pending !== null}
           hinted={hinted}
+          missingHint={missingHint}
           returnTo={returnTo}
-          selected={selected}
-          onSelect={setSelectedUserId}
+          onChoose={setChoice}
         />
 
         <div className="flex items-center justify-between border bg-muted/25 px-3 py-2.5">
@@ -266,16 +294,12 @@ export function CliAuthorizationPage({
         </div>
       </div>
 
-      {error ? (
-        <p role="alert" className="mb-4 text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-
+      {/* Fixed widths, so no label or spinner moves the other button. */}
       <div className="flex items-center justify-end gap-2 border-t pt-4">
         <Button
           type="button"
           variant="ghost"
+          className="w-20"
           disabled={pending !== null}
           onClick={() => void deny()}
         >
@@ -284,18 +308,23 @@ export function CliAuthorizationPage({
           ) : null}
           Deny
         </Button>
-        <Button
-          type="button"
-          disabled={pending !== null}
-          onClick={() => void approve()}
-        >
-          {pending === "approve" ? (
-            <LoaderCircle className="animate-spin" />
-          ) : null}
-          {selected && linkable.length > 1
-            ? `Authorize as ${selected.name}`
-            : "Authorize CLI"}
-        </Button>
+        {missingHint && choice === hintChoice ? (
+          <Button asChild className="w-36">
+            <a href={addAccountHref(returnTo, missingHint)}>Sign in to link</a>
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            className="w-36"
+            disabled={pending !== null}
+            onClick={() => void approve()}
+          >
+            {pending === "approve" ? (
+              <LoaderCircle className="animate-spin" />
+            ) : null}
+            Authorize CLI
+          </Button>
+        )}
       </div>
     </CliAuthorizationShell>
   )
@@ -304,124 +333,166 @@ export function CliAuthorizationPage({
 /**
  * Which account the CLI is linked as: any signed in on this browser, the
  * one the CLI hinted at first. Choosing one here leaves every tab on the
- * account it uses.
+ * account it uses. A dropdown, so choosing never moves the page.
  */
 function AccountChoice({
-  accountHint,
   accounts,
+  canAdd,
+  choice,
   disabled,
   hinted,
+  missingHint,
   returnTo,
-  selected,
-  onSelect,
+  onChoose,
 }: {
-  accountHint: string | null
   accounts: ReadonlyArray<LinkableAccount>
+  canAdd: boolean
+  choice: string | undefined
   disabled: boolean
   hinted: LinkableAccount | null
+  /** The hinted account, when it isn't signed in here but could be. */
+  missingHint: string | null
   returnTo: string
-  selected: LinkableAccount | undefined
-  onSelect: (userId: string) => void
+  onChoose: (choice: string) => void
 }) {
-  const active = accounts.find((account) => account.active)
-  const canAdd =
-    accounts.some((account) => account.sessionId !== null) &&
-    accounts.length < maximumBrowserAccounts
+  const several = accounts.length > 1
+  const badge = (account: LinkableAccount) =>
+    account === hinted
+      ? "Requested"
+      : several && account.active
+        ? "Active"
+        : null
+  const chosen = accounts.find((account) => account.userId === choice)
+  const onlyChoice = !several && !canAdd && !missingHint
   return (
     <div className="grid gap-2">
       <span id="cli-account-label" className="text-xs font-medium">
         Link as
       </span>
-      {accountHint && !hinted ? (
-        <div className="flex items-start gap-2.5 border border-amber-400/30 bg-amber-400/8 px-3 py-2.5 text-xs leading-relaxed">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-300 light:text-amber-700" />
-          <span className="min-w-0 flex-1">
-            The CLI asked for{" "}
-            <span className="font-medium break-all">{accountHint}</span>, which
-            isn't signed in on this browser.
-            {canAdd ? (
-              <>
-                {" "}
-                <a
-                  className="font-medium text-primary-ink underline-offset-2 hover:underline"
-                  href={addAccountHref(returnTo, accountHint)}
-                >
-                  Sign in as {accountHint}
-                </a>
-              </>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger
+          aria-labelledby="cli-account-label"
+          disabled={disabled || onlyChoice}
+          className="flex h-14 w-full items-center gap-3 border border-input/90 bg-input/20 px-3 text-left transition-colors outline-none hover:bg-accent/40 focus-visible:border-ring/75 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none data-[state=open]:bg-accent/40 [&:disabled_[data-chevron]]:invisible"
+        >
+          {missingHint && choice === hintChoice ? (
+            <AccountRow
+              avatar={<MissingAvatar />}
+              badge="Requested"
+              title={missingHint}
+              subtitle="Not signed in on this browser"
+            />
+          ) : chosen ? (
+            <AccountRow
+              avatar={<UserAvatar name={chosen.name} userId={chosen.userId} />}
+              badge={badge(chosen)}
+              title={chosen.name}
+              subtitle={chosen.email}
+            />
+          ) : null}
+          <ChevronsUpDown
+            data-chevron
+            aria-hidden
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width)">
+          <DropdownMenuRadioGroup value={choice ?? ""} onValueChange={onChoose}>
+            {missingHint ? (
+              <DropdownMenuRadioItem value={hintChoice} className="gap-3 py-2">
+                <AccountRow
+                  avatar={<MissingAvatar />}
+                  badge="Requested"
+                  title={missingHint}
+                  subtitle="Not signed in on this browser"
+                />
+              </DropdownMenuRadioItem>
             ) : null}
-          </span>
-        </div>
-      ) : null}
-      <div
-        role="radiogroup"
-        aria-labelledby="cli-account-label"
-        className="divide-y border"
-      >
-        {accounts.map((account) => {
-          const checked = account.userId === selected?.userId
-          return (
-            <button
-              key={account.userId}
-              type="button"
-              role="radio"
-              aria-checked={checked}
-              disabled={disabled}
-              className={cn(
-                "flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60",
-                checked ? "bg-primary/6" : "hover:bg-accent/60"
-              )}
-              onClick={() => onSelect(account.userId)}
-            >
-              <UserAvatar name={account.name} userId={account.userId} />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2">
-                  <span className="truncate text-sm font-medium">
-                    {account.name}
-                  </span>
-                  {account === hinted ? (
-                    <span className="type-technical-label shrink-0 border border-primary/25 bg-primary/8 px-1.5 py-0.5 text-primary-ink">
-                      Requested
-                    </span>
-                  ) : null}
-                </span>
-                <span className="block truncate text-xs text-muted-foreground">
-                  {account.email}
-                </span>
-              </span>
-              <span
-                aria-hidden
-                className={cn(
-                  "grid size-4 shrink-0 place-items-center rounded-full border",
-                  checked
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-input"
-                )}
+            {accounts.map((account) => (
+              <DropdownMenuRadioItem
+                key={account.userId}
+                value={account.userId}
+                className="gap-3 py-2"
               >
-                {checked ? <Check className="size-3" strokeWidth={3} /> : null}
-              </span>
-            </button>
-          )
-        })}
-        {canAdd ? (
-          <a
-            href={addAccountHref(returnTo)}
-            className="flex items-center gap-3 px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none focus-visible:ring-inset"
-          >
-            <span className="grid size-8 place-items-center border border-dashed">
-              <UserRoundPlus className="size-4" />
-            </span>
-            Use another account
-          </a>
-        ) : null}
-      </div>
-      {selected && active && selected !== active ? (
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Only this CLI uses {selected.email}. Your Kiln tabs stay on{" "}
-          {active.email}.
+                <AccountRow
+                  avatar={
+                    <UserAvatar name={account.name} userId={account.userId} />
+                  }
+                  badge={badge(account)}
+                  title={account.name}
+                  subtitle={account.email}
+                />
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          {canAdd ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild className="gap-3 py-2">
+                <a href={addAccountHref(returnTo)}>
+                  <span className="grid size-6 shrink-0 place-items-center border border-dashed">
+                    <UserRoundPlus className="size-3.5" />
+                  </span>
+                  Use another account
+                </a>
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {several || canAdd ? (
+        <p className="text-xs text-muted-foreground">
+          Choosing an account here doesn't switch your Kiln tabs.
         </p>
       ) : null}
     </div>
+  )
+}
+
+/** One account, on one fixed-height row: in the trigger and the menu. */
+function AccountRow({
+  avatar,
+  badge,
+  subtitle,
+  title,
+}: {
+  avatar: React.ReactNode
+  badge: "Requested" | "Active" | null
+  subtitle: string
+  title: string
+}) {
+  return (
+    <>
+      {avatar}
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium">{title}</span>
+          {badge ? (
+            <span
+              className={cn(
+                "type-technical-label shrink-0 border px-1.5 py-0.5",
+                badge === "Requested"
+                  ? "border-primary/25 bg-primary/8 text-primary-ink"
+                  : "border-border text-muted-foreground"
+              )}
+            >
+              {badge}
+            </span>
+          ) : null}
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {subtitle}
+        </span>
+      </span>
+    </>
+  )
+}
+
+function MissingAvatar() {
+  return (
+    <span className="grid size-6 shrink-0 place-items-center border border-dashed text-muted-foreground">
+      <UserRound className="size-3.5" />
+    </span>
   )
 }
 
