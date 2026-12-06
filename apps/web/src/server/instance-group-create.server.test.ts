@@ -130,8 +130,10 @@ vi.mock("@/lib/realtime-source.server", () => ({
 // PostgreSQL Brick as the repository has it and a group that uses it.
 vi.mock("@/server/brick-catalogs.server", async () => {
   const { readFileSync } = await import("node:fs")
-  const { parse } = await import("yaml")
-  const { brickSchema } = await import("@workspace/contracts")
+  const { Result } = await import("effect")
+  const { brickSchema, parseYaml } = await import("@workspace/contracts")
+  const parse = (text: string) =>
+    Result.getOrThrow(parseYaml(text)) as Record<string, unknown>
   const postgres = brickSchema.parse({
     ...parse(
       readFileSync(
