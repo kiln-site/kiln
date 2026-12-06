@@ -62,7 +62,7 @@ import {
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import {
   HearthReloadCountdown,
-  HearthUpdateReload,
+  useHearthUpdateReload,
 } from "@/components/hearth-update-reload"
 import type { PublicKilnRelease } from "@/effect/github-releases"
 import type { InfraUpdateDialogView } from "@/components/infra-update-dialog-provider"
@@ -496,22 +496,23 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         exact: true,
         queryKey: queryKeys.updates,
       })
-      const preparingUpdates = updatePhases(update.targets).now.flatMap((target) =>
-        isTargetUpdating(activeRef.current, target)
-          ? []
-          : [
-              {
-                component: target.component,
-                name: target.name,
-                operationId: `preparing:${target.key}`,
-                phase: "Preparing",
-                previousVersion: target.currentVersion,
-                relayId: target.relayId ?? "preparing",
-                targetVersion: update.latestVersion,
-                targetKey: target.key,
-                versionName: update.latestVersionName,
-              } satisfies ActiveUpdate,
-            ]
+      const preparingUpdates = updatePhases(update.targets).now.flatMap(
+        (target) =>
+          isTargetUpdating(activeRef.current, target)
+            ? []
+            : [
+                {
+                  component: target.component,
+                  name: target.name,
+                  operationId: `preparing:${target.key}`,
+                  phase: "Preparing",
+                  previousVersion: target.currentVersion,
+                  relayId: target.relayId ?? "preparing",
+                  targetVersion: update.latestVersion,
+                  targetKey: target.key,
+                  versionName: update.latestVersionName,
+                } satisfies ActiveUpdate,
+              ]
       )
       for (const target of update.targets) {
         activityStore.setTargetFailure(target.key, null)
@@ -1086,8 +1087,10 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
     [handleOperationComplete, handleOperationReconnectingChange]
   )
 
+  useHearthUpdateReload(hearthCompletion !== null, open)
+
   return (
-    <HearthUpdateReload open={open} ready={hearthCompletion !== null}>
+    <>
       <ActiveUpdatePollers
         active={active}
         activityStore={activityStore}
@@ -1105,7 +1108,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
         onOpenChange={onOpenChange}
         onUpdate={handleUpdate}
       />
-    </HearthUpdateReload>
+    </>
   )
 })
 
@@ -1437,7 +1440,9 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
       releaseHistoryInfiniteQueryOptions().queryKey
     )
     const newest = history?.pages[0]?.releases
-    if (newest && !newest.some((release) => release.tag === latestTag)) {
+    // A page still loading may have been read before the check saved the
+    // release, so it's read again too.
+    if (!newest?.some((release) => release.tag === latestTag)) {
       void queryClient.invalidateQueries({
         exact: true,
         queryKey: queryKeys.releaseHistory,
@@ -1702,20 +1707,21 @@ const UpdaterCheckButton = React.memo(function UpdaterCheckButton({
     enabled: () => open && !updating && canRefetchSystemUpdateOverview(),
     notifyOnChangeProps: ["isFetching"],
   })
-  const refetchReleases = releasesQuery.refetch
   const queryClient = useQueryClient()
   // Hearth asks GitHub itself only every few minutes, so checking asks it
-  // now before reading the updates again.
+  // now, then reads everything the updater shows again, as reopening the
+  // page would: the releases, the targets, whether each can update, and the
+  // changelog.
   const checkMutation = useMutation({
     mutationFn: async () => {
       const { failed } = await checkForKilnReleases()
       // An update that started meanwhile holds the overview still.
       if (canRefetchSystemUpdateOverview()) {
         await Promise.all([
-          refetchReleases(),
-          queryClient.refetchQueries({
+          queryClient.invalidateQueries({ queryKey: queryKeys.updates }),
+          queryClient.invalidateQueries({
             exact: true,
-            queryKey: queryKeys.updates,
+            queryKey: queryKeys.releaseHistory,
           }),
         ])
       }
@@ -2842,8 +2848,7 @@ const LastCheckedLabel = React.memo(function LastCheckedLabel({
     activityStore.getBusySnapshot,
     activityStore.getBusySnapshot
   )
-  const enabled = () =>
-    open && !updating && canRefetchSystemUpdateOverview()
+  const enabled = () => open && !updating && canRefetchSystemUpdateOverview()
   // When Hearth last asked GitHub, which is what a check refreshes: by the
   // overview, or by the check the dialog ran after it.
   const { data: overviewCheckedAt } = useQuery({

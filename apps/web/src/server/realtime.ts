@@ -35,6 +35,7 @@ import type {
   RealtimeClientEvent,
 } from "@/lib/realtime-events"
 import { realtimeEventRefreshesHearth } from "@/lib/realtime-events"
+import { encodeHearthBuild } from "@/lib/hearth-build"
 import {
   encodeRealtimeHeartbeat,
   realtimeHeartbeatIntervalMs,
@@ -45,6 +46,7 @@ const maximumStreamBufferBytes = 256 * 1024
 const sessionValidationIntervalMs = 60_000
 const encoder = new TextEncoder()
 const heartbeatFrame = encodeRealtimeHeartbeat(encoder)
+const hearthBuildFrame = encodeHearthBuild(encoder)
 
 type RealtimeCursor = Pick<RealtimeSourceEvent, "epoch" | "sequence">
 
@@ -439,6 +441,8 @@ export async function openAuthorizedRealtimeStream(input: {
     {
       start(nextController) {
         controller = nextController
+        // A page built for another Hearth reloads (see `hearth-build.ts`).
+        tryEnqueue(hearthBuildFrame, true)
         // The stream is intentionally not replayed. Refresh active Hearth
         // collections on every connection so a mutation that happened while
         // this tab was disconnected cannot leave an Infinity-stale domain.
