@@ -1,6 +1,9 @@
+import { Option } from "effect"
+
 import { relayControlDialPath } from "@workspace/contracts"
 
 import { kilnPublicUrl } from "@/lib/environment"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 // Which side opens a Relay's control connection: Hearth dialing the Relay,
 // or the Relay dialing Hearth.
@@ -24,7 +27,9 @@ export interface RelayEndpoint {
  * when that's this machine's own loopback, which no Relay can dial.
  */
 export function hearthDialUrl(): string | null {
-  const configured = process.env.KILN_RELAY_DIAL_URL?.trim()
+  const configured = Option.getOrUndefined(
+    readHearthSetting(hearthSettings.relayDialUrl)
+  )
   const base = configured ? new URL(configured) : kilnPublicUrl()
   if (!configured && isLoopbackHost(base.hostname)) return null
   return new URL(relayControlDialPath, base.origin).href
@@ -44,21 +49,9 @@ export function relayControlEndpoint(relay: RelayEndpoint): RelayEndpoint {
     return relay
   }
 
-  const configured = process.env.KILN_RELAY_CONTROL_URL?.trim()
-  if (configured) {
-    const url = new URL(configured)
-    if (
-      (url.protocol !== "ws:" && url.protocol !== "wss:") ||
-      (url.pathname !== "/" && url.pathname !== "/v1/socket") ||
-      url.search ||
-      url.hash ||
-      url.username ||
-      url.password
-    ) {
-      throw new Error(
-        "KILN_RELAY_CONTROL_URL must be a WS/WSS origin or /v1/socket URL without credentials, query, or fragment"
-      )
-    }
+  const configured = readHearthSetting(hearthSettings.relayControlUrl)
+  if (Option.isSome(configured)) {
+    const url = new URL(configured.value)
     return {
       ...relay,
       hostname: url.hostname,
@@ -103,15 +96,11 @@ export function relayPairingOrigin({
 // KILN_RELAY_HOST/PORT name the environment-managed Relay's direct TLS
 // listener; only a Relay advertising that exact host is redirected to it.
 function managedRelayHost(): string | undefined {
-  return process.env.KILN_RELAY_HOST?.trim() || undefined
+  return Option.getOrUndefined(readHearthSetting(hearthSettings.relayHost))
 }
 
 function managedRelayPort(): number {
-  const port = Number(process.env.KILN_RELAY_PORT?.trim() || 4100)
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error("KILN_RELAY_PORT must be a valid TCP port")
-  }
-  return port
+  return readHearthSetting(hearthSettings.relayPort)
 }
 
 function effectiveWebSocketPort(url: URL): number {

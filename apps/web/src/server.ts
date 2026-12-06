@@ -68,7 +68,11 @@ import { startHearthMetrics, stopHearthMetrics } from "./lib/hearth-metrics"
 import { startRelayMetrics, stopRelayMetrics } from "./lib/relay-metrics"
 import { relayPassthroughUsages } from "./lib/relay-passthrough-limits.server"
 import { stopScheduleDeliveries } from "./server/schedule-deployment.server"
+import { checkHearthSettings } from "./lib/settings"
 
+// Before anything uses them, so a setting Hearth can't use stops it here,
+// naming the variable.
+checkHearthSettings()
 await migrateDatabase()
 await checkAuthSchema()
 // Before the app runtime starts, so telemetry carries the ID, and before

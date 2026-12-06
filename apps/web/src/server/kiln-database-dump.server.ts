@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { PassThrough, type Readable } from "node:stream"
 
-import { Cause, Effect, Stream } from "effect"
+import { Cause, Effect, Redacted, Stream } from "effect"
 import {
   createConnection,
   escape,
@@ -461,7 +461,7 @@ function openConnection(
         host: config.host,
         jsonStrings: true,
         multipleStatements: options.multipleStatements,
-        password: config.password,
+        password: Redacted.value(config.password),
         port: config.port,
         supportBigNumbers: true,
         timezone: "Z",

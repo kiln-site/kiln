@@ -27,6 +27,11 @@
       "types": "./dist/schedules.d.ts",
       "development": "./src/schedules.ts",
       "default": "./dist/schedules.js"
+    },
+    "./settings": {
+      "types": "./dist/settings.d.ts",
+      "development": "./src/settings.ts",
+      "default": "./dist/settings.js"
     }
   }
 }

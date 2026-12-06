@@ -21,7 +21,11 @@ import {
   loadBrickCatalogSource,
   type LoadedBrickCatalog,
 } from "@/lib/brick-catalog-source.server"
-import { kilnBrickCatalogUrl, kilnGitRepository } from "@/lib/environment"
+import {
+  configuredBrickCatalogUrl,
+  kilnBrickCatalogUrl,
+  kilnGitRepository,
+} from "@/lib/environment"
 import { runAppEffect } from "@/effect/runtime"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { exclusive, partKey, shared } from "@/operations/lanes"
@@ -477,9 +481,10 @@ async function loadDefaultCatalog() {
     promiseEffect(() =>
       loadBrickCatalogSource(kilnBrickCatalogUrl(), {
         allowFile: true,
-        distributionRepository: process.env.KILN_BRICKS_CATALOG_URL?.trim()
-          ? undefined
-          : kilnGitRepository(),
+        distributionRepository:
+          configuredBrickCatalogUrl() === null
+            ? kilnGitRepository()
+            : undefined,
       })
     ).pipe(
       Effect.tap((value) =>

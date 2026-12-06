@@ -4,22 +4,25 @@ import { mkdir, rm, writeFile } from "node:fs/promises"
 import { setPriority, tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { Context, Effect, Layer, Semaphore } from "effect"
+import { Context, Effect, Layer, Option, Semaphore } from "effect"
 import { z } from "zod"
 
 import { ExternalServiceError } from "@/effect/errors"
 import { ensuringPromise, recoverPromise } from "@/effect/promise"
 import { severityRank, type SecuritySeverity } from "@/lib/security"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 // Grype, which checks the inventories Relays send against its vulnerability
 // database. Hearth runs one Grype at a time, at the lowest CPU priority, and
 // keeps its database (about 3 GB, a 200 MB download) in
 // KILN_VULNERABILITY_DB_DIR.
 
-const grypePath = () => process.env.KILN_GRYPE_PATH?.trim() || "grype"
+const grypePath = () => readHearthSetting(hearthSettings.grypePath)
 const databaseDirectory = () =>
-  process.env.KILN_VULNERABILITY_DB_DIR?.trim() ||
-  join(tmpdir(), "kiln-vulnerability-db")
+  Option.getOrElse(
+    readHearthSetting(hearthSettings.vulnerabilityDatabaseDirectory),
+    () => join(tmpdir(), "kiln-vulnerability-db")
+  )
 
 const severities: Record<string, SecuritySeverity> = {
   critical: "critical",

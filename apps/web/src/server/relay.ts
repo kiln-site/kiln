@@ -81,7 +81,7 @@ import {
 import { relayFleetInstance, type RelayFleetSnapshot } from "@/lib/relay-fleet"
 import type { PersistedRelay } from "@/lib/relay-registry"
 import { listPersistedRelays } from "@/lib/relay-registry"
-import { resolveMclogsApiUrl } from "@/lib/mclogs"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import {
   isRelayUpdating,
@@ -880,7 +880,7 @@ function uploadLog(data: z.infer<typeof mclogsUploadInputSchema>) {
 const uploadLogEffect = Effect.fn("mclogs.upload")(function* (
   data: z.infer<typeof mclogsUploadInputSchema>
 ) {
-  const endpoint = resolveMclogsApiUrl(process.env.MCLOGS_API_URL)
+  const endpoint = readHearthSetting(hearthSettings.mclogsApiUrl)
   const timeout = AbortSignal.timeout(20_000)
   const response = yield* Effect.tryPromise({
     try: () =>

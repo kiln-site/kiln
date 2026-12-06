@@ -13,7 +13,7 @@ import { request as httpsRequest } from "node:https"
 import type { LookupFunction } from "node:net"
 import { TLSSocket } from "node:tls"
 import type { RowDataPacket } from "mysql2/promise"
-import { Clock, Effect, Result } from "effect"
+import { Clock, Effect, Option, Redacted, Result } from "effect"
 import { z } from "zod"
 
 import {
@@ -56,6 +56,7 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { relayPausedError } from "@/lib/relay-availability"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 const RELAY_PRIVATE_KEY_PURPOSE = "kiln-relay-client-private-key"
 
@@ -616,32 +617,20 @@ export async function renamePersistedRelay(
 
 export async function initializeRelayFromEnvironment(): Promise<PersistedRelay | null> {
   if ((await listPersistedRelays()).length > 0) return null
-  const token = process.env.KILN_RELAY_BOOTSTRAP_TOKEN?.trim()
-  const hostname = process.env.KILN_RELAY_HOST?.trim()
-  if (!token || !hostname) return null
-  if (Buffer.byteLength(token) < 32) {
-    throw new Error("KILN_RELAY_BOOTSTRAP_TOKEN must contain at least 32 bytes")
+  const configuredToken = readHearthSetting(hearthSettings.relayBootstrapToken)
+  const configuredHost = readHearthSetting(hearthSettings.relayHost)
+  if (Option.isNone(configuredToken) || Option.isNone(configuredHost)) {
+    return null
   }
-  const port = Number(process.env.KILN_RELAY_PORT?.trim() || 4100)
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error("KILN_RELAY_PORT must be a valid TCP port")
-  }
+  const token = Redacted.value(configuredToken.value)
+  const port = readHearthSetting(hearthSettings.relayPort)
   const clientNonce = randomBytes(32).toString("base64url")
-  const publicUrl = process.env.KILN_RELAY_PUBLIC_URL?.trim()
-    ? new URL(process.env.KILN_RELAY_PUBLIC_URL.trim())
-    : new URL(`https://${formatHost(hostname)}:${port}`)
-  if (
-    publicUrl.protocol !== "https:" ||
-    publicUrl.pathname !== "/" ||
-    publicUrl.search ||
-    publicUrl.hash ||
-    publicUrl.username ||
-    publicUrl.password
-  ) {
-    throw new Error(
-      "KILN_RELAY_PUBLIC_URL must be an HTTPS origin without credentials, a path, query, or fragment"
+  const publicUrl = new URL(
+    Option.getOrElse(
+      readHearthSetting(hearthSettings.relayPublicUrl),
+      () => `https://${formatHost(configuredHost.value)}:${port}`
     )
-  }
+  )
   const discovered = await getBootstrapDiscovery(
     new URL(`/v1/bootstrap?nonce=${encodeURIComponent(clientNonce)}`, publicUrl)
   )

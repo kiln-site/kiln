@@ -7,7 +7,7 @@ import {
   relayAuditRecordSchema,
   relayIdSchema,
 } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { Resend } from "resend"
 import { z } from "zod"
@@ -394,7 +394,9 @@ async function grantOrInvite(
   inviteUrl.searchParams.set("token", token)
   const delivery = emailDeliveryConfig()
   if (delivery) {
-    const response = await new Resend(delivery.apiKey).emails.send(
+    const response = await new Resend(
+      Redacted.value(delivery.apiKey)
+    ).emails.send(
       {
         from: delivery.from,
         to: [data.email],
