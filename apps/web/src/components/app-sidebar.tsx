@@ -820,6 +820,10 @@ const TunnelTabNavigation = React.memo(function TunnelTabNavigation({
   ))
 })
 
+const kilnSidebarDestinations = kilnDestinations.filter(
+  (destination) => !("sidebar" in destination)
+)
+
 // Kiln itself: Hearth and the services beside it, while one of its pages
 // is open, or when an administrator has nothing else to open.
 function SidebarKilnNavigation({
@@ -847,12 +851,13 @@ function SidebarKilnNavigation({
               capabilities={capabilities}
               selection={{ kind: "kiln", host }}
             />
-            {kilnDestinations.map((item) => (
+            {kilnSidebarDestinations.map((item) => (
               <SidebarMenuItem key={item.id}>
                 <SidebarMenuButton asChild tooltip={item.label}>
                   <Link
                     to={item.to}
-                    activeOptions={{ exact: true, includeSearch: false }}
+                    // Info stays lit on its tabs.
+                    activeOptions={{ includeSearch: false }}
                     activeProps={{ "data-active": true }}
                     preload="intent"
                   >

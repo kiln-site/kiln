@@ -49,6 +49,7 @@ import {
   useKilnHost,
   type KilnContainer,
 } from "@/components/kiln/kiln-presentation"
+import { KilnUnreported } from "@/components/kiln/kiln-workspace"
 import { useRestoreKiln } from "@/components/kiln/use-restore-kiln"
 import { OwnerCard } from "@/components/owner-card"
 import {
@@ -80,7 +81,7 @@ import type { KilnPlatformHost } from "@/server/platform"
 // the Relay's host, and a rail summing up the installation.
 export function KilnInfoPage() {
   const host = useKilnHost()
-  if (!host) return null
+  if (!host) return <KilnUnreported />
   const status = host.status
   return (
     <InfoPage rail={<KilnInfoRail host={host} />}>

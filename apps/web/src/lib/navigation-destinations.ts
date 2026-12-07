@@ -1,6 +1,7 @@
 import type { ComponentType } from "react"
 import {
   Bell,
+  BellRing,
   CalendarDays,
   CircleUserRound,
   CreditCard,
@@ -18,11 +19,14 @@ import {
   Palette,
   Rocket,
   ScrollText,
+  Settings2,
   ShieldAlert,
   SlidersHorizontal,
   SquareChevronRight,
   Table2,
   TerminalSquare,
+  Users,
+  Variable,
   Workflow,
 } from "lucide-react"
 import {
@@ -717,6 +721,9 @@ export type KilnDestinationId =
 
 export interface KilnDestination extends NavigationDestination {
   id: KilnDestinationId
+  // A tab of another destination, found from the command menu but left out
+  // of the sidebar.
+  sidebar?: false
 }
 
 // Kiln itself: Hearth, its database and cache, and the Traefik in front of
@@ -755,7 +762,8 @@ export const kilnDestinations = [
       "hosts",
     ],
     label: "Security",
-    to: "/kiln/security",
+    sidebar: false,
+    to: "/kiln/info/security",
   },
   {
     icon: Workflow,
@@ -796,6 +804,16 @@ export const kilnDestinations = [
     to: "/kiln/terminal",
   },
 ] as const satisfies ReadonlyArray<KilnDestination>
+
+// The tabs of Kiln's Info page.
+export const kilnInfoSections = [
+  { icon: LayoutDashboard, label: "Overview", to: "/kiln/info" },
+  { icon: Users, label: "Users", to: "/kiln/info/users" },
+  { icon: BellRing, label: "Alerts", to: "/kiln/info/alerts" },
+  { icon: Variable, label: "Variables", to: "/kiln/info/variables" },
+  { icon: ShieldAlert, label: "Security", to: "/kiln/info/security" },
+  { icon: Settings2, label: "Settings", to: "/kiln/info/settings" },
+] as const
 
 // Granted on the Relay itself.
 export function canAccessRelayPermission(
