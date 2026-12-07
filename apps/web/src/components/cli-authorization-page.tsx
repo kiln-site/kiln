@@ -49,6 +49,8 @@ type AuthorizationResult = "approved" | "denied" | null
 interface LinkableAccount {
   email: string
   name: string
+  /** None for the active account alone, whose picture the icon index has. */
+  pictureDigest?: string | null
   // The browser session to act as; none for the active account when this
   // browser holds no other.
   sessionId: string | null
@@ -366,7 +368,13 @@ function AccountChoice({
         >
           {chosen ? (
             <AccountRow
-              avatar={<UserAvatar name={chosen.name} userId={chosen.userId} />}
+              avatar={
+                <UserAvatar
+                  name={chosen.name}
+                  pictureDigest={chosen.pictureDigest}
+                  userId={chosen.userId}
+                />
+              }
               title={chosen.name}
               subtitle={chosen.email}
             />
@@ -387,7 +395,11 @@ function AccountChoice({
               >
                 <AccountRow
                   avatar={
-                    <UserAvatar name={account.name} userId={account.userId} />
+                    <UserAvatar
+                      name={account.name}
+                      pictureDigest={account.pictureDigest}
+                      userId={account.userId}
+                    />
                   }
                   title={account.name}
                   subtitle={account.email}
