@@ -60,7 +60,7 @@ function KilnWorkspaceBoundary({ children }: { children: React.ReactNode }) {
 
 export function KilnUnreported() {
   return (
-    <section className="grid min-h-0 flex-1 place-items-center bg-card px-6 text-center">
+    <section className="grid min-h-0 flex-1 place-items-center overflow-y-auto bg-card px-6 text-center">
       <div className="max-w-md">
         <HearthMark className="mx-auto mb-4 size-11 opacity-70" />
         <p className="type-card-title">No Relay reports Kiln's services</p>
