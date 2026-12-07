@@ -389,6 +389,10 @@ if (process.argv[2] === "platform" && process.argv[3] === "environment") {
       ),
     reportCliFailure
   )
+  // Exiting drops what a pipe hasn't taken yet, so the lines go out first.
+  await new Promise<void>((written) =>
+    process.stdout.write("", () => written())
+  )
   process.exit()
 }
 const advertisedHostSource = await discoverRelayAdvertisedHost(config)
