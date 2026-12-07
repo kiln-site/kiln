@@ -656,6 +656,10 @@ describe("moving a Kiln under the Relay that serves it", () => {
       mode: "hearth",
       traefikImage: "traefik:v3.1",
     })
+    // What the Relay had, for going back to it.
+    expect(
+      JSON.parse(await readFile(`${relay.proxy}.before-platform`, "utf8"))
+    ).toMatchObject({ mode: "coolify" })
     // The old containers aren't Kiln's, and the old database is the way back.
     expect(await run(readHostedKiln(relay.state, "coolify-kiln"))).toBeNull()
     await run(loadInstallationId(relay.config, relay.state))
@@ -715,6 +719,11 @@ describe("moving a Kiln under the Relay that serves it", () => {
 
     fakeDocker.programFailures.delete("mysql")
     await relay.restore()
+
+    // What the Relay had before the first run, for going back to it.
+    expect(
+      JSON.parse(await readFile(`${relay.proxy}.before-platform`, "utf8"))
+    ).toMatchObject({ mode: "coolify" })
 
     expect(await relay.record()).toMatchObject({ phase: "ready" })
     expect(fakeDocker.container(names.database)?.executedSql.at(-1)).toContain(

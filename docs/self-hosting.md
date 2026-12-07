@@ -562,7 +562,8 @@ database and its volume stay as they were, a way back. It forgets the old
 Hearth's containers, so neither it nor Kiln's backups take them for Kiln's
 services anymore, and sets the proxy mode saved in `/data/proxy.json` to the one
 it's started with (`KILN_RELAY_PROXY`, `hearth` unless set), keeping the Traefik
-image and ACME email chosen there: run the Relay with the same
+image and ACME email chosen there and what was there as
+`/data/proxy.json.before-platform`: run the Relay with the same
 `KILN_RELAY_PROXY` afterwards. The installation record is written last, so if
 it fails, run it again. Hearth starts once the Relay runs in platform mode.
 

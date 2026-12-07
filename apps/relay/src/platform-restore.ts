@@ -654,24 +654,32 @@ const refuseWhileVolumeShared = Effect.fnUntraced(function* (
  * written, and one that ran beside a Kiln something else ran may have had
  * another, such as Coolify's proxy terminating its TLS. Kiln's platform
  * Relay runs in the mode it's started with, so the saved mode becomes that;
- * the Traefik image and ACME email chosen stay. Settings it can't read are
- * left for the Relay to report as it starts.
+ * the Traefik image and ACME email chosen stay. What was there is kept as
+ * `proxy.json.before-platform`, for the Relay it was to go back to, by the
+ * first run, since a run again finds what an earlier one wrote. Without one,
+ * there were no settings. Settings it can't read are left for the Relay to
+ * report as it starts.
  */
 const adoptProxyMode = Effect.fnUntraced(function* (
   config: Pick<RelayConfig, "dataDirectory" | "proxyMode">
 ) {
   const path = join(config.dataDirectory, "proxy.json")
+  const before = `${path}.before-platform`
   const text = yield* readOptional(() => readFile(path, "utf8"))
   if (text === null) return
+  const kept = yield* readOptional(() => readFile(before, "utf8"))
   const parsed = Result.try(() => JSON.parse(text) as unknown)
-  if (Result.isFailure(parsed)) return
-  const saved = relayProxySettingsSchema.safeParse(parsed.success)
-  if (!saved.success || saved.data.mode === config.proxyMode) return
-  yield* writeFileAtomic(
-    path,
-    `${JSON.stringify({ ...saved.data, mode: config.proxyMode }, null, 2)}\n`,
-    0o600
-  ).pipe(
+  const saved = Result.isFailure(parsed)
+    ? null
+    : relayProxySettingsSchema.safeParse(parsed.success)
+  const adopted =
+    saved?.success && saved.data.mode !== config.proxyMode
+      ? `${JSON.stringify({ ...saved.data, mode: config.proxyMode }, null, 2)}\n`
+      : null
+  yield* Effect.all([
+    kept === null ? writeFileAtomic(before, text, 0o600) : Effect.void,
+    adopted === null ? Effect.void : writeFileAtomic(path, adopted, 0o600),
+  ]).pipe(
     Effect.mapError(
       (cause) =>
         new PlatformError({
