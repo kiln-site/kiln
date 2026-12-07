@@ -11,6 +11,12 @@ export interface BrowserAccount {
   active: boolean
   email: string
   name: string
+  /**
+   * The digest of the account's picture, or null without one. Another
+   * account's picture is missing from the active one's icon index, so this
+   * versions its URL, and a new picture shows at once.
+   */
+  pictureDigest: string | null
   sessionId: string
   userId: string
 }

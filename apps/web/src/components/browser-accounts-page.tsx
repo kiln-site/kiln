@@ -103,6 +103,11 @@ export function BrowserAccountsPage({
             >
               <UserAvatar
                 name={account.name}
+                // The icon index has the active account's own picture,
+                // current at once, but not the others'.
+                pictureDigest={
+                  account.active ? undefined : account.pictureDigest
+                }
                 userId={account.userId}
               />
               <span className="min-w-0 flex-1">

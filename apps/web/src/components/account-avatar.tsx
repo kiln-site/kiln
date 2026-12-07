@@ -4,11 +4,17 @@ import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { IconImage, useUserPictureUrl } from "@/components/icon-image"
+import { iconUrl } from "@/lib/icons"
 
 interface UserAvatarProps {
   className?: string
   fallbackClassName?: string
   name: string
+  /**
+   * The picture's digest when the caller knows it, null for none; otherwise
+   * the icon index says, or for someone it doesn't list, their user ID.
+   */
+  pictureDigest?: string | null
   size?: "default" | "sm" | "lg"
   /** Whose picture to show; initials without one. */
   userId?: string | null
@@ -26,10 +32,17 @@ export const UserAvatar = React.memo(function UserAvatar({
   className,
   fallbackClassName,
   name,
+  pictureDigest,
   size = "sm",
   userId,
 }: UserAvatarProps) {
-  const pictureUrl = useUserPictureUrl(userId)
+  const known = pictureDigest !== undefined
+  const indexedUrl = useUserPictureUrl(known ? null : userId)
+  const pictureUrl = !known
+    ? indexedUrl
+    : userId && pictureDigest
+      ? iconUrl({ kind: "user", id: userId }, pictureDigest)
+      : null
   return (
     <Avatar
       aria-hidden="true"

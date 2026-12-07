@@ -126,6 +126,61 @@ describeMysql("browser accounts", () => {
     )
 
     it.effect(
+      "lists another account's picture as it is now",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* seedAccount("alice")
+          yield* seedAccount("bob")
+          const browser = new Browser()
+          yield* Effect.promise(() => browser.signIn("alice@example.test"))
+          yield* Effect.promise(() => browser.signIn("bob@example.test"))
+          const [
+            { runAppEffect },
+            { saveIconEffect },
+            { listBrowserAccounts },
+          ] = yield* Effect.promise(() =>
+            Promise.all([
+              import("@/effect/runtime"),
+              import("@/effect/icons"),
+              import("@/lib/browser-accounts.server"),
+            ])
+          )
+          // Bob's own icon index leaves Alice's picture out, so the list
+          // names the one she has now.
+          const pictures = () =>
+            listBrowserAccounts(browser.headers()).then((accounts) =>
+              Object.fromEntries(
+                accounts.map(({ pictureDigest, userId }) => [
+                  userId,
+                  pictureDigest,
+                ])
+              )
+            )
+          const choose = (image: string) =>
+            runAppEffect(
+              "test.icons.save",
+              saveIconEffect({ kind: "user", id: "alice" }, "custom", {
+                contentType: "image/png",
+                image: Buffer.from(image),
+                origin: { type: "upload" },
+              })
+            )
+
+          yield* Effect.promise(() => choose("first"))
+          const before = yield* Effect.promise(pictures)
+          yield* Effect.promise(() => choose("second"))
+          const after = yield* Effect.promise(pictures)
+
+          expect(before.bob).toBeNull()
+          expect(before.alice).toEqual(expect.any(String))
+          expect(after.alice).toEqual(expect.any(String))
+          expect(after.alice).not.toBe(before.alice)
+        }),
+      { timeout: 30_000 }
+    )
+
+    it.effect(
       "switches only to accounts signed in on the same browser",
       () =>
         Effect.gen(function* () {

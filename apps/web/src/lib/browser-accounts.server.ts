@@ -1,5 +1,8 @@
 import { parseCookies } from "better-auth/cookies"
+import { Effect } from "effect"
 
+import { shownIconDigestEffect } from "@/effect/icons"
+import { runAppEffect } from "@/effect/runtime"
 import { auth, type AuthSession } from "@/lib/auth"
 import {
   authenticatedUserFromSession,
@@ -33,18 +36,26 @@ export async function listBrowserAccounts(
   if (unremembered) await rememberActiveBrowserAccount(headers)
   // An account signed in past the browser limit stays active without being
   // remembered for switching.
-  const listed = unremembered ? [...sessions, current] : sessions
-  return listed
-    .sort((left, right) =>
+  const listed = (unremembered ? [...sessions, current] : sessions).sort(
+    (left, right) =>
       left.user.id < right.user.id ? -1 : left.user.id > right.user.id ? 1 : 0
+  )
+  const pictureDigests = await runAppEffect(
+    "browserAccounts.pictures",
+    Effect.forEach(
+      listed,
+      ({ user }) => shownIconDigestEffect({ kind: "user", id: user.id }),
+      { concurrency: "unbounded" }
     )
-    .map(({ session, user }): BrowserAccount => ({
-      active: session.id === current?.session.id,
-      email: user.email,
-      name: resolveDisplayName(user.name, user.email),
-      sessionId: session.id,
-      userId: user.id,
-    }))
+  )
+  return listed.map(({ session, user }, index): BrowserAccount => ({
+    active: session.id === current?.session.id,
+    email: user.email,
+    name: resolveDisplayName(user.name, user.email),
+    pictureDigest: pictureDigests[index],
+    sessionId: session.id,
+    userId: user.id,
+  }))
 }
 
 /**
