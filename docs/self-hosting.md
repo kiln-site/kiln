@@ -774,12 +774,15 @@ rename it first.
 The old Relay's `KILN_RELAY_RESOURCE_NAMESPACE` must be the installer's
 `--namespace`. It says so when the old container is there to read; without it,
 the restore checks the namespace the backup recorded, and says which to give.
-A `--namespace` no Relay here has restores Kiln beside them instead, as a Relay
-of its own on a new volume. Without the old Relay's container the installer
-can't take its other settings, so give them as you noted them: `--game-host`,
-`--sftp-port` (as `ADDRESS:PORT` if it was published on one address), and
-`--env KILN_RELAY_RESERVED_MEMORY=…`; it asks before going on (`--yes` goes
-on). Then it:
+A `--namespace` no Relay here has restores Kiln beside the Relays running here
+instead, as a Relay of its own on a new volume; a stopped Relay is always taken
+as the one to move under, so remove one that isn't first. Without the old
+Relay's container the installer can't take its other settings, so give them as
+you noted them. It needs `--sftp-port`, since it won't guess whether to open a
+port: the host port the old Relay published SFTP on, as `ADDRESS:PORT` if on
+one address, or `none` if it didn't publish it. Give `--game-host` and
+`--env KILN_RELAY_RESERVED_MEMORY=…` too if it had them; it asks before going
+on (`--yes` goes on). Then it:
 
 1. Takes from the old Relay's container what it was started with, unless an
    option gives it, and says what it took: where players connect to game
@@ -877,7 +880,11 @@ again later, take a new backup first.
 With Compose, an old stack from [Kiln's old compose.yaml](#from-kilns-old-composeyaml)
 on this machine moves the same way: `docker compose stop` it, which keeps the
 Relay's container for the installer to find, and run the installer; `compose.yaml`
-doesn't run the result. Running the platform Relay from `compose.yaml` instead
+doesn't run the result. Docker starts a stopped container again as it restarts
+when its restart policy is `always`, which would run the old Hearth beside the
+new one. Kiln's old `compose.yaml` used `unless-stopped`, which doesn't; if
+yours says `always`, turn it off for the old stack before moving, with
+`docker update --restart no $(docker compose ps -aq)`. Running the platform Relay from `compose.yaml` instead
 is done by hand, with none of the installer's checks or the settings it takes
 from the old Relay: make its volume the old Relay's (an external volume of that
 name), keep the old Relay's `KILN_RELAY_RESOURCE_NAMESPACE`, game host and

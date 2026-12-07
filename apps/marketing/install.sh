@@ -52,7 +52,8 @@ sftp_given=0
 # Relay Kiln moves under; empty for every address.
 sftp_bind=""
 sftp_bind_given=0
-# Empty when a Relay Kiln moves under didn't publish SFTP, so this doesn't.
+# Empty for --sftp-port none, or when a Relay Kiln moves under didn't
+# publish SFTP, so this doesn't.
 sftp_publish=1
 assume_yes=0
 install_docker_allowed=1
@@ -114,7 +115,7 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
   --bind ADDRESS     Host address Kiln listens on (default: all)
   --sftp-port PORT   Host port for SFTP (default: 2022). ADDRESS:PORT
                      publishes it on that one address, such as
-                     127.0.0.1:2022
+                     127.0.0.1:2022, and none doesn't publish it
   --namespace NAME   Prefix for every container, volume, and network, to run
                      beside another Kiln on the same machine
   --node             Add this machine to an existing Kiln: start only a
@@ -270,8 +271,13 @@ if [ -n "$join" ]; then
   esac
 fi
 
-# An address before the port publishes SFTP on that one address.
+# An address before the port publishes SFTP on that one address, and none
+# leaves it unpublished.
 case "$sftp_port" in
+  none)
+    sftp_publish=""
+    sftp_port=2022
+    ;;
   *:*)
     sftp_bind=${sftp_port%:*}
     sftp_port=${sftp_port##*:}
@@ -280,7 +286,7 @@ case "$sftp_port" in
 esac
 case "$sftp_port" in
   "" | *[!0-9]*)
-    printf 'kiln: --sftp-port takes a port, or an address and a port such as 127.0.0.1:2022.\n' >&2
+    printf 'kiln: --sftp-port takes a port, an address and a port such as 127.0.0.1:2022, or none.\n' >&2
     exit 1
     ;;
 esac
@@ -996,7 +1002,7 @@ start_node_relay() {
   run_relay \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$volume:/data" \
-    $relay_port --publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022" \
+    $relay_port ${sftp_publish:+--publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022"} \
     --env KILN_RELAY_HOST="$relay_host" \
     ${proxy:+--env KILN_RELAY_PROXY="$proxy"} \
     ${public_route:+--env KILN_RELAY_PUBLIC_ROUTE="$public_route"} \
@@ -1435,12 +1441,15 @@ find_relay_data() {
 # operator is asked to give them.
 take_relay_settings() {
   if [ "$move" -eq 1 ] && [ -z "$old_relay" ]; then
+    # Publishing it where it wasn't would open a port, and not publishing it
+    # where it was would break it, so this takes neither on a guess.
+    [ "$sftp_given" -eq 1 ] ||
+      fail "The Relay that ran on $volume isn't here anymore, so this can't read whether it published SFTP, or where. Run this again with --sftp-port giving the host port it had (2022 unless it was changed, or ADDRESS:PORT if it was on one address), or --sftp-port none if it didn't publish SFTP."
     say "  The Relay that ran on $volume isn't here anymore, so this can't"
     say "  read what it was started with. Give the same as it had:"
     say "  --namespace (its KILN_RELAY_RESOURCE_NAMESPACE, which names what"
-    say "  it runs), --game-host, --sftp-port (with the address, if it was"
-    say "  published on one), and its memory settings with --env. Coolify"
-    say "  shows them in the Relay resource's settings."
+    say "  it runs), --game-host, and its memory settings with --env."
+    say "  Coolify shows them in the Relay resource's settings."
     asked=1
     confirm "Go on with the options given?" ||
       fail "Run this again with the Relay's settings, and --yes to go on without asking."
