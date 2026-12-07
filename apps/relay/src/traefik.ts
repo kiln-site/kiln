@@ -336,11 +336,12 @@ export function traefikDynamicConfiguration(
   databaseNames: ReadonlyArray<DatabaseCertificateName> = []
 ): string {
   const resources = relayResourceNames(config)
-  // Only a Relay in Traefik mode is itself reached through Traefik, and only
-  // its routes are; Hearth's, in platform mode, is the edge's own.
+  // Only a Relay in Traefik mode is itself reached through Traefik. Its
+  // routes are served there too, and on the Relay that runs Kiln, whose
+  // Traefik serves the machine's routes beside Hearth's.
   const relayRouted =
     config.proxyMode === "traefik" && isTraefikHostname(config.advertisedHost)
-  const served = config.proxyMode === "traefik" ? routes : []
+  const served = traefikServesWebRoutes(config) ? routes : []
   const ipHost = traefikIpHost(config, settings.traefikImage)
   const relayTls =
     relayRouted && ipHost === config.advertisedHost
@@ -394,7 +395,7 @@ export function traefikDynamicConfiguration(
   // A router of its own is how Traefik asks for a database's names'
   // certificates, one for each, as for a route's; its gate serves them. A
   // name that doesn't resolve yet is left out, as a route's is.
-  if (config.proxyMode === "traefik") {
+  if (traefikServesWebRoutes(config)) {
     for (const { databaseId, hostnames } of databaseNames) {
       const requested = hostnames.filter((name) => certificates.requests(name))
       if (requested.length === 0) continue
@@ -472,6 +473,21 @@ export function traefikDynamicConfiguration(
   }
   lines.push("")
   return `${lines.join("\n")}\n`
+}
+
+/**
+ * Whether the bundled Traefik serves the Relay's web routes and gets public
+ * databases' certificates: in Traefik mode, or on the Relay that runs Kiln,
+ * whose Traefik in front of Hearth serves them too while the Relay stays in
+ * Hearth mode.
+ */
+export function traefikServesWebRoutes(
+  config: Pick<RelayConfig, "platformEdge" | "proxyMode">
+): boolean {
+  return (
+    config.proxyMode === "traefik" ||
+    (config.proxyMode === "hearth" && config.platformEdge !== null)
+  )
 }
 
 /** Whether this Relay could be reached through the bundled Traefik at all. */

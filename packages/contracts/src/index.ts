@@ -2082,6 +2082,10 @@ export const relayProxyDiagnosticsSchema = z
     publicReachability: z.enum(["unknown", "reachable", "unreachable"]),
     status: z.enum(["blocked", "disabled", "hearth", "ready", "starting"]),
     warnings: z.array(z.string()),
+    // Whether App domains and game server web routes are served: by the
+    // Relay's own Traefik or Coolify's, or, on the Relay that runs Kiln in
+    // Hearth mode, by the Traefik in front of Hearth.
+    webRoutes: z.boolean(),
   })
   .strict()
 

@@ -1,7 +1,10 @@
-import { relayInstanceWebRoutesSchema } from "@workspace/contracts"
+import { parseYaml, relayInstanceWebRoutesSchema } from "@workspace/contracts"
+import { Result } from "effect"
 import { describe, expect, it } from "vite-plus/test"
 
 import type { RelayStoredWebRoute } from "./effect/state.js"
+import { testRelayConfig } from "./test/fixtures.js"
+import { traefikDynamicConfiguration } from "./traefik.js"
 
 const route: RelayStoredWebRoute = {
   hostname: "donutsmp.example.com",
@@ -23,5 +26,49 @@ describe("web route rules", () => {
         { ...route, path: "/map`) || Host(`relay.example.com`)" },
       ])
     ).toThrow("routing metacharacters")
+  })
+})
+
+describe("the Traefik in front of Hearth", () => {
+  const gate = { requests: () => true, retry: 0, version: 0 }
+
+  function routers(platform: boolean) {
+    const config = testRelayConfig("/data", {
+      KILN_RELAY_HOST: "kiln-relay",
+      KILN_RELAY_PROXY: "hearth",
+    })
+    if (platform) {
+      config.platformEdge = {
+        host: "kiln.example.com",
+        network: "kiln-platform",
+        upstream: "http://kiln-hearth:3000",
+      }
+    }
+    const configuration = Result.getOrThrow(
+      parseYaml(
+        traefikDynamicConfiguration(
+          config,
+          [route],
+          { acmeEmail: null, mode: "hearth", traefikImage: "traefik:v3.7.13" },
+          gate
+        )
+      )
+    ) as { http: { routers: Record<string, { rule: string }> | null } }
+    return Object.entries(configuration.http.routers ?? {})
+  }
+
+  // Regression: the Relay that runs Kiln stays in Hearth mode, and its
+  // Traefik served only Hearth, so Apps on the same machine had no domains.
+  it("serves the machine's web routes beside Hearth, but not the Relay itself", () => {
+    const served = routers(true)
+    expect(served.map(([name]) => name)).toContain("kiln-hearth")
+    expect(
+      served.some(([, router]) => router.rule.includes(route.hostname))
+    ).toBe(true)
+    expect(served.some(([name]) => name.startsWith("kiln-relay"))).toBe(false)
+  })
+
+  it("serves nothing for a Relay in Hearth mode without it", () => {
+    expect(routers(false)).toEqual([])
   })
 })

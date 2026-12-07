@@ -129,6 +129,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
           publicReachability: "unknown",
           status: mode === "traefik" ? "ready" : "hearth",
           warnings: [],
+          webRoutes: mode === "traefik",
         },
       }
     }

@@ -363,6 +363,7 @@ function answer(
           publicReachability: "unknown",
           status: relay.proxyRuns ? "ready" : "starting",
           warnings: [],
+          webRoutes: true,
         },
       }
     case "instance.network.routes.check":

@@ -185,9 +185,10 @@ throughout:
    where browsers now reach it when it reconnects.
 
 If any step before the last fails, Traefik is removed and the Relay carries
-on as it was, with no restart. Relays with private addresses aren't tried,
-and neither is one installed with `--proxy hearth` unless someone asks from
-its page. A Relay whose port 4100 is published can't use its Traefik, so it
+on as it was, with no restart. The Relay that runs Kiln needs no route of its
+own: the Traefik in front of Hearth already serves its domains. Relays with
+private addresses aren't tried, and neither is one installed with
+`--proxy hearth` unless someone asks from its page. A Relay whose port 4100 is published can't use its Traefik, so it
 needs the install command run again first. Kiln looks once, when the Relay is added, and doesn't look again by
 itself, since moving a Relay restarts it.
 
@@ -263,8 +264,11 @@ port, the Relay also runs `kiln-traefik` on ports 80 and 443 and joins it to
 that network. It routes the host in `KILN_URL` to Hearth with a Let's Encrypt
 certificate: from the six-day profile, and served by default, when the host
 is an IP address, since browsers send no name for one. The Relay itself
-stays in `hearth` proxy mode. If the ports are taken, the Relay logs it and
-Hearth is still at its own port.
+stays in `hearth` proxy mode, so Hearth keeps reaching it on Kiln's network,
+and the same Traefik serves the machine's App domains and game server web
+routes and gets public databases' certificates, as a Relay's own Traefik
+does. If the ports are taken, the Relay logs it and Hearth is still at its
+own port.
 
 Containers carry Kiln's `io.kiln.installation` and `io.kiln.resource` labels,
 which platform backups and Kiln's updates find them by, plus
