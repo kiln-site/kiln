@@ -225,6 +225,10 @@ The old containers stop first instead when two copies can't run together:
   Volumes section: two copies would write to the same data;
 - a Compose service keeps data in a volume, named or declared by its image,
   as databases do: two copies would share or lose it;
+- a Compose service binds a path on the node read-write, such as
+  `./state:/data` in the app's folder: two copies would write to the same
+  files. A path in a repository's checkout doesn't count, since each
+  deployment has its own;
 - a Compose service uses another network mode;
 - the node hasn't the memory to hold both copies at once.
 

@@ -2114,7 +2114,11 @@ export class AppDriver {
     let file = input.config.compose
     let projectDirectory = directory
     const binds = [{ host: hostDirectory, relay: directory }]
+    // The checkout is this deployment's alone, so the running copy can't
+    // write to what it binds from there.
+    let ownCheckout: string | null = null
     if (checkout && input.github) {
+      ownCheckout = checkout
       const found = await checkoutFile(checkout, input.github.path)
       if (!found) {
         throw new Error(`The repository has no file at ${input.github.path}`)
@@ -2193,7 +2197,7 @@ export class AppDriver {
           const running = previous.some((container) => container.running)
           const blocker =
             mountsRollingBlocker(mounts) ??
-            composeRollingBlocker(normalized, tailscale)
+            composeRollingBlocker(normalized, tailscale, ownCheckout)
           if (running && blocker) {
             log(`Stopping the running containers first, since ${blocker}`)
           }
@@ -3516,16 +3520,34 @@ function composeHostPorts(project: ComposeProject): Array<HostPort> {
 }
 
 // Why two copies of a Compose project can't run side by side, if they
-// can't: they would share or lose a volume's data, fight over a host port
-// or Tailscale address, or share another container's network.
+// can't: they would share or lose a volume's data, both write to a path on
+// the node, fight over a host port or Tailscale address, or share another
+// container's network. A path in the deployment's own checkout is new to it.
 function composeRollingBlocker(
   project: ComposeProject,
-  tailscale: ReadonlyArray<{ service: string }>
+  tailscale: ReadonlyArray<{ service: string }>,
+  checkout: string | null
 ): string | null {
+  const shared = (source: unknown) =>
+    !(
+      checkout !== null &&
+      typeof source === "string" &&
+      (source === checkout || source.startsWith(`${checkout}/`))
+    )
   for (const [name, service] of Object.entries(project.services ?? {})) {
     // Even read-only: a rolled project names its own volumes anew.
     if (service.volumes?.some((volume) => volume.type === "volume")) {
       return `${name} keeps data in a volume`
+    }
+    if (
+      service.volumes?.some(
+        (volume) =>
+          volume.type === "bind" &&
+          volume.read_only !== true &&
+          shared(volume.source)
+      )
+    ) {
+      return `${name} writes to a path on the node`
     }
     if (service.ports?.some((port) => port.published !== undefined)) {
       return `${name} publishes ports on the Relay`

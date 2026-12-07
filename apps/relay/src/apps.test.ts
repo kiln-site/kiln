@@ -171,6 +171,47 @@ describe("rolling deployments", () => {
     })
     expect(appContainers()).toHaveLength(1)
   })
+
+  // Two Prometheus containers on one state folder: the new one can't take
+  // the old one's lock, so it must wait for the old one to stop.
+  it("stops a Compose App's running containers first when a service binds a path on the node read-write", async () => {
+    const removeCompose = await composeConfigCommand()
+    const harness = await createdApp()
+    const compose = (readOnly: boolean, image = "nginx:alpine") =>
+      [
+        "services:",
+        "  prometheus:",
+        `    image: ${image}`,
+        "    volumes:",
+        "      - type: bind",
+        "        source: /srv/state/prometheus",
+        "        target: /prometheus",
+        ...(readOnly ? ["        read_only: true"] : []),
+        "",
+      ].join("\n")
+    fakeDocker.images.set("nginx:stable", {})
+    await deploy(harness, { compose: compose(false), sourceType: "compose" })
+
+    const writing = await deploy(harness, {
+      compose: compose(false, "nginx:stable"),
+      sourceType: "compose",
+    })
+    expect(writing.deployment).toMatchObject({
+      rolling: false,
+      state: "succeeded",
+    })
+
+    const reading = await deploy(harness, {
+      compose: compose(true),
+      sourceType: "compose",
+    })
+    expect(reading.deployment).toMatchObject({
+      rolling: true,
+      state: "succeeded",
+    })
+    expect(appContainers()).toHaveLength(1)
+    await removeCompose()
+  })
 })
 
 // An App's Brick says how to tell it is ready, and its configuration
