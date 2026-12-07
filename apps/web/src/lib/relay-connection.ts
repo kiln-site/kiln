@@ -405,6 +405,19 @@ export function isRelayUpdating(relayId: string): boolean {
   )
 }
 
+/** Whether a Relay reports Hearth's own update running. */
+export function isHearthUpdating(): boolean {
+  for (const reported of relayUpdates.values()) {
+    if (
+      reported.expired === undefined &&
+      reported.updates.some(isRunningHearthUpdate)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * The updates a Relay reported, running or finished, or null when it hasn't
  * reported any to this Hearth process or predates reporting them.
@@ -431,6 +444,7 @@ export function relayUpdateReportState(
 
 function rememberRelayUpdates(relayId: string, node: RelayNode): void {
   const wasUpdating = isRelayUpdating(relayId)
+  const wasHearthUpdating = isHearthUpdating()
   const previous = relayUpdates.get(relayId)
   clearTimeout(previous?.expiry)
   if (node.updates) {
@@ -439,16 +453,26 @@ function rememberRelayUpdates(relayId: string, node: RelayNode): void {
     relayUpdates.delete(relayId)
   }
   if (isRelayUpdating(relayId) !== wasUpdating) publishRelayState(relayId)
+  if (isHearthUpdating() !== wasHearthUpdating) publishHearthUpdateState()
 }
 
-// A Relay that goes away mid-update stops counting as updating after a
-// while, and that is announced then.
+// A Relay that goes away mid-update, its own or Hearth's, stops counting as
+// updating after a while, and that is announced then.
 function noteRelayUpdatesAbsent(relayId: string): void {
   const reported = relayUpdates.get(relayId)
-  if (!reported || reported.expiry || !isRelayUpdating(relayId)) return
+  if (
+    !reported ||
+    reported.expiry ||
+    (!isRelayUpdating(relayId) &&
+      !reported.updates.some(isRunningHearthUpdate))
+  ) {
+    return
+  }
   reported.expiry = setTimeout(() => {
+    const wasHearthUpdating = isHearthUpdating()
     reported.expired = true
     if (relayUpdates.get(relayId) === reported) publishRelayState(relayId)
+    if (isHearthUpdating() !== wasHearthUpdating) publishHearthUpdateState()
   }, ABSENT_RELAY_UPDATE_MS)
   reported.expiry.unref()
 }
@@ -464,6 +488,10 @@ function isRunningRelayUpdate(update: RelaySystemUpdate): boolean {
   return update.component === "relay" && update.status === "running"
 }
 
+function isRunningHearthUpdate(update: RelaySystemUpdate): boolean {
+  return update.component === "hearth" && update.status === "running"
+}
+
 function publishRelayState(relayId: string): void {
   publishRealtimeChange({
     relayId,
@@ -473,6 +501,25 @@ function publishRelayState(relayId: string): void {
         : "unreachable",
     type: "relay.state",
     updating: isRelayUpdating(relayId),
+  })
+  publishRelayUpdateIndicator(relayId)
+}
+
+// The sidebar's update button follows each Relay's update, version and
+// reachability, and Hearth's own update for admins.
+function publishRelayUpdateIndicator(relayId: string): void {
+  publishRealtimeChange({
+    audience: { kind: "relays", relayIds: [relayId] },
+    topics: ["updates"],
+    type: "hearth.invalidate",
+  })
+}
+
+function publishHearthUpdateState(): void {
+  publishRealtimeChange({
+    audience: { kind: "platform-admins" },
+    topics: ["updates"],
+    type: "hearth.invalidate",
   })
 }
 
@@ -1003,7 +1050,9 @@ class RelayConnection {
         ),
         Effect.tap((recorded) =>
           Effect.sync(() => {
+            const changed = recorded !== this.#recordedVersion
             this.#recordedVersion = recorded
+            if (changed) publishRelayUpdateIndicator(id)
           })
         ),
         Effect.catchCause((cause) =>
@@ -2506,6 +2555,7 @@ class RelayConnection {
         type: "relay.state",
         updating: isRelayUpdating(this.#relay.id),
       })
+      publishRelayUpdateIndicator(this.#relay.id)
     }
     if (becameAuthenticated) {
       // The Relay keeps its own pause. Tell it whether this Hearth holds it

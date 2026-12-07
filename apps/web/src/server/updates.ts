@@ -159,25 +159,34 @@ export const getUpdateOverview = createServerFn({ method: "GET" }).handler(
   }
 )
 
+export type UpdateIndicator = "available" | "updating" | null
+
 /**
- * Whether Hearth, for an admin, or a Relay this person can update and
- * Hearth reaches runs a release older than the newest Hearth knows, for the
- * sidebar's update button. Like the overview it asks no Relay and never
- * GitHub, and it answers only that, not the releases.
+ * What the sidebar's update button shows: `updating` while Hearth, for an
+ * admin, or a Relay this person can update is being updated, else
+ * `available` when one of them Hearth reaches runs a release older than the
+ * newest Hearth knows. Like the overview it asks no Relay and never GitHub.
  */
-export const getUpdateAvailable = createServerFn({ method: "GET" }).handler(
-  async () => {
+export const getUpdateIndicator = createServerFn({ method: "GET" }).handler(
+  async (): Promise<UpdateIndicator> => {
     const user = await requireUpdateAccess()
+    const platformAdmin = isPlatformAdmin(user)
     const [relays, connection] = await Promise.all([
       updateRelaysForUser(user),
       import("@/lib/relay-connection"),
     ])
+    if (
+      (platformAdmin && connection.isHearthUpdating()) ||
+      relays.some((relay) => connection.isRelayUpdating(relay.id))
+    ) {
+      return "updating"
+    }
     const { releases } = await runAppEffect(
-      "Updates.available",
+      "Updates.indicator",
       storedKilnReleasesEffect()
     )
-    if (isPlatformAdmin(user) && hearthBehindLatest(releases)) return true
-    return relays.some(
+    if (platformAdmin && hearthBehindLatest(releases)) return "available"
+    const relayBehind = relays.some(
       (relay) =>
         connection.relayConnectionState(relay.id).status !== "unreachable" &&
         compareLatestReleaseVersion(
@@ -186,6 +195,7 @@ export const getUpdateAvailable = createServerFn({ method: "GET" }).handler(
           releases
         ) === 1
     )
+    return relayBehind ? "available" : null
   }
 )
 

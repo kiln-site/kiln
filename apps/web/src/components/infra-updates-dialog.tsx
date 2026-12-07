@@ -133,6 +133,7 @@ import {
 import type {
   LatestKilnReleases,
   UpdateEligibility,
+  UpdateIndicator,
   UpdateOverview,
 } from "@/server/updates"
 import {
@@ -824,6 +825,12 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       }
       mockActiveRef.current = updates
       publishDisplayedActive()
+      // Hearth knows nothing of a mock update, so the sidebar's button in
+      // this tab is told directly.
+      queryClient.setQueryData<UpdateIndicator>(
+        queryKeys.updateIndicator,
+        "updating"
+      )
       showSystemUpdateProgressToast(latestVersionName, false)
       const viewedHearth = updates.find(isViewedHearthUpdate)
       const toastTimelineUpdate = viewedHearth ?? updates[0]
@@ -915,6 +922,17 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       )
       const completionTimer = window.setTimeout(
         () => {
+          if (failRelays) {
+            void queryClient.invalidateQueries({
+              exact: true,
+              queryKey: queryKeys.updateIndicator,
+            })
+          } else {
+            queryClient.setQueryData<UpdateIndicator>(
+              queryKeys.updateIndicator,
+              null
+            )
+          }
           if (viewedHearth) {
             dismissToast(systemUpdateToastId)
             activityStore.setHearthReloadRequired(true)
@@ -947,7 +965,7 @@ export const InfraUpdatesDialog = React.memo(function InfraUpdatesDialog({
       )
       mockTimers.current.push(cleanupTimer)
     },
-    [activityStore, clearMockTimers, publishDisplayedActive]
+    [activityStore, clearMockTimers, publishDisplayedActive, queryClient]
   )
 
   const confirmationError =
@@ -1457,7 +1475,7 @@ const UpdateDialogData = React.memo(function UpdateDialogData({
     if (latestTag === undefined) return
     void queryClient.invalidateQueries({
       exact: true,
-      queryKey: queryKeys.updateAvailable,
+      queryKey: queryKeys.updateIndicator,
     })
   }, [latestTag, queryClient])
   useUpdaterMilestone("targets", overview !== undefined)
