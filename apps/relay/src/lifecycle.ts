@@ -64,6 +64,7 @@ import {
   tunnelConfigSchema,
   tunnelDnsSchema,
   tunnelSchema,
+  webRouteHosts,
   webRouteService,
 } from "@workspace/contracts"
 import type { BrickCatalog, GameServerBrick } from "./bricks.js"
@@ -1781,9 +1782,23 @@ export class LifecycleDriver {
    */
   async checkWebRoutes(routes: ReadonlyArray<RelayInstanceWebRoute>) {
     const { mode } = await this.proxySettings()
-    return traefikServesWebRoutes({ ...this.#config, proxyMode: mode })
-      ? checkWebRoutes(this.#resources.traefikContainer, routes)
-      : null
+    const config = { ...this.#config, proxyMode: mode }
+    if (!traefikServesWebRoutes(config)) return null
+    // A route Traefik leaves out, on Kiln's own hostname, is Hearth's to
+    // answer, never the instance's.
+    const served = traefikServedNames(config, routes, []).routes
+    const left = routes.filter(
+      (route) => !route.redirect && !served.includes(route)
+    )
+    return [
+      ...(await checkWebRoutes(this.#resources.traefikContainer, served)),
+      ...left.flatMap((route) =>
+        webRouteHosts(route).served.map((hostname) => ({
+          hostname,
+          state: "unrouted" as const,
+        }))
+      ),
+    ]
   }
 
   async webRouteState(

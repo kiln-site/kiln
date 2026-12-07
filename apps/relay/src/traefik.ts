@@ -524,7 +524,7 @@ export function platformHostnameClaim(
  * unless it serves this Relay's routes, and never Kiln's own hostname. One
  * stored before that was reserved is left out, so Hearth stays reachable.
  */
-export function traefikServedNames<Route extends RelayStoredWebRoute>(
+export function traefikServedNames<Route extends RelayInstanceWebRoute>(
   config: Pick<RelayConfig, "platformEdge" | "proxyMode">,
   routes: ReadonlyArray<Route>,
   databaseNames: ReadonlyArray<DatabaseCertificateName>
