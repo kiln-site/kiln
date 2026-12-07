@@ -23,6 +23,7 @@ import {
   useRouter,
   useRouterState,
 } from "@tanstack/react-router"
+import type { ResourceKind } from "@workspace/contracts"
 import { forkPromise } from "@/effect/promise"
 
 import {
@@ -491,7 +492,7 @@ function InfrastructureTile({
   label: string
   wide: boolean
 } & (
-  | { kind: "app" | "database" | "server"; to?: never }
+  | { kind: ResourceKind; to?: never }
   | { kind?: never; to: "/infra/relays" }
 )) {
   const { isMobile, state } = useSidebar()
