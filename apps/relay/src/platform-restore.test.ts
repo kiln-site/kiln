@@ -18,6 +18,7 @@ import {
   followHearthAddress,
   identifyHearth,
   platformRecoveryCode,
+  printPlatformHearthSettings,
   reconcilePlatform,
   startPlatform,
 } from "./platform.js"
@@ -154,6 +155,10 @@ async function coolifyKiln(databaseImage: string) {
       DB_HOST: "coolify-mysql",
       DB_NAME: "default",
       KILN_URL: url,
+      // Not passed on: it would add a line of its own to an environment file.
+      OTEL_RESOURCE_ATTRIBUTES: "service.name=hearth\nKILN_RELAY_MODE=node",
+      RESEND_API_KEY: "re_hearth",
+      RESEND_FROM_EMAIL: "Kiln <kiln@example.test>",
     },
     name: "hearth-1",
     networks: ["coolify"],
@@ -247,6 +252,23 @@ describe("restoring Kiln", () => {
     expect(await run(readRelayIdentityMaterial(fresh.config))).toMatchObject(
       lost.identity
     )
+    // Hearth's settings, for the installer to start the Relay with.
+    const lines: Array<string> = []
+    const warnings: Array<string> = []
+    await run(
+      printPlatformHearthSettings(
+        fresh.config.dataDirectory,
+        (line) => lines.push(line),
+        (warning) => warnings.push(warning)
+      )
+    )
+    expect(lines).toEqual([
+      "RESEND_API_KEY=re_hearth",
+      "RESEND_FROM_EMAIL=Kiln <kiln@example.test>",
+    ])
+    expect(warnings).toEqual([
+      expect.stringContaining("OTEL_RESOURCE_ATTRIBUTES"),
+    ])
     await fresh.start()
     await fresh.pass()
     expect(fresh.hearthRuns()).toBe(true)

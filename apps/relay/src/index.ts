@@ -342,6 +342,7 @@ import {
   identifyHearth,
   platformAction,
   platformSetupUrl,
+  printPlatformHearthSettings,
   platformStatus,
   platformUpdateRefusal,
   platformManagedContainer,
@@ -374,6 +375,22 @@ import type {
 const WEB_ROUTE_RECOVERY_METADATA_KEY = "web_routes_recovery_v1"
 
 const config = loadConfig()
+// The installer reads what `platform environment` prints, so it runs before
+// anything else could print beside it, and before the Relay's first start.
+if (process.argv[2] === "platform" && process.argv[3] === "environment") {
+  await recoverPromise(
+    () =>
+      Effect.runPromise(
+        printPlatformHearthSettings(
+          config.dataDirectory,
+          (text) => console.log(text),
+          (text) => console.error(text)
+        )
+      ),
+    reportCliFailure
+  )
+  process.exit()
+}
 const advertisedHostSource = await discoverRelayAdvertisedHost(config)
 if (advertisedHostSource !== "configured") {
   console.warn(

@@ -438,9 +438,14 @@ it in its own data, since Coolify removes the container when it stops Hearth
 and backups run meanwhile. Until then it makes no bundle. Format 1, from before,
 holds only the dump, and restores into the Kiln it came from.
 
-Neither format restores the settings passed to the Relay's own container, such
-as email or signup settings: they come from where Kiln is installed. See
-[Self-hosting](self-hosting.md#recovery).
+The record also holds the settings a platform Relay passes on to Hearth, such
+as email (`RESEND_*`), signup and telemetry settings: those the Relay's own
+container had, or, for a Kiln the Relay didn't install, those Hearth's container
+had when it last proved itself (a record a Relay saved before it kept them has
+none). A running Relay passes on its own container's settings in their place,
+so the container stays the one place they're set: to keep them after a restore,
+start the Relay's container with what `kiln-relay platform environment` prints
+from the restored volume. See [Self-hosting](self-hosting.md#on-the-relays-host).
 
 Game-server archives, tar archives, and platform bundles each carry a
 versioned manifest of their own shape; database dumps are bare compressed

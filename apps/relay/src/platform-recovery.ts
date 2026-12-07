@@ -129,8 +129,9 @@ export const collectPlatformRecovery = Effect.fn("Relay.platform.recovery")(
 
 /**
  * The record a Relay would have had it installed this Kiln, for a new machine
- * to run it from: its ID, auth secrets, address and database, and passwords
- * of its own for the database it's restored into.
+ * to run it from: its ID, auth secrets, address, database and the settings
+ * its Hearth was given, and passwords of its own for the database it's
+ * restored into.
  */
 function hostedPlatformState(
   config: Pick<RelayConfig, "advertisedHost" | "gitRepository" | "port">,
@@ -151,7 +152,7 @@ function hostedPlatformState(
       bindAddress: null,
       cacheImage: undefined,
       databaseImage: kiln.databaseImage,
-      environment: {},
+      environment: kiln.environment,
       hearthImage: null,
       installationId,
       port: null,
