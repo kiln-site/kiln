@@ -494,6 +494,7 @@ async function relayBesideCoolify(configured = false) {
     type: "volume" as const,
   }
   const running = fakeDocker.addContainer({
+    labels: { "io.kiln.component": "relay" },
     mounts: [data],
     name: "coolify-relay",
     running: true,
@@ -579,8 +580,12 @@ async function relayBesideCoolify(configured = false) {
   )
   const { code } = await run(platformRecoveryCode(relay.config, state))
 
+  // From the Relay's image, and given Kiln's secrets as a Compose service
+  // is from `.env`, which makes it no Hearth.
   fakeDocker.addContainer({
+    env: { BETTER_AUTH_SECRETS: "1:hearth-secret" },
     image: "ghcr.io/kiln-site/relay:latest-nightly",
+    labels: { "io.kiln.component": "relay" },
     mounts: [data],
     name: "relay-once",
     running: true,
@@ -759,6 +764,19 @@ describe("moving a Kiln under the Relay that serves it", () => {
     expect(await run(relay.state.listClients())).toMatchObject([
       { id: hearthClient.id },
     ])
+  })
+
+  it("checks what it's started with again when it's run again", async () => {
+    const relay = await relayBesideCoolify()
+    relay.stopOld()
+    fakeDocker.programFailures.set("mysql", "Lost connection to MySQL server")
+    await expect(relay.restore()).rejects.toThrow("Lost connection")
+    fakeDocker.programFailures.delete("mysql")
+
+    await expect(relay.restore(await relay.started("another"))).rejects.toThrow(
+      `This Relay ran with KILN_RELAY_RESOURCE_NAMESPACE=${TEST_NAMESPACE}`
+    )
+    expect(await relay.record()).not.toMatchObject({ phase: "ready" })
   })
 
   it("asks for the recovery code of a backup its own key doesn't open", async () => {

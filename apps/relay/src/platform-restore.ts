@@ -170,6 +170,18 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
     })
   }
   print(`Opened the backup of Kiln ${manifest.installationId}`)
+  // A move stopped after the record was written is checked again as it's
+  // run again: nothing kept what it was started with from changing since.
+  if (existing && input.move && recovery) {
+    const identity = yield* readRelayIdentityMaterial(config).pipe(
+      Effect.catch(() => Effect.succeed(null))
+    )
+    if (identity?.id !== recovery.relay.identity.id) {
+      return yield* new PlatformError({ reason: NOT_ITS_DATA })
+    }
+    yield* refuseOtherNamespace(config, recovery)
+    yield* refuseWhileVolumeShared(config, engine)
+  }
   const keyring = (existing ?? recovery?.installation)?.secrets.authSecrets
   if (keyring) {
     yield* refuseWhileHearthRuns(
@@ -556,10 +568,7 @@ const putBack = Effect.fnUntraced(function* (
   )
   const same = identity?.id === recovery.relay.identity.id
   if (input.move && !same) {
-    return yield* new PlatformError({
-      reason:
-        "The data here isn't of the Relay that made that backup, so there's nothing for Kiln to move under. Use that Relay's data volume.",
-    })
+    return yield* new PlatformError({ reason: NOT_ITS_DATA })
   }
   const clients = yield* state.listClients()
   // It served a Kiln something else ran, whatever clients it has left.
@@ -585,19 +594,7 @@ const putBack = Effect.fnUntraced(function* (
       reason: `This Relay serves Kiln ${config.installationId} now, and that backup is of ${installationId}. Restore it on a machine without a Relay.`,
     })
   }
-  const { namespace } = recovery.relay
-  if (
-    same &&
-    served &&
-    namespace !== undefined &&
-    namespace !== config.resourceNamespace
-  ) {
-    const named = (value: string | null) =>
-      value ? `KILN_RELAY_RESOURCE_NAMESPACE=${value}` : "no namespace"
-    return yield* new PlatformError({
-      reason: `This Relay ran with ${named(namespace)}, which names its Apps, databases and game servers, and it's started with ${named(config.resourceNamespace)} here, so it wouldn't find them. Start it as it ran, ${namespace ? `with --namespace ${namespace} when installing` : "without --namespace when installing"}, then run this again.`,
-    })
-  }
+  if (same && served) yield* refuseOtherNamespace(config, recovery)
   if (inUse) yield* refuseWhileVolumeShared(config, engine)
   const inputs = platformInputs(environment)
   const { installation } = recovery
@@ -661,6 +658,27 @@ const putBack = Effect.fnUntraced(function* (
   return restored
 })
 
+const NOT_ITS_DATA =
+  "The data here isn't of the Relay that made that backup, so there's nothing for Kiln to move under. Use that Relay's data volume."
+
+/**
+ * Refuses a Relay started with another namespace than it had when it made
+ * the backup: it finds what it runs by that name. A backup from before
+ * backups carried the namespace says nothing, and isn't checked.
+ */
+const refuseOtherNamespace = Effect.fnUntraced(function* (
+  config: Pick<RelayConfig, "resourceNamespace">,
+  recovery: PlatformRecovery
+) {
+  const { namespace } = recovery.relay
+  if (namespace === undefined || namespace === config.resourceNamespace) return
+  const named = (value: string | null) =>
+    value ? `KILN_RELAY_RESOURCE_NAMESPACE=${value}` : "no namespace"
+  return yield* new PlatformError({
+    reason: `This Relay ran with ${named(namespace)}, which names its Apps, databases and game servers, and it's started with ${named(config.resourceNamespace)} here, so it wouldn't find them. Start it as it ran, ${namespace ? `with --namespace ${namespace} when installing` : "without --namespace when installing"}, then run this again.`,
+  })
+})
+
 /**
  * Refuses while another container runs on this Relay's data volume, such as
  * the Relay being moved under Kiln still running: two Relay processes must
@@ -680,9 +698,16 @@ const refuseWhileVolumeShared = Effect.fnUntraced(function* (
         "This can't tell which container it runs in, so it can't check that nothing else runs on this Relay's data. Set KILN_RELAY_CONTAINER to this container's name, then run this again.",
     })
   }
-  const data = own.Mounts?.find(
-    (mount) => mount.Destination === config.dataDirectory
-  )
+  // The mount its data is in, which may be a folder above it.
+  const data = (own.Mounts ?? [])
+    .filter(
+      (mount) =>
+        mount.Destination === config.dataDirectory ||
+        config.dataDirectory.startsWith(
+          `${mount.Destination.replace(/\/$/u, "")}/`
+        )
+    )
+    .sort((a, b) => b.Destination.length - a.Destination.length)[0]
   // Data in the container's own filesystem is no other's.
   if (!data) return
   const sharing = (yield* engine.listContainers()).filter(
