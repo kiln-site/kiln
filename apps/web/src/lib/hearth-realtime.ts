@@ -140,6 +140,8 @@ const hearthRealtimeQueryScopes = {
     prefix(["activity"]),
     prefix(["relays", "proxy"]),
     exact(queryKeys.relayProxyModes),
+    // Pausing, resuming or removing a Relay changes what can be updated.
+    exact(queryKeys.updateIndicator),
   ],
   "resource-deletions": [prefix(["resource-deletion"])],
   schedules: [exact(queryKeys.schedules.all)],

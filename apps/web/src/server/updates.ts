@@ -164,8 +164,9 @@ export type UpdateIndicator = "available" | "updating" | null
 /**
  * What the sidebar's update button shows: `updating` while Hearth, for an
  * admin, or a Relay this person can update is being updated, else
- * `available` when one of them Hearth reaches runs a release older than the
- * newest Hearth knows. Like the overview it asks no Relay and never GitHub.
+ * `available` when Hearth or one of those Relays it's connected to runs a
+ * release older than the newest Hearth knows. Like the overview it asks no
+ * Relay and never GitHub.
  */
 export const getUpdateIndicator = createServerFn({ method: "GET" }).handler(
   async (): Promise<UpdateIndicator> => {
@@ -186,9 +187,10 @@ export const getUpdateIndicator = createServerFn({ method: "GET" }).handler(
       storedKilnReleasesEffect()
     )
     if (platformAdmin && hearthBehindLatest(releases)) return "available"
+    // Only connected Relays: connecting and dropping are what's announced.
     const relayBehind = relays.some(
       (relay) =>
-        connection.relayConnectionState(relay.id).status !== "unreachable" &&
+        connection.relayConnected(relay.id) &&
         compareLatestReleaseVersion(
           connection.relayConnectionNode(relay.id)?.version ??
             relay.nodeVersion,
