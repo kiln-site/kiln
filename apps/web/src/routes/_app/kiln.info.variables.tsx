@@ -13,7 +13,7 @@ function KilnVariablesRoute() {
   return (
     <KilnInfoPlaceholder
       title="Variables"
-      description="Variables shared across Kiln's instances will live here."
+      description="Kiln's variables will live here."
       icon={Variable}
     />
   )

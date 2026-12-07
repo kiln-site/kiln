@@ -10,7 +10,7 @@ import { kilnInfoSections } from "@/lib/navigation-destinations"
 // its own beneath them.
 export function KilnInfoLayout() {
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-card">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
       <KilnInfoNavigation />
       <Outlet />
     </div>
