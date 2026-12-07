@@ -511,7 +511,9 @@ docker compose up -d
 
 The second adds Hearth's settings from the backup to `.env`, which already
 holds the lost machine's; remove the older line of any name that's now there
-twice.
+twice. Compose reads `$` in `.env` as the start of a variable and ` #` as the
+start of a comment, so put a value that has either in single quotes, or it
+reaches Hearth changed.
 
 **If it fails, run it again.** Each run puts everything back from the start, and
 Hearth stays stopped until one finishes. A wrong code or a damaged backup stops
