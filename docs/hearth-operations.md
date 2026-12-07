@@ -311,12 +311,6 @@ and connection shared. See [GitHub sync](github-sync.md#when-a-sync-runs).
   `operation.name`. Durable operations add `hearth.operations.duration` and
   `hearth.operations.finished` by `operation.kind`.
 
-## What operators see
-
-The Operations page shows what runs now and what each waiting operation
-waits on, live from the lanes, and the latest 50 durable operations that
-ended. Ended ones are kept for 30 days.
-
 ## Adding an operation
 
 1. Define it with `operation<Input>()({ ... })`, and run it from the

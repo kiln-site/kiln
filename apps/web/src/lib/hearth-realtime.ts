@@ -107,7 +107,6 @@ const hearthRealtimeQueryScopes = {
   "instance-groups": [prefix(queryKeys.instanceGroups.all)],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
   notifications: [exact(queryKeys.notifications)],
-  operations: [prefix(["operations"])],
   preferences: [exact(queryKeys.uiPreferences)],
   "relay-health": [
     exact(queryKeys.relays),
