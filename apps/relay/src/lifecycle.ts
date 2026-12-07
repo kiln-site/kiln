@@ -1780,7 +1780,8 @@ export class LifecycleDriver {
    * null when another proxy serves them.
    */
   async checkWebRoutes(routes: ReadonlyArray<RelayInstanceWebRoute>) {
-    return (await this.proxySettings()).mode === "traefik"
+    const { mode } = await this.proxySettings()
+    return traefikServesWebRoutes({ ...this.#config, proxyMode: mode })
       ? checkWebRoutes(this.#resources.traefikContainer, routes)
       : null
   }

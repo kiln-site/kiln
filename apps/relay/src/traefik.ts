@@ -3,6 +3,7 @@ import { isIP } from "node:net"
 
 import {
   RELAY_PROXY_TRIAL_PATH,
+  webRouteHostnames,
   webRouteHosts,
   webRouteService,
 } from "@workspace/contracts"
@@ -341,7 +342,11 @@ export function traefikDynamicConfiguration(
   // Traefik serves the machine's routes beside Hearth's.
   const relayRouted =
     config.proxyMode === "traefik" && isTraefikHostname(config.advertisedHost)
-  const served = traefikServesWebRoutes(config) ? routes : []
+  // Routes stored before Hearth's hostname was reserved are left out, so
+  // Hearth stays reachable.
+  const served = traefikServesWebRoutes(config)
+    ? routes.filter((route) => !platformHostnameClaim(config, route))
+    : []
   const ipHost = traefikIpHost(config, settings.traefikImage)
   const relayTls =
     relayRouted && ipHost === config.advertisedHost
@@ -396,8 +401,11 @@ export function traefikDynamicConfiguration(
   // certificates, one for each, as for a route's; its gate serves them. A
   // name that doesn't resolve yet is left out, as a route's is.
   if (traefikServesWebRoutes(config)) {
+    const kilnHost = config.platformEdge?.host.toLowerCase()
     for (const { databaseId, hostnames } of databaseNames) {
-      const requested = hostnames.filter((name) => certificates.requests(name))
+      const requested = hostnames.filter(
+        (name) => name.toLowerCase() !== kilnHost && certificates.requests(name)
+      )
       if (requested.length === 0) continue
       lines.push(
         `    kiln-database-${databaseId}:`,
@@ -487,6 +495,22 @@ export function traefikServesWebRoutes(
   return (
     config.proxyMode === "traefik" ||
     (config.proxyMode === "hearth" && config.platformEdge !== null)
+  )
+}
+
+/**
+ * The hostname of Kiln's own address that a route would take, counting its
+ * www counterpart. Hearth's hostname belongs to Hearth alone on the Traefik
+ * in front of it: a path route there would win over Hearth's.
+ */
+export function platformHostnameClaim(
+  config: Pick<RelayConfig, "platformEdge">,
+  route: Parameters<typeof webRouteHostnames>[0]
+): string | undefined {
+  const host = config.platformEdge?.host.toLowerCase()
+  if (!host) return undefined
+  return webRouteHostnames(route).find(
+    (hostname) => hostname.toLowerCase() === host
   )
 }
 

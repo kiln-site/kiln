@@ -32,7 +32,10 @@ describe("web route rules", () => {
 describe("the Traefik in front of Hearth", () => {
   const gate = { requests: () => true, retry: 0, version: 0 }
 
-  function routers(platform: boolean) {
+  function routers(
+    platform: boolean,
+    routes: ReadonlyArray<typeof route> = [route]
+  ) {
     const config = testRelayConfig("/data", {
       KILN_RELAY_HOST: "kiln-relay",
       KILN_RELAY_PROXY: "hearth",
@@ -48,7 +51,7 @@ describe("the Traefik in front of Hearth", () => {
       parseYaml(
         traefikDynamicConfiguration(
           config,
-          [route],
+          routes,
           { acmeEmail: null, mode: "hearth", traefikImage: "traefik:v3.7.13" },
           gate
         )
@@ -66,6 +69,32 @@ describe("the Traefik in front of Hearth", () => {
       served.some(([, router]) => router.rule.includes(route.hostname))
     ).toBe(true)
     expect(served.some(([name]) => name.startsWith("kiln-relay"))).toBe(false)
+  })
+
+  // A path route on Hearth's own hostname would win over Hearth's router.
+  it("never routes Hearth's hostname to an instance", () => {
+    const takeover = {
+      ...route,
+      hostname: "kiln.example.com",
+      id: "c00d4423",
+      path: "/api",
+    }
+    const viaWww = {
+      ...route,
+      hostname: "www.kiln.example.com",
+      id: "d00d4423",
+      instanceId: "b".repeat(12),
+      www: "redirect" as const,
+    }
+    const served = routers(true, [route, takeover, viaWww])
+    const claims = served.filter(
+      ([name, router]) =>
+        name !== "kiln-hearth" && router.rule.includes("`kiln.example.com`")
+    )
+    expect(claims).toEqual([])
+    expect(
+      served.some(([, router]) => router.rule.includes(route.hostname))
+    ).toBe(true)
   })
 
   it("serves nothing for a Relay in Hearth mode without it", () => {
