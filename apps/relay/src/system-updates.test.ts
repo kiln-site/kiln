@@ -340,6 +340,15 @@ describe("system updates", () => {
           const hearth = yield* manager.inspect("hearth-hostname")
           expect(hearth.sameInstallation).toBe(false)
           expect(hearth.eligible).toBe(false)
+
+          const operation = yield* manager.start({
+            ...relayTarget,
+            version: "0.1.0",
+          })
+          expect(operation).toMatchObject({ status: "running" })
+          expect(
+            docker.helpers.get(`kiln-updater-${operation.batchId}`)?.running
+          ).toBe(true)
         })
       )
   )
