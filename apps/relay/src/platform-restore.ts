@@ -172,7 +172,13 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
   print(`Opened the backup of Kiln ${manifest.installationId}`)
   // A move stopped after the record was written is checked again as it's
   // run again: nothing kept what it was started with from changing since.
-  if (existing && input.move && recovery) {
+  if (existing && input.move) {
+    if (!recovery) {
+      return yield* new PlatformError({
+        reason:
+          "That backup is from before Kiln's backups carried what a move is checked against. Move with a backup made on this release.",
+      })
+    }
     const identity = yield* readRelayIdentityMaterial(config).pipe(
       Effect.catch(() => Effect.succeed(null))
     )
