@@ -115,7 +115,7 @@ export function RelayProxySettings({ relay }: { relay: RelayDirectoryEntry }) {
           <ProxyModeCoverageList coverage={proxyModeCoverage(diagnostics)} />
         </InfoHint>
       </InfoFact>
-      {settings.mode === "hearth" ? (
+      {settings.mode === "hearth" && !diagnostics.webRoutes ? (
         <RelayPublicRouteFact relay={relay} />
       ) : null}
       {bundled ? (

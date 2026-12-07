@@ -191,10 +191,10 @@ export interface ProxyModeCoverage {
 
 // What traffic each proxy mode carries, as a checklist beside it.
 export function proxyModeCoverage(
-  diagnostics: Pick<RelayProxyDiagnostics, "mode" | "warnings">
+  diagnostics: Pick<RelayProxyDiagnostics, "mode" | "warnings" | "webRoutes">
 ): ProxyModeCoverage {
   const relay = diagnostics.mode !== "none"
-  const web = diagnostics.mode === "traefik" || diagnostics.mode === "coolify"
+  const web = diagnostics.webRoutes
   const items = [
     { covered: relay, label: "Console traffic" },
     { covered: relay, label: "File reads and writes" },
@@ -219,7 +219,9 @@ export function proxyModeCoverage(
     case "hearth":
       return {
         items,
-        note: "Domains need a route of the Relay’s own. Look for one when ports 80 and 443 lead to this machine.",
+        note: web
+          ? "Kiln’s Traefik serves this machine’s domains beside Hearth’s, with certificates from Let’s Encrypt."
+          : "Domains need a route of the Relay’s own. Look for one when ports 80 and 443 lead to this machine.",
       }
     case "traefik":
       return {

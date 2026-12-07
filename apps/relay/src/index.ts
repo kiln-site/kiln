@@ -206,8 +206,11 @@ import {
 import { AppDriver } from "./apps.js"
 import { appIdFromRouteOwner, appRouteOwner } from "./relay-resources.js"
 import {
+  isPlatformHostname,
+  platformHostnameClaim,
   traefikDynamicConfiguration,
   traefikRouteUpstream,
+  traefikServesWebRoutes,
   traefikStaticConfiguration,
 } from "./traefik.js"
 import {
@@ -2783,7 +2786,10 @@ async function executeControlRequest(
         lifecycle.proxySettings(),
         runRelayEffect("relay.proxy.routes", startup.state.listWebRoutes()),
       ])
-      const bundled = settings.mode === "traefik"
+      const bundled = traefikServesWebRoutes({
+        ...config,
+        proxyMode: settings.mode,
+      })
       return relayProxyConfigurationSchema.parse({
         dynamicConfiguration: bundled
           ? traefikDynamicConfiguration(
@@ -3236,6 +3242,15 @@ async function executeControlRequest(
     // It opens once its name has its certificate, on the next pass.
     case "database.public.write": {
       const input = relayDatabasePublicWriteSchema.parse(request.payload)
+      const kilnHost = input.public?.hostnames.find((name) =>
+        isPlatformHostname(config, name)
+      )
+      if (kilnHost) {
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `${kilnHost} is Kiln's own address. Use another name for this database.`,
+        })
+      }
       await publicDatabases.write(input.databaseId, input.public)
       // Done once it's saved; a snapshot that doesn't refresh now does on
       // the loop's next pass, and mustn't make Hearth think it failed.
@@ -4204,6 +4219,15 @@ async function executeControlRequest(
         input.routes,
         configuredRoutes
       )
+      const kilnHost = routes
+        .map((route) => platformHostnameClaim(config, route))
+        .find(Boolean)
+      if (kilnHost) {
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `https://${kilnHost} is Kiln's own address. Use another hostname for this route.`,
+        })
+      }
       const collision = webRouteCollision(owner, routes, configuredRoutes)
       if (collision) {
         throw RelayRefusalError.make({

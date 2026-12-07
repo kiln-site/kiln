@@ -144,6 +144,7 @@ import {
   traefikDynamicConfiguration,
   traefikRouteLabels,
   traefikServesRelay,
+  traefikServesWebRoutes,
   traefikStaticConfiguration,
   traefikTrialConfiguration,
   type TraefikLabelProfile,
@@ -1473,7 +1474,10 @@ export class LifecycleDriver {
         "Public reachability and DNS cannot be proven from inside the Relay. Hearth and the browser must complete the external probe."
       )
     }
-    if (settings.mode === "hearth") {
+    const webRoutes =
+      settings.mode === "coolify" ||
+      traefikServesWebRoutes({ ...this.#config, proxyMode: settings.mode })
+    if (settings.mode === "hearth" && !webRoutes) {
       warnings.push(
         "Hearth proxy mode covers Kiln console and file traffic; public Ember websites require an external or bundled Traefik edge."
       )
@@ -1524,6 +1528,7 @@ export class LifecycleDriver {
                   ? "ready"
                   : "starting",
       warnings,
+      webRoutes,
     }
   }
 
@@ -1533,9 +1538,10 @@ export class LifecycleDriver {
   ): Promise<void> {
     const settings = configuredSettings ?? (await this.proxySettings())
     this.#webRoutes = routes
+    const served = traefikServesWebRoutes(this.#config)
     await this.certificates.track(
-      this.#config.proxyMode === "traefik" ? routes : [],
-      this.#config.proxyMode === "traefik" ? this.#databaseNames : []
+      served ? routes : [],
+      served ? this.#databaseNames : []
     )
     await this.#writeTraefikRoutes(routes, settings)
     if (settings.mode === "none" || settings.mode === "coolify") {
@@ -1547,7 +1553,7 @@ export class LifecycleDriver {
       await this.#serializeEdgeMutation(() =>
         this.#disableExternalEdge(settings)
       )
-      if (settings.mode === "traefik") {
+      if (served) {
         await this.#connectTraefikToApps(routes)
       }
     }
@@ -1561,7 +1567,7 @@ export class LifecycleDriver {
     names: ReadonlyArray<DatabaseCertificateName>
   ): Promise<void> {
     this.#databaseNames = names
-    if (this.#config.proxyMode !== "traefik") return
+    if (!traefikServesWebRoutes(this.#config)) return
     await this.certificates.track(this.#webRoutes, names)
     await this.#writeTraefikRoutes(this.#webRoutes, await this.proxySettings())
   }
@@ -1576,12 +1582,12 @@ export class LifecycleDriver {
 
   /** Whether this Relay runs its own Traefik, which public databases need. */
   get runsTraefik(): boolean {
-    return this.#config.proxyMode === "traefik"
+    return traefikServesWebRoutes(this.#config)
   }
 
   /** Rewrites the bundled Traefik's routes. The caller holds the routes lock. */
   async refreshTraefikCertificates(): Promise<void> {
-    if (this.#config.proxyMode !== "traefik") {
+    if (!traefikServesWebRoutes(this.#config)) {
       // No bundled Traefik reads them; nothing is owed.
       this.certificates.wrote(this.certificates.gate())
       return
@@ -1685,7 +1691,7 @@ export class LifecycleDriver {
     }>
   ): Promise<Omit<RelayInstanceWebRouteState, "routes">> {
     const settings = await this.proxySettings()
-    if (settings.mode === "traefik") {
+    if (traefikServesWebRoutes({ ...this.#config, proxyMode: settings.mode })) {
       return {
         edgeConnected: false,
         message:
@@ -1774,7 +1780,8 @@ export class LifecycleDriver {
    * null when another proxy serves them.
    */
   async checkWebRoutes(routes: ReadonlyArray<RelayInstanceWebRoute>) {
-    return (await this.proxySettings()).mode === "traefik"
+    const { mode } = await this.proxySettings()
+    return traefikServesWebRoutes({ ...this.#config, proxyMode: mode })
       ? checkWebRoutes(this.#resources.traefikContainer, routes)
       : null
   }
@@ -1784,7 +1791,7 @@ export class LifecycleDriver {
     routes: ReadonlyArray<RelayInstanceWebRoute>
   ): Promise<RelayInstanceWebRouteState> {
     const settings = await this.proxySettings()
-    if (settings.mode === "traefik") {
+    if (traefikServesWebRoutes({ ...this.#config, proxyMode: settings.mode })) {
       return {
         edgeConnected: false,
         message:

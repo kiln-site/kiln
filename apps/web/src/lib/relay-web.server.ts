@@ -34,25 +34,31 @@ export async function relayWebCapability(
     return { answered: false, cant: null, elsewhere: false }
   }
   const { name } = relay
+  // Kiln's own Traefik: the Relay's, or on the Relay that runs Kiln, the one
+  // in front of Hearth.
+  const bundled = (): RelayWebCapability => {
+    const taken = diagnostics.ports.find((port) => !port.available)
+    return {
+      answered: true,
+      cant: taken
+        ? `Port ${taken.port} on ${name} is used by ${taken.owner ?? "something else"}, so it can't serve websites`
+        : diagnostics.containerRunning
+          ? null
+          : `Traefik isn't running on ${name}, so it can't serve websites`,
+      elsewhere: false,
+    }
+  }
   switch (diagnostics.mode) {
     case "hearth":
-      return {
-        answered: true,
-        cant: `${name} has no web proxy, so it can't serve websites`,
-        elsewhere: false,
-      }
-    case "traefik": {
-      const taken = diagnostics.ports.find((port) => !port.available)
-      return {
-        answered: true,
-        cant: taken
-          ? `Port ${taken.port} on ${name} is used by ${taken.owner ?? "something else"}, so it can't serve websites`
-          : diagnostics.containerRunning
-            ? null
-            : `Traefik isn't running on ${name}, so it can't serve websites`,
-        elsewhere: false,
-      }
-    }
+      return diagnostics.webRoutes
+        ? bundled()
+        : {
+            answered: true,
+            cant: `${name} has no web proxy, so it can't serve websites`,
+            elsewhere: false,
+          }
+    case "traefik":
+      return bundled()
     case "coolify":
       return {
         answered: true,
