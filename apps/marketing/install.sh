@@ -52,6 +52,8 @@ sftp_given=0
 # Relay Kiln moves under; empty for every address.
 sftp_bind=""
 sftp_bind_given=0
+# Empty when a Relay Kiln moves under didn't publish SFTP, so this doesn't.
+sftp_publish=1
 assume_yes=0
 install_docker_allowed=1
 asked=0
@@ -869,7 +871,7 @@ start_platform_relay() {
   run_relay \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$volume:/data" \
-    --publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022" \
+    ${sftp_publish:+--publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022"} \
     --env KILN_RELAY_MODE=platform \
     --env KILN_RELAY_CONTAINER="$container" \
     --env KILN_URL="$url" \
@@ -1142,6 +1144,7 @@ check_ports() {
       *) fail "Port $port, for Kiln, is in use by $owner. Free it, or run this again with another --port." ;;
     esac
   fi
+  [ -n "$sftp_publish" ] || return 0
   owner=$(port_owner "$sftp_port")
   [ -n "$owner" ] || return 0
   free=$((sftp_port + 1))
@@ -1340,13 +1343,18 @@ plain_relays() {
   done | awk '$3 != "" && $3 != "platform" && $4 != "platform" { sub(/^\//, "", $2); print $1, $2, $3 }'
 }
 
-# The containers here, running or not, that a Relay named as this install
-# names things made: its game servers, Apps and databases. A Relay with a
-# namespace labels them with it, and one without leaves that label off.
+# One line per container here, running or not, that a Relay made, such as a
+# game server, App or database: its name, then the namespace of the Relay
+# that made it, which one without a namespace leaves off.
 relay_made() {
   dk ps --all --filter label=kiln.relay.owned=true \
-    --format '{{.Names}} {{.Label "kiln.relay.owner"}}' 2>/dev/null |
-    awk -v owner="$namespace" '$2 == owner { print $1 }'
+    --format '{{.Names}} {{.Label "kiln.relay.owner"}}' 2>/dev/null
+}
+
+# The namespace a Relay's container was started with, or nothing.
+relay_namespace() {
+  dk inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null |
+    sed -n 's/^KILN_RELAY_RESOURCE_NAMESPACE=//p' | head -n 1
 }
 
 # Restoring onto this machine's Relay: which volume holds its data, and the
@@ -1355,7 +1363,8 @@ relay_made() {
 # stopped plain Relay here is offered. Coolify removes a Relay's container
 # when it stops it, so finding none restores onto a new volume, as on a new
 # machine, unless what a Relay made is still here: its data is in a volume
-# that has to be named, or Kiln would come back without it.
+# that has to be named, or Kiln would come back without it. A namespace of
+# its own says Kiln is restored beside what other Relays run here.
 find_relay_data() {
   docker_reachable || return 0
   if [ -n "$data_volume" ]; then
@@ -1373,16 +1382,35 @@ find_relay_data() {
   fi
   [ -n "$restore" ] || return 0
   found=$(plain_relays)
+  # A Relay running under another namespace than the one given isn't the one
+  # Kiln moves under: Kiln is restored beside it.
+  if [ -n "$namespace" ] && [ -n "$found" ]; then
+    found=$(printf '%s\n' "$found" | while read -r is_running name data; do
+      if [ "$is_running" = "true" ] && [ "$(relay_namespace "$name")" != "$namespace" ]; then
+        continue
+      fi
+      printf '%s %s %s\n' "$is_running" "$name" "$data"
+    done)
+  fi
   if [ -z "$found" ]; then
-    made=$(relay_made | head -n 3 | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
-    [ -z "$made" ] ||
-      fail "A Relay made what's on this machine ($made, perhaps more), but its container is gone, as when Coolify stops one. To move Kiln under it, name the volume that holds its data with --data-volume; \`docker volume ls\` lists them. To restore Kiln beside it as a Relay of its own, give it a --namespace of its own."
+    made=$(relay_made)
+    mine=$(printf '%s\n' "$made" | awk -v owner="$namespace" 'NF > 0 && $2 == owner { print $1 }' |
+      head -n 3 | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+    [ -z "$mine" ] ||
+      fail "A Relay made what's on this machine ($mine, perhaps more), but its container is gone, as when Coolify stops one. To move Kiln under it, name the volume that holds its data with --data-volume; \`docker volume ls\` lists them. To restore Kiln beside it as a Relay of its own, give it a --namespace of its own."
+    # Without a namespace given, what a namespaced Relay made may be what
+    # Kiln should move under, with its --namespace left off by mistake.
+    if [ -z "$namespace" ]; then
+      others=$(printf '%s\n' "$made" | awk '$2 != "" { print $2 }' | sort -u | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+      [ -z "$others" ] ||
+        fail "What's on this machine was made by a Relay with the namespace $others, and its container isn't here to read. To move Kiln under that Relay, run this again with --namespace giving its namespace and --data-volume naming the volume that holds its data; \`docker volume ls\` lists them. To restore Kiln beside it as a Relay of its own, give it a --namespace of its own."
+    fi
     return 0
   fi
   log "Relays here: $found"
   running=$(printf '%s\n' "$found" | awk '$1 == "true" { print $2 }' | tr '\n' ' ' | sed 's/ $//')
   [ -z "$running" ] ||
-    fail "The Relay $running is running here. To move Kiln under it, stop it first (in Coolify, stop its resource), then run this again."
+    fail "The Relay $running is running here. To move Kiln under it, stop it first (in Coolify, stop its resource), then run this again. To restore Kiln beside it as a Relay of its own, give it a --namespace of its own."
   if [ "$(printf '%s\n' "$found" | wc -l)" -gt 1 ]; then
     fail "There are several stopped Relays here: $(printf '%s\n' "$found" | awk '{ printf "%s%s (volume %s)", (NR > 1 ? ", " : ""), $2, $3 }'). Name the volume of the one Kiln moves under with --data-volume."
   fi
@@ -1440,14 +1468,21 @@ take_relay_settings() {
       "$old_relay" 2>/dev/null | cut -d ';' -f 1)
     published=${binding%% *}
     case "$published" in
-      "" | *[!0-9]*) ;;
+      "")
+        # It kept SFTP inside, so moving it opens no port for it.
+        if [ "$sftp_given" -eq 0 ]; then
+          sftp_publish=""
+          taken="${taken:+$taken, }SFTP unpublished, as it was (--sftp-port publishes it)"
+        fi
+        ;;
+      *[!0-9]*) ;;
       *)
         [ "$sftp_given" -eq 1 ] || sftp_port=$published
         # One published on a single address, such as 127.0.0.1, stays there
         # rather than opening on every address, whatever port it's given.
         if [ "$sftp_bind_given" -eq 0 ]; then
           case "${binding#* }" in
-            "" | 0.0.0.0 | ::) ;;
+            "") ;;
             *:*) sftp_bind="[${binding#* }]" ;;
             *) sftp_bind=${binding#* } ;;
           esac
@@ -1470,19 +1505,25 @@ take_relay_settings() {
   [ -z "$taken" ] || asked=1
 }
 
-# The Relay that ran here must never start again once its data is Kiln's
-# Relay's, and one Docker restarts would with it, should this stop partway.
-# So it loses its restart policy before anything changes. The log keeps what
-# it was, for going back.
+# A Relay that ran on the volume must never start again once its data is
+# Kiln's Relay's, and one Docker restarts would with it, should this stop
+# partway. So each of them loses its restart policy before anything changes,
+# and this stops if Docker can't say it has. The log keeps what it was, for
+# going back.
 hold_old_relay() {
-  [ -n "$old_relay" ] || return 0
-  old_restart=$(dk inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$old_relay" 2>/dev/null || true)
-  log "$old_relay had the restart policy ${old_restart:-no}"
-  case "$old_restart" in "" | no) return 0 ;; esac
-  dk update --restart no "$old_relay" >>"$log_file" 2>&1 || true
-  [ "$(dk inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$old_relay" 2>/dev/null || true)" = "no" ] ||
-    fail "Docker would start $old_relay again, on the same data as Kiln's Relay, and that couldn't be turned off. Run \`docker update --restart no $old_relay\`, or remove it, then run this again."
-  say "  $old_relay no longer starts with Docker ${dim}(it had the restart policy $old_restart)$reset"
+  held=$(dk ps --all --filter "volume=$volume" --filter label=io.kiln.component=relay \
+    --format '{{.Names}}' 2>>"$log_file") ||
+    fail "Docker couldn't list what ran on the volume $volume, so nothing keeps an old Relay from starting on it again. Run this again."
+  for name in $held; do
+    old_restart=$(dk inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$name" 2>>"$log_file") ||
+      fail "Docker couldn't say whether it starts $name again, on the same data as Kiln's Relay. Run \`docker update --restart no $name\`, or remove it, then run this again."
+    log "$name had the restart policy ${old_restart:-no}"
+    case "$old_restart" in "" | no) continue ;; esac
+    dk update --restart no "$name" >>"$log_file" 2>&1 || true
+    [ "$(dk inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$name" 2>/dev/null || true)" = "no" ] ||
+      fail "Docker would start $name again, on the same data as Kiln's Relay, and that couldn't be turned off. Run \`docker update --restart no $name\`, or remove it, then run this again."
+    say "  $name no longer starts with Docker ${dim}(it had the restart policy $old_restart)$reset"
+  done
 }
 
 # A setting the Relay that ran here was started with.
@@ -1862,6 +1903,12 @@ address=$(public_ip)
 [ -n "$address" ] || address="localhost"
 log "public address: $address"
 
+# A Relay added with --node has the name Kiln's own Relay takes.
+if [ -n "$restore" ] && docker_reachable &&
+  ! dk container inspect "$hearth" >/dev/null 2>&1 &&
+  [ -n "$(plain_relays | awk -v name="$container" '$2 == name')" ]; then
+  fail "The Relay $container here isn't Kiln's own, and Kiln's Relay takes its name. To move Kiln under it, stop and rename it, which keeps its volume and its settings for this to read: \`docker stop $container && docker rename $container $container-old\`. Then run this again."
+fi
 if [ -n "$restore" ] && docker_reachable &&
   { dk container inspect "$container" || dk container inspect "$hearth"; } >/dev/null 2>&1; then
   fail "Kiln is already on this machine. Run this without --restore to start it and see how it's doing. To put a backup back into it, see https://github.com/kiln-site/kiln/blob/main/docs/self-hosting.md#restoring-on-the-same-machine."

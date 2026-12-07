@@ -765,25 +765,34 @@ there, and must hold the data of the Relay that made the backup: the restore
 stops, changing nothing, on any other, where it would otherwise bring Kiln back
 as on a new machine, without the Relay's Apps and databases. For the same
 reason, when it finds no Relay's container but game servers, Apps or databases
-one made, it stops until the volume is named. A running Relay, or anything
-running on the volume, stops it until you stop that. The old Relay's
-`KILN_RELAY_RESOURCE_NAMESPACE` must be the installer's `--namespace`. It says
-so when the old container is there to read; without it, the restore checks the
-namespace the backup recorded, and says which to give. Without the old Relay's
-container it can't take its other settings, so give them as you noted them:
-`--game-host`, `--sftp-port` (as `ADDRESS:PORT` if it was published on one
-address), and `--env KILN_RELAY_RESERVED_MEMORY=…`; it asks before going on
-(`--yes` goes on). Then it:
+one made, it stops until the volume is named, and the namespace too if that
+Relay had one and none was given. A running Relay, or anything running on the
+volume, stops it until you stop that. A Relay added with `--node` is named
+`kiln-relay`, the name Kiln's own takes, so the installer says to stop and
+rename it first.
+
+The old Relay's `KILN_RELAY_RESOURCE_NAMESPACE` must be the installer's
+`--namespace`. It says so when the old container is there to read; without it,
+the restore checks the namespace the backup recorded, and says which to give.
+A `--namespace` no Relay here has restores Kiln beside them instead, as a Relay
+of its own on a new volume. Without the old Relay's container the installer
+can't take its other settings, so give them as you noted them: `--game-host`,
+`--sftp-port` (as `ADDRESS:PORT` if it was published on one address), and
+`--env KILN_RELAY_RESERVED_MEMORY=…`; it asks before going on (`--yes` goes
+on). Then it:
 
 1. Takes from the old Relay's container what it was started with, unless an
    option gives it, and says what it took: where players connect to game
    servers (`KILN_RELAY_GAME_HOST`, else `KILN_RELAY_HOST`), its published
-   SFTP port, on the one address it was published on if it was, and
-   `KILN_RELAY_RESERVED_MEMORY` and `KILN_RELAY_WORKLOAD_MEMORY_LIMIT`.
-2. Stops the old Relay's container from starting again with Docker
-   (`docker update --restart no`), before anything changes, so a restart of
-   Docker or the machine partway can't run two Relays on the volume. It says
-   which restart policy the container had.
+   SFTP port, on the address it was published on if it was on one, and
+   `KILN_RELAY_RESERVED_MEMORY` and `KILN_RELAY_WORKLOAD_MEMORY_LIMIT`. An old
+   Relay that didn't publish SFTP stays that way unless `--sftp-port` is
+   given.
+2. Stops every Relay container that ran on the volume from starting again with
+   Docker (`docker update --restart no`), before anything changes, so a
+   restart of Docker or the machine partway can't run two Relays on the
+   volume. It says which restart policy each had, and stops if Docker can't
+   confirm the change.
 3. Restores the backup onto the volume, which makes that Relay Kiln's platform
    Relay ([what it changes](#moving-kiln-under-the-relay-that-serves-it)). It
    opens the backup with the key the Relay keeps, and asks for the recovery
