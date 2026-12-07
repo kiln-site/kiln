@@ -114,6 +114,9 @@ export interface UpdateCleanupState {
 interface InstallationIdentity {
   readonly installationId?: string | null
   readonly installationIdConfigured?: boolean
+  // The Relay's own container: whatever its labels say, it's this
+  // installation's.
+  readonly ownContainerId?: string | null
 }
 
 interface SystemUpdateTargetInput {
@@ -138,6 +141,8 @@ export class SystemUpdateManager {
   // Updates this process is still starting. Their helper isn't launched yet,
   // so `status` doesn't take its absence for a helper that stopped.
   readonly #starting = new Set<string>()
+  readonly #ownContainer: Effect.Effect<string | null>
+  #ownContainerId: string | null = null
 
   // Why a container may not be updated now, such as a Hearth held stopped
   // for an offline restore; null when it may.
@@ -156,6 +161,8 @@ export class SystemUpdateManager {
     },
     options: {
       refuseTarget?: (container: string) => Effect.Effect<string | null>
+      /** The ID of the Relay's own container, or null when it can't tell. */
+      ownContainer?: Effect.Effect<string | null>
       /**
        * Writes a batch's records where Docker cleanup can't be deciding
        * meanwhile, so it either sees them or is done before the pulls.
@@ -166,6 +173,7 @@ export class SystemUpdateManager {
     } = {}
   ) {
     this.#refuseTarget = options.refuseTarget ?? (() => Effect.succeed(null))
+    this.#ownContainer = options.ownContainer ?? Effect.succeed(null)
     this.#recordOperations = options.recordOperations ?? ((write) => write)
     this.#engine = new DockerEngine(
       config.dockerSocket ?? "/var/run/docker.sock"
@@ -173,6 +181,28 @@ export class SystemUpdateManager {
     this.#gitRepository = config.gitRepository ?? DEFAULT_KILN_GIT_REPO
     this.#installation = config
     this.#operationsDirectory = join(config.dataDirectory, "updates")
+  }
+
+  // Found once: the Relay's container doesn't change while it runs. Asked
+  // again while unknown, as a Docker hiccup mustn't hide it for good.
+  #identity(): Effect.Effect<InstallationIdentity> {
+    return Effect.suspend(() =>
+      this.#ownContainerId
+        ? Effect.succeed(this.#ownContainerId)
+        : this.#ownContainer.pipe(
+            Effect.tap((id) =>
+              Effect.sync(() => {
+                this.#ownContainerId = id
+              })
+            )
+          )
+    ).pipe(
+      Effect.map((ownContainerId) => ({
+        installationId: this.#installation.installationId,
+        installationIdConfigured: this.#installation.installationIdConfigured,
+        ownContainerId,
+      }))
+    )
   }
 
   /**
@@ -192,8 +222,12 @@ export class SystemUpdateManager {
             })
           )
       ),
-      Effect.map((inspected) =>
-        updateEligibility(inspected, this.#installation, this.#gitRepository)
+      Effect.flatMap((inspected) =>
+        this.#identity().pipe(
+          Effect.map((installation) =>
+            updateEligibility(inspected, installation, this.#gitRepository)
+          )
+        )
       ),
       Effect.withSpan("relay.systemUpdates.inspect")
     )
@@ -232,7 +266,7 @@ export class SystemUpdateManager {
     signal?: AbortSignal
   ) {
     const engine = this.#engine
-    const installation = this.#installation
+    const identity = this.#identity()
     const gitRepository = this.#gitRepository
     const operationsDirectory = this.#operationsDirectory
     const setActiveBatch = (id: string) => {
@@ -263,6 +297,7 @@ export class SystemUpdateManager {
         const activeBatch = yield* this.#runningBatchEffect()
         const batchId = activeBatch?.id ?? randomUUID()
         const startedAt = new Date().toISOString()
+        const installation = yield* identity
         const preparedTargets = yield* Effect.forEach(
           input.targets,
           (targetInput) =>
@@ -1317,12 +1352,16 @@ function updateEligibility(
   const component = kilnComponent(labels["io.kiln.component"])
   const currentImage = inspected.Config.Image
   const installationId = labels[KILN_INSTALLATION_LABEL]?.trim() || null
-  // Containers created before Kiln generated installation IDs have no label.
-  // They stay updatable unless KILN_INSTALLATION_ID asks for an exact match,
-  // and their replacement gets the label.
+  // Containers created before Kiln generated installation IDs have no label,
+  // nor does the Relay the installer starts. They stay updatable unless the
+  // installation ID is fixed (KILN_INSTALLATION_ID, or Kiln installed on this
+  // Relay) and they aren't the Relay's own, and their replacement gets the
+  // label.
   const sameInstallation =
     installationId === (installation.installationId ?? null) ||
-    (installationId === null && !installation.installationIdConfigured)
+    (installationId === null &&
+      (!installation.installationIdConfigured ||
+        inspected.Id === installation.ownContainerId))
   const official = isKilnGitRepositorySource(
     labels["org.opencontainers.image.source"],
     gitRepository

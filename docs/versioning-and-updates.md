@@ -86,7 +86,9 @@ volume, and one with another keeps it unless someone pairing it chooses to
 replace it (see [Installation IDs](self-hosting.md#installation-ids)).
 Containers created before installation IDs existed have no label and stay
 updatable; their replacement gets the label. With `KILN_INSTALLATION_ID` set,
-the label must match exactly.
+or Kiln installed on the Relay, the label must match exactly, except that
+the Relay's own container may have none: the installer starts it without
+one.
 
 Exact version tags, digest pins, locally built images, and unsupported registries
 remain externally managed. Kiln explains why their update button is disabled.

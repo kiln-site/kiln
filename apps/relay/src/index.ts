@@ -346,6 +346,7 @@ import {
   platformUpdateRefusal,
   platformManagedContainer,
   mayReadRecoveryCode,
+  ownContainer,
   platformRecoveryCode,
   platformTargetContainer,
   reconcilePlatform,
@@ -564,6 +565,13 @@ const recordUpdate = operation<Effect.Effect<void, RelaySystemUpdateError>>()({
   run: ({ input }) => input,
 })
 const systemUpdates = new SystemUpdateManager(config, {
+  ownContainer: ownContainer(
+    new DockerEngine(config.dockerSocket),
+    config
+  ).pipe(
+    Effect.map((container) => container?.Id ?? null),
+    Effect.catch(() => Effect.succeed(null))
+  ),
   refuseTarget: (container) =>
     platformUpdateRefusal(config.dataDirectory, container),
   recordOperations: (write) =>
