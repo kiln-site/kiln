@@ -16,7 +16,9 @@
 # free; with the --join link from Hearth's Add Relay dialog, that Relay
 # connects to Hearth by itself. Run it again to see an installation's
 # status. With --cli it installs only the kiln command, on Linux or macOS,
-# and needs no Docker.
+# and needs no Docker. With --restore it puts Kiln back from a platform
+# backup: on a new machine, or under the Relay that served it on this one,
+# keeping that Relay's data, Apps and routes.
 #
 # The terminal shows one line per step. Everything each step ran and printed
 # goes to the install log (~/kiln-install.log), for when something fails.
@@ -45,6 +47,7 @@ hearth_image=""
 namespace=""
 bind_address=""
 sftp_port="2022"
+sftp_given=0
 assume_yes=0
 install_docker_allowed=1
 asked=0
@@ -60,6 +63,22 @@ restore=""
 # 1 mounts the host's filesystem in the Relay, for its Files page; empty with
 # --no-host-files.
 host_files=1
+# The volume the Relay's data is in, when it isn't the default: an existing
+# Relay's, to keep its data.
+data_volume=""
+# Settings for the Relay's container from --env, one NAME=VALUE a line. Only
+# ever in this shell and the settings file, never on a command line or in the
+# log, since they're often secrets.
+settings=""
+# Set when Kiln moves under a Relay already on this machine: its data volume
+# exists, and the Relay that ran on it, if its container is still here.
+move=0
+old_relay=""
+recovery_code=""
+settings_dir=""
+settings_file=""
+setting_names=""
+taken=""
 
 usage() {
   cat <<'EOF'
@@ -71,6 +90,8 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
   --proxy MODE       What serves Kiln over HTTPS: traefik (started on
                      ports 80 and 443), coolify (Coolify's proxy), or none
                      (default: coolify on a Coolify server, else traefik).
+                     Moving Kiln under this machine's Relay, only traefik
+                     serves its App domains, and coolify must be asked for.
                      With --node: traefik, none for the Relay's own
                      HTTPS on port 4100, or hearth to open no ports and
                      connect to Kiln instead (default: traefik when 80 and
@@ -95,10 +116,23 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
   --join LINK        Join the Kiln whose Add Relay dialog gave this link,
                      instead of printing an invitation (implies --node)
   --restore FILE     Restore Kiln from a platform backup (.kiln) instead of
-                     installing it new, on a machine without Kiln. Asks for
-                     the recovery code, or reads it from KILN_RECOVERY_CODE.
-                     Its address, port and the rest are chosen as when
-                     installing. If it fails, run it again
+                     installing it new: on a machine without Kiln, or on the
+                     one whose Relay served it, to move Kiln under that
+                     Relay (see --data-volume). Asks for the recovery code,
+                     or reads it from KILN_RECOVERY_CODE; moving under a
+                     Relay asks only if the Relay's own key doesn't open the
+                     backup. Its address, port and the rest are chosen as
+                     when installing. If it fails, run it again
+  --data-volume NAME The volume that holds the Relay's data (default:
+                     kiln-relay-data). With --restore, an existing Relay's,
+                     to move Kiln under that Relay with its Apps, databases
+                     and routes. Without it, --restore offers the volume of
+                     the one stopped Relay it finds here
+  --env NAME=VALUE   A setting for the Relay's container, such as
+  --env NAME         RESEND_API_KEY, which it passes on to Hearth. NAME
+                     alone takes the value from this script's environment,
+                     which keeps a secret out of the process list. Repeat
+                     for each. With --restore, it wins over the backup's
   --cli              Install only the kiln command-line tool, to manage
                      Kiln from this computer (Linux or macOS). With
                      --nightly, the newest nightly; with --url, it shows
@@ -118,6 +152,55 @@ staging one, for testing.
 EOF
 }
 
+# Whether --env gave a setting $1.
+has_setting() {
+  printf '%s\n' "$settings" | grep -q "^$1="
+}
+
+# Adds setting $1 with value $2, replacing one of that name.
+add_setting() {
+  settings=$(printf '%s\n' "$settings" | grep -v "^$1=" || true)
+  settings="${settings:+$settings
+}$1=$2"
+}
+
+# One --env: NAME=VALUE, or NAME with its value from this environment.
+add_flag_setting() {
+  name=${1%%=*}
+  case "$name" in
+    "" | [0-9]* | *[!A-Za-z0-9_]*)
+      printf 'kiln: --env takes NAME=VALUE or NAME, not "%s".\n' "$name" >&2
+      exit 1
+      ;;
+    KILN_RELAY_MODE | KILN_RELAY_CONTAINER | KILN_URL | KILN_PLATFORM_HEARTH_PORT | \
+      KILN_PLATFORM_PROXY | KILN_RELAY_ACME_CA_SERVER | KILN_PLATFORM_HEARTH_BIND | \
+      KILN_PLATFORM_HEARTH_IMAGE | KILN_RELAY_RESOURCE_NAMESPACE | KILN_RELAY_GAME_HOST | \
+      KILN_RELAY_HOST | KILN_RELAY_PROXY | KILN_RELAY_PUBLIC_ROUTE | KILN_RELAY_JOIN)
+      printf 'kiln: the installer sets %s itself. Use its own option instead (see --help).\n' "$name" >&2
+      exit 1
+      ;;
+  esac
+  case "$1" in
+    *=*) value=${1#*=} ;;
+    *)
+      eval "is_set=\${$name+set}"
+      [ -n "$is_set" ] || {
+        printf 'kiln: --env %s takes its value from the environment, and %s isn'"'"'t set. Export it first, or under sudo pass it on with sudo --preserve-env=%s.\n' "$name" "$name" "$name" >&2
+        exit 1
+      }
+      eval "value=\${$name}"
+      ;;
+  esac
+  case "$value" in
+    *"
+"*)
+      printf 'kiln: %s has a line break, which the Relay'"'"'s container can'"'"'t be given.\n' "$name" >&2
+      exit 1
+      ;;
+  esac
+  add_setting "$name" "$value"
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --url) url="${2:?--url needs a value}"; shift 2 ;;
@@ -129,11 +212,13 @@ while [ "$#" -gt 0 ]; do
     --image) image="${2:?--image needs a value}"; shift 2 ;;
     --hearth-image) hearth_image="${2:?--hearth-image needs a value}"; shift 2 ;;
     --bind) bind_address="${2:?--bind needs a value}"; shift 2 ;;
-    --sftp-port) sftp_port="${2:?--sftp-port needs a value}"; shift 2 ;;
+    --sftp-port) sftp_port="${2:?--sftp-port needs a value}"; sftp_given=1; shift 2 ;;
     --namespace) namespace="${2:?--namespace needs a value}"; shift 2 ;;
     --nightly) channel="latest-nightly"; shift ;;
     --node) mode="node"; shift ;;
     --restore) restore="${2:?--restore needs a value}"; shift 2 ;;
+    --data-volume) data_volume="${2:?--data-volume needs a value}"; shift 2 ;;
+    --env) add_flag_setting "${2:?--env needs a value}"; shift 2 ;;
     --cli) cli=1; shift ;;
     --no-host-files) host_files=""; shift ;;
     --skip-docker-install) install_docker_allowed=0; shift ;;
@@ -181,6 +266,7 @@ fi
 prefix="${namespace:+$namespace-}"
 container="$prefix$container"
 volume="$prefix$volume"
+[ -z "$data_volume" ] || volume=$data_volume
 hearth="${prefix}kiln-hearth"
 database="${prefix}kiln-hearth-mysql"
 
@@ -312,6 +398,7 @@ on_exit() {
   if [ -n "$step_pid" ]; then kill_tree "$step_pid"; fi
   if [ -n "${sudo_keeper:-}" ]; then kill "$sudo_keeper" 2>/dev/null || true; fi
   if [ -n "${cli_work:-}" ]; then rm -rf "$cli_work"; fi
+  if [ -n "${settings_dir:-}" ]; then rm -rf "$settings_dir"; fi
   if [ "$fancy" -eq 1 ]; then printf '\033[?25h'; fi
   # Stopped while the recovery code was typed.
   if [ -n "$restore" ]; then stty echo 2>/dev/null </dev/tty || true; fi
@@ -772,6 +859,7 @@ start_platform_relay() {
     ${hearth_image:+--env KILN_PLATFORM_HEARTH_IMAGE="$hearth_image"} \
     ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \
     ${game_host:+--env KILN_RELAY_GAME_HOST="$game_host"} \
+    ${settings_file:+--env-file "$settings_file"} \
     "$image"
 }
 
@@ -790,8 +878,10 @@ ask_recovery_code() {
   [ -n "$recovery_code" ] || fail "Restoring needs Kiln's recovery code."
 }
 
-# Puts the backup back into a new Relay's data, before its first start. The
-# code goes on standard input, so it's in no process list or log.
+# Puts the backup back into the Relay's data, before its first start as
+# Kiln's Relay. The code goes on standard input, so it's in no process list
+# or log. Moving Kiln under a Relay here, it may have none: the Relay opens
+# the backup with its own key when that works, and reads no code.
 restore_backup() {
   dk volume create "$volume" >/dev/null
   restored=$(printf '%s\n' "$recovery_code" | dk run --rm -i --entrypoint kiln-relay \
@@ -808,6 +898,53 @@ restore_backup() {
     stop "$(printf '%s\n' "$restored" | sed -n 's/^Error: //p' | tail -n 1)"
   }
   printf '%s\n' "$restored"
+}
+
+# Whether the restore just run stopped for want of a recovery code, before it
+# changed anything: the Relay's own key didn't open the backup, or it has
+# none, and the code it read was the empty line it was given.
+restore_wanted_code() {
+  tail -n +"$((step_log_start + 1))" "$log_file" |
+    grep -qE "made with another recovery code|isn't a Kiln recovery code"
+}
+
+# A private directory for the settings file, which is removed on exit.
+make_settings_dir() {
+  [ -z "${settings_dir:-}" ] || return 0
+  settings_dir=$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/kiln-install-settings.XXXXXX") ||
+    fail "There's nowhere private to keep the Relay's settings."
+}
+
+# Hearth's settings in the restored record, such as email, into a file of
+# NAME=VALUE lines, since the Relay passes on its own container's settings
+# in their place. The settings go only to that file, never to the log.
+read_hearth_settings() {
+  dk run --rm --network none --entrypoint kiln-relay \
+    --volume "$volume:/data" \
+    --env KILN_RELAY_MODE=platform \
+    --env KILN_URL="$url" \
+    ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \
+    "$image" platform environment >"$settings_dir/restored" ||
+    stop "Couldn't read Hearth's settings from the restored backup."
+}
+
+# The Relay container's settings file: the restored ones, then those from
+# --env and taken from the Relay that ran here, which win. Names only are kept
+# for saying what it set.
+write_settings_file() {
+  settings_file="$settings_dir/relay.env"
+  : >"$settings_file"
+  if [ -s "$settings_dir/restored" ]; then
+    while IFS= read -r line; do
+      has_setting "${line%%=*}" || printf '%s\n' "$line" >>"$settings_file"
+    done <"$settings_dir/restored"
+  fi
+  [ -z "$settings" ] || printf '%s\n' "$settings" >>"$settings_file"
+  setting_names=$(sed 's/=.*//' "$settings_file" | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
+  if [ -z "$setting_names" ]; then
+    rm -f "$settings_file"
+    settings_file=""
+  fi
 }
 
 start_node_relay() {
@@ -834,6 +971,7 @@ start_node_relay() {
     ${relay_join:+--env KILN_RELAY_JOIN="$relay_join"} \
     ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \
     ${game_host:+--env KILN_RELAY_GAME_HOST="$game_host"} \
+    ${settings_file:+--env-file "$settings_file"} \
     "$image"
   waited=0
   until [ "$(dk inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null)" = "healthy" ]; do
@@ -958,6 +1096,12 @@ check_ports() {
     owner=$(port_owner 4100)
     [ -z "$owner" ] ||
       fail "Port 4100 is in use by $owner, and a Relay needs it for Kiln to reach it."
+  fi
+  # Moving under a Relay here, its App domains depend on Kiln's Traefik.
+  if [ "$move" -eq 1 ] && [ "$proxy" = "traefik" ]; then
+    owner=$(web_ports_owner)
+    [ -z "$owner" ] ||
+      fail "Port 80 or 443 is in use by $owner, and Kiln's Traefik needs them to serve Kiln and this machine's App domains. Stop it (Coolify's proxy from Coolify's Proxy page, or Coolify starts it again), then run this again."
   fi
   # Bound to one address, Kiln can share the port with another's.
   if [ "$mode" = "platform" ] && [ -z "$bind_address" ]; then
@@ -1154,16 +1298,127 @@ replace_relay() {
     "$image" dist/src/replace-relay.mjs "$container" "$image"
 }
 
+# One line per container on this machine from the Relay's image (it labels
+# them io.kiln.component=relay) that runs or ran a plain Relay on a volume:
+# running (true or false), name, and the volume at /data. A Relay in platform
+# mode is another Kiln's own, and isn't one Kiln moves under.
+plain_relays() {
+  dk ps --all --quiet --filter label=io.kiln.component=relay 2>/dev/null | while read -r id; do
+    dk inspect --format '{{.State.Running}} {{.Name}} {{range .Mounts}}{{if eq .Destination "/data"}}{{if eq .Type "volume"}}{{.Name}}{{end}}{{end}}{{end}} {{range .Config.Env}}{{if eq . "KILN_RELAY_MODE=platform"}}platform{{end}}{{end}}' \
+      "$id" 2>/dev/null
+  done | awk '$3 != "" && $3 != "platform" && $4 != "platform" { sub(/^\//, "", $2); print $1, $2, $3 }'
+}
+
+# Restoring onto this machine's Relay: which volume holds its data, and the
+# container that ran on it. A volume that's named is used as it is, once
+# nothing runs on it. Otherwise the one stopped plain Relay here is offered.
+# Coolify removes a Relay's container when it stops it, so finding none
+# restores onto a new volume, as on a new machine.
+find_relay_data() {
+  docker_reachable || return 0
+  if [ -n "$data_volume" ]; then
+    dk volume inspect "$volume" >/dev/null 2>&1 || return 0
+    [ -z "$restore" ] || move=1
+    users=$(dk ps --filter "volume=$volume" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+    [ -z "$users" ] ||
+      fail "$users still runs on the volume $volume. Stop it (in Coolify, stop its resource), then run this again."
+    old_relay=$(plain_relays | awk -v volume="$volume" '$1 == "false" && $3 == volume { print $2; exit }')
+    return 0
+  fi
+  [ -n "$restore" ] || return 0
+  found=$(plain_relays)
+  [ -n "$found" ] || return 0
+  log "Relays here: $found"
+  running=$(printf '%s\n' "$found" | awk '$1 == "true" { print $2 }' | tr '\n' ' ' | sed 's/ $//')
+  [ -z "$running" ] ||
+    fail "The Relay $running is running here. To move Kiln under it, stop it first (in Coolify, stop its resource), then run this again. To restore Kiln beside it on a volume of its own, add --data-volume ${prefix}kiln-relay-data."
+  if [ "$(printf '%s\n' "$found" | wc -l)" -gt 1 ]; then
+    fail "There are several stopped Relays here: $(printf '%s\n' "$found" | awk '{ printf "%s%s (volume %s)", (NR > 1 ? ", " : ""), $2, $3 }'). Name the volume of the one Kiln moves under with --data-volume."
+  fi
+  # shellcheck disable=SC2086 # its fields
+  set -- $found
+  say "  The Relay $2 is stopped here, with its data in the volume $3."
+  say "  Kiln can run under it from now on, keeping its Apps, databases"
+  say "  and routes."
+  asked=1
+  confirm "Move Kiln under it?" ||
+    fail "Run this again with --data-volume naming the Relay's volume, or add --yes to use $3."
+  volume=$3
+  old_relay=$2
+  move=1
+}
+
+# Takes from the Relay that ran here what it was started with and this
+# install would otherwise set afresh, unless an option gave it: where players
+# connect to game servers, the SFTP port, and its memory settings. Its
+# namespace names what it made, so it must be this install's.
+take_relay_settings() {
+  [ -n "$old_relay" ] || return 0
+  old_env=$(dk inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$old_relay" 2>/dev/null || true)
+  old_namespace=$(old_setting KILN_RELAY_RESOURCE_NAMESPACE)
+  if [ "$old_namespace" != "$namespace" ]; then
+    if [ -n "$old_namespace" ]; then
+      fail "$old_relay ran with KILN_RELAY_RESOURCE_NAMESPACE=$old_namespace, which names what it runs. Run this again with --namespace $old_namespace."
+    fi
+    fail "$old_relay ran without KILN_RELAY_RESOURCE_NAMESPACE, which names what it runs. Run this again without --namespace."
+  fi
+  if [ -z "$game_host" ]; then
+    # What it advertised its game servers at: its game host, else its host.
+    game_host=$(old_setting KILN_RELAY_GAME_HOST)
+    [ -n "$game_host" ] || game_host=$(old_setting KILN_RELAY_HOST)
+    [ -z "$game_host" ] || taken="${taken:+$taken, }game host $game_host"
+  fi
+  if [ "$sftp_given" -eq 0 ]; then
+    inside=$(old_setting KILN_RELAY_SFTP_PORT)
+    published=$(dk inspect --format "{{range \$port, \$bindings := .HostConfig.PortBindings}}{{if eq \$port \"${inside:-2022}/tcp\"}}{{range \$bindings}}{{.HostPort}} {{end}}{{end}}{{end}}" \
+      "$old_relay" 2>/dev/null | awk '{ print $1 }')
+    case "$published" in
+      "" | *[!0-9]*) ;;
+      *)
+        sftp_port=$published
+        taken="${taken:+$taken, }SFTP port $sftp_port"
+        ;;
+    esac
+  fi
+  for setting in KILN_RELAY_RESERVED_MEMORY KILN_RELAY_WORKLOAD_MEMORY_LIMIT; do
+    value=$(old_setting "$setting")
+    if [ -n "$value" ] && ! has_setting "$setting"; then
+      add_setting "$setting" "$value"
+      taken="${taken:+$taken, }$setting"
+    fi
+  done
+  old_env=""
+  [ -z "$taken" ] || say "  From $old_relay: $taken."
+  [ -z "$taken" ] || asked=1
+}
+
+# A setting the Relay that ran here was started with.
+old_setting() {
+  printf '%s\n' "$old_env" | sed -n "s/^$1=//p" | head -n 1
+}
+
 # Which proxy gives Kiln HTTPS: Coolify's on a Coolify server, otherwise
 # Traefik on ports 80 and 443 when they're free.
 choose_proxy() {
   case "$proxy" in
-    traefik | coolify | none) return 0 ;;
+    traefik) return 0 ;;
+    coolify | none)
+      if [ "$move" -eq 1 ]; then
+        say "  With --proxy $proxy, nothing serves this machine's App domains:"
+        say "  only Kiln's own Traefik (--proxy traefik) does."
+        asked=1
+      fi
+      return 0
+      ;;
     "") ;;
     *) fail "--proxy must be traefik, coolify, or none." ;;
   esac
   if docker_reachable &&
     [ "$(dk inspect --format '{{.State.Running}}' coolify-proxy 2>/dev/null)" = "true" ]; then
+    # Coolify's proxy would route Kiln alone, leaving the Relay's Apps on no
+    # domain, so this is the operator's choice to make.
+    [ "$move" -eq 0 ] ||
+      fail "Coolify's proxy is running. This machine's App domains are served only through Kiln's own Traefik, on ports 80 and 443: stop Coolify's proxy from Coolify's Proxy page (Coolify starts it again if it's stopped any other way), then run this again with --proxy traefik. To keep Coolify's proxy, which then serves Kiln but none of the App domains, run it with --proxy coolify."
     proxy=coolify
     say "  Coolify is running here, so Kiln will use its proxy."
     asked=1
@@ -1177,6 +1432,7 @@ choose_proxy() {
   log "ports 80/443 are used by: $owner"
   say "  Port 80 or 443 is already in use by $owner,"
   say "  so Kiln can't set up HTTPS."
+  [ "$move" -eq 0 ] || say "  Nothing will serve this machine's App domains either."
   asked=1
   confirm "Use http://$address:$port instead?" ||
     fail "Free ports 80 and 443, then run this again."
@@ -1536,6 +1792,11 @@ fi
 if docker_reachable && dk container inspect "$container" >/dev/null 2>&1; then
   say "  A Relay is already installed here. It restarts with this"
   say "  release, keeping its settings and data."
+  if [ -n "$settings" ] || [ -n "$data_volume" ]; then
+    say "  --env and --data-volume apply only when installing, so they"
+    say "  change nothing here. To change a setting, recreate the Relay's"
+    say "  container: see https://github.com/kiln-site/kiln/blob/main/docs/self-hosting.md#settings"
+  fi
   say ""
   refresh_relay
   if [ -n "$join" ]; then
@@ -1567,6 +1828,11 @@ if docker_reachable && dk container inspect "$container" >/dev/null 2>&1; then
   exit 0
 fi
 
+if [ -n "$restore" ] || [ -n "$data_volume" ]; then
+  find_relay_data
+  take_relay_settings
+fi
+
 if [ "$mode" = "node" ]; then
   # Joining, Hearth's Add Relay dialog already asked, and filled in
   # --relay-host when someone changed it.
@@ -1584,7 +1850,10 @@ else
     http://* | https://*) ;;
     *) fail "The address must start with http:// or https://" ;;
   esac
-  [ -z "$restore" ] || ask_recovery_code
+  # Moving under a Relay here, the Relay's own key usually opens the backup,
+  # so the code is asked for only if the restore finds it doesn't.
+  if [ -n "$restore" ] && [ "$move" -eq 0 ]; then ask_recovery_code; fi
+  recovery_code=${recovery_code:-${KILN_RECOVERY_CODE:-}}
 fi
 [ "$asked" -eq 0 ] || say ""
 
@@ -1633,6 +1902,10 @@ fi
 if [ "$mode" = "node" ]; then
   volume_created=0
   dk volume inspect "$volume" >/dev/null 2>&1 || volume_created=1
+  if [ -n "$settings" ]; then
+    make_settings_dir
+    write_settings_file
+  fi
   step "Starting the Relay" start_node_relay
   # Kiln can't reach a Relay behind Traefik until Traefik has its
   # certificate, so it joins only then.
@@ -1673,14 +1946,43 @@ if [ "$mode" = "node" ]; then
   say ""
   say "  $invitation"
   say ""
+  [ -z "$setting_names" ] || say "  ${dim}The Relay's container has these settings: $setting_names$reset"
+  [ -z "$setting_names" ] || say ""
   host_files_note
   say "  ${dim}Install log: $log_file$reset"
   say ""
   exit 0
 fi
 
-[ -z "$restore" ] || step "Restoring the backup" restore_backup
+if [ -n "$restore" ]; then
+  if [ "$move" -eq 1 ] && [ -z "$recovery_code" ]; then
+    step_soft=1
+    if ! step "Restoring the backup" restore_backup; then
+      if ! restore_wanted_code; then
+        reason=$(tail -n +"$((step_log_start + 1))" "$log_file" | sed -n 's/^kiln: //p' | tail -n 1)
+        [ -n "$reason" ] || reason="Restoring the backup didn't finish."
+        fail "$reason"
+      fi
+      say ""
+      say "  The Relay's own key doesn't open this backup, so restoring"
+      say "  it needs Kiln's recovery code."
+      ask_recovery_code
+      say ""
+      step "Restoring the backup" restore_backup
+    fi
+  else
+    step "Restoring the backup" restore_backup
+  fi
+  make_settings_dir
+  step "Reading Hearth's settings" read_hearth_settings
+fi
+if [ -n "$restore" ] || [ -n "$settings" ]; then
+  make_settings_dir
+  write_settings_file
+fi
 step "Starting Kiln's Relay" start_platform_relay
+# The container has them now; the file goes.
+[ -z "$settings_dir" ] || rm -rf "$settings_dir"
 step "Setting up the database" wait_healthy "$database" 600
 step "Starting Kiln" wait_healthy "$hearth" 900
 https_ok=1
@@ -1694,7 +1996,28 @@ case "$url" in
     ;;
 esac
 
-if [ -n "$restore" ]; then
+if [ -n "$restore" ] && [ "$move" -eq 1 ]; then
+  # It can't start again with Docker; Coolify can still deploy it.
+  if [ -n "$old_relay" ]; then
+    dk update --restart no "$old_relay" >>"$log_file" 2>&1 || true
+  fi
+  say ""
+  say "  ${green}${bold}Kiln runs under this machine's Relay$reset ${dim}in $(duration $(($(now) - started_at)))$reset"
+  say ""
+  say "  Everyone signs in again:"
+  say "  $arrow $bold$url$reset"
+  say ""
+  if [ -n "$old_relay" ]; then
+    say "  Never start $old_relay again, in Coolify or anywhere: it"
+    say "  would be a second Relay on the same data, in $volume."
+  else
+    say "  Never start the Relay that ran on $volume before again, in"
+    say "  Coolify or anywhere: it would be a second Relay on the same data."
+  fi
+  say "  To clean up what ran Kiln before, or to go back, see"
+  say "  ${dim}https://github.com/kiln-site/kiln/blob/main/docs/self-hosting.md#moving-under-a-platform-relay$reset"
+  say ""
+elif [ -n "$restore" ]; then
   say ""
   say "  ${green}${bold}Kiln is restored$reset ${dim}in $(duration $(($(now) - started_at)))$reset"
   say ""
@@ -1717,6 +2040,10 @@ fi
 if [ "$https_ok" -eq 0 ]; then
   say "  ${dim}HTTPS can take a few minutes. Until then Kiln is at$reset"
   say "  ${dim}http://$address:$port$reset"
+  say ""
+fi
+if [ -n "$setting_names" ]; then
+  say "  ${dim}The Relay's container has these settings: $setting_names$reset"
   say ""
 fi
 host_files_note

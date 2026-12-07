@@ -42,9 +42,12 @@ by default:
   six-day Let's Encrypt certificate for the address that Traefik renews, or
   type a domain that already points at the machine for `https://<domain>`.
 - **Coolify** (`--proxy coolify`, chosen on its own when `coolify-proxy` is
-  running). Hearth gets labels for Coolify's Traefik and its Let's Encrypt
-  resolver. Coolify's resolver can't issue for an address, so type a domain;
-  pressing Enter keeps `http://<public IP>:3000`.
+  running, except when [moving Kiln under this machine's
+  Relay](#moving-under-a-platform-relay)). Hearth gets labels for Coolify's
+  Traefik and its Let's Encrypt resolver. Coolify's resolver can't issue for
+  an address, so type a domain; pressing Enter keeps `http://<public IP>:3000`.
+  Coolify's proxy routes Hearth alone: the machine's App domains are served
+  only by Kiln's own Traefik.
 - **None** (`--proxy none`). When another program already has port 80 or 443
   the script asks before using `http://<public IP>:3000` instead.
 
@@ -55,9 +58,16 @@ the platform administrator. Everything each step ran and printed goes to
 `~/kiln-install.log` (or `KILN_INSTALL_LOG`); a failed step names it. Pass
 `--yes` to accept the defaults without questions, `--url` to answer the
 address question, and `--help` for the rest (`--port`, `--game-host`,
-`--nightly`, …). Running it again downloads the chosen Relay image and
+`--nightly`, …). `--env NAME=VALUE` sets a [setting](#settings) on the
+Relay's container, such as `RESEND_API_KEY` for email; `--env NAME` takes the
+value from the installer's own environment instead, which keeps a secret out
+of the process list and shell history (under `sudo`, pass it on with
+`sudo --preserve-env=NAME`). Repeat it for each setting. `--data-volume`
+names another volume for the Relay's data than `kiln-relay-data`. Running it again downloads the chosen Relay image and
 replaces the running Relay, keeping its settings and data (or leaves it as it
 is when it can't), then prints the installation's status and setup link.
+`--env` and `--data-volume` change nothing then, and it says so: to change a
+setting, recreate the container.
 
 The script runs one container, `kiln-relay`, on the `kiln-relay-data`
 volume, with the machine's filesystem mounted at `/host` so the Relay's
@@ -483,7 +493,9 @@ curl -fsSL https://kiln.site/install | sh -s -- --restore ./backup-<id>.kiln
 
 It's an ordinary install that takes its data from the backup, so give it the
 options the lost one was given, such as `--url`, `--port` or `--bind`, and the
-same `--namespace`, which Hearth reaches its Relay by. It asks for the recovery
+same `--namespace`, which Hearth reaches its Relay by. It starts the Relay with
+the settings Hearth had, such as email, from the backup (see
+[`environment`](#on-the-relays-host)); an `--env` given wins over the backup's. It asks for the recovery
 code, or reads `KILN_RECOVERY_CODE`. Keep the address Kiln had, and point its
 DNS at the new machine. With Compose, use the lost machine's Compose file and
 environment, and restore into the Relay's volume before its first start:
@@ -492,8 +504,14 @@ environment, and restore into the Relay's volume before its first start:
 docker compose run --rm --entrypoint kiln-relay --env KILN_RELAY_CONTAINER= \
   --volume "$PWD/backup-<id>.kiln:/restore.kiln:ro" \
   kiln-relay platform restore /restore.kiln
+docker compose run --rm -T --entrypoint kiln-relay \
+  kiln-relay platform environment >> .env
 docker compose up -d
 ```
+
+The second adds Hearth's settings from the backup to `.env`, which already
+holds the lost machine's; remove the older line of any name that's now there
+twice.
 
 **If it fails, run it again.** Each run puts everything back from the start, and
 Hearth stays stopped until one finishes. A wrong code or a damaged backup stops
@@ -504,7 +522,8 @@ isn't up.
 
 A Kiln that Coolify or something else ran comes back as one the installer runs,
 on the database image it had, which must be MySQL. So this is also how to move
-one under the installer: back it up, stop it, and restore it.
+one under the installer: see [Moving under a platform
+Relay](#moving-under-a-platform-relay).
 
 It's the same Kiln on the same Relay: the same installation ID, secrets and
 recovery code, so other Relays reconnect and its backups stay listed. Keep the
@@ -513,9 +532,9 @@ one they were added at. If it changes, add each of them again from Hearth. Kiln
 → Info says when it was restored, and from how old a backup. Everyone signs in
 again, and access is as it was in the backup: revoke again what was revoked
 since, such as users, invitations or CLI links. Game servers, Apps and databases
-that ran on the lost machine come back from their own backups. Settings passed
-to the lost Relay's container, such as email, are given again when it's
-installed.
+that ran on the lost machine come back from their own backups. Settings Hearth
+had, such as email, come back with it; other settings of the lost Relay's
+container, such as `KILN_RELAY_RESERVED_MEMORY`, are given again with `--env`.
 
 ### Restoring on the same machine
 
@@ -575,7 +594,8 @@ image and ACME email chosen there and what was there as
 it fails, run it again. Hearth starts once the Relay runs in platform mode.
 
 Hearth's settings then come from the Relay's container, so start it with what
-[`environment`](#on-the-relays-host) prints. Apps' domains are served by the
+[`environment`](#on-the-relays-host) prints. The installer does all of this:
+see [Moving under a platform Relay](#moving-under-a-platform-relay). Apps' domains are served by the
 Traefik in front of Hearth only with `KILN_PLATFORM_PROXY=traefik`; with
 `coolify`, Coolify's proxy routes Hearth alone, and nothing serves Apps'
 domains.
@@ -652,6 +672,172 @@ the ports the old one holds. Remove the container it made with
 
 ### Moving under a platform Relay
 
-Back Kiln up, stop the old deployment, and restore the backup with the installer,
-as on [a new machine](#restoring-on-a-new-machine). It's the same Kiln, and its
-Relay the same Relay; on the same machine, give it the ports the old one had.
+On a machine of its own, a Kiln run the old way moves like any other: back it
+up, stop the old deployment, and [restore the backup on the new
+machine](#restoring-on-a-new-machine).
+
+On the machine it already runs on, the Relay that served it becomes its
+platform Relay, keeping its data: its Apps, databases, game servers, routes and
+their backups stay as they are, and Hearth keeps the settings it had, such as
+email. It's the same Kiln on the same Relay, so other Relays reconnect by
+themselves. The steps below are for Coolify, which ran Hearth, MySQL, Valkey
+and a Relay as separate resources, with `coolify-proxy` routing every domain;
+anything else that ran them is stopped the same way, wherever it runs them.
+
+#### Before you start
+
+1. **Update Kiln** from the Updates dialog, so its Relay is on this release.
+   The Relay keeps Hearth's settings for its backups from when Hearth next
+   connects to it.
+2. **Download the installer**, before anything is stopped: once Hearth or the
+   proxy is down, what serves kiln.site may be too.
+
+   ```sh
+   curl -fsSL https://kiln.site/install -o kiln-install.sh
+   ```
+
+3. **Note the old Relay's container and its volume.** Coolify removes a
+   container when it stops it, and the volume is what the installer needs:
+
+   ```sh
+   docker ps --filter label=io.kiln.component=relay \
+     --format '{{.Names}}  {{.Mounts}}'
+   ```
+
+4. **Back Kiln up** from the Kiln button beside Updates, then Backups, and
+   download the backup onto the machine as `backup-<id>.kiln`. If it can't be
+   downloaded, it's in the Relay's volume as `/data/backups/<backup-id>.zip`:
+
+   ```sh
+   docker cp <old-relay>:/data/backups/<backup-id>.zip ./backup-<id>.kiln
+   ```
+
+   or, once Coolify has removed the container, from its volume:
+
+   ```sh
+   docker run --rm -v <volume>:/data busybox cat /data/backups/<backup-id>.zip > backup-<id>.kiln
+   ```
+
+   Change nothing in Hearth from then on, and leave the other Relays alone:
+   what changes after the backup is lost.
+
+#### Stop the old deployment
+
+In Coolify, **stop** the Hearth resource and the Relay's resource, and the
+MySQL and Valkey ones if you like. Don't **delete** any resource, or the
+server: Coolify can delete a resource's volumes with it, and the Relay's volume
+is the data Kiln moves onto, the old database's the way back. Game servers,
+Apps and databases keep running meanwhile; their consoles, files and SFTP wait
+for the Relay.
+
+Then stop **Coolify's proxy** from the server's Proxy page in Coolify:
+stopped any other way, Coolify starts it again. Only Kiln's own Traefik, on
+ports 80 and 443, serves the machine's App domains, so it needs them. Every
+domain `coolify-proxy` routed, Coolify's own apps' too, stops answering here.
+To keep Coolify's proxy anyway, as for apps Coolify still runs, move with
+`--proxy coolify`: it then routes Hearth alone, and nothing serves the Relay's
+App domains.
+
+#### Move
+
+```sh
+sh kiln-install.sh --restore ./backup-<id>.kiln --url https://kiln.example.com --proxy traefik
+```
+
+Keep Kiln's address in `--url`. The installer looks for the stopped Relay
+whose data it moves onto: with exactly one there, it says which, with its
+volume, and asks to go ahead (`--yes` goes ahead). If Coolify removed the
+container, or there are several, name the volume with
+`--data-volume <volume>`. A running Relay, or anything running on the volume,
+stops it until you stop that. The old Relay's `KILN_RELAY_RESOURCE_NAMESPACE`
+must be the installer's `--namespace`, which it says if not. Then it:
+
+1. Takes from the old Relay's container what it was started with, unless an
+   option gives it, and says what it took: where players connect to game
+   servers (`KILN_RELAY_GAME_HOST`, else `KILN_RELAY_HOST`), its published
+   SFTP port, and `KILN_RELAY_RESERVED_MEMORY` and
+   `KILN_RELAY_WORKLOAD_MEMORY_LIMIT`.
+2. Restores the backup onto the volume, which makes that Relay Kiln's platform
+   Relay ([what it changes](#moving-kiln-under-the-relay-that-serves-it)). It
+   opens the backup with the key the Relay keeps, and asks for the recovery
+   code, or reads `KILN_RECOVERY_CODE`, only if that doesn't open it.
+3. Reads Hearth's settings from the restored backup, adds what `--env` gave,
+   which wins, and starts `kiln-relay` on the volume with them. They go to the
+   container through a private file it removes, never the log.
+4. Waits for Kiln's database and Hearth, then for HTTPS, and stops the old
+   Relay's container from restarting with Docker.
+
+If it fails, run it again. If it refuses before restoring, nothing changed:
+start what you stopped again in Coolify, or fix what it said.
+
+Keeping the volume keeps its path on the host, so Compose Apps that bind-mount
+under it need nothing redone. Hearth is down from when you stop it until the
+installer finishes. App domains are down from when Coolify's proxy stops until
+Kiln's Traefik has their certificates, which it requests afresh from Let's
+Encrypt as it starts serving them, usually within minutes. Everyone signs in
+again.
+
+#### Check it worked
+
+- Sign in at Kiln's address. The Kiln button's Info shows Hearth, its database,
+  its cache and Traefik as this Relay's, with Restart buttons.
+- Update the Relay from the Updates dialog, which shows the platform Relay can
+  replace itself.
+- Each App answers on its domain with a valid certificate, such as with
+  `curl -I https://app.example.com`, and game servers' consoles and SFTP work.
+- `docker logs kiln-relay` says why when something doesn't.
+
+Never start the old Relay's container or resource again: it would be a second
+Relay on the same data. The installer names it when it finishes.
+
+#### Clean up
+
+Once Kiln has run well for a while, delete the old Hearth and Valkey resources
+in Coolify, and the old MySQL resource with its volume when you no longer want
+the way back. Leave the old Relay's resource stopped, or delete it with its
+volumes kept: its volume is this Relay's data now. The Relay keeps the proxy
+settings it had as `/data/proxy.json.before-platform` for going back, and
+reads them no more, so they can go too. If Coolify runs nothing else here, it can
+go as well, once you've checked that its uninstaller leaves the Relay's volume.
+
+#### Going back
+
+The old database is as it was when Hearth stopped, so going back loses what
+was done in Kiln since the move. The Relay's data needs two files put back:
+the move gave it Kiln's installation record and changed its saved proxy mode.
+With `<volume>` the Relay's volume, and any `--namespace` in front of each
+name:
+
+```sh
+# The Relay first, so it doesn't start the rest again.
+docker rm -f kiln-relay
+docker rm -f kiln-hearth kiln-hearth-cache kiln-hearth-mysql kiln-traefik
+# Kiln's new database, which holds the backup and what's been done since.
+docker volume rm kiln-hearth-mysql
+docker run --rm -v <volume>:/data busybox sh -c '
+  mv /data/platform/installation.json /data/platform/installation.json.moved-back
+  if [ -f /data/proxy.json.before-platform ]; then
+    mv /data/proxy.json.before-platform /data/proxy.json
+  else
+    rm -f /data/proxy.json
+  fi'
+```
+
+Then, in Coolify, start the old MySQL and Valkey, the Relay's resource, and
+Hearth, and start Coolify's proxy from the Proxy page. If the old Relay's
+container is still there rather than recreated, give it its restart policy
+back with `docker update --restart unless-stopped <old-relay>`. It runs as
+before: it keeps the schedules from the backup, which were the old Hearth's,
+and takes again the record of the old Hearth's containers, which the move
+forgot, when that Hearth connects. Its Apps, databases and routes stayed on its volume
+throughout, and Coolify's proxy serves their domains again. To try the move
+again later, take a new backup first.
+
+With Compose, an old stack from [Kiln's old compose.yaml](#from-kilns-old-composeyaml)
+on this machine moves the same way: `docker compose stop` it, which keeps the
+Relay's container for the installer to find, and run the installer; `compose.yaml`
+doesn't run the result. To run the platform Relay from `compose.yaml` instead,
+make its volume the old Relay's (an external volume of that name), restore and
+add Hearth's settings to `.env` as in [Restoring on a new
+machine](#restoring-on-a-new-machine), with `KILN_PLATFORM_PROXY=traefik` and
+no `KILN_RELAY_PROXY`, and start it.
