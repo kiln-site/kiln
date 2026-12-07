@@ -3528,11 +3528,13 @@ function composeRollingBlocker(
   tailscale: ReadonlyArray<{ service: string }>,
   checkout: string | null
 ): string | null {
+  // Compose keeps `..` in an absolute path, which could lead back out.
   const shared = (source: unknown) =>
     !(
       checkout !== null &&
       typeof source === "string" &&
-      (source === checkout || source.startsWith(`${checkout}/`))
+      (source === checkout || source.startsWith(`${checkout}/`)) &&
+      !source.split("/").includes("..")
     )
   for (const [name, service] of Object.entries(project.services ?? {})) {
     // Even read-only: a rolled project names its own volumes anew.
@@ -3548,6 +3550,18 @@ function composeRollingBlocker(
       )
     ) {
       return `${name} writes to a path on the node`
+    }
+    // What a container outside the project mounts, both copies would share.
+    if (
+      Array.isArray(service.volumes_from) &&
+      service.volumes_from.some(
+        (from) =>
+          typeof from === "string" &&
+          from.startsWith("container:") &&
+          !from.endsWith(":ro")
+      )
+    ) {
+      return `${name} writes to another container's volumes`
     }
     if (service.ports?.some((port) => port.published !== undefined)) {
       return `${name} publishes ports on the Relay`

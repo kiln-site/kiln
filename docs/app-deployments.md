@@ -229,6 +229,8 @@ The old containers stop first instead when two copies can't run together:
   `./state:/data` in the app's folder: two copies would write to the same
   files. A path in a repository's checkout doesn't count, since each
   deployment has its own;
+- a Compose service takes the volumes of a container outside the App, with
+  `volumes_from: container:…`, unless read-only;
 - a Compose service uses another network mode;
 - the node hasn't the memory to hold both copies at once.
 
