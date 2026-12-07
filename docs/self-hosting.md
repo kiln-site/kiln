@@ -765,8 +765,8 @@ on). Then it:
 1. Takes from the old Relay's container what it was started with, unless an
    option gives it, and says what it took: where players connect to game
    servers (`KILN_RELAY_GAME_HOST`, else `KILN_RELAY_HOST`), its published
-   SFTP port, and `KILN_RELAY_RESERVED_MEMORY` and
-   `KILN_RELAY_WORKLOAD_MEMORY_LIMIT`.
+   SFTP port, on the one address it was published on if it was, and
+   `KILN_RELAY_RESERVED_MEMORY` and `KILN_RELAY_WORKLOAD_MEMORY_LIMIT`.
 2. Restores the backup onto the volume, which makes that Relay Kiln's platform
    Relay ([what it changes](#moving-kiln-under-the-relay-that-serves-it)). It
    opens the backup with the key the Relay keeps, and asks for the recovery

@@ -48,6 +48,9 @@ namespace=""
 bind_address=""
 sftp_port="2022"
 sftp_given=0
+# The one host address SFTP is published on, taken from a Relay Kiln moves
+# under; empty for every address.
+sftp_bind=""
 assume_yes=0
 install_docker_allowed=1
 asked=0
@@ -848,7 +851,7 @@ start_platform_relay() {
   run_relay \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$volume:/data" \
-    --publish "$sftp_port:2022" \
+    --publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022" \
     --env KILN_RELAY_MODE=platform \
     --env KILN_RELAY_CONTAINER="$container" \
     --env KILN_URL="$url" \
@@ -963,7 +966,7 @@ start_node_relay() {
   run_relay \
     --volume /var/run/docker.sock:/var/run/docker.sock \
     --volume "$volume:/data" \
-    $relay_port --publish "$sftp_port:2022" \
+    $relay_port --publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022" \
     --env KILN_RELAY_HOST="$relay_host" \
     ${proxy:+--env KILN_RELAY_PROXY="$proxy"} \
     ${public_route:+--env KILN_RELAY_PUBLIC_ROUTE="$public_route"} \
@@ -1383,13 +1386,22 @@ take_relay_settings() {
   fi
   if [ "$sftp_given" -eq 0 ]; then
     inside=$(old_setting KILN_RELAY_SFTP_PORT)
-    published=$(dk inspect --format "{{range \$port, \$bindings := .HostConfig.PortBindings}}{{if eq \$port \"${inside:-2022}/tcp\"}}{{range \$bindings}}{{.HostPort}} {{end}}{{end}}{{end}}" \
-      "$old_relay" 2>/dev/null | awk '{ print $1 }')
+    # Its first binding, as "port address"; the address is empty for all.
+    binding=$(dk inspect --format "{{range \$port, \$bindings := .HostConfig.PortBindings}}{{if eq \$port \"${inside:-2022}/tcp\"}}{{range \$bindings}}{{.HostPort}} {{.HostIp}};{{end}}{{end}}{{end}}" \
+      "$old_relay" 2>/dev/null | cut -d ';' -f 1)
+    published=${binding%% *}
     case "$published" in
       "" | *[!0-9]*) ;;
       *)
         sftp_port=$published
-        taken="${taken:+$taken, }SFTP port $sftp_port"
+        # One published on a single address, such as 127.0.0.1, stays there
+        # rather than opening on every address.
+        case "${binding#* }" in
+          "" | 0.0.0.0 | ::) ;;
+          *:*) sftp_bind="[${binding#* }]" ;;
+          *) sftp_bind=${binding#* } ;;
+        esac
+        taken="${taken:+$taken, }SFTP port ${sftp_bind:+$sftp_bind:}$sftp_port"
         ;;
     esac
   fi
