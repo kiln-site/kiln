@@ -140,11 +140,16 @@ const hearthRealtimeQueryScopes = {
     prefix(["activity"]),
     prefix(["relays", "proxy"]),
     exact(queryKeys.relayProxyModes),
+    // Pausing, resuming or removing a Relay changes what can be updated.
+    exact(queryKeys.updateIndicator),
   ],
   "resource-deletions": [prefix(["resource-deletion"])],
   schedules: [exact(queryKeys.schedules.all)],
   security: [prefix(["security"])],
   tailscale: [exact(queryKeys.tunnels)],
+  // Only the sidebar's button: the updater holds its own reads still while
+  // an update runs.
+  updates: [exact(queryKeys.updateIndicator)],
   // What web route hostnames' certificates wait for, read with their DNS.
   "web-certificates": [prefix(["domains"])],
 } satisfies Record<HearthRealtimeTopic, ReadonlyArray<HearthRealtimeQueryScope>>

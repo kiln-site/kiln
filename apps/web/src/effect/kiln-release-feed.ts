@@ -9,6 +9,7 @@ import {
 } from "@/effect/github-releases"
 import { databaseTable } from "@/lib/database-config"
 import { kilnGitRepository } from "@/lib/environment"
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { parseReleaseNotes, type ReleaseChange } from "@/lib/release-notes"
 import { isKilnReleaseVersion, orderKilnReleases } from "@/lib/release-version"
 
@@ -261,7 +262,11 @@ const syncReleaseFeed = (maxAgeMs: number) =>
     }
     const checked = yield* catchUpWithGitHub(current).pipe(
       Effect.tap(() => resolvePendingAliases),
-      Effect.map((historyPage) => ({ failed: false, historyPage })),
+      Effect.map(({ added, historyPage }) => ({
+        added,
+        failed: false,
+        historyPage,
+      })),
       Effect.catch((error) =>
         // Serve what Hearth has, and wait out the interval before asking
         // again rather than spending the rate limit on retries.
@@ -270,7 +275,11 @@ const syncReleaseFeed = (maxAgeMs: number) =>
               "Could not check GitHub for Kiln releases",
               error
             ).pipe(
-              Effect.as({ failed: true, historyPage: current.historyPage })
+              Effect.as({
+                added: 0,
+                failed: true,
+                historyPage: current.historyPage,
+              })
             )
           : Effect.fail(error)
       )
@@ -282,6 +291,14 @@ const syncReleaseFeed = (maxAgeMs: number) =>
       repository,
     }
     yield* saveFeedState(next)
+    // The sidebar's update button reads the releases Hearth has.
+    if (checked.added > 0) {
+      publishRealtimeChange({
+        audience: { kind: "authenticated" },
+        topics: ["updates"],
+        type: "hearth.invalidate",
+      })
+    }
     yield* Effect.annotateCurrentSpan("releases.failed", checked.failed)
     return { failed: checked.failed, state: next }
   })
@@ -294,6 +311,7 @@ const syncReleaseFeed = (maxAgeMs: number) =>
 const catchUpWithGitHub = Effect.fnUntraced(function* (
   current: FeedState | null
 ) {
+  let addedTotal = 0
   for (let page = 1; page <= maxCatchUpPages; page += 1) {
     const { hasNextPage, releases } = yield* fetchKilnReleasePageEffect(
       page,
@@ -301,11 +319,14 @@ const catchUpWithGitHub = Effect.fnUntraced(function* (
     )
     if (page === 1) yield* removeWithdrawnReleases(releases)
     const added = yield* saveReleases(releases)
+    addedTotal += added
     // A fresh copy starts from the newest page and backfills on demand.
-    if (!current) return hasNextPage ? 2 : null
+    if (!current) {
+      return { added: addedTotal, historyPage: hasNextPage ? 2 : null }
+    }
     if (added < releases.length || !hasNextPage) break
   }
-  return current?.historyPage ?? null
+  return { added: addedTotal, historyPage: current?.historyPage ?? null }
 })
 
 // Stable releases whose manifest couldn't be read when they were saved.

@@ -107,7 +107,7 @@ import {
   getRelayRelease,
   getReleaseHistory,
   getUpdateEligibility,
-  getUpdateAvailable,
+  getUpdateIndicator,
   getUpdateOverview,
 } from "@/server/updates"
 import { traceUpdaterWork } from "@/lib/updater-timing"
@@ -352,7 +352,7 @@ export const queryKeys = {
   updates: ["updates", "overview"] as const,
   updateEligibility: ["updates", "overview", "eligibility"] as const,
   latestReleases: ["updates", "overview", "latest-releases"] as const,
-  updateAvailable: ["updates", "overview", "available"] as const,
+  updateIndicator: ["updates", "indicator"] as const,
   releaseHistory: ["updates", "release-history"] as const,
   relayRelease: (relayId: string, version: string) =>
     ["updates", "relay", relayId, version] as const,
@@ -1088,16 +1088,15 @@ export function updateOverviewQueryOptions() {
   })
 }
 
-// Whether anything this person can update is behind, for the sidebar's
-// update button. Under the overview's key, so the refresh after an update
-// reads it again. Read again every few minutes while the tab is in view, so
-// a release Hearth finds, or an outdated Relay that connects, shows without
-// a reload; it reads only Hearth's database.
-export function updateAvailableQueryOptions() {
+// Whether anything this person can update is behind or updating, for the
+// sidebar's update button; it reads only what Hearth has. The realtime
+// stream's `updates` topic keeps it current in every tab, and a slow poll
+// catches what it doesn't announce, like a withdrawn release. It sits
+// outside the overview's key, which an update in this tab holds still.
+export function updateIndicatorQueryOptions() {
   return queryOptions({
-    ...systemUpdateOverviewRefetchPolicy,
-    queryKey: queryKeys.updateAvailable,
-    queryFn: () => getUpdateAvailable(),
+    queryKey: queryKeys.updateIndicator,
+    queryFn: () => getUpdateIndicator(),
     refetchInterval: 5 * 60_000,
     staleTime: 5 * 60_000,
   })

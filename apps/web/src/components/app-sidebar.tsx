@@ -1,4 +1,5 @@
 import type { TunnelsResult } from "@/server/tunnels"
+import type { UpdateIndicator } from "@/server/updates"
 import * as React from "react"
 import {
   useQuery,
@@ -7,6 +8,7 @@ import {
 } from "@tanstack/react-query"
 import {
   CalendarClock,
+  Check,
   ChevronsUpDown,
   CloudDownload,
   ListTodo,
@@ -47,6 +49,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
+import { cn } from "@workspace/ui/lib/utils"
 import { AccountAvatar } from "@/components/account-avatar"
 import {
   AccountSwitcherSection,
@@ -97,7 +100,7 @@ import {
   tunnelsQueryOptions,
   relaysQueryOptions,
   serverDirectoryQueryOptions,
-  updateAvailableQueryOptions,
+  updateIndicatorQueryOptions,
 } from "@/lib/query-options"
 import { kilnReleaseLabel } from "@/lib/release-version"
 import {
@@ -268,29 +271,59 @@ function HeaderNotificationsBell() {
   return <NotificationsBell className="mr-1" tooltipHidden={isMobile} />
 }
 
-// Shows only while a release is out that Hearth or a Relay this person can
-// update hasn't taken, and opens the updater over the infrastructure pages.
+// Shows while a release is out that Hearth or a Relay this person can update
+// hasn't taken, or while one of them is updating, and opens the updater over
+// the infrastructure pages. A finished update shows a check briefly.
 function HeaderUpdateButton({
   capabilities,
 }: {
   capabilities: NavigationAccessCapabilities
 }) {
   const { isMobile, state } = useSidebar()
-  const { data: available = false } = useQuery(updateAvailableQueryOptions())
-  if (!available || (state === "collapsed" && !isMobile)) return null
+  const indicator = useUpdateIndicator()
+  if (indicator === null || (state === "collapsed" && !isMobile)) return null
   return (
-    <UpdateAvailableButton
+    <UpdateIndicatorButton
       capabilities={capabilities}
+      indicator={indicator}
       tooltipHidden={isMobile}
     />
   )
 }
 
-const UpdateAvailableButton = React.memo(function UpdateAvailableButton({
+type UpdateIndicatorState = NonNullable<UpdateIndicator> | "updated"
+
+const updatedIndicatorMs = 1_800
+
+function useUpdateIndicator(): UpdateIndicatorState | null {
+  const { data = null } = useQuery(updateIndicatorQueryOptions())
+  const [previous, setPrevious] = React.useState(data)
+  const [updated, setUpdated] = React.useState(false)
+  if (previous !== data) {
+    setPrevious(data)
+    setUpdated(previous === "updating" && data === null)
+  }
+  React.useEffect(() => {
+    if (!updated) return
+    const timer = window.setTimeout(() => setUpdated(false), updatedIndicatorMs)
+    return () => window.clearTimeout(timer)
+  }, [updated])
+  return updated ? "updated" : data
+}
+
+const updateIndicatorLabels = {
+  available: "Update available",
+  updated: "Updated",
+  updating: "Updating…",
+} satisfies Record<UpdateIndicatorState, string>
+
+const UpdateIndicatorButton = React.memo(function UpdateIndicatorButton({
   capabilities,
+  indicator,
   tooltipHidden,
 }: {
   capabilities: NavigationAccessCapabilities
+  indicator: UpdateIndicatorState
   tooltipHidden: boolean
 }) {
   const router = useRouter()
@@ -314,19 +347,33 @@ const UpdateAvailableButton = React.memo(function UpdateAvailableButton({
       store.open()
     })
   }, [capabilities, isMobile, router, setOpenMobile, store])
+  const label = updateIndicatorLabels[indicator]
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <button
           type="button"
-          aria-label="Update available"
-          className="relative grid size-8 shrink-0 place-items-center text-primary-ink transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none"
+          aria-label={label}
+          className={cn(
+            "relative grid size-8 shrink-0 place-items-center transition-colors hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none",
+            indicator === "updated"
+              ? "text-emerald-400 light:text-emerald-700"
+              : "text-primary-ink"
+          )}
           onClick={openUpdater}
           onFocus={prefetch}
           onPointerEnter={prefetch}
         >
-          <CloudDownload className="size-4" />
-          <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />
+          {indicator === "updating" ? (
+            <LoaderCircle className="size-4 animate-spin" />
+          ) : indicator === "updated" ? (
+            <Check className="size-4" />
+          ) : (
+            <>
+              <CloudDownload className="size-4" />
+              <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary ring-2 ring-sidebar" />
+            </>
+          )}
         </button>
       </TooltipTrigger>
       <TooltipContent
@@ -335,7 +382,7 @@ const UpdateAvailableButton = React.memo(function UpdateAvailableButton({
         align="center"
         hidden={tooltipHidden}
       >
-        Update available
+        {label}
       </TooltipContent>
     </Tooltip>
   )

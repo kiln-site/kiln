@@ -32,6 +32,7 @@ export const hearthRealtimeTopics = [
   "security",
   "resource-migrations",
   "tailscale",
+  "updates",
   "web-certificates",
 ] as const
 
