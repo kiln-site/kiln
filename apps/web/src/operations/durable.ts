@@ -366,7 +366,7 @@ export const queueDurableOperation = <
   operation: DurableOperation<Input, Success, Failure, R>,
   input: Input["Type"],
   options: {
-    /** Who asked, for those its locks turn away. */
+    /** Who asked, recorded with it. */
     readonly actorId?: string | null
     /** What's asked while it waits under this joins it. */
     readonly key?: string
