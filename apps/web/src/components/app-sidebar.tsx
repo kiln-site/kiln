@@ -2006,7 +2006,6 @@ function AccountNavigation({
 function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
   const [open, setOpen] = React.useState(false)
   const prefetchAccounts = useBrowserAccountsPrefetch(!user.isDevelopmentBypass)
-  const [signingOut, setSigningOut] = React.useState(false)
   const closeMenu = React.useCallback(() => setOpen(false), [])
 
   return (
@@ -2045,26 +2044,7 @@ function CollapsedAccountMenu({ user }: { user: AuthenticatedUser }) {
             <Settings className="size-4" />
             <span>Settings</span>
           </Link>
-          <button
-            type="button"
-            className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
-            aria-label={signingOut ? "Signing out" : "Logout"}
-            disabled={signingOut}
-            onClick={() => {
-              setSigningOut(true)
-              forkPromise(
-                () => signOut(user.isDevelopmentBypass),
-                () => setSigningOut(false)
-              )
-            }}
-          >
-            {signingOut ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <LogOut className="size-4" />
-            )}
-            <span>{signingOut ? "Signing out" : "Logout"}</span>
-          </button>
+          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
         </PopoverContent>
       </Popover>
     </CollapsedNotificationsAnchor>
@@ -2105,13 +2085,11 @@ function ExpandedAccountRow({
           className="w-64 p-1"
         >
           <AccountSwitcherSection user={user} onNavigate={closeMenu} />
+          <div className="-mx-1 my-1 h-px bg-border" />
+          <SignOutMenuItem developmentBypass={user.isDevelopmentBypass} />
         </PopoverContent>
       </Popover>
       <SettingsIconButton tooltipHidden={isMobile} />
-      <SignOutButton
-        developmentBypass={user.isDevelopmentBypass}
-        tooltipHidden={isMobile}
-      />
     </div>
   )
 }
@@ -2136,42 +2114,34 @@ function SettingsIconButton({ tooltipHidden }: { tooltipHidden: boolean }) {
   )
 }
 
-function SignOutButton({
+function SignOutMenuItem({
   developmentBypass,
-  tooltipHidden,
 }: {
   developmentBypass: boolean
-  tooltipHidden: boolean
 }) {
   const [signingOut, setSigningOut] = React.useState(false)
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          className="ml-auto grid size-7 shrink-0 place-items-center text-sidebar-foreground/55 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 light:text-sidebar-foreground/78"
-          aria-label={signingOut ? "Signing out" : "Sign out"}
-          disabled={signingOut}
-          onClick={() => {
-            setSigningOut(true)
-            forkPromise(
-              () => signOut(developmentBypass),
-              () => setSigningOut(false)
-            )
-          }}
-        >
-          {signingOut ? (
-            <LoaderCircle className="size-4 animate-spin" />
-          ) : (
-            <LogOut className="size-4" />
-          )}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="right" align="center" hidden={tooltipHidden}>
-        Logout
-      </TooltipContent>
-    </Tooltip>
+    <button
+      type="button"
+      className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
+      aria-label={signingOut ? "Signing out" : "Logout"}
+      disabled={signingOut}
+      onClick={() => {
+        setSigningOut(true)
+        forkPromise(
+          () => signOut(developmentBypass),
+          () => setSigningOut(false)
+        )
+      }}
+    >
+      {signingOut ? (
+        <LoaderCircle className="size-4 animate-spin" />
+      ) : (
+        <LogOut className="size-4" />
+      )}
+      <span>{signingOut ? "Signing out" : "Logout"}</span>
+    </button>
   )
 }
 
