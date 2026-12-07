@@ -23,6 +23,7 @@ import {
   useRouter,
   useRouterState,
 } from "@tanstack/react-router"
+import type { ResourceKind } from "@workspace/contracts"
 import { forkPromise } from "@/effect/promise"
 
 import {
@@ -442,7 +443,7 @@ function InfrastructureNavigation({
               wide={wide}
               icon={<DatabaseKindIcon />}
               label="Databases"
-              to="/infra/databases"
+              kind="database"
             >
               <DatabaseCount relayConfigured={relayConfigured} />
             </InfrastructureTile>
@@ -452,7 +453,7 @@ function InfrastructureNavigation({
               wide={wide}
               icon={<ServerKindIcon />}
               label="Game Servers"
-              to="/infra/servers"
+              kind="server"
             >
               <InfrastructureInstanceCount
                 initialSelectedInstance={initialSelectedInstance}
@@ -465,7 +466,7 @@ function InfrastructureNavigation({
               wide={wide}
               icon={<AppKindIcon />}
               label="Apps"
-              to="/infra/apps"
+              kind="app"
             >
               <AppCount relayConfigured={relayConfigured} />
             </InfrastructureTile>
@@ -476,9 +477,12 @@ function InfrastructureNavigation({
   )
 }
 
+// A tile goes to the Relays list, or to the instances list filtered to its
+// kind, and is underlined while that list or filter is open.
 function InfrastructureTile({
   children,
   icon,
+  kind,
   label,
   to,
   wide,
@@ -486,9 +490,11 @@ function InfrastructureTile({
   children: React.ReactNode
   icon: React.ReactNode
   label: string
-  to: "/infra/apps" | "/infra/databases" | "/infra/relays" | "/infra/servers"
   wide: boolean
-}) {
+} & (
+  | { kind: ResourceKind; to?: never }
+  | { kind?: never; to: "/infra/relays" }
+)) {
   const { isMobile, state } = useSidebar()
   const collapsed = state === "collapsed" && !isMobile
   return (
@@ -517,28 +523,64 @@ function InfrastructureTile({
                 }
         }
       >
-        <Link
-          to={to}
-          activeOptions={{ exact: true, includeSearch: false }}
-          activeProps={{ "data-active": true }}
-          preload="intent"
-        >
-          {icon}
-          {/* The name stays for screen readers where it isn't shown, and with
-              the count names the link, as "Databases 12". */}
-          <span
-            className={
-              wide ? "flex-1 group-data-[collapsible=icon]:sr-only" : "sr-only"
-            }
+        {kind ? (
+          <Link
+            to="/infra/instances"
+            search={{ kind }}
+            // Active on the instances list with this kind's filter, whatever
+            // else is filtered or searched there.
+            activeOptions={{ exact: false, includeSearch: true }}
+            activeProps={{ "data-active": true }}
+            preload="intent"
           >
-            {label}
-          </span>
-          <span className="type-label text-sidebar-muted-foreground tabular-nums group-data-[active=true]/menu-button:text-primary-ink group-data-[collapsible=icon]:hidden">
-            {children}
-          </span>
-        </Link>
+            <InfrastructureTileContent icon={icon} label={label} wide={wide}>
+              {children}
+            </InfrastructureTileContent>
+          </Link>
+        ) : (
+          <Link
+            to={to}
+            activeOptions={{ exact: true, includeSearch: false }}
+            activeProps={{ "data-active": true }}
+            preload="intent"
+          >
+            <InfrastructureTileContent icon={icon} label={label} wide={wide}>
+              {children}
+            </InfrastructureTileContent>
+          </Link>
+        )}
       </SidebarMenuButton>
     </SidebarMenuItem>
+  )
+}
+
+function InfrastructureTileContent({
+  children,
+  icon,
+  label,
+  wide,
+}: {
+  children: React.ReactNode
+  icon: React.ReactNode
+  label: string
+  wide: boolean
+}) {
+  return (
+    <>
+      {icon}
+      {/* The name stays for screen readers where it isn't shown, and with
+          the count names the link, as "Databases 12". */}
+      <span
+        className={
+          wide ? "flex-1 group-data-[collapsible=icon]:sr-only" : "sr-only"
+        }
+      >
+        {label}
+      </span>
+      <span className="type-label text-sidebar-muted-foreground tabular-nums group-data-[active=true]/menu-button:text-primary-ink group-data-[collapsible=icon]:hidden">
+        {children}
+      </span>
+    </>
   )
 }
 
