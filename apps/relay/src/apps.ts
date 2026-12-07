@@ -3558,7 +3558,8 @@ function composeRollingBlocker(
         (from) =>
           typeof from === "string" &&
           from.startsWith("container:") &&
-          !from.endsWith(":ro")
+          // The access comes after the name, which may itself be "ro".
+          from.split(":")[2] !== "ro"
       )
     ) {
       return `${name} writes to another container's volumes`
