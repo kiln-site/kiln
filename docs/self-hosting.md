@@ -542,6 +542,44 @@ that Relay's container name, and start Hearth again afterwards. A backup made
 with another recovery code, as on a machine since lost, asks for it, and Kiln
 keeps that code from then on.
 
+#### Moving Kiln under the Relay that serves it
+
+A Relay started with `KILN_RELAY_MODE=platform` doesn't restore beside a Kiln
+something else runs: given a backup of the Kiln it serves, made while it served
+it, `restore` makes it that Kiln's platform Relay instead. Run it from a
+one-off container on the Relay's data volume, as the recovery container above,
+with that variable set, and add `--move`: it then stops, changing nothing,
+unless the data there is of the Relay that made the backup, where otherwise
+a wrong volume would get Kiln restored onto it as on a new machine, without
+the Relay's Apps and databases. It refuses while Hearth runs anywhere with
+Kiln's secrets, or while another container, such as the Relay's own, runs on
+the volume, saying which; stop them and run it again. It refuses too when the
+Relay is started with another `KILN_RELAY_RESOURCE_NAMESPACE` than it had when
+it made the backup, since it finds what it runs by that name, or when it can't
+tell which container it runs in, so which volume is its own; set
+`KILN_RELAY_CONTAINER` to the container's name then. It opens the backup with
+the key the Relay keeps for that Kiln, and asks for the recovery code on
+standard input only when that key doesn't open it.
+
+The Relay keeps everything in its data that the backup doesn't carry: its
+identity, the Hearths paired with it, and its Apps, databases, routes and their
+backups. Its schedules become those in the backup, as in any restore. It
+creates Kiln's own database and restores the backup into it, so the old
+database and its volume stay as they were, a way back. It forgets the old
+Hearth's containers, so neither it nor Kiln's backups take them for Kiln's
+services anymore, and sets the proxy mode saved in `/data/proxy.json` to the one
+it's started with (`KILN_RELAY_PROXY`, `hearth` unless set), keeping the Traefik
+image and ACME email chosen there and what was there as
+`/data/proxy.json.before-platform`: run the Relay with the same
+`KILN_RELAY_PROXY` afterwards. The installation record is written last, so if
+it fails, run it again. Hearth starts once the Relay runs in platform mode.
+
+Hearth's settings then come from the Relay's container, so start it with what
+[`environment`](#on-the-relays-host) prints. Apps' domains are served by the
+Traefik in front of Hearth only with `KILN_PLATFORM_PROXY=traefik`; with
+`coolify`, Coolify's proxy routes Hearth alone, and nothing serves Apps'
+domains.
+
 ## Kiln's pages
 
 Platform administrators open Kiln itself from the **Kiln** button beside

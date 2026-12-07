@@ -48,6 +48,11 @@ export const PlatformRecoverySchema = Schema.Struct({
       publicKeyPem: Schema.String,
     }),
     /**
+     * Its KILN_RELAY_RESOURCE_NAMESPACE, which names what it runs, or null
+     * without one; absent from a backup made before backups carried it.
+     */
+    namespace: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    /**
      * The authority its TLS certificates come from, which Hearth pins; null
      * when a proxy or the operator's own certificate serves its TLS.
      */
@@ -121,6 +126,7 @@ export const collectPlatformRecovery = Effect.fn("Relay.platform.recovery")(
           sourceCidrs: client.sourceCidrs,
         })),
         identity,
+        namespace: config.resourceNamespace,
         tlsAuthority,
       },
     } satisfies PlatformRecovery
