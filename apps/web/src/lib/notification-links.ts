@@ -48,9 +48,9 @@ export function securityReportHref(
 ): string | null {
   const only = resources.length === 1 ? resources[0] : undefined
   if (!platformAdmin) return only ? notificationResourceHref(only) : null
-  if (!only) return "/kiln/security"
+  if (!only) return "/kiln/info/security"
   const scope = securityScopeKey(only.type, only.relayId, only.id)
-  return `/kiln/security?scope=${encodeURIComponent(scope)}`
+  return `/kiln/info/security?scope=${encodeURIComponent(scope)}`
 }
 
 /**
@@ -68,7 +68,7 @@ export function notificationHref(
     case "kiln.updated":
       return "/infra/updates/changelog"
     case "kiln.backup-overdue":
-      return "/kiln/security"
+      return "/kiln/info/security"
     case "access.invited":
       return content.outcome === "accepted"
         ? notificationResourceHref(content.resource)

@@ -52,7 +52,7 @@ export const RecoveryCodeToast = React.memo(function RecoveryCodeToast() {
           // It stays until the code is saved, not when it's clicked.
           event.preventDefault()
           void router.navigate({
-            to: "/kiln/security",
+            to: "/kiln/info/security",
             search: { recoveryCode: "save" },
           })
         },

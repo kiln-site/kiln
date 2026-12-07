@@ -38,7 +38,7 @@ export const Route = createFileRoute("/setup/recovery")({
       staleTime: 0,
     })
     if (status.saved) {
-      throw redirect({ to: "/kiln/security", hash: "recovery-code" })
+      throw redirect({ to: "/kiln/info/security", hash: "recovery-code" })
     }
   },
   head: () => ({ meta: [{ title: pageTitle("Save Your Recovery Code") }] }),

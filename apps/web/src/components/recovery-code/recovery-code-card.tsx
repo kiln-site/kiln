@@ -16,9 +16,9 @@ const RecoveryCodeDialog = React.lazy(async () => ({
 }))
 
 /**
- * Kiln → Security's recovery code: whether it's saved, whether a backup it
- * restores is kept away from this machine, and a way to save it. Its dialog
- * is open while the page's address says so.
+ * Kiln → Info → Security's recovery code: whether it's saved, whether a
+ * backup it restores is kept away from this machine, and a way to save it.
+ * Its dialog is open while the page's address says so.
  */
 export const RecoveryCodeCard = React.memo(function RecoveryCodeCard({
   onOpenChange,

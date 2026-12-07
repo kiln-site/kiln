@@ -112,6 +112,12 @@ import { Route as AppInfraGroupsGroupIdRouteImport } from './routes/_app.infra.g
 import { Route as AppInfraInstancesIndexRouteImport } from './routes/_app.infra.instances.index'
 import { Route as AppInfraUpdatesIndexRouteImport } from './routes/_app.infra.updates.index'
 import { Route as AppInfraUpdatesChangelogRouteImport } from './routes/_app.infra.updates.changelog'
+import { Route as AppKilnInfoIndexRouteImport } from './routes/_app/kiln.info.index'
+import { Route as AppKilnInfoAlertsRouteImport } from './routes/_app/kiln.info.alerts'
+import { Route as AppKilnInfoSecurityRouteImport } from './routes/_app/kiln.info.security'
+import { Route as AppKilnInfoSettingsRouteImport } from './routes/_app/kiln.info.settings'
+import { Route as AppKilnInfoUsersRouteImport } from './routes/_app/kiln.info.users'
+import { Route as AppKilnInfoVariablesRouteImport } from './routes/_app/kiln.info.variables'
 import { Route as AppRelayRelayIdIndexRouteImport } from './routes/_app/relay/$relayId.index'
 import { Route as AppRelayRelayIdSplatRouteImport } from './routes/_app/relay/$relayId.$'
 import { Route as AppRelayRelayIdDatabaseRouteImport } from './routes/_app/relay/$relayId.database'
@@ -665,6 +671,36 @@ const AppInfraUpdatesChangelogRoute =
     path: '/updates/changelog',
     getParentRoute: () => AppInfraRoute,
   } as any)
+const AppKilnInfoIndexRoute = AppKilnInfoIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
+const AppKilnInfoAlertsRoute = AppKilnInfoAlertsRouteImport.update({
+  id: '/alerts',
+  path: '/alerts',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
+const AppKilnInfoSecurityRoute = AppKilnInfoSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
+const AppKilnInfoSettingsRoute = AppKilnInfoSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
+const AppKilnInfoUsersRoute = AppKilnInfoUsersRouteImport.update({
+  id: '/users',
+  path: '/users',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
+const AppKilnInfoVariablesRoute = AppKilnInfoVariablesRouteImport.update({
+  id: '/variables',
+  path: '/variables',
+  getParentRoute: () => AppKilnInfoRoute,
+} as any)
 const AppRelayRelayIdIndexRoute = AppRelayRelayIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -906,7 +942,7 @@ export interface FileRoutesByFullPath {
   '/infra/servers': typeof AppInfraServersRoute
   '/infra/sources': typeof AppInfraSourcesRoute
   '/infra/tunnels': typeof AppInfraTunnelsRoute
-  '/kiln/info': typeof AppKilnInfoRoute
+  '/kiln/info': typeof AppKilnInfoRouteWithChildren
   '/kiln/logs': typeof AppKilnLogsRoute
   '/kiln/operations': typeof AppKilnOperationsRoute
   '/kiln/security': typeof AppKilnSecurityRoute
@@ -950,6 +986,11 @@ export interface FileRoutesByFullPath {
   '/db/$databaseId/viewer': typeof AppDbDatabaseIdViewerRoute
   '/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
+  '/kiln/info/alerts': typeof AppKilnInfoAlertsRoute
+  '/kiln/info/security': typeof AppKilnInfoSecurityRoute
+  '/kiln/info/settings': typeof AppKilnInfoSettingsRoute
+  '/kiln/info/users': typeof AppKilnInfoUsersRoute
+  '/kiln/info/variables': typeof AppKilnInfoVariablesRoute
   '/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
   '/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
   '/relay/$relayId/desktop': typeof AppRelayRelayIdDesktopRoute
@@ -981,6 +1022,7 @@ export interface FileRoutesByFullPath {
   '/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
   '/infra/instances/': typeof AppInfraInstancesIndexRoute
   '/infra/updates/': typeof AppInfraUpdatesIndexRoute
+  '/kiln/info/': typeof AppKilnInfoIndexRoute
   '/relay/$relayId/': typeof AppRelayRelayIdIndexRoute
   '/server/$serverId/': typeof AppServerServerIdIndexRoute
   '/tunnel/$tunnelId/': typeof AppTunnelTunnelIdIndexRoute
@@ -1038,7 +1080,6 @@ export interface FileRoutesByTo {
   '/infra/servers': typeof AppInfraServersRoute
   '/infra/sources': typeof AppInfraSourcesRoute
   '/infra/tunnels': typeof AppInfraTunnelsRoute
-  '/kiln/info': typeof AppKilnInfoRoute
   '/kiln/logs': typeof AppKilnLogsRoute
   '/kiln/operations': typeof AppKilnOperationsRoute
   '/kiln/security': typeof AppKilnSecurityRoute
@@ -1079,6 +1120,11 @@ export interface FileRoutesByTo {
   '/db/$databaseId/viewer': typeof AppDbDatabaseIdViewerRoute
   '/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
+  '/kiln/info/alerts': typeof AppKilnInfoAlertsRoute
+  '/kiln/info/security': typeof AppKilnInfoSecurityRoute
+  '/kiln/info/settings': typeof AppKilnInfoSettingsRoute
+  '/kiln/info/users': typeof AppKilnInfoUsersRoute
+  '/kiln/info/variables': typeof AppKilnInfoVariablesRoute
   '/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
   '/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
   '/relay/$relayId/desktop': typeof AppRelayRelayIdDesktopRoute
@@ -1110,6 +1156,7 @@ export interface FileRoutesByTo {
   '/db/$databaseId': typeof AppDbDatabaseIdIndexRoute
   '/infra/instances': typeof AppInfraInstancesIndexRoute
   '/infra/updates': typeof AppInfraUpdatesIndexRoute
+  '/kiln/info': typeof AppKilnInfoIndexRoute
   '/relay/$relayId': typeof AppRelayRelayIdIndexRoute
   '/server/$serverId': typeof AppServerServerIdIndexRoute
   '/tunnel/$tunnelId': typeof AppTunnelTunnelIdIndexRoute
@@ -1176,7 +1223,7 @@ export interface FileRoutesById {
   '/_app/infra/servers': typeof AppInfraServersRoute
   '/_app/infra/sources': typeof AppInfraSourcesRoute
   '/_app/infra/tunnels': typeof AppInfraTunnelsRoute
-  '/_app/kiln/info': typeof AppKilnInfoRoute
+  '/_app/kiln/info': typeof AppKilnInfoRouteWithChildren
   '/_app/kiln/logs': typeof AppKilnLogsRoute
   '/_app/kiln/operations': typeof AppKilnOperationsRoute
   '/_app/kiln/security': typeof AppKilnSecurityRoute
@@ -1220,6 +1267,11 @@ export interface FileRoutesById {
   '/_app/db/$databaseId/viewer': typeof AppDbDatabaseIdViewerRoute
   '/_app/infra/groups/$groupId': typeof AppInfraGroupsGroupIdRoute
   '/_app/infra/updates/changelog': typeof AppInfraUpdatesChangelogRoute
+  '/_app/kiln/info/alerts': typeof AppKilnInfoAlertsRoute
+  '/_app/kiln/info/security': typeof AppKilnInfoSecurityRoute
+  '/_app/kiln/info/settings': typeof AppKilnInfoSettingsRoute
+  '/_app/kiln/info/users': typeof AppKilnInfoUsersRoute
+  '/_app/kiln/info/variables': typeof AppKilnInfoVariablesRoute
   '/_app/relay/$relayId/$': typeof AppRelayRelayIdSplatRoute
   '/_app/relay/$relayId/database': typeof AppRelayRelayIdDatabaseRoute
   '/_app/relay/$relayId/desktop': typeof AppRelayRelayIdDesktopRoute
@@ -1251,6 +1303,7 @@ export interface FileRoutesById {
   '/_app/db/$databaseId/': typeof AppDbDatabaseIdIndexRoute
   '/_app/infra/instances/': typeof AppInfraInstancesIndexRoute
   '/_app/infra/updates/': typeof AppInfraUpdatesIndexRoute
+  '/_app/kiln/info/': typeof AppKilnInfoIndexRoute
   '/_app/relay/$relayId/': typeof AppRelayRelayIdIndexRoute
   '/_app/server/$serverId/': typeof AppServerServerIdIndexRoute
   '/_app/tunnel/$tunnelId/': typeof AppTunnelTunnelIdIndexRoute
@@ -1361,6 +1414,11 @@ export interface FileRouteTypes {
     | '/db/$databaseId/viewer'
     | '/infra/groups/$groupId'
     | '/infra/updates/changelog'
+    | '/kiln/info/alerts'
+    | '/kiln/info/security'
+    | '/kiln/info/settings'
+    | '/kiln/info/users'
+    | '/kiln/info/variables'
     | '/relay/$relayId/$'
     | '/relay/$relayId/database'
     | '/relay/$relayId/desktop'
@@ -1392,6 +1450,7 @@ export interface FileRouteTypes {
     | '/db/$databaseId/'
     | '/infra/instances/'
     | '/infra/updates/'
+    | '/kiln/info/'
     | '/relay/$relayId/'
     | '/server/$serverId/'
     | '/tunnel/$tunnelId/'
@@ -1449,7 +1508,6 @@ export interface FileRouteTypes {
     | '/infra/servers'
     | '/infra/sources'
     | '/infra/tunnels'
-    | '/kiln/info'
     | '/kiln/logs'
     | '/kiln/operations'
     | '/kiln/security'
@@ -1490,6 +1548,11 @@ export interface FileRouteTypes {
     | '/db/$databaseId/viewer'
     | '/infra/groups/$groupId'
     | '/infra/updates/changelog'
+    | '/kiln/info/alerts'
+    | '/kiln/info/security'
+    | '/kiln/info/settings'
+    | '/kiln/info/users'
+    | '/kiln/info/variables'
     | '/relay/$relayId/$'
     | '/relay/$relayId/database'
     | '/relay/$relayId/desktop'
@@ -1521,6 +1584,7 @@ export interface FileRouteTypes {
     | '/db/$databaseId'
     | '/infra/instances'
     | '/infra/updates'
+    | '/kiln/info'
     | '/relay/$relayId'
     | '/server/$serverId'
     | '/tunnel/$tunnelId'
@@ -1630,6 +1694,11 @@ export interface FileRouteTypes {
     | '/_app/db/$databaseId/viewer'
     | '/_app/infra/groups/$groupId'
     | '/_app/infra/updates/changelog'
+    | '/_app/kiln/info/alerts'
+    | '/_app/kiln/info/security'
+    | '/_app/kiln/info/settings'
+    | '/_app/kiln/info/users'
+    | '/_app/kiln/info/variables'
     | '/_app/relay/$relayId/$'
     | '/_app/relay/$relayId/database'
     | '/_app/relay/$relayId/desktop'
@@ -1661,6 +1730,7 @@ export interface FileRouteTypes {
     | '/_app/db/$databaseId/'
     | '/_app/infra/instances/'
     | '/_app/infra/updates/'
+    | '/_app/kiln/info/'
     | '/_app/relay/$relayId/'
     | '/_app/server/$serverId/'
     | '/_app/tunnel/$tunnelId/'
@@ -2436,6 +2506,48 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppInfraUpdatesChangelogRouteImport
       parentRoute: typeof AppInfraRoute
     }
+    '/_app/kiln/info/': {
+      id: '/_app/kiln/info/'
+      path: '/'
+      fullPath: '/kiln/info/'
+      preLoaderRoute: typeof AppKilnInfoIndexRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
+    '/_app/kiln/info/alerts': {
+      id: '/_app/kiln/info/alerts'
+      path: '/alerts'
+      fullPath: '/kiln/info/alerts'
+      preLoaderRoute: typeof AppKilnInfoAlertsRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
+    '/_app/kiln/info/security': {
+      id: '/_app/kiln/info/security'
+      path: '/security'
+      fullPath: '/kiln/info/security'
+      preLoaderRoute: typeof AppKilnInfoSecurityRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
+    '/_app/kiln/info/settings': {
+      id: '/_app/kiln/info/settings'
+      path: '/settings'
+      fullPath: '/kiln/info/settings'
+      preLoaderRoute: typeof AppKilnInfoSettingsRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
+    '/_app/kiln/info/users': {
+      id: '/_app/kiln/info/users'
+      path: '/users'
+      fullPath: '/kiln/info/users'
+      preLoaderRoute: typeof AppKilnInfoUsersRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
+    '/_app/kiln/info/variables': {
+      id: '/_app/kiln/info/variables'
+      path: '/variables'
+      fullPath: '/kiln/info/variables'
+      preLoaderRoute: typeof AppKilnInfoVariablesRouteImport
+      parentRoute: typeof AppKilnInfoRoute
+    }
     '/_app/relay/$relayId/': {
       id: '/_app/relay/$relayId/'
       path: '/'
@@ -2774,8 +2886,30 @@ const AppInfraRouteWithChildren = AppInfraRoute._addFileChildren(
   AppInfraRouteChildren,
 )
 
+interface AppKilnInfoRouteChildren {
+  AppKilnInfoAlertsRoute: typeof AppKilnInfoAlertsRoute
+  AppKilnInfoSecurityRoute: typeof AppKilnInfoSecurityRoute
+  AppKilnInfoSettingsRoute: typeof AppKilnInfoSettingsRoute
+  AppKilnInfoUsersRoute: typeof AppKilnInfoUsersRoute
+  AppKilnInfoVariablesRoute: typeof AppKilnInfoVariablesRoute
+  AppKilnInfoIndexRoute: typeof AppKilnInfoIndexRoute
+}
+
+const AppKilnInfoRouteChildren: AppKilnInfoRouteChildren = {
+  AppKilnInfoAlertsRoute: AppKilnInfoAlertsRoute,
+  AppKilnInfoSecurityRoute: AppKilnInfoSecurityRoute,
+  AppKilnInfoSettingsRoute: AppKilnInfoSettingsRoute,
+  AppKilnInfoUsersRoute: AppKilnInfoUsersRoute,
+  AppKilnInfoVariablesRoute: AppKilnInfoVariablesRoute,
+  AppKilnInfoIndexRoute: AppKilnInfoIndexRoute,
+}
+
+const AppKilnInfoRouteWithChildren = AppKilnInfoRoute._addFileChildren(
+  AppKilnInfoRouteChildren,
+)
+
 interface AppKilnRouteChildren {
-  AppKilnInfoRoute: typeof AppKilnInfoRoute
+  AppKilnInfoRoute: typeof AppKilnInfoRouteWithChildren
   AppKilnLogsRoute: typeof AppKilnLogsRoute
   AppKilnOperationsRoute: typeof AppKilnOperationsRoute
   AppKilnSecurityRoute: typeof AppKilnSecurityRoute
@@ -2785,7 +2919,7 @@ interface AppKilnRouteChildren {
 }
 
 const AppKilnRouteChildren: AppKilnRouteChildren = {
-  AppKilnInfoRoute: AppKilnInfoRoute,
+  AppKilnInfoRoute: AppKilnInfoRouteWithChildren,
   AppKilnLogsRoute: AppKilnLogsRoute,
   AppKilnOperationsRoute: AppKilnOperationsRoute,
   AppKilnSecurityRoute: AppKilnSecurityRoute,

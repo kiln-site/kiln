@@ -2,7 +2,7 @@
 
 Kiln checks the software it runs against known vulnerabilities, says plainly
 whether each image and host is safe, and offers what fixes it. Kiln's
-**Security** page (`/kiln/security`, for platform administrators) lists every
+**Security** page (`/kiln/info/security`, for platform administrators) lists every
 image and Relay host, worst first, narrowed with the instance picker. A
 resource's Info rail has a **Security** row with the same word on what it runs,
 for anyone who can see it. It never moves the page, and for administrators it

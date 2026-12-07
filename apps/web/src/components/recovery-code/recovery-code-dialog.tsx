@@ -19,8 +19,8 @@ import {
 } from "@/lib/recovery-code"
 
 /**
- * Kiln → Security's way to save the recovery code. Mounted only while open,
- * so the code it shows is gone once it closes.
+ * Kiln → Info → Security's way to save the recovery code. Mounted only while
+ * open, so the code it shows is gone once it closes.
  */
 export function RecoveryCodeDialog({
   onClose,

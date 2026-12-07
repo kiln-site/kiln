@@ -452,8 +452,8 @@ code also opens incremental backups
 Right after the first administrator account is created, Hearth asks for the
 recovery code to be saved before opening the app, and until a platform
 administrator says it's saved, a notification stays on every page; its
-**Save** opens the code on **Kiln → Security**
-(`/kiln/security?recoveryCode=save`, or `/setup/recovery` while nobody has
+**Save** opens the code on **Kiln → Info → Security**
+(`/kiln/info/security?recoveryCode=save`, or `/setup/recovery` while nobody has
 saved it). Hearth reads the code from the Relay hosting Kiln each time and
 never stores it. It shows it masked, with three ways to keep it:
 
