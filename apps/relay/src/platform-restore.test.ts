@@ -410,6 +410,19 @@ describe("restoring Kiln", () => {
     expect(kiln.hearthRuns()).toBe(true)
   })
 
+  it("restores onto a Relay that was given Kiln's secrets to install it with", async () => {
+    const { backup, code, kiln, record } = await runningKiln()
+    // As from the Relay's image, with BETTER_AUTH_SECRETS set on it.
+    const relay = fakeDocker.container(hostname())!
+    relay.env.BETTER_AUTH_SECRETS = record.secrets.authSecrets
+    relay.labels["io.kiln.component"] = "relay"
+
+    await kiln.restore(backup, code)
+
+    expect(kiln.imported()).toContain("CREATE TABLE kept (id int);")
+    expect(await kiln.record()).toMatchObject({ phase: "ready" })
+  })
+
   it("drops the schedules on the Relay, which Hearth sends again from what it has", async () => {
     const { backup, code, kiln } = await runningKiln()
     await run(
@@ -466,9 +479,13 @@ describe("restoring Kiln", () => {
 // and proves its container, with Apps' routes of its own: what moves under
 // the Relay. Its backup, and the Relay as a one-off container on its data
 // volume, started with KILN_RELAY_MODE=platform.
-async function relayBesideCoolify() {
+// `configured` names its Kiln with KILN_INSTALLATION_ID, as a container may.
+async function relayBesideCoolify(configured = false) {
   fakeDocker.reset()
-  const relay = await relayHarness({ KILN_RELAY_PROXY: "coolify" })
+  const relay = await relayHarness({
+    KILN_RELAY_PROXY: "coolify",
+    ...(configured && { KILN_INSTALLATION_ID: "coolify-kiln" }),
+  })
   const { state } = relay
   const engine = new DockerEngine(relay.config.dockerSocket)
   const data = {
@@ -506,7 +523,9 @@ async function relayBesideCoolify() {
   })
   oldDatabase.sqlDump = "CREATE TABLE kept (id int);"
   const identity = await run(loadOrCreateRelayIdentity(relay.config))
-  await run(adoptInstallationId(relay.config, state, "coolify-kiln"))
+  if (!configured) {
+    await run(adoptInstallationId(relay.config, state, "coolify-kiln"))
+  }
   await run(state.restoreClients([hearthClient]))
   await run(
     identifyHearth(engine, relay.config, state, {
@@ -566,24 +585,30 @@ async function relayBesideCoolify() {
     name: "relay-once",
     running: true,
   })
-  const config = loadConfig({
-    KILN_RELAY_CONTAINER: "relay-once",
-    KILN_RELAY_DATA_DIR: relay.config.dataDirectory,
-    KILN_RELAY_MODE: "platform",
-    KILN_RELAY_RESOURCE_NAMESPACE: TEST_NAMESPACE,
-    NODE_ENV: "test",
-  })
-  config.dockerSocket = relay.config.dockerSocket
-  // As `kiln-relay platform restore` does.
-  await run(loadInstallationId(config, state))
+  // The container the installer restores in, started as it names things.
+  const started = async (namespace: string) => {
+    const once = loadConfig({
+      KILN_RELAY_CONTAINER: "relay-once",
+      KILN_RELAY_DATA_DIR: relay.config.dataDirectory,
+      KILN_RELAY_MODE: "platform",
+      KILN_RELAY_RESOURCE_NAMESPACE: namespace,
+      NODE_ENV: "test",
+    })
+    once.dockerSocket = relay.config.dockerSocket
+    // As `kiln-relay platform restore` does.
+    await run(loadInstallationId(once, state))
+    return once
+  }
+  const config = await started(TEST_NAMESPACE)
   const printed: Array<string> = []
   const asked: Array<string> = []
-  const restore = (into = config) =>
+  const restore = (into = config, move = true) =>
     run(
       restorePlatform({
         config: into,
         engine,
         environment: {},
+        move,
         print: (text) => printed.push(text),
         recoveryCode: async () => {
           asked.push(code)
@@ -596,6 +621,7 @@ async function relayBesideCoolify() {
   return {
     asked,
     backup,
+    code,
     config,
     engine,
     hearth,
@@ -606,6 +632,7 @@ async function relayBesideCoolify() {
     proxy,
     record: () => run(readPlatformState(config.dataDirectory)),
     restore,
+    started,
     // Stopped as the installer stops what ran Kiln before.
     stopOld: () => {
       hearth.state.running = false
@@ -754,11 +781,71 @@ describe("moving a Kiln under the Relay that serves it", () => {
     expect(await relay.record()).toMatchObject({ phase: "ready" })
   })
 
+  it("keeps its last client revoked, though the backup has it", async () => {
+    const relay = await relayBesideCoolify()
+    await run(relay.state.revokeClient(hearthClient.id, Date.now()))
+    relay.stopOld()
+
+    await relay.restore()
+
+    expect(await run(relay.state.listClients())).toEqual([])
+    expect(await relay.record()).toMatchObject({ phase: "ready" })
+  })
+
+  it("finds its Kiln though the container it ran in named it", async () => {
+    const relay = await relayBesideCoolify(true)
+    relay.stopOld()
+
+    await relay.restore()
+
+    expect(relay.asked).toEqual([])
+    expect(await relay.record()).toMatchObject({
+      installationId: "coolify-kiln",
+      phase: "ready",
+    })
+  })
+
+  it("won't move it under a Relay that names what it runs differently", async () => {
+    const relay = await relayBesideCoolify()
+    relay.stopOld()
+
+    await expect(relay.restore(await relay.started("another"))).rejects.toThrow(
+      `This Relay ran with KILN_RELAY_RESOURCE_NAMESPACE=${TEST_NAMESPACE}`
+    )
+    expect(await relay.record()).toBeNull()
+    expect(
+      await run(readHostedKiln(relay.state, "coolify-kiln"))
+    ).not.toBeNull()
+  })
+
+  it("won't move it onto data that isn't that Relay's", async () => {
+    const relay = await relayBesideCoolify()
+    // As where the volume named is another one.
+    const elsewhere = await machine()
+
+    await expect(
+      run(
+        restorePlatform({
+          config: elsewhere.config,
+          engine: new DockerEngine(elsewhere.config.dockerSocket),
+          environment: {},
+          move: true,
+          print: () => {},
+          recoveryCode: async () => relay.code,
+          source: relay.backup,
+          state: elsewhere.state,
+        })
+      )
+    ).rejects.toThrow("isn't of the Relay that made that backup")
+    expect(await elsewhere.record()).toBeNull()
+    expect(await run(elsewhere.state.listClients())).toEqual([])
+  })
+
   it("restores beside it instead on a Relay that isn't in platform mode", async () => {
     const relay = await relayBesideCoolify()
     relay.stopOld()
 
-    await relay.restore(relay.nodeConfig)
+    await relay.restore(relay.nodeConfig, false)
 
     expect(relay.oldDatabase.executedSql.at(-1)).toContain(
       "CREATE TABLE kept (id int);"

@@ -12,7 +12,8 @@
  * A Relay in platform mode that serves a Kiln something else ran, given a
  * backup of that Kiln it made, becomes its platform Relay: it keeps its own
  * data, takes the record from the backup, and restores into a database of
- * its own, leaving the old one as it was.
+ * its own, leaving the old one as it was. `--move` says that's meant, and
+ * stops a restore onto data that isn't that Relay's, such as another volume.
  *
  * Nothing records how far it got. Every step can be repeated, so one that
  * fails or is stopped is run again from the start, and Hearth stays stopped
@@ -93,6 +94,11 @@ export interface PlatformRestoreInput {
   readonly config: RelayConfig
   readonly engine: DockerEngine
   readonly environment?: NodeJS.ProcessEnv
+  /**
+   * Kiln moves under the Relay whose data this is, so the backup must be one
+   * that Relay made.
+   */
+  readonly move?: boolean
   /** Told as the database starts to change, with where it was saved. */
   readonly onReplace?: (undo: string | null) => void
   readonly print: (text: string) => void
@@ -105,11 +111,33 @@ export interface PlatformRestoreInput {
 }
 
 export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
-  input: PlatformRestoreInput
+  given: PlatformRestoreInput
 ) {
+  const existing = yield* readPlatformState(given.config.dataDirectory)
+  // A Relay whose Kiln was named by KILN_INSTALLATION_ID on the container it
+  // ran in before has no ID in this one. The Hearth that proved itself
+  // beside it has it, and with it this Relay's key and what it saved.
+  const input: PlatformRestoreInput =
+    existing ||
+    given.config.mode !== "platform" ||
+    given.config.installationId ||
+    !given.config.provenHearth
+      ? given
+      : {
+          ...given,
+          config: {
+            ...given.config,
+            installationId: given.config.provenHearth.installationId,
+          },
+        }
   const { config, engine, print, source } = input
-  const existing = yield* readPlatformState(config.dataDirectory)
   if (!existing && config.mode !== "platform") {
+    if (input.move) {
+      return yield* new PlatformError({
+        reason:
+          "Kiln moves under a Relay in platform mode. Start this one with KILN_RELAY_MODE=platform, then run this again.",
+      })
+    }
     if (!config.installationId) {
       return yield* new PlatformError({
         reason:
@@ -527,11 +555,19 @@ const putBack = Effect.fnUntraced(function* (
     Effect.catch(() => Effect.succeed(null))
   )
   const same = identity?.id === recovery.relay.identity.id
+  if (input.move && !same) {
+    return yield* new PlatformError({
+      reason:
+        "The data here isn't of the Relay that made that backup, so there's nothing for Kiln to move under. Use that Relay's data volume.",
+    })
+  }
   const clients = yield* state.listClients()
+  // It served a Kiln something else ran, whatever clients it has left.
+  const served =
+    (yield* savedInstallationId(state)) !== null || config.provenHearth !== null
   // A new Relay has an identity before anything knows it by it; one that
   // ever served a Hearth is in use. One stopped partway has the backup's.
-  const inUse =
-    clients.length > 0 || (yield* savedInstallationId(state)) !== null
+  const inUse = clients.length > 0 || served
   if (!same && inUse) {
     return yield* new PlatformError({
       reason:
@@ -547,6 +583,19 @@ const putBack = Effect.fnUntraced(function* (
   ) {
     return yield* new PlatformError({
       reason: `This Relay serves Kiln ${config.installationId} now, and that backup is of ${installationId}. Restore it on a machine without a Relay.`,
+    })
+  }
+  const { namespace } = recovery.relay
+  if (
+    same &&
+    served &&
+    namespace !== undefined &&
+    namespace !== config.resourceNamespace
+  ) {
+    const named = (value: string | null) =>
+      value ? `KILN_RELAY_RESOURCE_NAMESPACE=${value}` : "no namespace"
+    return yield* new PlatformError({
+      reason: `This Relay ran with ${named(namespace)}, which names its Apps, databases and game servers, and it's started with ${named(config.resourceNamespace)} here, so it wouldn't find them. Start it as it ran, ${namespace ? `with --namespace ${namespace} when installing` : "without --namespace when installing"}, then run this again.`,
     })
   }
   if (inUse) yield* refuseWhileVolumeShared(config, engine)
@@ -588,7 +637,7 @@ const putBack = Effect.fnUntraced(function* (
     relay: { host: config.advertisedHost, port: config.port },
   }
   // What this Relay has is newer than the backup: a client revoked since
-  // stays revoked. It takes only what it lacks.
+  // stays revoked, even its last. It takes only what it lacks.
   if (!same) yield* writeRelayIdentityMaterial(config, recovery.relay.identity)
   if (
     recovery.relay.tlsAuthority &&
@@ -596,9 +645,7 @@ const putBack = Effect.fnUntraced(function* (
   ) {
     yield* writeRelayCertificateAuthority(config, recovery.relay.tlsAuthority)
   }
-  if (!same || clients.length === 0) {
-    yield* state.restoreClients(recovery.relay.clients)
-  }
+  if (!inUse) yield* state.restoreClients(recovery.relay.clients)
   yield* adoptProxyMode(config)
   yield* forgetHostedKiln(state, installationId)
   yield* forgetProvenHearth(config, state)
@@ -618,7 +665,7 @@ const putBack = Effect.fnUntraced(function* (
  * Refuses while another container runs on this Relay's data volume, such as
  * the Relay being moved under Kiln still running: two Relay processes must
  * not use one volume. A process that can't prove its own container can't
- * tell which volume is its own, and goes on.
+ * tell which volume is its own, so it stops rather than go on unchecked.
  */
 const refuseWhileVolumeShared = Effect.fnUntraced(function* (
   config: RelayConfig,
@@ -627,10 +674,17 @@ const refuseWhileVolumeShared = Effect.fnUntraced(function* (
   const own = yield* ownContainer(engine, config).pipe(
     Effect.catch(() => Effect.succeed(null))
   )
-  const data = own?.Mounts?.find(
+  if (!own) {
+    return yield* new PlatformError({
+      reason:
+        "This can't tell which container it runs in, so it can't check that nothing else runs on this Relay's data. Set KILN_RELAY_CONTAINER to this container's name, then run this again.",
+    })
+  }
+  const data = own.Mounts?.find(
     (mount) => mount.Destination === config.dataDirectory
   )
-  if (!own || !data) return
+  // Data in the container's own filesystem is no other's.
+  if (!data) return
   const sharing = (yield* engine.listContainers()).filter(
     (container) =>
       container.Id !== own.Id &&

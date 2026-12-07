@@ -1399,7 +1399,7 @@ async function runPlatformRestore(
   const source = arguments_.find((argument) => !argument.startsWith("--"))
   if (!source) {
     throw new Error(
-      "Usage: kiln-relay platform restore <backup> [--without-undo]; a recovery code it needs is read from standard input"
+      "Usage: kiln-relay platform restore <backup> [--move] [--without-undo]; a recovery code it needs is read from standard input"
     )
   }
   const restored = await runRelayEffect(
@@ -1411,6 +1411,7 @@ async function runPlatformRestore(
       return yield* restorePlatform({
         config,
         engine: new DockerEngine(config.dockerSocket),
+        move: arguments_.includes("--move"),
         print: (text) => console.log(text),
         recoveryCode: readRecoveryCode,
         source,

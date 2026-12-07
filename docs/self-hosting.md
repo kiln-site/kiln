@@ -548,11 +548,18 @@ A Relay started with `KILN_RELAY_MODE=platform` doesn't restore beside a Kiln
 something else runs: given a backup of the Kiln it serves, made while it served
 it, `restore` makes it that Kiln's platform Relay instead. Run it from a
 one-off container on the Relay's data volume, as the recovery container above,
-with that variable set. It refuses while Hearth runs anywhere with Kiln's
-secrets, or while another container, such as the Relay's own, runs on the
-volume, saying which; stop them and run it again. It opens the backup with the
-key the Relay keeps for that Kiln, and asks for the recovery code on standard
-input only when that key doesn't open it.
+with that variable set, and add `--move`: it then stops, changing nothing,
+unless the data there is of the Relay that made the backup, where otherwise
+a wrong volume would get Kiln restored onto it as on a new machine, without
+the Relay's Apps and databases. It refuses while Hearth runs anywhere with
+Kiln's secrets, or while another container, such as the Relay's own, runs on
+the volume, saying which; stop them and run it again. It refuses too when the
+Relay is started with another `KILN_RELAY_RESOURCE_NAMESPACE` than it had when
+it made the backup, since it finds what it runs by that name, or when it can't
+tell which container it runs in, so which volume is its own; set
+`KILN_RELAY_CONTAINER` to the container's name then. It opens the backup with
+the key the Relay keeps for that Kiln, and asks for the recovery code on
+standard input only when that key doesn't open it.
 
 The Relay keeps everything in its data that the backup doesn't carry: its
 identity, the Hearths paired with it, and its Apps, databases, routes and their

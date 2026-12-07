@@ -1623,6 +1623,8 @@ const sameHearths = Effect.fnUntraced(function* (
 /**
  * The names of running containers, other than `except`, given a secret of
  * Kiln's keyring: another Hearth of the same Kiln, wherever it's deployed.
+ * A container from the Relay's image isn't one: a Relay may be given the
+ * secrets to install Kiln with, as may a recovery container beside it.
  * Fails when Docker can't say, so nothing reads that as none.
  */
 export const hearthsWithSecrets = Effect.fnUntraced(function* (
@@ -1634,6 +1636,7 @@ export const hearthsWithSecrets = Effect.fnUntraced(function* (
   return (yield* runningContainers(engine)).flatMap((container) => {
     const found = environmentValue(container, "BETTER_AUTH_SECRETS")
     return containerName(container) !== except &&
+      container.Config.Labels?.["io.kiln.component"] !== "relay" &&
       found &&
       hearthSecretDigests(found).some((digest) => digests.includes(digest))
       ? [containerName(container)]
