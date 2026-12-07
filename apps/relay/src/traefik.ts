@@ -342,7 +342,7 @@ export function traefikDynamicConfiguration(
   // Traefik serves the machine's routes beside Hearth's.
   const relayRouted =
     config.proxyMode === "traefik" && isTraefikHostname(config.advertisedHost)
-  const served = traefikServedNames(config, routes, databaseNames)
+  const served = traefikServesWebRoutes(config) ? routes : []
   const ipHost = traefikIpHost(config, settings.traefikImage)
   const relayTls =
     relayRouted && ipHost === config.advertisedHost
@@ -391,31 +391,29 @@ export function traefikDynamicConfiguration(
         : [])
     )
   }
-  const routeConfiguration = traefikFileRoutes(
-    resources,
-    served.routes,
-    certificates
-  )
+  const routeConfiguration = traefikFileRoutes(resources, served, certificates)
   lines.push(...routeConfiguration.routers)
   // A router of its own is how Traefik asks for a database's names'
   // certificates, one for each, as for a route's; its gate serves them. A
   // name that doesn't resolve yet is left out, as a route's is.
-  for (const { databaseId, hostnames } of served.databaseNames) {
-    const requested = hostnames.filter((name) => certificates.requests(name))
-    if (requested.length === 0) continue
-    lines.push(
-      `    kiln-database-${databaseId}:`,
-      `      rule: ${JSON.stringify(
-        requested.map((name) => `Host(\`${name}\`)`).join(" || ")
-      )}`,
-      "      entryPoints:",
-      "        - websecure",
-      `      service: ${NOOP_SERVICE}`,
-      "      tls:",
-      "        certResolver: kiln",
-      "        domains:",
-      ...requested.map((name) => `          - main: ${JSON.stringify(name)}`)
-    )
+  if (traefikServesWebRoutes(config)) {
+    for (const { databaseId, hostnames } of databaseNames) {
+      const requested = hostnames.filter((name) => certificates.requests(name))
+      if (requested.length === 0) continue
+      lines.push(
+        `    kiln-database-${databaseId}:`,
+        `      rule: ${JSON.stringify(
+          requested.map((name) => `Host(\`${name}\`)`).join(" || ")
+        )}`,
+        "      entryPoints:",
+        "        - websecure",
+        `      service: ${NOOP_SERVICE}`,
+        "      tls:",
+        "        certResolver: kiln",
+        "        domains:",
+        ...requested.map((name) => `          - main: ${JSON.stringify(name)}`)
+      )
+    }
   }
 
   lines.push("  services:")
@@ -494,8 +492,8 @@ export function traefikServesWebRoutes(
 }
 
 /**
- * Whether a name is Kiln's own: Hearth's hostname belongs to Hearth alone
- * on the Traefik in front of it, where a path route would win over Hearth's.
+ * Whether a name is Kiln's own. Nothing else may take Hearth's hostname on
+ * the Traefik in front of it, where a path route would win over Hearth's.
  */
 export function isPlatformHostname(
   config: Pick<RelayConfig, "platformEdge">,
@@ -517,31 +515,6 @@ export function platformHostnameClaim(
   return webRouteHostnames(route).find((hostname) =>
     isPlatformHostname(config, hostname)
   )
-}
-
-/**
- * The routes and public databases' names the bundled Traefik serves: none
- * unless it serves this Relay's routes, and never Kiln's own hostname. One
- * stored before that was reserved is left out, so Hearth stays reachable.
- */
-export function traefikServedNames<Route extends RelayInstanceWebRoute>(
-  config: Pick<RelayConfig, "platformEdge" | "proxyMode">,
-  routes: ReadonlyArray<Route>,
-  databaseNames: ReadonlyArray<DatabaseCertificateName>
-): {
-  readonly databaseNames: ReadonlyArray<DatabaseCertificateName>
-  readonly routes: ReadonlyArray<Route>
-} {
-  if (!traefikServesWebRoutes(config)) return { databaseNames: [], routes: [] }
-  return {
-    databaseNames: databaseNames.map((database) => ({
-      ...database,
-      hostnames: database.hostnames.filter(
-        (name) => !isPlatformHostname(config, name)
-      ),
-    })),
-    routes: routes.filter((route) => !platformHostnameClaim(config, route)),
-  }
 }
 
 /** Whether this Relay could be reached through the bundled Traefik at all. */

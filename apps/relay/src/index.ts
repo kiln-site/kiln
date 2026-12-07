@@ -145,7 +145,6 @@ import {
   relayPlatformActionInputSchema,
   type RelayPlatformActionInput,
   RelayTunnelOpenSchema,
-  webRouteEndpoints,
   webRouteService,
   type ResourceType,
 } from "@workspace/contracts"
@@ -4220,17 +4219,7 @@ async function executeControlRequest(
         input.routes,
         configuredRoutes
       )
-      // Kiln's own hostname is Hearth's alone. A route stored before it was
-      // reserved may stay while others change; Traefik leaves it out.
-      const stored = new Set(
-        configuredRoutes
-          .filter((configured) => configured.instanceId === owner)
-          .flatMap(webRouteEndpoints)
-      )
       const kilnHost = routes
-        .filter((route) =>
-          webRouteEndpoints(route).some((endpoint) => !stored.has(endpoint))
-        )
         .map((route) => platformHostnameClaim(config, route))
         .find(Boolean)
       if (kilnHost) {

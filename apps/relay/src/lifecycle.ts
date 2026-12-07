@@ -64,7 +64,6 @@ import {
   tunnelConfigSchema,
   tunnelDnsSchema,
   tunnelSchema,
-  webRouteHosts,
   webRouteService,
 } from "@workspace/contracts"
 import type { BrickCatalog, GameServerBrick } from "./bricks.js"
@@ -145,7 +144,6 @@ import {
   traefikDynamicConfiguration,
   traefikRouteLabels,
   traefikServesRelay,
-  traefikServedNames,
   traefikServesWebRoutes,
   traefikStaticConfiguration,
   traefikTrialConfiguration,
@@ -1541,8 +1539,10 @@ export class LifecycleDriver {
     const settings = configuredSettings ?? (await this.proxySettings())
     this.#webRoutes = routes
     const served = traefikServesWebRoutes(this.#config)
-    const names = traefikServedNames(this.#config, routes, this.#databaseNames)
-    await this.certificates.track(names.routes, names.databaseNames)
+    await this.certificates.track(
+      served ? routes : [],
+      served ? this.#databaseNames : []
+    )
     await this.#writeTraefikRoutes(routes, settings)
     if (settings.mode === "none" || settings.mode === "coolify") {
       await this.#serializeEdgeMutation(() =>
@@ -1568,8 +1568,7 @@ export class LifecycleDriver {
   ): Promise<void> {
     this.#databaseNames = names
     if (!traefikServesWebRoutes(this.#config)) return
-    const served = traefikServedNames(this.#config, this.#webRoutes, names)
-    await this.certificates.track(served.routes, served.databaseNames)
+    await this.certificates.track(this.#webRoutes, names)
     await this.#writeTraefikRoutes(this.#webRoutes, await this.proxySettings())
   }
 
@@ -1782,23 +1781,9 @@ export class LifecycleDriver {
    */
   async checkWebRoutes(routes: ReadonlyArray<RelayInstanceWebRoute>) {
     const { mode } = await this.proxySettings()
-    const config = { ...this.#config, proxyMode: mode }
-    if (!traefikServesWebRoutes(config)) return null
-    // A route Traefik leaves out, on Kiln's own hostname, is Hearth's to
-    // answer, never the instance's.
-    const served = traefikServedNames(config, routes, []).routes
-    const left = routes.filter(
-      (route) => !route.redirect && !served.includes(route)
-    )
-    return [
-      ...(await checkWebRoutes(this.#resources.traefikContainer, served)),
-      ...left.flatMap((route) =>
-        webRouteHosts(route).served.map((hostname) => ({
-          hostname,
-          state: "unrouted" as const,
-        }))
-      ),
-    ]
+    return traefikServesWebRoutes({ ...this.#config, proxyMode: mode })
+      ? checkWebRoutes(this.#resources.traefikContainer, routes)
+      : null
   }
 
   async webRouteState(

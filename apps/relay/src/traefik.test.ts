@@ -4,7 +4,11 @@ import { describe, expect, it } from "vite-plus/test"
 
 import type { RelayStoredWebRoute } from "./effect/state.js"
 import { testRelayConfig } from "./test/fixtures.js"
-import { traefikDynamicConfiguration } from "./traefik.js"
+import {
+  isPlatformHostname,
+  platformHostnameClaim,
+  traefikDynamicConfiguration,
+} from "./traefik.js"
 
 const route: RelayStoredWebRoute = {
   hostname: "donutsmp.example.com",
@@ -32,18 +36,14 @@ describe("web route rules", () => {
 describe("the Traefik in front of Hearth", () => {
   const gate = { requests: () => true, retry: 0, version: 0 }
 
-  function routers(
-    platform: boolean,
-    routes: ReadonlyArray<typeof route> = [route],
-    host = "kiln.example.com"
-  ) {
+  function routers(platform: boolean) {
     const config = testRelayConfig("/data", {
       KILN_RELAY_HOST: "kiln-relay",
       KILN_RELAY_PROXY: "hearth",
     })
     if (platform) {
       config.platformEdge = {
-        host,
+        host: "kiln.example.com",
         network: "kiln-platform",
         upstream: "http://kiln-hearth:3000",
       }
@@ -52,7 +52,7 @@ describe("the Traefik in front of Hearth", () => {
       parseYaml(
         traefikDynamicConfiguration(
           config,
-          routes,
+          [route],
           { acmeEmail: null, mode: "hearth", traefikImage: "traefik:v3.7.13" },
           gate
         )
@@ -72,32 +72,28 @@ describe("the Traefik in front of Hearth", () => {
     expect(served.some(([name]) => name.startsWith("kiln-relay"))).toBe(false)
   })
 
-  // A path route on Hearth's own hostname would win over Hearth's router.
+  // Nothing else may take Hearth's hostname: a path route there would win
+  // over Hearth's router.
   it.each(["kiln.example.com", "Kiln.Example.com."])(
-    "never routes Hearth's hostname (%s) to an instance",
+    "refuses Hearth's hostname (%s) to routes and databases",
     (host) => {
-      const takeover = {
-        ...route,
-        hostname: "kiln.example.com",
-        id: "c00d4423",
-        path: "/api",
+      const config = testRelayConfig("/data", { KILN_RELAY_PROXY: "hearth" })
+      config.platformEdge = {
+        host,
+        network: "kiln-platform",
+        upstream: "http://kiln-hearth:3000",
       }
+      const onHearth = { ...route, hostname: "kiln.example.com", path: "/api" }
       const viaWww = {
         ...route,
         hostname: "www.kiln.example.com",
-        id: "d00d4423",
-        instanceId: "b".repeat(12),
         www: "redirect" as const,
       }
-      const served = routers(true, [route, takeover, viaWww], host)
-      const claims = served.filter(
-        ([name, router]) =>
-          name !== "kiln-hearth" && router.rule.includes("`kiln.example.com`")
-      )
-      expect(claims).toEqual([])
-      expect(
-        served.some(([, router]) => router.rule.includes(route.hostname))
-      ).toBe(true)
+      expect(platformHostnameClaim(config, onHearth)).toBe("kiln.example.com")
+      expect(platformHostnameClaim(config, viaWww)).toBe("kiln.example.com")
+      expect(platformHostnameClaim(config, route)).toBeUndefined()
+      expect(isPlatformHostname(config, "KILN.example.com")).toBe(true)
+      expect(isPlatformHostname(config, "db.kiln.example.com")).toBe(false)
     }
   )
 
