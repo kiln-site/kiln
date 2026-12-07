@@ -2124,7 +2124,7 @@ function SignOutMenuItem({
   return (
     <button
       type="button"
-      className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
+      className="flex h-9 w-full items-center gap-2 px-2 text-left text-sm text-destructive transition-colors hover:bg-destructive/10 focus-visible:ring-2 focus-visible:ring-destructive/45 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-destructive/20 light:hover:bg-destructive/20"
       aria-label={signingOut ? "Signing out" : "Logout"}
       disabled={signingOut}
       onClick={() => {
