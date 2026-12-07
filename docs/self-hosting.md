@@ -696,12 +696,16 @@ anything else that ran them is stopped the same way, wherever it runs them.
    curl -fsSL https://kiln.site/install -o kiln-install.sh
    ```
 
-3. **Note the old Relay's container and its volume.** Coolify removes a
-   container when it stops it, and the volume is what the installer needs:
+3. **Note the old Relay's container, its volume and its settings.** Coolify
+   removes a container when it stops it. The volume is what the installer
+   needs, and without the container it can't read the settings it takes
+   from it (see [Move](#move)):
 
    ```sh
-   docker ps --filter label=io.kiln.component=relay \
-     --format '{{.Names}}  {{.Mounts}}'
+   docker ps --no-trunc --filter label=io.kiln.component=relay \
+     --format '{{.Names}}  {{.Mounts}}  {{.Ports}}'
+   docker inspect <old-relay> --format '{{range .Config.Env}}{{println .}}{{end}}' |
+     grep -E '^KILN_RELAY_(RESOURCE_NAMESPACE|GAME_HOST|HOST|SFTP_PORT|RESERVED_MEMORY|WORKLOAD_MEMORY_LIMIT)='
    ```
 
 4. **Back Kiln up** from the Kiln button beside Updates, then Backups, and
@@ -750,7 +754,11 @@ volume, and asks to go ahead (`--yes` goes ahead). If Coolify removed the
 container, or there are several, name the volume with
 `--data-volume <volume>`. A running Relay, or anything running on the volume,
 stops it until you stop that. The old Relay's `KILN_RELAY_RESOURCE_NAMESPACE`
-must be the installer's `--namespace`, which it says if not. Then it:
+must be the installer's `--namespace`, which it says if not. Without the old
+Relay's container it can't check that or take its settings, so give them as
+you noted them: `--namespace`, `--game-host`, `--sftp-port`, and
+`--env KILN_RELAY_RESERVED_MEMORY=…`; it asks before going on (`--yes` goes
+on). Then it:
 
 1. Takes from the old Relay's container what it was started with, unless an
    option gives it, and says what it took: where players connect to game
@@ -812,8 +820,10 @@ name:
 # The Relay first, so it doesn't start the rest again.
 docker rm -f kiln-relay
 docker rm -f kiln-hearth kiln-hearth-cache kiln-hearth-mysql kiln-traefik
-# Kiln's new database, which holds the backup and what's been done since.
-docker volume rm kiln-hearth-mysql
+# Kiln's new database, which holds the backup and what's been done since,
+# Hearth's vulnerability database cache, and Kiln's network.
+docker volume rm kiln-hearth-mysql kiln-hearth-data
+docker network rm kiln-platform
 docker run --rm -v <volume>:/data busybox sh -c '
   mv /data/platform/installation.json /data/platform/installation.json.moved-back
   if [ -f /data/proxy.json.before-platform ]; then

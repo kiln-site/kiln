@@ -1351,8 +1351,21 @@ find_relay_data() {
 # Takes from the Relay that ran here what it was started with and this
 # install would otherwise set afresh, unless an option gave it: where players
 # connect to game servers, the SFTP port, and its memory settings. Its
-# namespace names what it made, so it must be this install's.
+# namespace names what it made, so it must be this install's. Without its
+# container, as once Coolify removed it, none of that can be read, so the
+# operator is asked to give them.
 take_relay_settings() {
+  if [ "$move" -eq 1 ] && [ -z "$old_relay" ]; then
+    say "  The Relay that ran on $volume isn't here anymore, so this can't"
+    say "  read what it was started with. Give the same as it had:"
+    say "  --namespace (its KILN_RELAY_RESOURCE_NAMESPACE, which names what"
+    say "  it runs), --game-host, --sftp-port, and its memory settings with"
+    say "  --env. Coolify shows them in the Relay resource's settings."
+    asked=1
+    confirm "Go on with the options given?" ||
+      fail "Run this again with the Relay's settings, and --yes to go on without asking."
+    return 0
+  fi
   [ -n "$old_relay" ] || return 0
   old_env=$(dk inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$old_relay" 2>/dev/null || true)
   old_namespace=$(old_setting KILN_RELAY_RESOURCE_NAMESPACE)
