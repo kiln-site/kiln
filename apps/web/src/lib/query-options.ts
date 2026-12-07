@@ -1090,12 +1090,14 @@ export function updateOverviewQueryOptions() {
 
 // Whether anything this person can update is behind or updating, for the
 // sidebar's update button; it reads only what Hearth has. The realtime
-// stream's \`updates\` topic keeps it current in every tab. It sits outside
-// the overview's key, which an update in this tab holds still.
+// stream's `updates` topic keeps it current in every tab, and a slow poll
+// catches what it doesn't announce, like a withdrawn release. It sits
+// outside the overview's key, which an update in this tab holds still.
 export function updateIndicatorQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.updateIndicator,
     queryFn: () => getUpdateIndicator(),
+    refetchInterval: 5 * 60_000,
     staleTime: 5 * 60_000,
   })
 }
