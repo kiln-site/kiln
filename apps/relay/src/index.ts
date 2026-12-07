@@ -145,6 +145,7 @@ import {
   relayPlatformActionInputSchema,
   type RelayPlatformActionInput,
   RelayTunnelOpenSchema,
+  webRouteEndpoints,
   webRouteService,
   type ResourceType,
 } from "@workspace/contracts"
@@ -206,6 +207,7 @@ import {
 import { AppDriver } from "./apps.js"
 import { appIdFromRouteOwner, appRouteOwner } from "./relay-resources.js"
 import {
+  isPlatformHostname,
   platformHostnameClaim,
   traefikDynamicConfiguration,
   traefikRouteUpstream,
@@ -3241,6 +3243,15 @@ async function executeControlRequest(
     // It opens once its name has its certificate, on the next pass.
     case "database.public.write": {
       const input = relayDatabasePublicWriteSchema.parse(request.payload)
+      const kilnHost = input.public?.hostnames.find((name) =>
+        isPlatformHostname(config, name)
+      )
+      if (kilnHost) {
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message: `${kilnHost} is Kiln's own address. Use another name for this database.`,
+        })
+      }
       await publicDatabases.write(input.databaseId, input.public)
       // Done once it's saved; a snapshot that doesn't refresh now does on
       // the loop's next pass, and mustn't make Hearth think it failed.
@@ -4209,7 +4220,17 @@ async function executeControlRequest(
         input.routes,
         configuredRoutes
       )
+      // Kiln's own hostname is Hearth's alone. A route stored before it was
+      // reserved may stay while others change; Traefik leaves it out.
+      const stored = new Set(
+        configuredRoutes
+          .filter((configured) => configured.instanceId === owner)
+          .flatMap(webRouteEndpoints)
+      )
       const kilnHost = routes
+        .filter((route) =>
+          webRouteEndpoints(route).some((endpoint) => !stored.has(endpoint))
+        )
         .map((route) => platformHostnameClaim(config, route))
         .find(Boolean)
       if (kilnHost) {

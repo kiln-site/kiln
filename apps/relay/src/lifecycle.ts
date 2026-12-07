@@ -144,6 +144,7 @@ import {
   traefikDynamicConfiguration,
   traefikRouteLabels,
   traefikServesRelay,
+  traefikServedNames,
   traefikServesWebRoutes,
   traefikStaticConfiguration,
   traefikTrialConfiguration,
@@ -1539,10 +1540,8 @@ export class LifecycleDriver {
     const settings = configuredSettings ?? (await this.proxySettings())
     this.#webRoutes = routes
     const served = traefikServesWebRoutes(this.#config)
-    await this.certificates.track(
-      served ? routes : [],
-      served ? this.#databaseNames : []
-    )
+    const names = traefikServedNames(this.#config, routes, this.#databaseNames)
+    await this.certificates.track(names.routes, names.databaseNames)
     await this.#writeTraefikRoutes(routes, settings)
     if (settings.mode === "none" || settings.mode === "coolify") {
       await this.#serializeEdgeMutation(() =>
@@ -1568,7 +1567,8 @@ export class LifecycleDriver {
   ): Promise<void> {
     this.#databaseNames = names
     if (!traefikServesWebRoutes(this.#config)) return
-    await this.certificates.track(this.#webRoutes, names)
+    const served = traefikServedNames(this.#config, this.#webRoutes, names)
+    await this.certificates.track(served.routes, served.databaseNames)
     await this.#writeTraefikRoutes(this.#webRoutes, await this.proxySettings())
   }
 

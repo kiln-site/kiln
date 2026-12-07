@@ -34,7 +34,8 @@ describe("the Traefik in front of Hearth", () => {
 
   function routers(
     platform: boolean,
-    routes: ReadonlyArray<typeof route> = [route]
+    routes: ReadonlyArray<typeof route> = [route],
+    host = "kiln.example.com"
   ) {
     const config = testRelayConfig("/data", {
       KILN_RELAY_HOST: "kiln-relay",
@@ -42,7 +43,7 @@ describe("the Traefik in front of Hearth", () => {
     })
     if (platform) {
       config.platformEdge = {
-        host: "kiln.example.com",
+        host,
         network: "kiln-platform",
         upstream: "http://kiln-hearth:3000",
       }
@@ -72,30 +73,33 @@ describe("the Traefik in front of Hearth", () => {
   })
 
   // A path route on Hearth's own hostname would win over Hearth's router.
-  it("never routes Hearth's hostname to an instance", () => {
-    const takeover = {
-      ...route,
-      hostname: "kiln.example.com",
-      id: "c00d4423",
-      path: "/api",
+  it.each(["kiln.example.com", "Kiln.Example.com."])(
+    "never routes Hearth's hostname (%s) to an instance",
+    (host) => {
+      const takeover = {
+        ...route,
+        hostname: "kiln.example.com",
+        id: "c00d4423",
+        path: "/api",
+      }
+      const viaWww = {
+        ...route,
+        hostname: "www.kiln.example.com",
+        id: "d00d4423",
+        instanceId: "b".repeat(12),
+        www: "redirect" as const,
+      }
+      const served = routers(true, [route, takeover, viaWww], host)
+      const claims = served.filter(
+        ([name, router]) =>
+          name !== "kiln-hearth" && router.rule.includes("`kiln.example.com`")
+      )
+      expect(claims).toEqual([])
+      expect(
+        served.some(([, router]) => router.rule.includes(route.hostname))
+      ).toBe(true)
     }
-    const viaWww = {
-      ...route,
-      hostname: "www.kiln.example.com",
-      id: "d00d4423",
-      instanceId: "b".repeat(12),
-      www: "redirect" as const,
-    }
-    const served = routers(true, [route, takeover, viaWww])
-    const claims = served.filter(
-      ([name, router]) =>
-        name !== "kiln-hearth" && router.rule.includes("`kiln.example.com`")
-    )
-    expect(claims).toEqual([])
-    expect(
-      served.some(([, router]) => router.rule.includes(route.hostname))
-    ).toBe(true)
-  })
+  )
 
   it("serves nothing for a Relay in Hearth mode without it", () => {
     expect(routers(false)).toEqual([])
