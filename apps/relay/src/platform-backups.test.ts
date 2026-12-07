@@ -302,6 +302,33 @@ describe("Kiln platform backups deployed by Coolify", () => {
     })
   })
 
+  it("still backs up a Kiln the Relay saved before it kept Hearth's settings", async () => {
+    const kiln = await coolifyKiln()
+    const { config, state } = kiln.harness
+    await Effect.runPromise(
+      state.setMetadata(
+        "hosted_kiln:kiln-test",
+        JSON.stringify({
+          authSecrets: "1:hearth-secret",
+          clientId: "hearth-client",
+          databaseImage: "mysql:8",
+          databaseName: "hearth",
+          tablePrefix: null,
+          url: "https://kiln.example.test",
+        })
+      )
+    )
+
+    expect(
+      await Effect.runPromise(collectPlatformRecovery(config, state))
+    ).toMatchObject({
+      installation: {
+        database: { image: "mysql:8", name: "hearth" },
+        hearth: { environment: {}, url: "https://kiln.example.test" },
+      },
+    })
+  })
+
   it("makes no backup of a Kiln whose Hearth never proved itself", async () => {
     const { config, state } = await relayHarness({
       KILN_INSTALLATION_ID: "kiln-test",

@@ -150,6 +150,43 @@ const HEARTH_PASSTHROUGH_ENVIRONMENT = [
   "TZ",
 ] as const
 
+/** The pass-through settings `value` reads, leaving out unset and empty. */
+function hearthPassthrough(
+  value: (name: string) => string | null | undefined
+): Record<string, string> {
+  return Object.fromEntries(
+    HEARTH_PASSTHROUGH_ENVIRONMENT.flatMap((name) => {
+      const found = value(name)
+      return found === undefined || found === null || found === ""
+        ? []
+        : [[name, found]]
+    })
+  )
+}
+
+/**
+ * The record's settings for Hearth, for the Relay's container to be started
+ * with, since the running Relay passes on its own environment in their place.
+ * A value with a line break can't go in an environment file, so it's left
+ * out and named in `unwritable`.
+ */
+export function platformHearthSettings(state: PlatformState): {
+  readonly lines: ReadonlyArray<string>
+  readonly unwritable: ReadonlyArray<string>
+} {
+  const settings = Object.entries(
+    hearthPassthrough((name) => state.hearth.environment[name])
+  )
+  const writable = ([, value]: readonly [string, string]) =>
+    !/[\r\n]/u.test(value)
+  return {
+    lines: settings.filter(writable).map(([name, value]) => `${name}=${value}`),
+    unwritable: settings
+      .filter((setting) => !writable(setting))
+      .map(([name]) => name),
+  }
+}
+
 /** What the operator chose, from the Relay's environment. */
 export interface PlatformInputs {
   /** First start only: an existing installation's, when moving it here. */
@@ -179,12 +216,7 @@ export function platformInputs(
     // `none` runs Hearth without a cache; unset means the default.
     cacheImage: cacheImage === "none" ? null : (cacheImage ?? undefined),
     databaseImage: read(text("KILN_PLATFORM_DATABASE_IMAGE")),
-    environment: Object.fromEntries(
-      HEARTH_PASSTHROUGH_ENVIRONMENT.flatMap((name) => {
-        const value = environment[name]
-        return value === undefined || value === "" ? [] : [[name, value]]
-      })
-    ),
+    environment: hearthPassthrough((name) => environment[name]),
     hearthImage: read(text("KILN_PLATFORM_HEARTH_IMAGE")),
     installationId: read(
       matching(
@@ -1346,7 +1378,8 @@ export const provenHearthContainer = Effect.fn("Relay.platform.proveHearth")(
 )
 
 // What a new machine would run this Hearth from, read from its container and
-// its database's; null without a database of its own beside it.
+// its database's, with the settings a platform Relay would pass on to it;
+// null without a database of its own beside it.
 function hostedKilnIn(
   hearth: DockerContainerInspect,
   database: DockerContainerInspect | undefined,
@@ -1360,6 +1393,7 @@ function hostedKilnIn(
     authSecrets,
     databaseImage,
     databaseName,
+    environment: hearthPassthrough((name) => environmentValue(hearth, name)),
     tablePrefix: environmentValue(hearth, "DB_TABLE_PREFIX")?.trim() || null,
     url,
   }
@@ -2232,7 +2266,38 @@ const CLI_USAGE = `Usage: kiln-relay platform <command>
   stop-hearth                    Hold Hearth stopped; its database keeps running
   start-hearth                   Let Hearth run again
   restore <backup>               Put a platform backup back, here or on a new machine
+  environment                    Print Hearth's settings in the record, as NAME=VALUE lines
   recover --confirm <id>         Start an empty database after its volume was lost`
+
+/**
+ * `kiln-relay platform environment`: the record's settings for Hearth, one
+ * `NAME=VALUE` line each and nothing else, for the Relay's container to be
+ * started with, as from a volume just restored onto. It reads only the
+ * record, so it runs before the Relay's first start. A setting whose value
+ * has a line break is left out and named on standard error.
+ */
+export const printPlatformHearthSettings = Effect.fn(
+  "Relay.platform.cli.environment"
+)(function* (
+  dataDirectory: string,
+  print: (text: string) => void,
+  warn: (text: string) => void
+) {
+  const state = yield* readPlatformState(dataDirectory)
+  if (!state) {
+    return yield* new PlatformError({
+      reason:
+        "This Relay hasn't installed Kiln, so there are no settings for Hearth here. Restore a platform backup onto its volume first.",
+    })
+  }
+  const { lines, unwritable } = platformHearthSettings(state)
+  for (const line of lines) print(line)
+  for (const name of unwritable) {
+    warn(
+      `Left out ${name}: its value has a line break, which an environment file can't hold. Set it on the Relay's container yourself.`
+    )
+  }
+})
 
 /**
  * `kiln-relay platform …`, for an operator at the Relay's console. These work

@@ -402,6 +402,7 @@ it covers, and how to turn it off with `KILN_RELAY_WORKLOAD_MEMORY_LIMIT=false`.
 | `start-hearth`           | Lets Hearth run again                                                      |
 | `recover --confirm <id>` | Starts an empty database after its volume was lost, holding Hearth stopped |
 | `restore <backup>`       | Puts a platform backup back, here or on a new machine                      |
+| `environment`            | Prints the record's settings for Hearth, one `NAME=VALUE` line each        |
 | `pair`                   | Prints an invitation for the installed Hearth, such as after a restore     |
 
 Run them with `docker exec kiln-relay kiln-relay platform <command>`. If the
@@ -414,6 +415,15 @@ docker run --rm -it --entrypoint kiln-relay \
   --volume kiln-relay-data:/data \
   ghcr.io/kiln-site/relay:latest platform status
 ```
+
+`environment` prints the settings the record holds for Hearth, such as
+`RESEND_API_KEY`, which a [platform backup](backups.md) carries, and nothing else
+on standard output, so its output can be the Relay container's `--env-file`.
+The running Relay passes on its own container's settings in their place, so run
+it on a restored volume before the Relay's first start, and start the Relay with
+them. It reads only the record and needs no Docker socket. A value with a line
+break can't go in an environment file: it's left out and named on standard
+error. Without a record it fails, printing nothing.
 
 ## Recovery
 

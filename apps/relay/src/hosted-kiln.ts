@@ -4,6 +4,9 @@
  * so Kiln's backups carry the same however it was installed. Read from
  * Hearth's container when it proves it runs there, and kept, since Coolify
  * removes the container when it stops Hearth and backups run meanwhile.
+ *
+ * It's stored data that outlives a release: change it only by adding to it,
+ * with a default for records saved before.
  */
 import { Effect, Option, Schema } from "effect"
 
@@ -16,6 +19,13 @@ const HostedKilnSchema = Schema.Struct({
   clientId: Schema.String,
   databaseImage: Schema.String,
   databaseName: Schema.String,
+  /**
+   * The settings a platform Relay passes on to Hearth, as its container had
+   * them; none in a record saved before Kiln kept them.
+   */
+  environment: Schema.Record(Schema.String, Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed({}))
+  ),
   /** Hearth's DB_TABLE_PREFIX, when it isn't the default. */
   tablePrefix: Schema.NullOr(Schema.String),
   url: Schema.String,
