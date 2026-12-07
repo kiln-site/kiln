@@ -309,6 +309,40 @@ describe("system updates", () => {
       })
     )
   )
+
+  // Regression: the installer starts the Relay without the installation
+  // label, and Kiln installed on it fixes the installation ID, so the Relay
+  // refused to update itself.
+  effectIt.effect(
+    "updates the Relay's own unlabeled container, but no other",
+    () =>
+      withTemporaryDataDirectory((dataDirectory) =>
+        Effect.gen(function* () {
+          const manager = yield* Effect.promise(() =>
+            docker.manager(
+              {
+                dataDirectory,
+                installationId: "0b7e5f0e-6d0f-4a4f-9a51-0f1f6c1d2a3b",
+                installationIdConfigured: true,
+              },
+              {
+                ownContainer: Effect.sync(
+                  () => fakeDocker.container("kiln-relay")!.id
+                ),
+              }
+            )
+          )
+
+          const relay = yield* manager.inspect("custom-relay-hostname")
+          expect(relay.sameInstallation).toBe(true)
+          expect(relay.eligible).toBe(true)
+
+          const hearth = yield* manager.inspect("hearth-hostname")
+          expect(hearth.sameInstallation).toBe(false)
+          expect(hearth.eligible).toBe(false)
+        })
+      )
+  )
 })
 
 function removeTemporaryDirectory(directory: string): Promise<void> {
