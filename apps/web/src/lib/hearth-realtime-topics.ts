@@ -21,7 +21,6 @@ export const hearthRealtimeTopics = [
   "instance-groups",
   "instance-web-routes",
   "notifications",
-  "operations",
   "preferences",
   "relay-health",
   "relay-proxy",

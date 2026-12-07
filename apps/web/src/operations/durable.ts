@@ -315,7 +315,6 @@ export const startDurableOperation = <
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const holder = yield* holdLanes<DatabaseError | AuthorizeError>({
-          actorId: options.actorId ?? null,
           doing: operation.doing(input),
           id,
           initiator,
@@ -367,7 +366,7 @@ export const queueDurableOperation = <
   operation: DurableOperation<Input, Success, Failure, R>,
   input: Input["Type"],
   options: {
-    /** Who asked, for those its locks turn away. */
+    /** Who asked, recorded with it. */
     readonly actorId?: string | null
     /** What's asked while it waits under this joins it. */
     readonly key?: string
@@ -442,7 +441,6 @@ export const queueDurableOperation = <
           yield* lanesOpen.pipe(
             Effect.andThen(
               takeTurn({
-                actorId: options.actorId ?? null,
                 doing: operation.doing(input),
                 id: queued.id,
                 locks,
@@ -464,7 +462,6 @@ export const queueDurableOperation = <
 // its locks are its. One not ready gives its turn back, still waiting, for
 // the sweep to take up again.
 const takeTurn = (waiting: {
-  readonly actorId: string | null
   readonly doing: string
   readonly id: string
   readonly locks: ReadonlyArray<LaneLock>
@@ -504,7 +501,6 @@ const takeTurn = (waiting: {
       return
     }
     const holder = yield* holdLanes({
-      actorId: waiting.actorId,
       doing: waiting.doing,
       id: waiting.id,
       initiator: "system",
@@ -562,7 +558,6 @@ export const readmitWaitingOperations = Effect.gen(function* () {
       : Option.none()
     const known = definition && Option.isSome(input) ? input.value : null
     yield* takeTurn({
-      actorId: operation.actorId,
       doing: known !== null ? definition!.doing(known) : "Another change",
       id: operation.id,
       locks: withWholes(
@@ -589,7 +584,6 @@ const dispatchSoon = (id: string) =>
 // Takes a durable operation's lanes and holds them in a fiber of its own
 // while `run` does, returning that fiber; a refusal fails it.
 const holdLanes = <E>(hold: {
-  readonly actorId: string | null
   readonly doing: string
   readonly id: string
   readonly initiator: Initiator
@@ -609,12 +603,8 @@ const holdLanes = <E>(hold: {
       whenBusy: hold.initiator === "person" ? personWhenBusy : "wait",
     })
     occupy(label, {
-      actorId: hold.actorId,
-      admittedAt: Date.now(),
       doing: hold.doing,
-      durable: true,
       id: hold.id,
-      initiator: hold.initiator,
       name: hold.name,
       startedAt: Date.now(),
     })
@@ -665,7 +655,6 @@ export const restoreLockingOperations = Effect.gen(function* () {
     )
     if (locks.length === 0) continue
     yield* holdLanes({
-      actorId: operation.actorId,
       doing:
         definition && Option.isSome(input)
           ? definition.doing(input.value)

@@ -1,8 +1,7 @@
 /**
  * Hearth's record of its durable operations (docs/hearth-operations.md):
  * one row each, written as it starts and as it ends, for its workflow to
- * read its input from, for restarts to find what didn't end, and for the
- * operator to see.
+ * read its input from, and for restarts to find what didn't end.
  */
 import { randomUUID } from "node:crypto"
 
@@ -13,9 +12,8 @@ import { Clock, Deferred, Duration, Effect, Metric, Option } from "effect"
 import { Database } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 import { operationsTablePrefix } from "@/operations/engine"
-import { publishOperationsChange } from "@/operations/realtime"
 
-export type OperationState =
+type OperationState =
   | "cancelled"
   | "failed"
   | "interrupted"
@@ -105,7 +103,6 @@ export const recordOperation = Effect.fn("Operations.record")(
       "operation.id": id,
       "operation.kind": record.kind,
     })
-    publishOperationsChange()
     return { existing: false, id }
   }
 )
@@ -160,7 +157,6 @@ export const finishOperation = Effect.fn("Operations.finish")(function* (
     Metric.withAttributes(runDuration, kind),
     (now - Number(row.created_at)) / 1000
   )
-  publishOperationsChange()
 })
 
 /** The operation recorded under an idempotency key, if any. */
@@ -237,7 +233,6 @@ export const startWaitingOperation = Effect.fnUntraced(function* (id: string) {
       WHERE id = ? AND state = 'waiting'`,
     [now, id]
   )
-  if (started.affectedRows === 1) publishOperationsChange()
   return started.affectedRows === 1
 })
 
@@ -293,7 +288,6 @@ export const queueOperation = Effect.fn("Operations.queue.record")(function* (
       ]
     )
     if (inserted.affectedRows === 1) {
-      publishOperationsChange()
       return { id, joined: false }
     }
     const joined = yield* database.transaction(
@@ -342,7 +336,6 @@ export const cancelWaitingOperation = Effect.fnUntraced(function* (id: string) {
       WHERE id = ? AND state = 'waiting'`,
     [now, now, id]
   )
-  if (cancelled.affectedRows === 1) publishOperationsChange()
   return cancelled.affectedRows === 1
 })
 
@@ -392,7 +385,6 @@ export const waitingOperations = Effect.fnUntraced(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<
     RowDataPacket & {
-      actor_id: string | null
       id: string
       input: unknown
       kind: string
@@ -400,12 +392,11 @@ export const waitingOperations = Effect.fnUntraced(function* () {
     }
   >(
     "operations.waiting",
-    `SELECT id, kind, actor_id, input, locks FROM ${operationTable}
+    `SELECT id, kind, input, locks FROM ${operationTable}
       WHERE state = 'waiting'
       ORDER BY created_at`
   )
   return rows.map((row) => ({
-    actorId: row.actor_id,
     id: row.id,
     input: typeof row.input === "string" ? JSON.parse(row.input) : row.input,
     kind: row.kind,
@@ -418,7 +409,6 @@ export const runningOperations = Effect.fnUntraced(function* () {
   const database = yield* Database
   const rows = yield* database.queryRows<
     RowDataPacket & {
-      actor_id: string | null
       created_at: number
       id: string
       input: unknown
@@ -427,12 +417,11 @@ export const runningOperations = Effect.fnUntraced(function* () {
     }
   >(
     "operations.running",
-    `SELECT id, kind, actor_id, input, locks, created_at FROM ${operationTable}
+    `SELECT id, kind, input, locks, created_at FROM ${operationTable}
       WHERE state = 'running'
       ORDER BY created_at`
   )
   return rows.map((row) => ({
-    actorId: row.actor_id,
     createdAt: Number(row.created_at),
     id: row.id,
     input: typeof row.input === "string" ? JSON.parse(row.input) : row.input,

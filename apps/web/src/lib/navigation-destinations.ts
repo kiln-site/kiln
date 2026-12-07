@@ -27,7 +27,6 @@ import {
   TerminalSquare,
   Users,
   Variable,
-  Workflow,
 } from "lucide-react"
 import {
   accessPermissionSupported,
@@ -714,7 +713,6 @@ export const relayDestinations = [
 export type KilnDestinationId =
   | "info"
   | "logs"
-  | "operations"
   | "security"
   | "terminal"
   | "viewer"
@@ -764,23 +762,6 @@ export const kilnDestinations = [
     label: "Security",
     sidebar: false,
     to: "/kiln/info/security",
-  },
-  {
-    icon: Workflow,
-    id: "operations",
-    keywords: [
-      "kiln",
-      "hearth",
-      "operations",
-      "lanes",
-      "locks",
-      "queue",
-      "waiting",
-      "running",
-      "stuck",
-    ],
-    label: "Operations",
-    to: "/kiln/operations",
   },
   {
     icon: Table2,

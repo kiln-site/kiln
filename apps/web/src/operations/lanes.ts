@@ -14,24 +14,17 @@ import {
 } from "@workspace/operations"
 import { Deferred, Effect, Exit } from "effect"
 
-import { publishOperationsChange } from "./realtime"
-
 export { exclusive, shared, type LaneLock }
 
-/** What a run in the lanes is, for refusals and the operator. */
+/** What a run in the lanes is, for refusals and slow-wait logs. */
 export interface LaneOccupant {
   readonly id: string
   readonly name: string
   readonly doing: string
-  readonly durable: boolean
-  readonly initiator: Initiator
-  readonly actorId: string | null
-  readonly admittedAt: number
   startedAt: number | null
 }
 
 export type { Initiator } from "./current"
-import type { Initiator } from "./current"
 
 // A development reload loads this module again in the same process, whose
 // operations still hold their locks; the process keeps one set of lanes.
@@ -64,17 +57,15 @@ export const hearthLanes = state.lanes
 /** Everything in the lanes, by its kernel label. */
 export const laneOccupants: ReadonlyMap<string, LaneOccupant> = state.occupants
 
-// The operator's view of the lanes follows them, coalesced. Noted as the
-// operation is admitted, in the same step, so nothing comes between.
+// Noted as the operation is admitted, in the same step, so nothing comes
+// between.
 export const occupy = (label: string, occupant: LaneOccupant): void => {
   state.occupants.set(label, occupant)
-  publishOperationsChange()
 }
 
 export const vacate = (label: string) =>
   Effect.sync(() => {
     state.occupants.delete(label)
-    publishOperationsChange()
   })
 
 /**
@@ -136,7 +127,7 @@ export const userKey = (id: string) => `user:${id}`
 
 /**
  * An address someone is invited at, before or without an account. Hashed:
- * lane keys reach spans, logs and the Operations page, an address mustn't.
+ * lane keys reach spans and logs, an address mustn't.
  */
 export const emailKey = (email: string) =>
   `email:${createHash("sha256").update(email).digest("hex").slice(0, 32)}`

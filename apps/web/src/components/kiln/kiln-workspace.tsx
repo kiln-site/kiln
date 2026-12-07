@@ -47,12 +47,9 @@ export const KilnWorkspaceShell = React.memo(function KilnWorkspaceShell({
 
 function KilnWorkspaceBoundary({ children }: { children: React.ReactNode }) {
   const host = useKilnHost()
-  // Operations are Hearth's own, whichever Relay reports its services. Info
-  // keeps its tabs, and its Overview says so itself.
+  // Info keeps its tabs, and its Overview says so itself.
   const hostless = useRouterState({
-    select: (state) =>
-      state.location.pathname === "/kiln/operations" ||
-      state.location.pathname.startsWith("/kiln/info"),
+    select: (state) => state.location.pathname.startsWith("/kiln/info"),
   })
   if (host || hostless) return children
   return <KilnUnreported />

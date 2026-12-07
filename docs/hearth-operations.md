@@ -134,7 +134,8 @@ Relay changes sent at most once (`relayCommand`).
   `instance.delete`, which takes no lanes of its own: once its kind's verb
   finds the person may and has confirmed it, it starts the deletion, which
   takes the instance whole in lanes of its own.
-- An idempotency key makes starting it again return the same operation.
+- An idempotency key makes starting it again return the same operation,
+  for as long as its record is kept: 30 days after it ends.
 - `queueDurableOperation` queues one for Hearth to run when its turn
   comes, for work no one waits on: it's recorded `waiting` and returns its
   ID at once, takes its turn in its lanes as Hearth's own work however long
@@ -310,12 +311,6 @@ and connection shared. See [GitHub sync](github-sync.md#when-a-sync-runs).
   `operation.name`) histograms, and `hearth.operation.refused` by
   `operation.name`. Durable operations add `hearth.operations.duration` and
   `hearth.operations.finished` by `operation.kind`.
-
-## What operators see
-
-The Operations page shows what runs now and what each waiting operation
-waits on, live from the lanes, and the latest 50 durable operations that
-ended. Ended ones are kept for 30 days.
 
 ## Adding an operation
 

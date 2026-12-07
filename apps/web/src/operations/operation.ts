@@ -320,7 +320,7 @@ const attempt = <Input, Context, A, E, R>(
     )
     // Runs the work and everything that follows it, on the fiber that
     // finishes it even if the caller gives up: timings, publishing, the
-    // audit, and leaving the operator's view.
+    // audit, and leaving the lanes.
     const run = (
       held: ReadonlyArray<LaneLock>,
       waited: boolean,
@@ -422,12 +422,8 @@ const attempt = <Input, Context, A, E, R>(
                 : "wait",
         }))
         occupy(label, {
-          actorId: caller.user?.id ?? null,
-          admittedAt,
           doing: doingOf(definition, input, context),
-          durable: false,
           id,
-          initiator,
           name: definition.name,
           startedAt: null,
         })
