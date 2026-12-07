@@ -1157,7 +1157,7 @@ check_ports() {
   while [ -n "$(port_owner "$free")" ] && [ "$free" -lt $((sftp_port + 100)) ]; do
     free=$((free + 1))
   done
-  fail "Port $sftp_port, for SFTP, is in use by $owner. Run this again with --sftp-port $free added to use $free instead."
+  fail "Port $sftp_port, for SFTP, is in use by $owner. Run this again with --sftp-port ${sftp_bind:+$sftp_bind:}$free added to use $free instead."
 }
 
 # How Kiln reaches an added machine's Relay: through the Relay's own
@@ -1470,7 +1470,8 @@ take_relay_settings() {
     [ -n "$game_host" ] || game_host=$(old_setting KILN_RELAY_HOST)
     [ -z "$game_host" ] || taken="${taken:+$taken, }game host $game_host"
   fi
-  if [ "$sftp_given" -eq 0 ] || [ "$sftp_bind_given" -eq 0 ]; then
+  # Not with --sftp-port none, which publishes nothing to take an address for.
+  if [ -n "$sftp_publish" ] && { [ "$sftp_given" -eq 0 ] || [ "$sftp_bind_given" -eq 0 ]; }; then
     inside=$(old_setting KILN_RELAY_SFTP_PORT)
     # Its first binding, as "port address"; the address is empty for all.
     binding=$(dk inspect --format "{{range \$port, \$bindings := .HostConfig.PortBindings}}{{if eq \$port \"${inside:-2022}/tcp\"}}{{range \$bindings}}{{.HostPort}} {{.HostIp}};{{end}}{{end}}{{end}}" \

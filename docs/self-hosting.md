@@ -756,7 +756,10 @@ App domains.
 sh kiln-install.sh --restore ./backup-<id>.kiln --url https://kiln.example.com --proxy traefik
 ```
 
-Keep Kiln's address in `--url`. The installer looks for the stopped Relay
+Keep Kiln's address in `--url`. As any install does, Kiln also listens on its
+own port, 3000 unless `--port` says, on every address of the machine: add
+`--bind 127.0.0.1` if the old Hearth was reached only through the proxy, since
+the backup doesn't say which address it had. The installer looks for the stopped Relay
 whose data it moves onto: with exactly one there, it says which, with its
 volume, and asks to go ahead (`--yes` goes ahead). If Coolify removed the
 container, or there are several, name the volume with
