@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto"
-import { readdir, writeFile } from "node:fs/promises"
+import { readdir, readFile, writeFile } from "node:fs/promises"
 import { hostname } from "node:os"
 import { join } from "node:path"
 
@@ -8,21 +8,28 @@ import { describe, expect, it } from "vite-plus/test"
 
 import type { BackupCreateTaskInput } from "@workspace/contracts"
 
+import { loadConfig } from "./config.js"
 import { DockerEngine } from "./docker-engine.js"
 import {
   loadOrCreateRelayIdentity,
   readRelayIdentityMaterial,
 } from "./effect/identity.js"
+import { readHostedKiln } from "./hosted-kiln.js"
+import { adoptInstallationId, loadInstallationId } from "./installation.js"
 import {
   addOwnerInvitation,
   followHearthAddress,
   identifyHearth,
   platformRecoveryCode,
   printPlatformHearthSettings,
+  provenDatabaseContainer,
   reconcilePlatform,
   startPlatform,
 } from "./platform.js"
-import { platformBackupKey } from "./platform-backup-key.js"
+import {
+  platformBackupKey,
+  savePlatformBackupKey,
+} from "./platform-backup-key.js"
 import { createEncryptedPlatformBackup } from "./platform-backups.js"
 import { collectPlatformRecovery } from "./platform-recovery.js"
 import { restorePlatform } from "./platform-restore.js"
@@ -452,5 +459,304 @@ describe("restoring Kiln", () => {
       "so nothing was restored"
     )
     expect(database.executedSql.length).toBe(before)
+  })
+})
+
+// A Relay serving a Kiln Coolify runs, as one does once Hearth pairs with it
+// and proves its container, with Apps' routes of its own: what moves under
+// the Relay. Its backup, and the Relay as a one-off container on its data
+// volume, started with KILN_RELAY_MODE=platform.
+async function relayBesideCoolify() {
+  fakeDocker.reset()
+  const relay = await relayHarness({ KILN_RELAY_PROXY: "coolify" })
+  const { state } = relay
+  const engine = new DockerEngine(relay.config.dockerSocket)
+  const data = {
+    destination: relay.config.dataDirectory,
+    source: "kiln-relay-data",
+    type: "volume" as const,
+  }
+  const running = fakeDocker.addContainer({
+    mounts: [data],
+    name: "coolify-relay",
+    running: true,
+  })
+  fakeDocker.addNetwork({ name: "coolify" })
+  const hearth = fakeDocker.addContainer({
+    env: {
+      BETTER_AUTH_SECRETS: "1:hearth-secret",
+      DB_HOST: "coolify-mysql",
+      DB_NAME: "default",
+      KILN_URL: url,
+      RESEND_API_KEY: "re_hearth",
+    },
+    name: "hearth-1",
+    networks: ["coolify"],
+    running: true,
+  })
+  const oldDatabase = fakeDocker.addContainer({
+    env: { MYSQL_DATABASE: "default" },
+    image: "mysql:8",
+    mounts: [
+      { destination: "/var/lib/mysql", source: "mysql-data", type: "volume" },
+    ],
+    name: "coolify-mysql",
+    networks: ["coolify"],
+    running: true,
+  })
+  oldDatabase.sqlDump = "CREATE TABLE kept (id int);"
+  const identity = await run(loadOrCreateRelayIdentity(relay.config))
+  await run(adoptInstallationId(relay.config, state, "coolify-kiln"))
+  await run(state.restoreClients([hearthClient]))
+  await run(
+    identifyHearth(engine, relay.config, state, {
+      clientId: hearthClient.id,
+      containerId: hearth.id,
+      installationId: "coolify-kiln",
+      proof: createHmac("sha256", "1:hearth-secret")
+        .update("t")
+        .digest("base64url"),
+      transcript: "t",
+    })
+  )
+  await run(
+    state.replaceInstanceRoutes("a".repeat(12), [
+      {
+        hostname: "shop.example.test",
+        httpsRedirect: true,
+        id: "aaaaaaaa",
+        name: "",
+        path: null,
+        redirect: null,
+        stripPrefix: true,
+        targetPort: 8_080,
+        www: "none",
+      },
+    ])
+  )
+  // Coolify's proxy terminated its TLS.
+  const proxy = join(relay.config.dataDirectory, "proxy.json")
+  await writeFile(
+    proxy,
+    JSON.stringify({
+      acmeEmail: "ops@example.test",
+      mode: "coolify",
+      traefikImage: "traefik:v3.1",
+    })
+  )
+  const backup = join(relay.config.dataDirectory, "coolify.kiln")
+  const key = (await run(platformBackupKey(relay.config, state)))!
+  await createEncryptedPlatformBackup(
+    { ...relay.config, platformBackupKey: Redacted.make(key) },
+    {
+      backupId: "d".repeat(40),
+      maxBytes: null,
+      target: { id: "coolify-kiln", kind: "platform" },
+    } as unknown as BackupCreateTaskInput,
+    backup,
+    { completed: 0, total: 0 },
+    new AbortController().signal,
+    await run(collectPlatformRecovery(relay.config, state))
+  )
+  const { code } = await run(platformRecoveryCode(relay.config, state))
+
+  fakeDocker.addContainer({
+    image: "ghcr.io/kiln-site/relay:latest-nightly",
+    mounts: [data],
+    name: "relay-once",
+    running: true,
+  })
+  const config = loadConfig({
+    KILN_RELAY_CONTAINER: "relay-once",
+    KILN_RELAY_DATA_DIR: relay.config.dataDirectory,
+    KILN_RELAY_MODE: "platform",
+    KILN_RELAY_RESOURCE_NAMESPACE: TEST_NAMESPACE,
+    NODE_ENV: "test",
+  })
+  config.dockerSocket = relay.config.dockerSocket
+  // As `kiln-relay platform restore` does.
+  await run(loadInstallationId(config, state))
+  const printed: Array<string> = []
+  const asked: Array<string> = []
+  const restore = (into = config) =>
+    run(
+      restorePlatform({
+        config: into,
+        engine,
+        environment: {},
+        print: (text) => printed.push(text),
+        recoveryCode: async () => {
+          asked.push(code)
+          return code
+        },
+        source: backup,
+        state,
+      })
+    )
+  return {
+    asked,
+    backup,
+    config,
+    engine,
+    hearth,
+    identity,
+    nodeConfig: relay.config,
+    oldDatabase,
+    printed,
+    proxy,
+    record: () => run(readPlatformState(config.dataDirectory)),
+    restore,
+    // Stopped as the installer stops what ran Kiln before.
+    stopOld: () => {
+      hearth.state.running = false
+      running.state.running = false
+    },
+    state,
+  }
+}
+
+describe("moving a Kiln under the Relay that serves it", () => {
+  it("makes that Relay its platform Relay, keeping what the Relay had", async () => {
+    const relay = await relayBesideCoolify()
+    // Paired after the backup.
+    const since = {
+      ...hearthClient,
+      id: "since",
+      invitationId: "since",
+      publicKey: "since-public-key",
+    }
+    await run(relay.state.restoreClients([since]))
+    relay.stopOld()
+
+    await relay.restore()
+
+    expect(relay.asked).toEqual([])
+    expect(await relay.record()).toMatchObject({
+      hearth: { environment: { RESEND_API_KEY: "re_hearth" }, url },
+      installationId: "coolify-kiln",
+      phase: "ready",
+      secrets: { authSecrets: "1:hearth-secret" },
+    })
+    expect(fakeDocker.container(names.database)?.executedSql.at(-1)).toContain(
+      "CREATE TABLE kept (id int);"
+    )
+    // Its identity, clients and routes, which the backup doesn't carry.
+    expect(await run(readRelayIdentityMaterial(relay.config))).toMatchObject({
+      id: relay.identity.id,
+    })
+    expect(
+      (await run(relay.state.listClients())).map(({ id }) => id).sort()
+    ).toEqual([hearthClient.id, since.id])
+    expect(await run(relay.state.listWebRoutes())).toMatchObject([
+      { hostname: "shop.example.test" },
+    ])
+    // It runs in the mode it was started with, with the email kept.
+    expect(JSON.parse(await readFile(relay.proxy, "utf8"))).toEqual({
+      acmeEmail: "ops@example.test",
+      mode: "hearth",
+      traefikImage: "traefik:v3.1",
+    })
+    // The old containers aren't Kiln's, and the old database is the way back.
+    expect(await run(readHostedKiln(relay.state, "coolify-kiln"))).toBeNull()
+    await run(loadInstallationId(relay.config, relay.state))
+    expect(
+      await run(provenDatabaseContainer(relay.engine, relay.config))
+    ).toBeNull()
+    expect(relay.oldDatabase.executedSql).toEqual([])
+    expect(relay.oldDatabase.state.running).toBe(true)
+
+    await run(
+      startPlatform(relay.config, relay.engine, {
+        environment: {},
+        pairedClients: 2,
+        saveInputs: true,
+      })
+    )
+    await run(
+      reconcilePlatform({
+        attachRelay: true,
+        config: relay.config,
+        engine: relay.engine,
+      })
+    )
+    expect(fakeDocker.container(names.hearth)?.state.running).toBe(true)
+  })
+
+  it("won't move it while the old Hearth or Relay still runs", async () => {
+    const relay = await relayBesideCoolify()
+
+    await expect(relay.restore()).rejects.toThrow("Hearth is running")
+    // As where Coolify recreated it under another name.
+    relay.hearth.state.running = false
+    fakeDocker.addContainer({
+      env: { BETTER_AUTH_SECRETS: "1:hearth-secret" },
+      name: "hearth-2",
+      running: true,
+    })
+    await expect(relay.restore()).rejects.toThrow(
+      "Hearth is running (hearth-2)"
+    )
+    fakeDocker.removeContainer("hearth-2")
+    await expect(relay.restore()).rejects.toThrow(
+      "coolify-relay still runs on this Relay's data volume"
+    )
+    expect(await relay.record()).toBeNull()
+    expect(fakeDocker.container(names.database)).toBeUndefined()
+    expect(
+      await run(readHostedKiln(relay.state, "coolify-kiln"))
+    ).not.toBeNull()
+  })
+
+  it("finishes when it's run again after failing partway", async () => {
+    const relay = await relayBesideCoolify()
+    relay.stopOld()
+    fakeDocker.programFailures.set("mysql", "Lost connection to MySQL server")
+    await expect(relay.restore()).rejects.toThrow("Lost connection")
+
+    fakeDocker.programFailures.delete("mysql")
+    await relay.restore()
+
+    expect(await relay.record()).toMatchObject({ phase: "ready" })
+    expect(fakeDocker.container(names.database)?.executedSql.at(-1)).toContain(
+      "CREATE TABLE kept (id int);"
+    )
+    expect(await run(relay.state.listClients())).toMatchObject([
+      { id: hearthClient.id },
+    ])
+  })
+
+  it("asks for the recovery code of a backup its own key doesn't open", async () => {
+    const relay = await relayBesideCoolify()
+    relay.stopOld()
+    await run(
+      savePlatformBackupKey(
+        relay.state,
+        "coolify-kiln",
+        "another-key".repeat(4)
+      )
+    )
+
+    await relay.restore()
+
+    expect(relay.printed).toContain(
+      "This backup was made with another recovery code"
+    )
+    expect(relay.asked).toHaveLength(1)
+    expect(await relay.record()).toMatchObject({ phase: "ready" })
+  })
+
+  it("restores beside it instead on a Relay that isn't in platform mode", async () => {
+    const relay = await relayBesideCoolify()
+    relay.stopOld()
+
+    await relay.restore(relay.nodeConfig)
+
+    expect(relay.oldDatabase.executedSql.at(-1)).toContain(
+      "CREATE TABLE kept (id int);"
+    )
+    expect(await relay.record()).toBeNull()
+    expect(
+      await run(readHostedKiln(relay.state, "coolify-kiln"))
+    ).not.toBeNull()
   })
 })

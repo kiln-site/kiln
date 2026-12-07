@@ -53,3 +53,14 @@ export const readHostedKiln = Effect.fnUntraced(function* (
   const saved = yield* state.getMetadata(metadataKey(installationId))
   return saved ? Option.getOrNull(decodeHostedKiln(saved)) : null
 })
+
+/**
+ * Forgets what the Relay saved of the Kiln something else ran, once that Kiln
+ * runs under this Relay, so nothing takes it for where Kiln still runs.
+ */
+export function forgetHostedKiln(
+  state: Pick<RelayStateStore["Service"], "setMetadata">,
+  installationId: string
+) {
+  return state.setMetadata(metadataKey(installationId), "")
+}

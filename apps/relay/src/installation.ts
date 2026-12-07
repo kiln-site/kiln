@@ -88,6 +88,21 @@ export const adoptProvenHearth = Effect.fn("Relay.installation.hearth")(
   (effect) => adoption.withPermit(effect)
 )
 
+/**
+ * Forgets the Hearth that proved its container, once Kiln runs under this
+ * Relay instead: its containers are no longer Kiln's services.
+ */
+export const forgetProvenHearth = Effect.fn("Relay.installation.forgetHearth")(
+  function* (
+    config: Pick<RelayConfig, "provenHearth">,
+    state: Pick<RelayStateStore["Service"], "setMetadata">
+  ) {
+    yield* state.setMetadata(PROVEN_HEARTH_METADATA_KEY, "")
+    config.provenHearth = null
+  },
+  (effect) => adoption.withPermit(effect)
+)
+
 function provenHearthRecord(hearth: ProvenHearth): string {
   const container = (recorded: ProvenContainer | null) =>
     recorded && {

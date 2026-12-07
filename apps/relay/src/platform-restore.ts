@@ -9,31 +9,49 @@
  * backup's, and lets Hearth run; where something else does, such as Coolify,
  * Hearth is stopped and started there.
  *
+ * A Relay in platform mode that serves a Kiln something else ran, given a
+ * backup of that Kiln it made, becomes its platform Relay: it keeps its own
+ * data, takes the record from the backup, and restores into a database of
+ * its own, leaving the old one as it was.
+ *
  * Nothing records how far it got. Every step can be repeated, so one that
  * fails or is stopped is run again from the start, and Hearth stays stopped
  * until one finishes.
  */
 import { randomUUID } from "node:crypto"
-import { mkdir, rm } from "node:fs/promises"
+import { mkdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
 
-import { decodeRecoveryCode } from "@workspace/contracts"
-import { Effect, Predicate, Redacted } from "effect"
+import {
+  decodeRecoveryCode,
+  relayProxySettingsSchema,
+} from "@workspace/contracts"
+import { Effect, Predicate, Redacted, Result } from "effect"
 
 import type { RelayConfig } from "./config.js"
 import type { DockerEngine } from "./docker-engine.js"
+import { writeFileAtomic } from "./effect/atomic-file.js"
 import {
   fingerprint,
   readRelayIdentityMaterial,
   writeRelayIdentityMaterial,
 } from "./effect/identity.js"
 import type { RelayStateStore } from "./effect/state.js"
-import { loadRelayTls, writeRelayCertificateAuthority } from "./effect/tls.js"
-import { type HostedKiln, readHostedKiln } from "./hosted-kiln.js"
-import { savedInstallationId } from "./installation.js"
+import {
+  loadRelayTls,
+  readRelayCertificateAuthority,
+  writeRelayCertificateAuthority,
+} from "./effect/tls.js"
+import {
+  forgetHostedKiln,
+  type HostedKiln,
+  readHostedKiln,
+} from "./hosted-kiln.js"
+import { forgetProvenHearth, savedInstallationId } from "./installation.js"
 import {
   DEFAULT_BIND_ADDRESS,
   defaultHearthImage,
+  hearthsWithSecrets,
   ownContainer,
   platformInputs,
   platformNames,
@@ -62,6 +80,7 @@ import {
 import {
   PlatformError,
   platformDirectory,
+  readOptional,
   readPlatformState,
   updatePlatformState,
   withPlatformLock,
@@ -90,38 +109,32 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
 ) {
   const { config, engine, print, source } = input
   const existing = yield* readPlatformState(config.dataDirectory)
-  if (!existing && config.installationId) {
-    const hosted = yield* readHostedKiln(input.state, config.installationId)
-    // Kiln's panel may be what doesn't start since the update that made the
-    // Relay save what `hosted` holds, so a restore doesn't need it.
-    if (hosted || config.mode !== "platform") {
-      // As a restore by another process of this Relay also does.
-      return yield* withPlatformLock(
-        config.dataDirectory,
-        restoreBeside(input, config.installationId, hosted),
-        { waitMs: 0 }
-      )
-    }
-  }
   if (!existing && config.mode !== "platform") {
-    return yield* new PlatformError({
-      reason:
-        "Kiln doesn't run beside this Relay. To restore it on a new machine, run the installer there with --restore.",
-    })
+    if (!config.installationId) {
+      return yield* new PlatformError({
+        reason:
+          "Kiln doesn't run beside this Relay. To restore it on a new machine, run the installer there with --restore.",
+      })
+    }
+    const hosted = yield* readHostedKiln(input.state, config.installationId)
+    // As a restore by another process of this Relay also does.
+    return yield* withPlatformLock(
+      config.dataDirectory,
+      restoreBeside(input, config.installationId, hosted),
+      { waitMs: 0 }
+    )
   }
   const key = existing
     ? existing.secrets.platformBackupKey
-    : yield* keyFromCode(input.recoveryCode)
+    : yield* keyWithoutRecord(input)
   const { manifest, recovery } = yield* Effect.tryPromise({
     try: () => readPlatformBackupRecovery(key, source),
     catch: (cause) =>
-      new PlatformError({
-        reason:
-          Predicate.hasProperty(cause, "code") && cause.code === "ENOENT"
-            ? `There's no backup at ${source}`
-            : `That backup doesn't open with ${existing ? "this Kiln's key" : "this recovery code"}, or it's damaged`,
+      unreadableBackup(
+        source,
         cause,
-      }),
+        existing ? "this Kiln's key" : "this recovery code"
+      ),
   })
   if (existing && existing.installationId !== manifest.installationId) {
     return yield* new PlatformError({
@@ -129,7 +142,16 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
     })
   }
   print(`Opened the backup of Kiln ${manifest.installationId}`)
-  const installed = existing ?? (yield* putBack(input, recovery))
+  const keyring = (existing ?? recovery?.installation)?.secrets.authSecrets
+  if (keyring) {
+    yield* refuseWhileHearthRuns(
+      input,
+      keyring,
+      existing?.names.hearth ?? platformNames(config).hearth
+    )
+  }
+  const installed =
+    existing ?? (yield* putBack(input, recovery, manifest.installationId))
 
   // Its own key and ID, which the running Relay takes from the same record.
   const restoreConfig: RelayConfig = {
@@ -429,13 +451,72 @@ const keyFromCode = Effect.fnUntraced(function* (
 })
 
 /**
- * Makes this new Relay the one the backup came from. The record is written
- * last, so a Relay that has it has the rest.
+ * The key a Relay without Kiln's record opens a backup with: the one it
+ * keeps for the Kiln it runs beside, when that opens it, or else the
+ * recovery code's.
+ */
+const keyWithoutRecord = Effect.fnUntraced(function* ({
+  config,
+  print,
+  recoveryCode,
+  source,
+  state,
+}: PlatformRestoreInput) {
+  const own = yield* platformBackupKey(config, state)
+  if (own !== null) {
+    const opens = yield* Effect.tryPromise({
+      try: () => platformBackupOpensWith(own, source),
+      catch: (cause) => unreadableBackup(source, cause, "this Kiln's key"),
+    })
+    if (opens) return own
+    print("This backup was made with another recovery code")
+  }
+  return yield* keyFromCode(recoveryCode)
+})
+
+function unreadableBackup(source: string, cause: unknown, key: string) {
+  return new PlatformError({
+    reason:
+      Predicate.hasProperty(cause, "code") && cause.code === "ENOENT"
+        ? `There's no backup at ${source}`
+        : `That backup doesn't open with ${key}, or it's damaged`,
+    cause,
+  })
+}
+
+/**
+ * Refuses while another Hearth of the Kiln being restored runs, other than
+ * `own`, the one this Relay runs: one with a secret of its keyring, or, on a
+ * Relay without Kiln's record, the one that proved it runs beside it. Two
+ * Hearths with the same secrets must not run.
+ */
+const refuseWhileHearthRuns = Effect.fnUntraced(function* (
+  { config, engine }: PlatformRestoreInput,
+  keyring: string,
+  own: string
+) {
+  const running = yield* hearthsWithSecrets(engine, keyring, own)
+  if (running.length > 0 || (yield* provenHearthRunning(engine, config))) {
+    return yield* new PlatformError({
+      reason: `Hearth is running${running.length > 0 ? ` (${running.join(", ")})` : ""}. Stop it where it's deployed, such as in Coolify, then run this again.`,
+    })
+  }
+})
+
+/**
+ * Makes this Relay the one the backup came from, and the platform Relay of
+ * its Kiln. On a new machine it takes the backup's identity, TLS authority
+ * and clients. The Relay the backup came from, which served that Kiln while
+ * something else ran it, keeps those and everything else in its data, and
+ * forgets what fights running Kiln itself. The record is written last, so a
+ * Relay that has it has the rest, and a run stopped before it runs again.
  */
 const putBack = Effect.fnUntraced(function* (
-  { config, engine, environment, state }: PlatformRestoreInput,
-  recovery: PlatformRecovery | null
+  input: PlatformRestoreInput,
+  recovery: PlatformRecovery | null,
+  installationId: string
 ) {
+  const { config, engine, environment, state } = input
   if (!recovery) {
     return yield* new PlatformError({
       reason:
@@ -445,23 +526,35 @@ const putBack = Effect.fnUntraced(function* (
   const identity = yield* readRelayIdentityMaterial(config).pipe(
     Effect.catch(() => Effect.succeed(null))
   )
+  const same = identity?.id === recovery.relay.identity.id
+  const clients = yield* state.listClients()
   // A new Relay has an identity before anything knows it by it; one that
   // ever served a Hearth is in use. One stopped partway has the backup's.
-  if (
-    identity?.id !== recovery.relay.identity.id &&
-    ((yield* state.listClients()).length > 0 ||
-      (yield* savedInstallationId(state)) !== null)
-  ) {
+  const inUse =
+    clients.length > 0 || (yield* savedInstallationId(state)) !== null
+  if (!same && inUse) {
     return yield* new PlatformError({
       reason:
-        "This machine already has another Relay. Restore Kiln on a machine without one, or use another KILN_RELAY_RESOURCE_NAMESPACE and volume.",
+        config.installationId === installationId
+          ? "That backup was made by another Relay of this Kiln. Restore it on the Relay it came from, or on a machine without a Relay."
+          : "This machine already has another Relay. Restore Kiln on a machine without one, or use another KILN_RELAY_RESOURCE_NAMESPACE and volume.",
     })
   }
+  if (
+    same &&
+    config.installationId &&
+    config.installationId !== installationId
+  ) {
+    return yield* new PlatformError({
+      reason: `This Relay serves Kiln ${config.installationId} now, and that backup is of ${installationId}. Restore it on a machine without a Relay.`,
+    })
+  }
+  if (inUse) yield* refuseWhileVolumeShared(config, engine)
   const inputs = platformInputs(environment)
   const { installation } = recovery
   if (!runsOnNewMachine(installation)) {
     return yield* new PlatformError({
-      reason: `That Kiln's database ran on ${installation.database.image}. A new machine runs MySQL, so restore it where Kiln has that database.`,
+      reason: `That Kiln's database ran on ${installation.database.image}. A Relay runs Kiln's database on MySQL, so restore it where Kiln has that database.`,
     })
   }
   // That address isn't this machine's, and every address would open up a
@@ -494,16 +587,99 @@ const putBack = Effect.fnUntraced(function* (
     phase: "maintenance",
     relay: { host: config.advertisedHost, port: config.port },
   }
-  yield* writeRelayIdentityMaterial(config, recovery.relay.identity)
-  if (recovery.relay.tlsAuthority) {
+  // What this Relay has is newer than the backup: a client revoked since
+  // stays revoked. It takes only what it lacks.
+  if (!same) yield* writeRelayIdentityMaterial(config, recovery.relay.identity)
+  if (
+    recovery.relay.tlsAuthority &&
+    (!same || !(yield* readRelayCertificateAuthority(config)))
+  ) {
     yield* writeRelayCertificateAuthority(config, recovery.relay.tlsAuthority)
   }
-  yield* state.restoreClients(recovery.relay.clients)
+  if (!same || clients.length === 0) {
+    yield* state.restoreClients(recovery.relay.clients)
+  }
+  yield* adoptProxyMode(config)
+  yield* forgetHostedKiln(state, installationId)
+  yield* forgetProvenHearth(config, state)
   yield* withPlatformLock(
     config.dataDirectory,
     writePlatformState(config.dataDirectory, restored)
   )
+  if (inUse) {
+    input.print(
+      "Kiln runs under this Relay from now on, which keeps the Apps, databases and routes it had"
+    )
+  }
   return restored
+})
+
+/**
+ * Refuses while another container runs on this Relay's data volume, such as
+ * the Relay being moved under Kiln still running: two Relay processes must
+ * not use one volume. A process that can't prove its own container can't
+ * tell which volume is its own, and goes on.
+ */
+const refuseWhileVolumeShared = Effect.fnUntraced(function* (
+  config: RelayConfig,
+  engine: DockerEngine
+) {
+  const own = yield* ownContainer(engine, config).pipe(
+    Effect.catch(() => Effect.succeed(null))
+  )
+  const data = own?.Mounts?.find(
+    (mount) => mount.Destination === config.dataDirectory
+  )
+  if (!own || !data) return
+  const sharing = (yield* engine.listContainers()).filter(
+    (container) =>
+      container.Id !== own.Id &&
+      container.Mounts?.some((mount) =>
+        data.Type === "volume"
+          ? mount.Type === "volume" && mount.Name === data.Name
+          : mount.Source === data.Source
+      )
+  )
+  if (sharing.length === 0) return
+  const names = sharing.map((container) =>
+    (container.Names[0] ?? container.Id).replace(/^\//u, "")
+  )
+  return yield* new PlatformError({
+    reason: `${names.join(", ")} still runs on this Relay's data volume. Stop it, then run this again.`,
+  })
+})
+
+/**
+ * The proxy settings the Relay keeps in its data pin its proxy mode once
+ * written, and one that ran beside a Kiln something else ran may have had
+ * another, such as Coolify's proxy terminating its TLS. Kiln's platform
+ * Relay runs in the mode it's started with, so the saved mode becomes that;
+ * the Traefik image and ACME email chosen stay. Settings it can't read are
+ * left for the Relay to report as it starts.
+ */
+const adoptProxyMode = Effect.fnUntraced(function* (
+  config: Pick<RelayConfig, "dataDirectory" | "proxyMode">
+) {
+  const path = join(config.dataDirectory, "proxy.json")
+  const text = yield* readOptional(() => readFile(path, "utf8"))
+  if (text === null) return
+  const parsed = Result.try(() => JSON.parse(text) as unknown)
+  if (Result.isFailure(parsed)) return
+  const saved = relayProxySettingsSchema.safeParse(parsed.success)
+  if (!saved.success || saved.data.mode === config.proxyMode) return
+  yield* writeFileAtomic(
+    path,
+    `${JSON.stringify({ ...saved.data, mode: config.proxyMode }, null, 2)}\n`,
+    0o600
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new PlatformError({
+          reason: "The Relay's proxy settings can't be saved",
+          cause,
+        })
+    )
+  )
 })
 
 /**
