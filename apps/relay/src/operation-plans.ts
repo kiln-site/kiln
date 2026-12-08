@@ -655,9 +655,11 @@ export function controlRequestLocks(
     case "backup.repository.access":
       return null
 
-    // Each write saves every setting, so two mustn't interleave.
+    // Each write saves every setting, so two mustn't interleave. One that
+    // moves Kiln writes Hearth's database, which waits out a restart or
+    // repair of it.
     case "relay.settings.write":
-      return [exclusive(laneKeys.settings)]
+      return [exclusive(laneKeys.settings), shared(laneKeys.platform)]
     case "relay.proxy.write":
     case "relay.proxy.trial":
     // May write the bundled Traefik's routes again.

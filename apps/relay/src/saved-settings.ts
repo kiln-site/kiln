@@ -46,6 +46,8 @@ export interface SavedSettings {
   readonly take: (
     input: Pick<RelaySettingsWrite, "force" | "settings">
   ) => Effect.Effect<RelaySettingsState, unknown>
+  /** What the Relay keeps of the installation's for one setting, if any. */
+  readonly kept: (name: string) => string | null
 }
 
 /**
@@ -76,6 +78,7 @@ export function applySavedSettings(
   const running = { ...environment }
 
   return {
+    kept: (name) => kept[name] ?? null,
     take: Effect.fn("Relay.settings.take")(function* ({ force, settings }) {
       const next = { ...kept }
       const conflicts: RelaySettingsState["conflicts"] = []
@@ -83,10 +86,11 @@ export function applySavedSettings(
         try: () => {
           for (const setting of relayKilnSettings) {
             if (!Object.hasOwn(settings, setting.name)) continue
-            const theirs = checkedKilnSetting(
-              setting.name,
-              settings[setting.name] ?? null
-            )
+            // One the installation has no value for needs no checking,
+            // even one nobody may clear.
+            const sent = settings[setting.name] ?? null
+            const theirs =
+              sent === null ? null : checkedKilnSetting(setting.name, sent)
             const own = started[setting.name]?.trim()
             if (
               force.includes(setting.name) ||
@@ -123,8 +127,10 @@ export function applySavedSettings(
         pending: relayKilnSettings
           .filter(
             (setting) =>
+              // The Relay that runs Kiln restarts for one of these itself.
+              !setting.host &&
               kilnSettingEffective(setting, desired[setting.name]) !==
-              kilnSettingEffective(setting, running[setting.name])
+                kilnSettingEffective(setting, running[setting.name])
           )
           .map((setting) => setting.name),
       }

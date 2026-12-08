@@ -19,7 +19,7 @@ const startHearth = (container: Record<string, string | undefined> = {}) =>
       KILN_CLI_DEFAULT_ACCESS_DAYS: undefined,
       KILN_ENABLE_SIGNUPS: undefined,
       KILN_RELAY_CRASH_RETRY_LIMIT: undefined,
-      KILN_URL: "http://localhost:3000",
+      KILN_URL: undefined,
       RESEND_API_KEY: undefined,
       RESEND_FROM_EMAIL: undefined,
       ...container,
@@ -219,6 +219,42 @@ describeMysql("Kiln's settings", () => {
           await started
         })
         expect(process.env.KILN_ENABLE_SIGNUPS).toBe("true")
+      })
+    )
+
+    it.effect("keep Kiln's address as one origin, and never without one", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        const address = "https://kiln.example.test"
+        const hearth = yield* startHearth({ KILN_URL: `${address}/` })
+        expect(yield* rows).toMatchObject([
+          { name: "KILN_URL", value: address },
+        ])
+        expect(hearth.installationSettingsForRelays().KILN_URL).toBe(address)
+
+        const refused = (value: string) =>
+          Effect.promise(() =>
+            expect(
+              hearth.saveInstallationSetting({ name: "KILN_URL", value })
+            ).rejects.toThrow("KILN_URL")
+          )
+        yield* refused("")
+        yield* refused("kiln.example.test")
+        yield* refused("https://kiln.example.test/panel")
+        yield* refused("https://someone:secret@kiln.example.test")
+        yield* refused("ftp://kiln.example.test")
+        expect(yield* rows).toMatchObject([
+          { name: "KILN_URL", value: address },
+        ])
+
+        // Hearth reads it as it starts, so a new one waits for that.
+        yield* save(hearth, "KILN_URL", "https://moved.example.test:443/")
+        expect(process.env.KILN_URL).toBe(`${address}/`)
+        expect(
+          hearth.installationSettings().find(({ name }) => name === "KILN_URL")
+        ).toMatchObject({ pending: true, value: "https://moved.example.test" })
+        yield* startHearth({ KILN_URL: `${address}/` })
+        expect(process.env.KILN_URL).toBe("https://moved.example.test")
       })
     )
 

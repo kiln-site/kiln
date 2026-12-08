@@ -143,6 +143,24 @@ describe("the installation's settings on a Relay", () => {
     expect(environment.NODE_OPTIONS).toBeUndefined()
   })
 
+  it("hold Kiln's address, which no Relay waits on a restart for", async () => {
+    const take = relay()
+    expect(await take({ KILN_URL: "https://kiln.example.test/" })).toEqual({
+      conflicts: [],
+      pending: [],
+    })
+    expect(stored()).toEqual({ KILN_URL: "https://kiln.example.test" })
+    await expect(take({ KILN_URL: "kiln.example.test/panel" })).rejects.toThrow(
+      "KILN_URL"
+    )
+    expect(stored()).toEqual({ KILN_URL: "https://kiln.example.test" })
+    // An installation that has none, as a Hearth started without one.
+    expect(await take({ KILN_URL: null })).toEqual({
+      conflicts: [],
+      pending: [],
+    })
+  })
+
   it("never answer with a secret", async () => {
     const take = relay(
       container({ OTEL_EXPORTER_OTLP_HEADERS: "authorization=its-own-token" })

@@ -358,7 +358,12 @@ import {
   type PlatformContext,
   type PlatformPassResult,
 } from "./platform.js"
-import { setPlatformSetting } from "./platform-settings.js"
+import {
+  kilnAddressChanges,
+  kilnMoves,
+  setPlatformSetting,
+  settingsFromHearth,
+} from "./platform-settings.js"
 import { applySavedSettings } from "./saved-settings.js"
 import { askHearthForBucketBackups, ScheduleManager } from "./schedules.js"
 import { migrateInstanceIds } from "./instance-id-migration.js"
@@ -1464,7 +1469,14 @@ async function runRelayCli(arguments_: ReadonlyArray<string>): Promise<void> {
       "relay.cli.platform.set",
       setPlatformSetting(
         arguments_.slice(2),
-        { config, engine: relayEngine },
+        {
+          config,
+          engine: relayEngine,
+          keep: savedSettings.take,
+          restartRelay: relayEngine.restartContainer(hostname(), {
+            seconds: 15,
+          }),
+        },
         (text) => console.log(text)
       )
     )
@@ -4466,7 +4478,40 @@ async function executeControlRequest(
       if (input.installationId !== config.installationId) {
         throw new Error("This Relay belongs to another Kiln installation")
       }
-      return runRelayEffect("relay.settings.write", savedSettings.take(input))
+      const platform = platformPass.state ?? platformStartup.state
+      const settings = settingsFromHearth(
+        platform,
+        await clientRecord(client.id),
+        input.settings
+      )
+      // A new address for Kiln restarts this Relay, which moves Kiln as it
+      // starts. The restart is reserved first, so a Relay that can't
+      // restart now refuses the address before it keeps anything.
+      const restart =
+        platform && kilnAddressChanges(platform, settings)
+          ? await reserveRelayRestart()
+          : null
+      const taken = await runRelayEffect(
+        "relay.settings.write",
+        Effect.gen(function* () {
+          const answer = yield* savedSettings.take({ ...input, settings })
+          const moves =
+            platform !== null &&
+            restart !== null &&
+            (yield* kilnMoves(config, platform, savedSettings.kept))
+          return { answer, moves }
+        }).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (restart) restarting = false
+            })
+          )
+        )
+      )
+      // Once Hearth has its answer.
+      if (restart && taken.moves) restartRelayContainer(restart)
+      else if (restart) restarting = false
+      return taken.answer
     }
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))

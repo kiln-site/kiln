@@ -61,7 +61,38 @@ origins, email, and telemetry. They take effect when Hearth next starts.
 
 A Relay reads all of its settings as it starts, so each one a Relay reads
 waits for **Restart Relay** on that Relay's page. Its game servers, Apps and
-databases keep running through one.
+databases keep running through one. `KILN_URL` is the exception: the Relay
+that runs Kiln restarts for it by itself, as below.
+
+## Kiln's address
+
+`KILN_URL` is where people open Hearth. Every Relay keeps it, and the Relay
+that runs Kiln also acts on it: it starts Hearth with the address and routes
+it there. So changing it moves Kiln:
+
+1. Hearth saves the address and sends it to every connected Relay.
+2. The Relay that runs Kiln writes it to Hearth's row itself, answers, and
+   restarts. Its game servers, Apps and databases keep running.
+3. As that Relay starts it reads the address it keeps in place of its
+   container's, saves it in the installation's record, and recreates Hearth
+   with the new address and route.
+
+Hearth is then at the new address only; open it there. Only the Hearth that
+Relay installed can move Kiln, and a Relay that can't restart just then
+refuses the address before anything is kept. If the Relay was offline for the
+change, it moves Kiln when it next connects.
+
+The address has nothing after the host: `https://kiln.example.com`, or
+`http://203.0.113.10:3000`. It can't be cleared.
+
+After the first start, `KILN_URL` on the Relay's container no longer changes
+anything: the installation's address stands in for it. Change it here, or
+from the command line below.
+
+A Kiln that a Relay doesn't run (Hearth started from Compose or another
+platform) has no Relay to move it. There the row shows **Restart to apply**,
+Hearth takes the address when it next starts, and its proxy is yours to
+point at it.
 
 ## Without the page
 
@@ -82,6 +113,15 @@ reconnect to Hearth.
 
 A secret can be cleared this way but not set, since Hearth encrypts a secret
 as it saves it. Set it on the page afterwards.
+
+`KILN_URL` is the way back from an address nobody can reach:
+
+```sh
+docker exec kiln-relay kiln-relay platform set KILN_URL https://kiln.example.com
+```
+
+It writes Hearth's row, keeps the address for the Relay, and restarts the
+Relay, which moves Kiln as above.
 
 ## Telemetry
 

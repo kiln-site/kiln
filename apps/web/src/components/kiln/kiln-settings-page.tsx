@@ -328,6 +328,9 @@ const ReadBy = React.memo(function ReadBy({
 }: {
   setting: KilnSetting
 }) {
+  const relays = setting.host
+    ? "The Relay that runs Kiln reads it"
+    : "Every Relay reads it"
   return (
     <span className="flex shrink-0 items-center gap-1">
       {setting.hearth ? (
@@ -343,11 +346,11 @@ const ReadBy = React.memo(function ReadBy({
       {setting.relay ? (
         <Tooltip>
           <TooltipTrigger asChild>
-            <span aria-label="Every Relay reads it" role="img">
+            <span aria-label={relays} role="img">
               <RelayKindIcon className="size-3.5" />
             </span>
           </TooltipTrigger>
-          <TooltipContent>Every Relay reads it</TooltipContent>
+          <TooltipContent>{relays}</TooltipContent>
         </Tooltip>
       ) : null}
     </span>

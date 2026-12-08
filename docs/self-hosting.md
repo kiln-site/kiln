@@ -290,7 +290,7 @@ Set these on the Relay. Everything else is generated.
 
 | Variable                           | Default                                         | Meaning                                                                                                   |
 | ---------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `KILN_URL`                         | Required on first start                         | Where people open Hearth. Saved; later starts may change it.                                              |
+| `KILN_URL`                         | Required on first start                         | Where people open Hearth. First start only; change it in [Settings](kiln-settings.md#kilns-address).      |
 | `KILN_PLATFORM_HEARTH_PORT`        | `3000`                                          | Host port for Hearth                                                                                      |
 | `KILN_PLATFORM_PROXY`              | `none` (Compose: `traefik`; the installer asks) | `traefik` runs Traefik on 80 and 443 for an https `KILN_URL`; `coolify` labels Hearth for Coolify's proxy |
 | `KILN_RELAY_ACME_CA_SERVER`        | Let's Encrypt                                   | Another ACME directory for Traefik, such as Let's Encrypt's staging one                                   |

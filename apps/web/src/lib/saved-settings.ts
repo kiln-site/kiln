@@ -80,11 +80,11 @@ export async function applySavedSettings(): Promise<void> {
 export async function seedSettings(): Promise<void> {
   const now = Date.now()
   const seeds = kilnSettings.flatMap((setting) => {
-    if (state.rows.has(setting.name)) return []
-    // Checked as a save is, so no row holds what the page would refuse.
-    const value = Result.try(() =>
-      checkedKilnSetting(setting.name, state.started[setting.name] ?? null)
-    )
+    const started = state.started[setting.name]?.trim()
+    if (!started || state.rows.has(setting.name)) return []
+    // Checked as a save is, so no row holds what the page would refuse, and
+    // kept as a save would keep it.
+    const value = Result.try(() => checkedKilnSetting(setting.name, started))
     if (Result.isFailure(value)) {
       console.warn(
         `Hearth's container sets ${setting.name} to a value Kiln can't keep:`,

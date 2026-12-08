@@ -42,6 +42,16 @@ export interface KilnSetting {
    * Every Relay's does: a Relay reads all of its settings as it starts.
    */
   readonly restart?: true
+  /**
+   * Every Relay keeps it, but only the Relay that runs Kiln reads it, and
+   * that one restarts itself as it takes a change. So no Relay is left
+   * waiting on a restart for it.
+   */
+  readonly host?: true
+  /** Kiln can't run without it, so it can't be cleared. */
+  readonly required?: true
+  /** One way to write a value that can be written several ways. */
+  readonly normal?: (value: string) => string
   /** Reads a value someone gave, failing with why Kiln can't run with it. */
   readonly valid: (name: string) => Config.Config<unknown>
 }
@@ -65,6 +75,25 @@ const webUrl = (name: string) =>
     (value) =>
       URL.canParse(value) && /^https?:$/u.test(new URL(value).protocol),
     `${name} must be an http or https URL`
+  )
+
+// Where Hearth is opened, which every address Kiln gives out is built on.
+const origin = (name: string) =>
+  matching(
+    name,
+    (value) => {
+      if (!URL.canParse(value)) return false
+      const url = new URL(value)
+      return (
+        /^https?:$/u.test(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash &&
+        url.pathname === "/"
+      )
+    },
+    `${name} must be an http or https address with nothing after the host, such as https://kiln.example.com`
   )
 
 const exporter = (name: string) =>
@@ -134,6 +163,21 @@ const browserSessions = (
 })
 
 export const kilnSettings: ReadonlyArray<KilnSetting> = [
+  {
+    name: "KILN_URL",
+    group: "Address and sign-in",
+    description:
+      "The address people open Hearth at. Changing it moves Kiln there: Hearth restarts, and so does the Relay that runs it.",
+    kind: "text",
+    hearth: true,
+    relay: true,
+    host: true,
+    restart: true,
+    required: true,
+    // A trailing slash or a default port is the same address.
+    normal: (value) => (URL.canParse(value) ? new URL(value).origin : value),
+    valid: origin,
+  },
   {
     name: "BETTER_AUTH_TRUSTED_ORIGINS",
     group: "Address and sign-in",
@@ -425,6 +469,7 @@ export function kilnSettingEffective(
   value: string | null | undefined
 ): string {
   const given = value?.trim() ? value.trim() : (setting.fallback ?? "")
+  if (setting.normal && given) return setting.normal(given)
   // A container may spell a switch any way Kiln reads one.
   if (setting.kind !== "flag") return given
   return ON.test(given) ? "true" : OFF.test(given) ? "false" : given
@@ -448,7 +493,10 @@ export function checkedKilnSetting(
 ): string | null {
   const setting = kilnSettings.find((candidate) => candidate.name === name)
   if (!setting) throw new Error(`${name} isn't one of Kiln's settings`)
-  if (!value?.trim()) return null
+  if (!value?.trim()) {
+    if (setting.required) throw new Error(`${name} can't be left unset`)
+    return null
+  }
   if (value.length > KILN_SETTING_MAX_LENGTH) {
     throw new Error(`${name} can't be longer than 8,192 characters`)
   }
@@ -456,7 +504,8 @@ export function checkedKilnSetting(
     throw new Error(`${name} can't hold a line break`)
   }
   readSetting(setting.valid(name), environmentSettings({ [name]: value }))
-  return setting.kind === "secret" ? value : value.trim()
+  if (setting.kind === "secret") return value
+  return setting.normal ? setting.normal(value.trim()) : value.trim()
 }
 
 /** One setting to save; a null or blank value leaves it unset. */

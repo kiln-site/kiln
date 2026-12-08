@@ -18,7 +18,13 @@ import {
   runPlatformCli,
   startPlatform,
 } from "./platform.js"
-import { setPlatformSetting } from "./platform-settings.js"
+import {
+  kilnAddressChanges,
+  kilnMoves,
+  setPlatformSetting,
+  settingsFromHearth,
+} from "./platform-settings.js"
+import { applySavedSettings } from "./saved-settings.js"
 import { fakeDocker } from "./test/docker.js"
 import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 
@@ -68,9 +74,36 @@ async function platformRelay(environment: Record<string, string> = {}) {
         })
       ),
     pass: () => run(reconcilePlatform(context)),
-    /** `kiln-relay platform set`. */
-    set: (...args: Array<string>) =>
-      run(setPlatformSetting(args, context, () => undefined)),
+    /** The environment the Relay's container gives it. */
+    container: (): Record<string, string> => ({
+      KILN_RELAY_DATA_DIR: harness.config.dataDirectory,
+      KILN_RELAY_MODE: "platform",
+      KILN_URL: url,
+      NODE_ENV: "test",
+    }),
+    /** `kiln-relay platform set`; answers whether it restarted the Relay. */
+    set: async (...args: Array<string>) => {
+      let restarted = false
+      await run(
+        setPlatformSetting(
+          args,
+          {
+            ...context,
+            keep: applySavedSettings({
+              KILN_RELAY_DATA_DIR: harness.config.dataDirectory,
+              KILN_RELAY_MODE: "platform",
+              KILN_URL: url,
+              NODE_ENV: "test",
+            }).take,
+            restartRelay: Effect.sync(() => {
+              restarted = true
+            }),
+          },
+          () => undefined
+        )
+      )
+      return restarted
+    },
     cli: async (...args: Array<string>) => {
       const printed: Array<string> = []
       await run(
@@ -152,6 +185,60 @@ describe("platform mode", () => {
     )
     expect(database.executedSql[0]).not.toContain("DROP TABLE")
     expect(hearth.starts).toBe(starts + 1)
+  })
+
+  it("moves Kiln to a new address only for the Hearth it installed, or its own command line", async () => {
+    const relay = await platformRelay()
+    const { state } = await relay.start()
+    await relay.pass()
+    if (!state) throw new Error("Kiln wasn't installed")
+    const database = fakeDocker.container(names.database)!
+    const moved = "https://moved.example.test"
+    const owner = { invitationId: "bootstrap", role: "full_access" as const }
+    const installed = { ...state, ownerInvitationIds: ["bootstrap"] }
+
+    // Another Hearth of the installation sets the Relay's settings, but
+    // not where Kiln is.
+    const sent = { KILN_RELAY_CRASH_RETRY_LIMIT: "3", KILN_URL: moved }
+    expect(
+      settingsFromHearth(
+        installed,
+        { ...owner, invitationId: "another-pairing" },
+        sent
+      )
+    ).toEqual({ KILN_RELAY_CRASH_RETRY_LIMIT: "3" })
+    expect(settingsFromHearth(installed, owner, sent)).toEqual(sent)
+
+    // The address it already runs Hearth at moves nothing.
+    expect(kilnAddressChanges(installed, { KILN_URL: `${url}/` })).toBe(false)
+    expect(await run(kilnMoves(relay.config, installed, () => url))).toBe(false)
+    expect(database.executedSql).toEqual([])
+    // Another one is written where Hearth reads it as it starts.
+    expect(kilnAddressChanges(installed, sent)).toBe(true)
+    expect(await run(kilnMoves(relay.config, installed, () => moved))).toBe(
+      true
+    )
+    expect(database.executedSql).toHaveLength(1)
+
+    // An address Kiln can't be at, and no address, are refused.
+    await expect(
+      relay.set("KILN_URL", "https://moved.example.test/panel")
+    ).rejects.toThrow("KILN_URL")
+    await expect(relay.set("KILN_URL")).rejects.toThrow("KILN_URL")
+    expect(database.executedSql).toHaveLength(1)
+
+    // From the command line the Relay restarts, and starts with the address
+    // in place of its container's, which moves Hearth there.
+    expect(await relay.set("KILN_URL", `${moved}/`)).toBe(true)
+    expect(database.executedSql.at(-1)).toContain(
+      Buffer.from(moved).toString("hex")
+    )
+    const environment = relay.container()
+    applySavedSettings(environment)
+    const restarted = await relay.start({ environment })
+    await relay.pass()
+    expect(restarted.state?.hearth.url).toBe(moved)
+    expect(fakeDocker.container(names.hearth)?.env.KILN_URL).toBe(moved)
   })
 
   it("lets only the Hearth it installed manage Kiln's services", async () => {
