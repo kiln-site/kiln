@@ -68,6 +68,19 @@ async function connectedRelays(name: string): Promise<Array<PersistedRelay>> {
   )
 }
 
+// The ones among them that run Kiln, for a setting that Relay acts on, as it
+// does on Kiln's address.
+async function actingRelays(
+  name: string,
+  relays: ReadonlyArray<PersistedRelay>
+): Promise<Array<PersistedRelay>> {
+  if (!kilnSettings.find((candidate) => candidate.name === name)?.host) {
+    return []
+  }
+  const { relayConnectionPlatform } = await import("@/lib/relay-connection")
+  return relays.filter((relay) => relayConnectionPlatform(relay.id) === "relay")
+}
+
 // The variable is recorded, never its value, which may be a secret.
 const settingAudit = (name: string) => ({ id: name, kind: "platform" })
 
@@ -83,21 +96,34 @@ const saveSetting = operation<KilnSettingWrite>()({
         import("@/server/kiln-settings.server"),
       ])
       const value = settings.checkInstallationSetting(input)
-      // Relays first, each told to take it whatever its container says: one
+      const relays = await connectedRelays(input.name)
+      const change = {
+        force: [input.name],
+        settings: {
+          ...settings.installationSettingsForRelays(),
+          [input.name]: value,
+        },
+      }
+      // The Relay that acts on it first: when it can't, nothing is saved,
+      // and no other Relay hears of it.
+      const acting = await actingRelays(input.name, relays)
+      const acted = await relaySettings.sendKilnSettings(
+        acting,
+        change,
+        subject
+      )
+      if (acted.refused[0]) throw acted.refused[0].cause
+      // Then the rest, each told to take it whatever its container says: one
       // refuses what it couldn't start with, and when they all do nothing
       // is saved.
       const { refused, taken } = await relaySettings.sendKilnSettings(
-        await connectedRelays(input.name),
-        {
-          force: [input.name],
-          settings: {
-            ...settings.installationSettingsForRelays(),
-            [input.name]: value,
-          },
-        },
+        relays.filter((relay) => !acting.includes(relay)),
+        change,
         subject
       )
-      if (refused[0] && taken.length === 0) throw refused[0].cause
+      if (refused[0] && taken.length + acted.taken.length === 0) {
+        throw refused[0].cause
+      }
       await settings.saveInstallationSetting(input)
       relaySettings.publishKilnSettings()
       return { failed: refused.map(failure) }

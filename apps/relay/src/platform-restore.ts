@@ -88,6 +88,7 @@ import {
   writePlatformState,
   type PlatformState,
 } from "./platform-state.js"
+import { addressAfterRestore } from "./platform-settings.js"
 import { readRestoreOutcome, saveRestoreOutcome } from "./restore-outcome.js"
 
 export interface PlatformRestoreInput {
@@ -239,7 +240,9 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
           : null
       if (undo) print(`Saved what was here to ${undo}`)
       print("Restoring Kiln's database")
-      const afterwards = yield* ownRelayAddress(restoreConfig, installed)
+      const afterwards =
+        (yield* ownRelayAddress(restoreConfig, installed)) +
+        addressAfterRestore(installed)
       yield* Effect.tryPromise({
         try: () =>
           restoreEncryptedPlatformBackup(

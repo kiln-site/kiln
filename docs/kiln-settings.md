@@ -70,20 +70,36 @@ that runs Kiln restarts for it by itself, as below.
 that runs Kiln also acts on it: it starts Hearth with the address and routes
 it there. So changing it moves Kiln:
 
-1. Hearth saves the address and sends it to every connected Relay.
-2. The Relay that runs Kiln writes it to Hearth's row itself, answers, and
+1. Hearth sends the address to the Relay that runs Kiln first. If that Relay
+   refuses it, as one that can't restart just then does, nothing is saved and
+   no other Relay hears of it.
+2. That Relay writes the address to Hearth's row itself, answers, and
    restarts. Its game servers, Apps and databases keep running.
-3. As that Relay starts it reads the address it keeps in place of its
-   container's, saves it in the installation's record, and recreates Hearth
-   with the new address and route.
+3. Hearth sends the address to every other connected Relay. Each follows it:
+   where it dials Hearth, and where Hearth's pages open its terminals and
+   files from, move from the old address to the new one.
+4. As the Relay that runs Kiln starts, it reads the address it keeps in place
+   of its container's, saves it in the installation's record, and recreates
+   Hearth with the new address and route.
 
 Hearth is then at the new address only; open it there. Only the Hearth that
-Relay installed can move Kiln, and a Relay that can't restart just then
-refuses the address before anything is kept. If the Relay was offline for the
-change, it moves Kiln when it next connects.
+Relay installed can move Kiln. If the Relay was offline for the change, it
+moves Kiln when it next connects.
+
+A Relay that was away for the move learns the address when it next reaches
+Hearth. One that only dials out to Hearth can't, once the old address stops
+answering: keep the old address pointing at Kiln until every Relay shows as
+connected, or join that Relay again.
 
 The address has nothing after the host: `https://kiln.example.com`, or
-`http://203.0.113.10:3000`. It can't be cleared.
+`http://203.0.113.10:3000`. It can't be cleared. Kiln doesn't check that the
+address reaches it, as it doesn't when it's installed, since a proxy or a
+forwarded port of yours may be what serves it. One that doesn't is put back
+from the [command line](#without-the-page).
+
+Restoring a platform backup keeps the address the Relay runs Hearth at,
+`KILN_URL` on that machine if it's given one, rather than the one in the
+backup's settings.
 
 After the first start, `KILN_URL` on the Relay's container no longer changes
 anything: the installation's address stands in for it. Change it here, or

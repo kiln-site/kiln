@@ -81,6 +81,32 @@ export const kilnMoves = Effect.fn("Relay.platform.moves")(function* (
   return true
 })
 
+/**
+ * For a database a restore just put back, which holds the address Kiln had
+ * when it was backed up: the address this Relay runs Hearth at, so Hearth
+ * starts where it's routed. A backup from before Kiln kept its settings has
+ * no table for it, and Hearth takes the address from its container.
+ */
+export function addressAfterRestore(platform: PlatformState): string {
+  const table = hearthTable(
+    platform.database.tablePrefix ?? null,
+    "installation_setting"
+  )
+  const row = settingStatement(table, "KILN_URL", platform.hearth.url)
+    .trim()
+    .replace(/;$/u, "")
+    .replaceAll("'", "''")
+  return `
+SET @kiln_address = IF(
+  (SELECT COUNT(*) FROM information_schema.tables
+   WHERE table_schema = DATABASE() AND table_name = '${table}') = 1,
+  '${row}', 'DO 0');
+PREPARE kiln_address FROM @kiln_address;
+EXECUTE kiln_address;
+DEALLOCATE PREPARE kiln_address;
+`
+}
+
 // The row the Settings page writes, in Hearth's database. Written under the
 // installation's lock, as a restore replaces that database under it: the row
 // goes in before one or after it, never into it.

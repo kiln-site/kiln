@@ -186,7 +186,7 @@ import {
   relayContainerId,
 } from "./config.js"
 import { attachControlSocket } from "./control-socket.js"
-import { startControlDials } from "./control-dial.js"
+import { followKilnAddress, startControlDials } from "./control-dial.js"
 import { dialWakePath, sendDialWake } from "./dial-wake.js"
 import { openControlTunnel } from "./control-tunnel.js"
 import { DockerDriver } from "./docker.js"
@@ -4479,11 +4479,9 @@ async function executeControlRequest(
         throw new Error("This Relay belongs to another Kiln installation")
       }
       const platform = platformPass.state ?? platformStartup.state
-      const settings = settingsFromHearth(
-        platform,
-        await clientRecord(client.id),
-        input.settings
-      )
+      const sender = await clientRecord(client.id)
+      const settings = settingsFromHearth(platform, sender, input.settings)
+      const address = savedSettings.kept("KILN_URL")
       // A new address for Kiln restarts this Relay, which moves Kiln as it
       // starts. The restart is reserved first, so a Relay that can't
       // restart now refuses the address before it keeps anything.
@@ -4495,6 +4493,17 @@ async function executeControlRequest(
         "relay.settings.write",
         Effect.gen(function* () {
           const answer = yield* savedSettings.take({ ...input, settings })
+          // Kiln's address is the one setting a Relay acts on at once: it
+          // goes on reaching this Hearth where Kiln is from now on.
+          const moved = savedSettings.kept("KILN_URL")
+          if (sender && address && moved) {
+            yield* followKilnAddress(
+              startup.state,
+              sender,
+              new URL(address).origin,
+              new URL(moved).origin
+            )
+          }
           const moves =
             platform !== null &&
             restart !== null &&
@@ -4508,6 +4517,7 @@ async function executeControlRequest(
           )
         )
       )
+      controlDials.wake()
       // Once Hearth has its answer.
       if (restart && taken.moves) restartRelayContainer(restart)
       else if (restart) restarting = false
