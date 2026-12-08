@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, show or change a database's server flags, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -13,7 +13,8 @@ available; do not stop at providing command examples.
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
   startup changes, adding, changing or removing ports, adding, removing or
-  changing or starring domains, connecting or disconnecting a database, power actions,
+  changing or starring domains, connecting or disconnecting a database,
+  changing a database's server flags, power actions,
   console commands, file writes, uploads, and backup restores or deletions
   as remote mutations. Verify an ambiguous
   target or destination before running them. An explicit user request
@@ -233,7 +234,7 @@ is. `kiln servers create`, `kiln apps create` and `kiln databases create`
 make one of each kind. A game server has commands no other kind has:
 `kiln server brick`, `kiln server startup` and `kiln server console`; a
 game server and an App have `ports`; a database has
-`kiln database connections`, `connect` and `disconnect`.
+`kiln database connections`, `connect`, `disconnect` and `flags`.
 `kiln domains` takes any instance's ID that has domains: a game server's,
 an App's or a database's.
 
@@ -755,14 +756,49 @@ kiln databases create <relay-id> postgres --name app-db
 kiln databases create <relay-id> postgres --name app-db \
   --variable version=16 --database-name appdata --username app
 kiln databases create <relay-id> redis --name cache
+kiln databases create <relay-id> mysql --name legacy-db \
+  --flag=--mysql-native-password=ON \
+  --flag=--authentication-policy=mysql_native_password
 ```
 
 A database is made from one of Kiln's database Bricks (`postgres`,
 `mysql`, `mariadb`, `redis`, `valkey`; `kiln bricks list --kind database`
 shows their versions). `--database-name` and `--username` name the
-database and user made in it, each generated when left out. It is closed
+database and user made in it, each generated when left out. Each `--flag`
+is one argument its server starts with (see Database flags). It is closed
 to the internet until it has a public name (see Domains). Creating one
 needs a full-access credential and `database.create`.
+
+## Database flags
+
+```sh
+kiln database flags <id>
+kiln database flags <id> --flag=--sql-mode=NO_ENGINE_SUBSTITUTION \
+  --flag=--character-set-server=utf8mb4
+kiln database flags <id> --flag=-c --flag=max_connections=200
+kiln database flags <id> --clear
+```
+
+A database's flags are the arguments its engine's server starts with after
+its Brick's command, one `--flag` each, in order, written with `=` so a
+value that starts with a dash isn't read as the CLI's own (`--flag --x` is
+refused as usage). The first starts with a dash; none is empty or spans
+lines; 64 at most. Whoever can see the database sees them, so never put a
+secret in one. Without `--flag` or `--clear` it lists them;
+`kiln database info` shows them too. Setting them replaces them all and
+deploys the database again over the same data (it is away while its
+container is replaced, `instance.deploy`); a server that doesn't get ready
+with them is put back with the flags it had, and the command fails, saying
+what the server last logged. Use it for engine settings such as
+`--sql-mode=`, `--character-set-server=` or Postgres's `-c name=value`.
+MySQL 8.4 makes its login with `caching_sha2_password`, which PHP 7.3 and
+older can't use: create the database with
+`--flag=--mysql-native-password=ON
+--flag=--authentication-policy=mysql_native_password` and its login is made
+with `mysql_native_password`. On one made before, add those flags and alter
+its login (`ALTER USER ... IDENTIFIED WITH mysql_native_password BY ...`).
+A followed Kiln file's `flags` for the database are set again when a
+commit that changes them deploys.
 
 ## Bricks and startup settings
 

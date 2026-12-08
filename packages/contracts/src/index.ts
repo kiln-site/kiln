@@ -55,6 +55,7 @@ import {
   databaseNameFieldSchema,
   databaseUsernameSchema,
 } from "./database-login.js"
+import { databaseFlagsSchema } from "./database-flags.js"
 import {
   appServiceNameSchema,
   fileRootIdSchema,
@@ -89,6 +90,7 @@ export { RELAY_VOLUME_NAME_MAX_LENGTH } from "./relay-volume-name.js"
 export * from "./instance-limits.js"
 export * from "./resource-limits.js"
 export * from "./database-login.js"
+export * from "./database-flags.js"
 export * from "./app-bricks.js"
 export * from "./app-environment.js"
 export * from "./database-bricks.js"
@@ -353,6 +355,8 @@ export const relayManagedDatabaseSchema = z
         brickInputValueSchema
       )
       .default({}),
+    /** What its engine's server starts with after its Brick's command. */
+    flags: databaseFlagsSchema.default([]),
   })
   .strict()
 
@@ -376,6 +380,8 @@ export const relayCreateDatabaseSchema = z
         brickInputValueSchema
       )
       .default({}),
+    // What its engine's server starts with after its Brick's command.
+    flags: databaseFlagsSchema.default([]),
   })
   .strict()
 
@@ -1335,6 +1341,9 @@ export const relayDeployInstanceSchema = z.discriminatedUnion("kind", [
       // Answers it takes in place of those it has, with that revision: its
       // version, as its Kiln file moves it to another. None secret.
       variables: brickInputValuesSchema.optional(),
+      // Flags its server starts with from now on, in place of those it
+      // has; left out, it keeps them.
+      flags: databaseFlagsSchema.optional(),
     })
     .strict()
     .refine(

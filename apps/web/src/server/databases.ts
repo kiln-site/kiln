@@ -14,6 +14,7 @@ import {
   databaseQueryResultSchema,
   databaseRowsInputSchema,
   databaseRowsSchema,
+  databaseFlagsSchema,
   databaseIdSchema,
   newDatabaseNamesShape,
   relayDatabaseNameSchema,
@@ -44,6 +45,7 @@ import {
   updateDatabaseName,
 } from "@/server/database-public.server"
 import { createDatabaseFor } from "@/server/database-create.server"
+import { redeployDatabase } from "@/server/instance-deploy.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
   authorizedDatabase,
@@ -59,6 +61,7 @@ export const createDatabaseInputSchema = z.strictObject({
   ...newDatabaseNamesShape,
   brick: brickSourceSchema,
   variables: brickVariableValuesSchema.optional(),
+  flags: databaseFlagsSchema.optional(),
   // The same for every try of one create, so a retry gets the same ID.
   idempotencyKey: z.uuid(),
   name: relayDatabaseNameSchema,
@@ -273,6 +276,44 @@ export const rotateManagedDatabasePassword = createServerFn({ method: "POST" })
   .validator(databaseInputSchema)
   .handler(async ({ data }) =>
     runOperationPromise(rotateDatabasePassword, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+const databaseFlagsInputSchema = databaseInputSchema.extend({
+  flags: databaseFlagsSchema,
+})
+
+/**
+ * Starts the database's server with other flags: a deploy with them, which
+ * replaces its container over the same data, as deploying it again does.
+ * One whose server won't get ready with them is put back as it was, with
+ * the flags it had. It holds the whole database, as a deploy does.
+ */
+export const changeDatabaseFlags = resourceOperation({
+  kind: "database",
+  id: (input: z.infer<typeof databaseFlagsInputSchema>) => input.databaseId,
+  name: "database.flags.update",
+  lock: "whole",
+  doing: "Changing this database's flags",
+  permission: () => "instance.deploy",
+  run: async (user, data, subject) => {
+    const relay = await requiredRelay(data.relayId)
+    const database = await redeployDatabase(
+      relay,
+      data.databaseId,
+      { subject, trigger: "redeploy", userId: user.id },
+      undefined,
+      data.flags
+    )
+    return databaseForViewer(user, relay.id, database)
+  },
+})
+
+export const updateManagedDatabaseFlags = createServerFn({ method: "POST" })
+  .validator(databaseFlagsInputSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(changeDatabaseFlags, data, {
       user: await requireEligibleResourceUser(),
     })
   )

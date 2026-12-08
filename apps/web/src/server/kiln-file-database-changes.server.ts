@@ -49,13 +49,19 @@ export interface KilnDatabaseToMake {
   key: string
 }
 
-/** A bound database a commit moves to a newer version of its engine. */
+/**
+ * A bound database a commit deploys again: on a newer version of its
+ * engine, with other flags, or both.
+ */
 export interface KilnDatabaseToMove {
   /** Its own Brick, by its ID in Kiln's catalog. */
   brick: string
+  /** The flags its server starts with from now on. */
+  flags?: ReadonlyArray<string>
   id: string
   key: string
-  version: string
+  /** The version it moves to. */
+  version?: string
 }
 
 interface KilnDatabaseChanges {
@@ -133,12 +139,22 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
             )
           if (shared) {
             return yield* new KilnFileError({
-              message: `${input.path}: databases.${key} is connected to other instances too, so the file can't move its version. Move it from the database's page, or put the version back.`,
+              message: `${input.path}: databases.${key} is connected to other instances too, so the file can't change its version or flags. Change them from the database's page, or put them back.`,
             })
           }
         }
-        for (const { brick, id, version } of input.move) {
+        for (const { brick, flags, id, version } of input.move) {
           yield* promiseEffect(async () => {
+            if (version === undefined) {
+              await redeployDatabase(
+                relay,
+                id,
+                { subject, trigger: "redeploy", userId: person.id },
+                undefined,
+                flags
+              )
+              return
+            }
             const { definition, source } = await requiredDatabaseBrick(brick)
             await redeployDatabase(
               relay,
@@ -148,7 +164,8 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
                 recipe: source,
                 recipeDefinition: definition,
                 variables: { version },
-              }
+              },
+              flags
             )
           })
         }

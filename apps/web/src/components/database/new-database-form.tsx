@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query"
 import {
   brickInputs,
   databaseEngineHasNamedDatabase,
+  databaseFlagsFromText,
+  databaseFlagsIssue,
   databaseNameIssue,
   databaseUsernameIssue,
   type Brick,
@@ -13,6 +15,7 @@ import { CircleAlert, LoaderCircle, Plus } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
+import { Textarea } from "@workspace/ui/components/textarea"
 
 import type { AddableKind } from "@/components/brick-kinds"
 import { BrickVariableField } from "@/components/brick-variable-fields"
@@ -38,6 +41,8 @@ export interface NewDatabaseValues {
   username?: string
   /** Its Brick's answers, such as its version. */
   variables: Record<string, BrickVariableValue>
+  /** What its server starts with after its Brick's command. */
+  flags?: Array<string>
 }
 
 /** What creating one sends: everything but what its Brick already says. */
@@ -123,7 +128,9 @@ export function NewDatabaseForm({
 }) {
   const [name, setName] = React.useState(initial?.name ?? "")
   // A database Brick's type is its engine.
-  const engine = (brick?.type ?? initial?.engine ?? "postgres") as DatabaseEngine
+  const engine = (brick?.type ??
+    initial?.engine ??
+    "postgres") as DatabaseEngine
   // Answers given for the Brick shown; another Brick starts from its own.
   const [given, setGiven] = React.useState<{
     brick: string
@@ -144,6 +151,14 @@ export function NewDatabaseForm({
     initial?.databaseName ?? ""
   )
   const [username, setUsername] = React.useState(initial?.username ?? "")
+  const [flagsText, setFlagsText] = React.useState(
+    initial?.flags?.join("\n") ?? ""
+  )
+  const flags = React.useMemo(
+    () => databaseFlagsFromText(flagsText),
+    [flagsText]
+  )
+  const flagsProblem = databaseFlagsIssue(flags)
   const named = databaseEngineHasNamedDatabase(engine)
   const chosenDatabaseName = named ? databaseName.trim() : ""
   const chosenUsername = username.trim()
@@ -158,7 +173,7 @@ export function NewDatabaseForm({
     pending ||
     brick === null ||
     (nameFallback === undefined && !name.trim()) ||
-    Boolean(databaseNameProblem || usernameProblem)
+    Boolean(databaseNameProblem || usernameProblem || flagsProblem)
 
   return (
     <form
@@ -175,6 +190,7 @@ export function NewDatabaseForm({
           variables,
           ...(chosenDatabaseName && { databaseName: chosenDatabaseName }),
           ...(chosenUsername && { username: chosenUsername }),
+          ...(flags.length > 0 && { flags }),
         })
       }}
     >
@@ -228,6 +244,35 @@ export function NewDatabaseForm({
           onChange={setUsername}
         />
       </div>
+      <details
+        className="group text-xs font-medium text-muted-foreground"
+        open={flags.length > 0 || undefined}
+      >
+        <summary className="cursor-pointer select-none hover:text-foreground">
+          Server flags
+        </summary>
+        <label className="mt-1.5 block space-y-1.5">
+          <span className="sr-only">Server flags, one a line</span>
+          <Textarea
+            aria-invalid={Boolean(flagsProblem)}
+            autoCapitalize="none"
+            autoCorrect="off"
+            className="max-h-48 min-h-16 font-mono text-xs"
+            disabled={pending}
+            placeholder={
+              "One a line, such as\n--sql-mode=NO_ENGINE_SUBSTITUTION"
+            }
+            spellCheck={false}
+            value={flagsText}
+            onChange={(event) => setFlagsText(event.currentTarget.value)}
+          />
+          {flagsProblem ? (
+            <span className="block font-normal text-destructive">
+              {flagsProblem}
+            </span>
+          ) : null}
+        </label>
+      </details>
       {children}
       {error ? (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive light:bg-destructive/16">

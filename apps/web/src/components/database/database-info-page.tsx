@@ -9,6 +9,7 @@ import {
   DeleteDatabaseDialog,
   WipeDatabaseDialog,
 } from "@/components/database/database-dialogs"
+import { DatabaseFlagsSection } from "@/components/database/database-flags"
 import { DatabaseInfoRail } from "@/components/database/database-info-rail"
 import {
   databaseRelayAvailable,
@@ -72,6 +73,11 @@ export function DatabaseInfoPage() {
         canReadLogs={can("instance.logs.read")}
         database={database}
         editable={can("instance.limits.write")}
+      />
+      <DatabaseFlagsSection
+        available={available && !database.provisioning}
+        canChange={can("instance.deploy")}
+        database={database}
       />
       {can("database.credentials.read") && database.hasCredentials ? (
         <DatabaseCredentialsSection

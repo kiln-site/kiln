@@ -107,7 +107,10 @@ import {
 } from "@/server/game-server-changes.server"
 import { connectDatabase } from "@/server/database-connections.server"
 import { createDatabaseFor } from "@/server/database-create.server"
-import { createDatabaseInputSchema } from "@/server/databases"
+import {
+  changeDatabaseFlags,
+  createDatabaseInputSchema,
+} from "@/server/databases"
 import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
 import {
@@ -1218,6 +1221,30 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
     )
     .handle("connect", ({ params }) => connection(params, true))
     .handle("disconnect", ({ params }) => connection(params, false))
+    // As its Info page saves them: a deploy with them.
+    .handle("flags", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* located(params.id)
+        if (target.kind !== "database") {
+          return yield* lacks(
+            target,
+            (subject) =>
+              `${subject} isn't a database; only a database has flags`
+          )
+        }
+        const changed = yield* operationFor(changeDatabaseFlags, {
+          databaseId: target.id,
+          flags: [...payload.flags],
+          relayId: target.relayId,
+        })
+        return {
+          id: target.id,
+          name: changed.name,
+          state: changed.observedState,
+          flags: changed.flags,
+        }
+      }).pipe(refusals)
+    )
     .handle("create", ({ payload }) =>
       Effect.gen(function* () {
         const brick = yield* brickSource(
@@ -1237,6 +1264,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
             ? {}
             : { username: payload.username }),
           ...(payload.variables ? { variables: payload.variables } : {}),
+          ...(payload.flags ? { flags: [...payload.flags] } : {}),
         })
         const who = yield* caller
         const created = yield* promiseEffect(() =>

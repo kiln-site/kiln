@@ -422,6 +422,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         engine: database.engine,
         image: database.image,
         databaseName: database.databaseName,
+        flags: relayDatabase?.flags ?? [],
         limits: relayDatabase?.limits ?? null,
         diskUsedBytes: relayDatabase?.diskUsedBytes ?? null,
       }

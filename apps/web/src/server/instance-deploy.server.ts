@@ -175,7 +175,9 @@ export async function redeployDatabase(
     recipe: string
     recipeDefinition: BrickRecipe
     variables?: Record<string, BrickVariableValue>
-  }
+  },
+  /** Flags its server starts with from now on, in place of its own. */
+  flags?: ReadonlyArray<string>
 ) {
   const database = relayManagedDatabaseSchema.parse(
     await asDatabaseDeployment(
@@ -184,7 +186,13 @@ export async function redeployDatabase(
         databaseRpc(
           relay,
           "instance.deploy",
-          { deploymentId, id: databaseId, kind: "database", ...brick },
+          {
+            deploymentId,
+            id: databaseId,
+            kind: "database",
+            ...brick,
+            ...(flags === undefined ? {} : { flags }),
+          },
           relayControlDeadlineMs("instance.deploy"),
           by.subject ?? undefined
         )

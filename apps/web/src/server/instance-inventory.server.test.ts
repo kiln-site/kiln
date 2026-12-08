@@ -192,6 +192,7 @@ describeMysql("scoped instance inventory", () => {
                       status: "Ready",
                       supportsImportExport: true,
                       variables: {},
+                      flags: [],
                     },
                     observation: {
                       ...request.reference,

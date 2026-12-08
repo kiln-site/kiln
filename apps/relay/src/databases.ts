@@ -202,7 +202,10 @@ interface DatabaseContainerInspect {
 
 function databaseRecoveryLabels(
   config: Pick<RelayConfig, "resourceNamespace">,
-  input: Pick<RelayCreateDatabase, "databaseName" | "id" | "name" | "recipe">,
+  input: Pick<
+    RelayCreateDatabase,
+    "databaseName" | "flags" | "id" | "name" | "recipe"
+  >,
   brick: ResolvedDatabaseBrick,
   createdAt: string
 ): Record<string, string> {
@@ -225,6 +228,7 @@ function databaseRecoveryLabels(
     "kiln.database.data-mount": brick.dataMount,
     "kiln.database.database-name": input.databaseName,
     "kiln.database.engine": brick.engine,
+    ...flagsLabel(input.flags),
     "kiln.database.hostname": databaseHostname(input.id),
     "kiln.database.id": physicalKey(input.id),
     "kiln.database.image": brick.image,
@@ -385,6 +389,7 @@ export class DatabaseDriver {
       status: provisioningStatus("awaiting_claim", "database"),
       supportsImportExport: databaseEngineSupportsLogicalBackups(brick.engine),
       variables: publicAnswers(brick),
+      flags: input.flags,
     })
   }
 
@@ -571,7 +576,7 @@ export class DatabaseDriver {
       }
       await Effect.runPromise(
         createContainer(this.#engine, {
-          command: [...brick.command],
+          command: [...brick.command, ...input.flags],
           env: brick.environment,
           healthcheck: databaseHealthcheck(brick.engine, brick.ready),
           hostname: databaseHostname(input.id),
@@ -691,7 +696,9 @@ export class DatabaseDriver {
       recipe: string
       recipeDefinition: BrickRecipe
       variables?: Readonly<Record<string, BrickVariableValue>> | undefined
-    }
+    },
+    /** Flags its server starts with from now on, in place of its own. */
+    flags?: ReadonlyArray<string>
   ): Promise<RelayManagedDatabase> {
     const container = await this.#container(databaseId)
     const { limits } = await this.#toManagedDatabase(
@@ -704,6 +711,13 @@ export class DatabaseDriver {
     if (revision) {
       await note(
         `Installing revision ${revision.labels["kiln.brick.revision"]} of its Brick`
+      )
+    }
+    if (flags !== undefined) {
+      await note(
+        flags.length === 0
+          ? "Starting it without flags"
+          : `Starting it with ${flags.join(" ")}`
       )
     }
     const image = revision?.image ?? databaseImage(container)
@@ -727,7 +741,7 @@ export class DatabaseDriver {
     await onPhase("creating_container")
     await traceRelayPromise(
       "relay.databases.replaceContainer",
-      () => this.#replaceContainer(container, limits, revision),
+      () => this.#replaceContainer(container, limits, revision, flags),
       { "relay.database_id": databaseId }
     )
     return this.#required(databaseId)
@@ -807,11 +821,16 @@ export class DatabaseDriver {
     container: DatabaseContainerInspect,
     limits: ResourceLimits,
     /** What a newer revision of its Brick runs, in place of what it has. */
-    revision?: DatabaseRevision
+    revision?: DatabaseRevision,
+    /** Flags its server starts with, in place of those it has. */
+    newFlags?: ReadonlyArray<string>
   ): Promise<void> {
     const recorded = container.Config.Labels ?? {}
-    // The old container's labels, or those its new revision gives it.
-    const labels = revision?.labels ?? recorded
+    // The old container's labels, or those its new revision gives it, with
+    // the flags it starts with from now on.
+    const { [FLAGS_LABEL]: _flags, ...given } = revision?.labels ?? recorded
+    const flags = newFlags ?? recordedFlags(recorded)
+    const labels = { ...given, ...flagsLabel(flags) }
     const id = databaseIdOf(labels)
     const engine = databaseEngineSchema.parse(
       requiredLabel(labels, "kiln.database.engine")
@@ -838,9 +857,12 @@ export class DatabaseDriver {
       }
       await Effect.runPromise(
         createContainer(docker, {
+          // Its flags come after its Brick's command, and Kiln's own for
+          // TLS after those, so a flag never takes the gate's certificate
+          // away.
           command: tls
-            ? withTls(engine, spec.command)
-            : [...(spec.command ?? [])],
+            ? withTls(engine, [...(spec.command ?? []), ...flags])
+            : [...(spec.command ?? []), ...flags],
           env: revision?.environment ?? containerEnvironment(container),
           healthcheck: databaseHealthcheck(
             engine,
@@ -1567,6 +1589,7 @@ export class DatabaseDriver {
       status,
       supportsImportExport: databaseEngineSupportsLogicalBackups(engine),
       variables: savedAnswers(labels),
+      flags: recordedFlags(labels),
     })
   }
 
@@ -2274,6 +2297,29 @@ function recordedSpec(
   }
 }
 
+// Its flags, as its label keeps them: none without one, or for one that
+// can't be read.
+const FLAGS_LABEL = "kiln.database.flags"
+
+function flagsLabel(flags: ReadonlyArray<string>): Record<string, string> {
+  return flags.length === 0 ? {} : { [FLAGS_LABEL]: JSON.stringify(flags) }
+}
+
+function recordedFlags(
+  labels: Record<string, string | undefined>
+): Array<string> {
+  const recorded = labels[FLAGS_LABEL]
+  if (recorded === undefined) return []
+  const parsed = Result.getOrElse(
+    Result.try(() => JSON.parse(recorded) as unknown),
+    () => null
+  )
+  return Array.isArray(parsed) &&
+    parsed.every((part): part is string => typeof part === "string")
+    ? parsed
+    : []
+}
+
 function recordedCommand(
   labels: Record<string, string | undefined>
 ): ReadonlyArray<string> | undefined {
@@ -2314,8 +2360,9 @@ async function waitUntilReady(
       engine.inspectContainer<DatabaseContainerInspect>(container)
     )
     if (!state.Running) {
+      const said = await lastWords(engine, container)
       throw new Error(
-        state.Error || `Database exited with code ${state.ExitCode}`
+        `${state.Error || `Database exited with code ${state.ExitCode}`}${said ? `: ${said}` : ""}`
       )
     }
     if (!state.Health || state.Health.Status === "healthy") return
@@ -2325,6 +2372,25 @@ async function waitUntilReady(
     await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS))
   }
   throw new Error("Database did not become ready within 3 minutes")
+}
+
+// What a database that exited last said, as a flag it doesn't know: its
+// last lines, without Docker's timestamps. Empty when they can't be read.
+async function lastWords(
+  engine: DockerEngine,
+  container: string
+): Promise<string> {
+  const output = await Effect.runPromise(
+    engine
+      .containerLogs(container, { maxBytes: 64 * 1024, tail: 3, tty: false })
+      .pipe(Effect.orElseSucceed(() => ({ stderr: "", stdout: "" })))
+  )
+  return `${output.stdout}\n${output.stderr}`
+    .split("\n")
+    .map((line) => line.replace(/^\S+Z\s/u, "").trim())
+    .filter((line) => line.length > 0)
+    .join(" / ")
+    .slice(0, 500)
 }
 
 function promiseResult<TResult>(run: () => Promise<TResult>) {

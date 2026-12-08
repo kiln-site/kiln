@@ -52,6 +52,7 @@ const offeredBy: Partial<Record<string, ReadonlyArray<InstanceKind>>> = {
   console: ["server"],
   startup: ["server"],
   ports: ["server", "app"],
+  flags: ["database"],
 }
 
 /**
@@ -70,8 +71,8 @@ export function wrongKind(
     code: "not_found",
     message: `${info.id} is ${aNoun(info.kind)}, not ${aNoun(expected)}.`,
     detail:
-      offering.length === 1 && offering[0] === "server"
-        ? `Only a game server has \`${verb}\`.`
+      offering.length === 1 && offering[0] !== undefined
+        ? `Only ${aNoun(offering[0])} has \`${verb}\`.`
         : own
           ? `Run \`kiln ${own} ${verb} ${info.id}\` or \`kiln ${verb} ${info.id}\`.`
           : `Run \`kiln ${verb} ${info.id}\`.`,

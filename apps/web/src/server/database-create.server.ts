@@ -56,6 +56,8 @@ export interface CreateDatabaseInput {
   username?: string
   /** Its Brick's answers, such as its version. */
   variables?: Readonly<Record<string, BrickVariableValue>>
+  /** What its engine's server starts with after its Brick's command. */
+  flags?: ReadonlyArray<string>
 }
 
 const cancelledSchema = z.object({ cancelled: z.boolean() })
@@ -202,6 +204,7 @@ export async function createDatabaseHandler(
           recipeDefinition: definition,
           username,
           variables: data.variables ?? {},
+          flags: data.flags ?? [],
         },
         30_000,
         subject

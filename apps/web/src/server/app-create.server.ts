@@ -75,7 +75,7 @@ export interface CreateAppInput {
   database?:
     | (Pick<
         CreateDatabaseInput,
-        "brick" | "databaseName" | "username" | "variables"
+        "brick" | "databaseName" | "flags" | "username" | "variables"
       > & { kind: "new"; name?: string | undefined })
     | { id: string; kind: "existing" }
   // The same for every try of one create, so a retry gets the same IDs.
@@ -418,6 +418,7 @@ async function createAppHandler(
         relayId: relay.id,
         username: data.database.username,
         variables: data.database.variables,
+        flags: data.database.flags,
       },
       caller
     )

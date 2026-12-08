@@ -114,6 +114,7 @@ export const kilnDatabaseCreateInput = (
     : { databaseName: database.databaseName }),
   ...(database.username === undefined ? {} : { username: database.username }),
   variables: database.inputs,
+  ...(database.flags === undefined ? {} : { flags: database.flags }),
 })
 
 /**

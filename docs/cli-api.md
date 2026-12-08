@@ -257,6 +257,15 @@ server's page disconnects a database through `instance.database.disconnect`
 too; the CLI has the database's side alone. A database's credentials,
 connection string, and dump export and import are the pages' alone.
 
+A database's server flags are its info's `flags`, and are set on create
+(`flags`) and changed whole by `PUT /instances/:id/flags`
+(`{ flags: [...] }`, empty for none), which runs `database.flags.update`
+as its Info page does: a deploy with them, which takes the database's
+`instance.deploy` and answers once its new container is ready, or put back
+with the flags it had. Another kind's ID is refused by name. Each flag is
+checked as a Kiln file's are (`databaseFlagsIssue`): the first starts with
+a dash, none is empty or has a control character.
+
 A hostname and a path, in a request to add one or naming one to change,
 remove or star, are taken as a web route's are saved: both trimmed, the hostname
 lowercased while a path keeps its case, and refused as invalid when they

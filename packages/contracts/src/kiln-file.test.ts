@@ -142,6 +142,23 @@ describe("readKilnFile", () => {
     })
   })
 
+  it("reads the flags a database starts with, and refuses what would run in its server's place", () => {
+    const flags = ["--mysql-native-password=ON", "--sql-mode="]
+    const file = read({ databases: { main: { brick: "mysql", flags } } })
+    assert.deepEqual(file.databases.main?.flags, flags)
+    for (const given of [
+      ["sh", "-c", "id"],
+      ["--sql-mode=\n--init-file=/tmp/x"],
+      [""],
+      Array.from({ length: 65 }, (_, index) => `--flag-${index}`),
+    ]) {
+      assert.isNotNull(
+        problem({ databases: { main: { brick: "mysql", flags: given } } }),
+        JSON.stringify(given)
+      )
+    }
+  })
+
   it("refuses what a database can't give, or a variable set twice", () => {
     const databases = { main: { brick: "mysql" } }
     for (const connect of [

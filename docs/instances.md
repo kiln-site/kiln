@@ -72,7 +72,9 @@ Kiln's own, replacing the mclo.gs upload game servers have now.
 - **Game server**: a console for its output. Its Logs page lists its
   deployments, as a database's and an App's do beside their output.
 - **Database**: the viewer in place of files, and import and export. An
-  engine without a viewer has neither a viewer nor files.
+  engine without a viewer has neither a viewer nor files. Its server
+  flags, which its server starts with after its Brick's command, kept on
+  its container's labels and changed by deploying it again.
 - **App**: volumes, and its source.
 - **Tunnel**: the instances connected through it, and the names they have
   there.
