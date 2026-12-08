@@ -1083,11 +1083,11 @@ kiln logs <id> --follow
 Only a game server keeps a console history; another kind's `logs` without
 `--follow` is refused with a message saying to follow it. Any instance's log
 can be followed with `--follow` (`-f`), which prints what the log holds so
-far, up to `--limit` lines (with `--json` too), then each new line until
-interrupted. When the log comes again whole, after a reconnect or once it
-was replaced, the CLI prints what follows the last line it showed, or a
-marker and the latest `--limit` lines when that line isn't there; `--json`
-passes that `reset` event on whole.
+far, up to `--limit` lines (with `--json` too, as a `history` event), then
+each new line until interrupted. Each line prints once. When a new log
+replaces it, such as a new deployment's or a container's that started
+again, the CLI prints a `--- New log: ... ---` marker and the new log's
+latest `--limit` lines; `--json` passes that on as a `reset` event.
 
 Send a one-line console command to a game server:
 

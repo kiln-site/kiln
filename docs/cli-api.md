@@ -103,7 +103,12 @@ its gateways as the Tunnels page shows them (`requireTunnelVisible`).
 
 A followed log (`/instances/:id/logs/stream`) holds a subscription to the
 Relay's console for as long as the request lasts: it belongs to the
-request's scope, which closes it however the request ends. A history
+request's scope, which closes it however the request ends. The Relay
+starts each log with its newest lines and sends its older ones after,
+newest first; Hearth gathers them into the one batch the CLI is sent first
+(`history`, up to `?limit=` lines), drops older lines that come later, and
+sends a `reset` only when a new log replaces it, such as a new deployment's
+(`followedLog`, `server/cli-api/followed-log.server.ts`). A history
 (`/instances/:id/logs`) is a game server's alone, since only its Relay keeps
 one; another kind's log is followed instead.
 

@@ -275,8 +275,10 @@ export const CliLogs = Schema.Struct({
 })
 
 /**
- * One line of a followed log: what it had so far (`history`), all of it
- * again after the log was replaced (`reset`), or a new line.
+ * What a followed log sends: its latest lines when following starts
+ * (`history`), then each new line. A `reset` is a new log that replaced it,
+ * such as a new deployment's or a container's that started again, with its
+ * latest lines; lines already sent are never sent again.
  */
 export const CliLogEvent = Schema.Union([
   Schema.Struct({
