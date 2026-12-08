@@ -196,8 +196,19 @@ directory must be writable. It updates only the CLI, not Hearth, Relays, or serv
 
 npm users can also reinstall through their package manager. `kiln --version` is
 the executable version; npm's package metadata is unchanged by a GitHub update.
-Missing release assets can mean publication is still running; retry after the
-CLI release jobs finish. Failed downloads preserve the current executable.
+On a terminal it shows what it is doing (checking, downloading with progress,
+verifying, installing) on stderr; `--json` and redirected output show none.
+
+A Kiln release goes out before its CLI binaries are built. When the newest
+release has no binary for this platform, `kiln update` installs the newest
+release that has one and warns which was passed over (`missing` in `--json`);
+when no newer release has one, it fails with `cli_update_unavailable`. Both say
+whether that release's build is still running (retry in a few minutes) or
+failed (a later release will include it), with a link to the build. Other
+codes: `cli_update_check_failed` (GitHub's release list could not be read,
+including its rate limit), `cli_update_download_failed`, `cli_update_running`
+(another update holds the lock), and `cli_update_failed` (verification or the
+installation directory). Failed updates preserve the current executable.
 Windows retains the previous running executable as `.old` until a later update.
 
 ## Resolve an instance

@@ -119,6 +119,7 @@ function renderJson(error: CliCommandError): string {
       retryable: error.retryable,
       ...(error.requestId ? { requestId: error.requestId } : {}),
       ...(detail ? { detail } : {}),
+      ...(error.hint ? { hint: error.hint } : {}),
     },
   })}\n`
 }
@@ -129,7 +130,9 @@ function renderHuman(error: CliCommandError): string {
   details(error).forEach((detail, index) => {
     lines.push(`${index === 0 ? "Cause" : "Caused by"}: ${detail}`)
   })
-  if (error.retryable) {
+  if (error.hint) {
+    lines.push(`Hint: ${error.hint}`)
+  } else if (error.retryable) {
     lines.push("Hint: This operation may succeed if retried.")
   }
   if (
@@ -140,6 +143,53 @@ function renderHuman(error: CliCommandError): string {
   }
   return `${lines.join("\n")}\n`
 }
+
+const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+
+/**
+ * Runs a long command with one line on the terminal's stderr saying what it
+ * is doing, redrawn in place and erased before its answer prints. `show`
+ * changes the line; with `--json` or no terminal nothing is drawn.
+ */
+export const withStatus = <A, E, R>(
+  run: (show: (text: string) => void) => Effect.Effect<A, E, R>
+) =>
+  Effect.gen(function* () {
+    const stream = process.stderr
+    if ((yield* Json) || !stream.isTTY) return yield* run(() => undefined)
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        let text = ""
+        let frame = 0
+        const draw = () => {
+          if (text === "") return
+          // A line wider than the terminal wraps, and `\r` then redraws only
+          // its last row.
+          const width = Math.max((stream.columns || 80) - 3, 1)
+          const shown =
+            text.length > width ? `${text.slice(0, width - 1)}…` : text
+          stream.write(`\r\x1b[2K${spinner[frame]} ${shown}`)
+          frame = (frame + 1) % spinner.length
+        }
+        // Redrawn on a timer, so a download's progress costs one write a tick.
+        const timer = setInterval(draw, 80)
+        timer.unref()
+        return {
+          show: (next: string) => {
+            const first = text === ""
+            text = next
+            if (first) draw()
+          },
+          clear: () => {
+            clearInterval(timer)
+            if (text !== "") stream.write("\r\x1b[2K")
+          },
+        }
+      }),
+      (status) => run(status.show),
+      (status) => Effect.sync(status.clear)
+    )
+  })
 
 // Human output.
 

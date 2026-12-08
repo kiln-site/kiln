@@ -19,7 +19,8 @@ export const exitCodes = {
 /**
  * Every way a command fails, whatever failed: Hearth's refusal, the network,
  * an answer the CLI can't read, or the command line itself. `code` is stable
- * for scripts; `message` and `detail` are for people.
+ * for scripts; `message`, `detail` and `hint` (what to do about it) are for
+ * people.
  */
 export class CliCommandError extends Schema.TaggedError<CliCommandError>()(
   "CliCommandError",
@@ -30,6 +31,7 @@ export class CliCommandError extends Schema.TaggedError<CliCommandError>()(
     exitCode: Schema.Number,
     requestId: Schema.optional(Schema.String),
     detail: Schema.optional(Schema.String),
+    hint: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {}
@@ -39,6 +41,7 @@ export function commandError(input: {
   code: string
   detail?: string
   exitCode?: number
+  hint?: string
   message: string
   requestId?: string
   retryable?: boolean
@@ -50,6 +53,7 @@ export function commandError(input: {
     exitCode: input.exitCode ?? exitCodes.failure,
     ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
     ...(input.detail === undefined ? {} : { detail: input.detail }),
+    ...(input.hint === undefined ? {} : { hint: input.hint }),
     ...(input.cause === undefined ? {} : { cause: input.cause }),
   })
 }
