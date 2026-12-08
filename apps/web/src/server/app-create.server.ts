@@ -446,6 +446,8 @@ async function createAppHandler(
     id: made.id,
     observedState: made.observedState,
     relayId: relay.id,
+    /** The volumes made for the folders its Brick keeps. */
+    volumes: data.volumes.map(({ id, name }) => ({ id, name })),
     /** Where its Brick says its website answers. */
     web: deploys.web,
   }

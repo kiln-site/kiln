@@ -901,6 +901,19 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           relayId: created.relayId,
           state: created.observedState,
           databaseId: created.databaseId,
+          databases:
+            created.databaseId === null
+              ? []
+              : [
+                  {
+                    id: created.databaseId,
+                    key: null,
+                    made: database?.kind === "new",
+                  },
+                ],
+          volumes: created.volumes,
+          groupId: null,
+          routes: [],
           deployError: failureFor(
             created.deployFailure,
             "Its first deployment could not be asked for."
@@ -945,7 +958,12 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           name: input.name,
           relayId: created.relayId,
           state: created.observedState,
-          databaseId: null,
+          // The first its file names, as an App from a Brick has one.
+          databaseId: created.databases[0]?.id ?? null,
+          databases: created.databases,
+          volumes: created.volumes,
+          groupId: created.groupId,
+          routes: created.routes,
           // Asked for as its source is saved.
           deployError: null,
           groupError: failureFor(

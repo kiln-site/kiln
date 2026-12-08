@@ -1196,15 +1196,41 @@ export const CliCreateKilnFileAppRequest = Schema.Struct({
 
 /**
  * Made, whether or not its source could be saved, its first deployment
- * asked for, or the routes its Kiln file says saved: each says why it
- * wasn't.
+ * asked for, the routes its Kiln file says saved, or a group made: each
+ * says why it wasn't. What was made or connected with it is answered by
+ * the IDs that find each again.
  */
 export const CliCreatedApp = Schema.Struct({
   id: InstanceId,
   name: Name,
   relayId: InstanceId,
   state: State,
+  // The database it was made connected to; with several, the first its
+  // Kiln file names. Null for none. Every one is in `databases`.
   databaseId: Schema.NullOr(InstanceId),
+  // Every database it was made connected to: one made with it (`made`), or
+  // one already on its Relay. `key` is what its Kiln file calls it; null
+  // for an App made from a Brick.
+  databases: Schema.Array(
+    Schema.Struct({
+      id: InstanceId,
+      key: Schema.NullOr(Schema.String),
+      made: Schema.Boolean,
+    })
+  ),
+  // The volumes made for it, by ID, as `kiln volumes` names them.
+  volumes: Schema.Array(Schema.Struct({ id: Schema.String, name: Name })),
+  // The group it and the databases made with it were put in; null when
+  // none was made, and with `groupError` when one couldn't be.
+  groupId: Schema.NullOr(InstanceId),
+  // The web routes its Kiln file says, as saved; none when `routeError`
+  // says why, as `kiln domains` names them.
+  routes: Schema.Array(
+    Schema.Struct({
+      hostname: Schema.String,
+      path: Schema.NullOr(Schema.String),
+    })
+  ),
   deployError: Schema.NullOr(Schema.String),
   groupError: Schema.NullOr(Schema.String),
   routeError: Schema.NullOr(Schema.String),
