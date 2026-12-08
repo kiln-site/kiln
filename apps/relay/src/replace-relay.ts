@@ -1,6 +1,6 @@
 // Run by the installer from the Relay image it downloaded, in a short-lived
 // container with the Relay's volumes, whenever it finds a Relay already
-// installed: `replace-relay.mjs <container> <image>` replaces that Relay
+// installed: `kiln-relay replace <container> <image>` replaces that Relay
 // with one from this image, keeping its settings and data. Lines starting
 // `kiln:` say why it didn't, for the installer to show.
 import { Effect } from "effect"

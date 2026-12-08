@@ -1,6 +1,6 @@
 import { access, constants, readFile, rm, stat } from "node:fs/promises"
 import { hostname } from "node:os"
-import { dirname, extname, join } from "node:path"
+import { join } from "node:path"
 import type { RelayHostFiles, RelayHostFilesMount } from "@workspace/contracts"
 import { Effect, Schedule } from "effect"
 
@@ -8,6 +8,7 @@ import type { RelayConfig } from "./config.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
 import { RelayRefusalError } from "./effect/errors.js"
 import { recoverPromise } from "./effect/promise.js"
+import { relayRoleCommand } from "./relay-executable.js"
 import {
   isDockerGeneratedHostname,
   networkAliases,
@@ -91,16 +92,11 @@ export class HostFiles {
     await Effect.runPromise(
       this.#engine.removeContainer(this.#helperName, { force: true })
     )
-    // Beside the Relay's own entry, which is TypeScript in development.
-    const main = process.argv[1] ?? ""
-    const development = extname(main) === ".ts"
-    const entry = join(dirname(main), `host-files-helper${extname(main)}`)
     const helper = await Effect.runPromise(
       this.#engine.createContainer(this.#helperName, {
         // The Relay's own image and volumes, so the helper runs this code.
         Image: relay.Image,
-        Entrypoint: [process.execPath],
-        Cmd: [...(development ? ["--import", "tsx"] : []), entry],
+        ...relayRoleCommand("host-files-helper"),
         WorkingDir: process.cwd(),
         Env: [
           `KILN_HOST_FILES_RELAY=${relay.Id}`,

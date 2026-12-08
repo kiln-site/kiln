@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { availableParallelism, hostname, loadavg } from "node:os"
-import { dirname, extname, join, relative } from "node:path"
+import { join, relative } from "node:path"
 import { promisify } from "node:util"
 import {
   relaySecurityInventoryChunkBytes,
@@ -31,6 +31,7 @@ import type { RelayConfig } from "./config.js"
 import { DockerEngine, type DockerContainerInspect } from "./docker-engine.js"
 import { promiseEffect, recoverPromise } from "./effect/promise.js"
 import { kilnContainerOwner } from "./kiln-containers.js"
+import { relayRoleCommand } from "./relay-executable.js"
 import { relayOwnerLabels, relayOwnsLabels } from "./relay-resources.js"
 
 // Inventories the software on the Relay's host and in the images its
@@ -358,13 +359,14 @@ export class SecurityInventory {
           )
         )
       )
-    // Beside the Relay's own entry, which is TypeScript in development.
-    const main = process.argv[1] ?? ""
-    const development = extname(main) === ".ts"
-    const entry = join(
-      dirname(main),
-      `security-inventory-helper${extname(main)}`
-    )
+    // Node's heap stays within the helper's memory. This replaces the
+    // Relay's own options, so they come along.
+    const helperNodeOptions = [
+      process.env.NODE_OPTIONS,
+      `--max-old-space-size=${HELPER_HEAP_MEGABYTES}`,
+    ]
+      .filter(Boolean)
+      .join(" ")
     const scan = async (): Promise<
       | { readonly meta: InventoryMeta; readonly status: "ready" }
       | Exclude<RelaySecurityInventoryResponse, { status: "ready" }>
@@ -374,13 +376,9 @@ export class SecurityInventory {
         Effect.runPromise(
           this.#engine.createContainer(helperName, {
             Image: relay.Image,
-            // Node from the Relay's own image runs Syft, then slims its
-            // output, both within the helper's caps.
-            Entrypoint: [process.execPath],
-            Cmd: [
-              ...(development ? ["--import", "tsx"] : []),
-              `--max-old-space-size=${HELPER_HEAP_MEGABYTES}`,
-              entry,
+            // The Relay's own image runs Syft, then slims its output, both
+            // within the helper's caps.
+            ...relayRoleCommand("security-inventory-helper", [
               "scan",
               target.kind === "host"
                 ? `dir:${HOST_ROOT}`
@@ -392,9 +390,10 @@ export class SecurityInventory {
               target.kind === "host"
                 ? this.#config.nodeName || "host"
                 : target.image || target.imageId,
-            ],
+            ]),
             WorkingDir: process.cwd(),
             Env: [
+              `NODE_OPTIONS=${helperNodeOptions}`,
               "SYFT_CHECK_FOR_APP_UPDATE=false",
               // Packages, not every file's digest.
               "SYFT_FILE_METADATA_SELECTION=none",

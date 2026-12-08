@@ -133,7 +133,7 @@ ARG SOURCE_COMMIT
 # repository-rename compatibility check. io.kiln.relay.features names what
 # the installer can ask of this Relay: ip-certificates, a Let's Encrypt
 # certificate for an IP address behind its Traefik; control-dial, a Relay
-# that connects to Kiln itself; replace, dist/src/replace-relay.mjs, which
+# that connects to Kiln itself; replace, `kiln-relay replace`, which
 # replaces a Relay already installed with this image.
 ARG KILN_IMAGE_SOURCE=https://github.com/kiln-site/hearth
 LABEL org.opencontainers.image.source="${KILN_IMAGE_SOURCE}" \
@@ -148,4 +148,6 @@ EXPOSE 4100 2022
 # interval lets the self-updater see a replacement become healthy quickly.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --start-interval=1s --retries=3 \
   CMD ["/usr/local/bin/kiln-relay-healthcheck"]
-CMD ["dist/src/index.mjs"]
+# Node's entrypoint runs the Relay as `kiln-relay` with no role. Older
+# Relays update by starting dist/src/updater.mjs with the same entrypoint.
+CMD ["/usr/local/bin/kiln-relay"]

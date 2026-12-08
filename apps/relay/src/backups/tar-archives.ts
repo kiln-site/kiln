@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { hostname } from "node:os"
-import { dirname, extname, join } from "node:path"
 import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { constants as zlibConstants, createGunzip, createGzip } from "node:zlib"
@@ -17,6 +16,7 @@ import {
 import type { RelayConfig } from "../config.js"
 import type { DockerEngine } from "../docker-engine.js"
 import { RelayBackupError } from "../effect/errors.js"
+import { helpersInDevelopment, relayRoleCommand } from "../relay-executable.js"
 import { relayOwnerLabels, relayOwnsLabels } from "../relay-resources.js"
 import { backupPathIsExcluded } from "./exclude.js"
 import {
@@ -907,7 +907,8 @@ async function withHelper<A>(
     engine.createContainer(
       name,
       helperBody(config, relay, source, {
-        cmd: ["-e", ""],
+        // Never started: Docker mounts what it's created with.
+        command: relayRoleCommand("tar-restore-helper"),
         readOnly: options.readOnly,
       })
     )
@@ -954,14 +955,6 @@ async function readOneFile(
   }
 }
 
-/**
- * Whether the Relay runs from its source, whose helpers are of a stock image
- * and find its code and tools in what development mounts into it.
- */
-export function helpersInDevelopment(): boolean {
-  return extname(process.argv[1] ?? "") === ".ts"
-}
-
 // Runs one step of swapping a restore in, in a helper of its own.
 async function runStep(
   config: RelayConfig,
@@ -973,20 +966,20 @@ async function runStep(
 ): Promise<void> {
   const relay = await relayContainer(config, engine)
   const name = helperName(config)
-  const main = process.argv[1] ?? ""
-  const development = helpersInDevelopment()
-  const entry = join(dirname(main), `tar-restore-helper${extname(main)}`)
-  const cmd = [
-    ...(development ? ["--import", "tsx"] : []),
-    entry,
-    step,
-    staging,
-    ...(root ? [String(root.uid), String(root.gid), String(root.mode)] : []),
-  ]
   const run = Effect.gen(function* () {
     const helper = yield* engine.createContainer(
       name,
-      helperBody(config, relay, source, { cmd, development, readOnly: false })
+      helperBody(config, relay, source, {
+        command: relayRoleCommand("tar-restore-helper", [
+          step,
+          staging,
+          ...(root
+            ? [String(root.uid), String(root.gid), String(root.mode)]
+            : []),
+        ]),
+        development: helpersInDevelopment(),
+        readOnly: false,
+      })
     )
     const exited = yield* Effect.forkChild(
       engine.waitContainer(helper.Id, "next-exit")
@@ -1029,9 +1022,12 @@ export function helperBody(
       readonly source: string
       readonly target: string
     }>
-    readonly cmd: ReadonlyArray<string>
+    /** What it runs, of the Relay's image. */
+    readonly command: {
+      readonly Cmd: ReadonlyArray<string>
+      readonly Entrypoint: ReadonlyArray<string>
+    }
     readonly development?: boolean
-    readonly entrypoint?: string
     readonly env?: NodeJS.ProcessEnv
     /** Null leaves it without a limit. */
     readonly memoryBytes?: number | null
@@ -1046,8 +1042,8 @@ export function helperBody(
       : (options.memoryBytes ?? 0)
   return {
     Image: relay.Image,
-    Entrypoint: [options.entrypoint ?? process.execPath],
-    Cmd: options.cmd,
+    Entrypoint: [...options.command.Entrypoint],
+    Cmd: [...options.command.Cmd],
     Env: Object.entries(options.env ?? {}).map(
       ([name, value]) => `${name}=${value}`
     ),

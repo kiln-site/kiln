@@ -28,6 +28,7 @@ import { Clock, Effect, Schedule, Semaphore } from "effect"
 import { runContainer } from "./docker-container-spec.js"
 import { DockerEngine, isDockerNotFound } from "./docker-engine.js"
 import { RelayNotFoundError, RelaySystemUpdateError } from "./effect/errors.js"
+import { RELAY_EXECUTABLE } from "./relay-executable.js"
 import {
   KILN_INSTALLATION_LABEL,
   kilnComponent,
@@ -1199,7 +1200,9 @@ function launchBatchHelperEffect(
     runContainer(
       engine,
       {
-        command: ["dist/src/updater.mjs"],
+        // The new release's updater, which always runs from its image.
+        command: ["updater"],
+        entrypoint: RELAY_EXECUTABLE,
         env: {
           KILN_UPDATE_DATA_DIR: input.operationsDirectory,
           KILN_UPDATE_BATCH_ID: input.batchId,

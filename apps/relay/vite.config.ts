@@ -60,8 +60,10 @@ export default defineConfig({
       onlyBundle: ["@effect/sql-sqlite-node", "cron-parser", "effect", "luxon"],
     },
     // Named so outputs keep their dist/src paths: older Relays start
-    // dist/src/updater.mjs from a new image during self-update.
+    // dist/src/updater.mjs from a new image during self-update. The rest
+    // run as roles of src/kiln-relay.
     entry: {
+      "src/kiln-relay": "src/kiln-relay.ts",
       "src/index": "src/index.ts",
       "src/updater": "src/updater.ts",
       "src/backup-password": "src/backup-password.ts",

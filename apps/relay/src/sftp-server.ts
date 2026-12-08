@@ -106,6 +106,19 @@ export async function attachSftpServer(options: {
   const connections = new Set<Connection>()
   const server = new Server(
     {
+      // Of the client's ciphers, the first the server has is used, so
+      // chacha20-poly1305, which clients list first, is left out rather
+      // than put last: without ssh2's optional native binding, which the
+      // Relay's image doesn't build, it authenticates through a WebAssembly
+      // module, far slower than AES-GCM and AES-CTR, which every SFTP client
+      // has too.
+      algorithms: {
+        cipher: {
+          append: [],
+          prepend: [],
+          remove: "chacha20-poly1305@openssh.com",
+        },
+      },
       hostKeys: [hostKey],
       ident: "kiln-relay",
       keepaliveCountMax: 3,
