@@ -403,17 +403,15 @@ The development stack builds the gate into the tools volume with its
 
 ## Memory reporting
 
-Each snapshot includes the Relay's own memory, separate from the host totals.
-The Relays page shows the process's resident memory in the Memory column, and
-the container, cache and kernel readings in its tooltip.
+The Relay reports its own memory, separate from the host totals, as
+`relay.memory.*` OpenTelemetry gauges once a minute when metrics export is
+configured. Hearth doesn't show it; read it in Grafana.
 
-| Reading      | Source                         | Meaning                                                                                                                                      |
-| ------------ | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Process      | `process.memoryUsage()`        | The Relay's own process: resident memory (RSS), JavaScript heap, and native buffers.                                                         |
-| Container    | cgroup v2 `memory.current`     | Everything charged to the Relay container, including page cache.                                                                             |
-| Cache        | `memory.stat` `file`           | Page cache charged to the container, mostly from reading files for backups and downloads. The kernel reclaims it under memory pressure.      |
-| Kernel       | `memory.stat` `kernel`         | Kernel memory charged to the container, including the inode and directory caches from scanning server directories. Some kernels report none. |
-| Docker stats | Container minus inactive cache | What `docker stats` and tools built on it, such as Beszel, report.                                                                           |
+| Reading   | Source                     | Meaning                                                                                                                                 |
+| --------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Process   | `process.memoryUsage()`    | The Relay's own process: resident memory (RSS), JavaScript heap, and native buffers.                                                    |
+| Container | cgroup v2 `memory.current` | Everything charged to the Relay container, including page cache.                                                                        |
+| Cache     | `memory.stat` `file`       | Page cache charged to the container, mostly from reading files for backups and downloads. The kernel reclaims it under memory pressure. |
 
 Container memory therefore overstates what the Relay holds. To judge the Relay
 itself, look at process memory; to judge pressure on the host, look at
@@ -421,12 +419,7 @@ container memory minus cache.
 
 Container readings need cgroup v2 and Docker's default private cgroup
 namespace. Outside a container, on cgroup v1, or with `--cgroupns=host`, only
-process memory is shown. Relays that predate memory reporting show
-`Not reported`.
-
-Hearth reads these values from its live Relay connection, so the column adds no
-Relay requests. When OpenTelemetry export is configured, the Relay also reports
-`relay.memory.*` gauges once a minute:
+the process gauges are exported.
 
 | Metric                                                                                                                         | Meaning                                                                                                                                                                       |
 | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -437,11 +430,10 @@ Relay requests. When OpenTelemetry export is configured, the Relay also reports
 | `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                               |
 | `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Relay's executable. Linux only. |
 
-Every gauge but `relay.memory.rss.peak` is sampled around the moment of the
-report (container readings can be a few seconds older), so they can be
-compared with each other. Resident anonymous memory that stays well above
-`heap_physical` plus `external` across several reports points at native
-allocations V8 doesn't track.
+Every gauge but `relay.memory.rss.peak` is read at the moment of the report,
+so they can be compared with each other. Resident anonymous memory that stays
+well above `heap_physical` plus `external` across several reports points at
+native allocations V8 doesn't track.
 
 ## Capacity metrics
 

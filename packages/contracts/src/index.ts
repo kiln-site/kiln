@@ -2578,40 +2578,6 @@ export const relayNodeCapabilitySchema = z.enum([
   "tailscale-staged-removal",
 ])
 
-const relayMemoryBytesSchema = z.number().int().nonnegative()
-
-/**
- * Memory used by the Relay itself, separate from the host totals in
- * `RelayNode.memory`. `process` is the Relay's Node.js process. `container` is
- * the Relay container's cgroup v2 accounting, which also counts page cache the
- * kernel charged to the Relay (for example from walking server directories or
- * reading files for backups); that cache is reclaimable, so it is reported as
- * `fileBytes` rather than folded into the process numbers. `container` is null
- * when the Relay is not in a cgroup v2 container or the files are unreadable.
- */
-export const relayProcessMemorySchema = z.object({
-  process: z.object({
-    rssBytes: relayMemoryBytesSchema,
-    heapUsedBytes: relayMemoryBytesSchema,
-    heapTotalBytes: relayMemoryBytesSchema,
-    externalBytes: relayMemoryBytesSchema,
-    arrayBuffersBytes: relayMemoryBytesSchema,
-  }),
-  container: z
-    .object({
-      /** `memory.current`: everything charged to the cgroup. */
-      usedBytes: relayMemoryBytesSchema,
-      /** `memory.max`, or null when the cgroup is unlimited. */
-      limitBytes: relayMemoryBytesSchema.nullable(),
-      anonBytes: relayMemoryBytesSchema.nullable(),
-      fileBytes: relayMemoryBytesSchema.nullable(),
-      activeFileBytes: relayMemoryBytesSchema.nullable(),
-      inactiveFileBytes: relayMemoryBytesSchema.nullable(),
-      kernelBytes: relayMemoryBytesSchema.nullable(),
-    })
-    .nullable(),
-})
-
 /**
  * A Hearth or Relay update a Relay ran, from its own records. Its result
  * outlives the Hearth that asked for it, so a Hearth replaced mid-update
@@ -2692,8 +2658,6 @@ export const relayNodeSchema = z.object({
    */
   operatingSystem: z.string().min(1).max(200).optional(),
   connectedAt: z.string().datetime(),
-  /** Absent from Relays that predate memory reporting. */
-  relayMemory: relayProcessMemorySchema.optional(),
   /**
    * The Relay's own usage, sampled like a server's: its container's CPU and
    * memory, and everything Kiln keeps in the Relay's data directory measured
@@ -3813,7 +3777,6 @@ export type RelaySnapshotDelta = z.infer<typeof relaySnapshotDeltaSchema>
 export type RelayNode = z.infer<typeof relayNodeSchema>
 export type RelaySystemUpdate = z.infer<typeof relaySystemUpdateSchema>
 export type RelaySnapshot = z.infer<typeof relaySnapshotSchema>
-export type RelayProcessMemory = z.infer<typeof relayProcessMemorySchema>
 
 /**
  * Builds the control-plane portion of a Relay snapshot update. High-frequency
@@ -3942,7 +3905,6 @@ function relayNodeControlState(node: RelayNode) {
   const {
     cpu: _cpu,
     memory: _memory,
-    relayMemory: _relayMemory,
     relayResources: _relayResources,
     storage: _storage,
     uptimeSeconds: _uptimeSeconds,

@@ -114,10 +114,6 @@ import {
 import { IdentityName } from "@/components/identity-name"
 import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
-import {
-  RelayMemoryCell,
-  RelayMemoryValue,
-} from "@/components/relay-memory-cell"
 import { UserIdentity } from "@/components/user-identity"
 import { relaysCollectionOptions } from "@/lib/collections/relays"
 import { relayAddress } from "@/lib/relay-route"
@@ -595,25 +591,6 @@ function RelayTable({
           },
         }),
       }),
-      relayTableColumnHelper.display({
-        id: "memory",
-        header: "Memory",
-        enableSorting: false,
-        cell: ({ row }) => (
-          <RelayMemoryCell
-            connected={
-              row.original.instanceState.phase === "ready" &&
-              row.original.instanceState.observation.reachability ===
-                "connected"
-            }
-            relayId={row.original.id}
-          />
-        ),
-        meta: dataTableColumnMeta({
-          hideBelow: "lg",
-          width: "7.5rem",
-        }),
-      }),
       relayTableColumnHelper.accessor((relay) => relay.hostname, {
         id: "host",
         header: "Host / IP",
@@ -844,11 +821,6 @@ const RelayEditButton = React.memo(function RelayEditButton({
 // A pending Relay shows what its row will once accepted.
 const relayPendingCells: PendingInvitationCells = {
   relay: (invitation) => <PendingInvitationCard invitation={invitation} />,
-  memory: (invitation) => (
-    <span className={pendingRowDetailClassName}>
-      <RelayMemoryValue memory={invitation.relay?.memory} />
-    </span>
-  ),
   host: ({ relay }) =>
     relay ? (
       <DataTableTextCell

@@ -1091,11 +1091,9 @@ const retainedInstances = new Map<string, RelayInstance>()
 const snapshotHub = new RelaySnapshotHub(relaySnapshot)
 // Keep one shared snapshot sampler active so crash recovery does not depend on
 // a Hearth control connection. Interactive readers reuse the same cached loop.
-// It also records Relay memory metrics, throttled to once a minute.
-snapshotHub.subscribe(
-  ({ snapshot }) => reportRelayMemoryMetrics(snapshot.node.relayMemory),
-  false
-)
+// It also samples the Relay's own memory for its metrics, reported once a
+// minute.
+snapshotHub.subscribe(reportRelayMemoryMetrics, false)
 // Apps' and databases' usage, sampled as game servers' are, on the same
 // loop, so their history covers the same minutes.
 const workloadResources = new WorkloadResources(config, relayEngine)
