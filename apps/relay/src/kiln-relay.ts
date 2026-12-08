@@ -27,13 +27,16 @@ const roles: Record<
 // made, so this goes before any module that makes one.
 configureZod({ jitless: true })
 
-// Remove after one release: the last Relay release on Node starts the new
-// release's updater by its script path, with the image's entrypoint. A
-// replaced Relay itself starts with the image's own command.
-const name =
-  process.argv[2] === "dist/src/updater.mjs"
-    ? "updater"
-    : (process.argv[2] ?? "")
+// Script paths callers give the image's entrypoint. The last Relay release
+// on Node starts the new release's updater by its path; remove that after
+// one release. The installer runs replace-relay by its path, which every
+// Relay image answers to. A replaced Relay starts with the image's own
+// command.
+const scriptRoles: Partial<Record<string, keyof typeof roles>> = {
+  "dist/src/updater.mjs": "updater",
+  "dist/src/replace-relay.mjs": "replace",
+}
+const name = scriptRoles[process.argv[2] ?? ""] ?? process.argv[2] ?? ""
 const role = Object.hasOwn(roles, name)
   ? roles[name as keyof typeof roles]
   : undefined

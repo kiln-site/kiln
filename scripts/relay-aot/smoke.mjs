@@ -186,6 +186,11 @@ try {
     /^kiln: /mu
   )
   await expectOutput(
+    "dist/src/replace-relay.mjs runs replace, as the installer starts it",
+    [image, "dist/src/replace-relay.mjs"],
+    /^kiln: /mu
+  )
+  await expectOutput(
     "updater asks for its batch",
     [image, "updater"],
     /KILN_UPDATE_DATA_DIR is required/u
