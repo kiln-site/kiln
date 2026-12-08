@@ -107,7 +107,7 @@ const rssGauges = {
   ),
   file: memoryGauge(
     "relay.memory.rss.file",
-    "Relay process resident file-backed memory, mostly the Node binary and its libraries"
+    "Relay process resident file-backed memory, mostly its executable and libraries"
   ),
 }
 
