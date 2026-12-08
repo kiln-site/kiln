@@ -3059,7 +3059,8 @@ function unixMilliseconds(value: string): number {
   return Number(seconds) * 1_000 + Number(fraction.padEnd(9, "0").slice(0, 3))
 }
 
-const TAR_HELPER = /(?:^|\/)tar-restore-helper\.(?:mjs|js|ts)$/u
+// The role of the Relay executable a restore helper runs.
+const TAR_HELPER = /^tar-restore-helper$/u
 
 // The restore helper's steps, on a modelled volume; see
 // `../backups/tar-restore-steps.ts`, which they follow.

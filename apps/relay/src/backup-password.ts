@@ -12,7 +12,7 @@ import {
 import { readRecoveryCode } from "./recovery-code-input.js"
 
 // The last folder of where the repository is, so its whole path does too.
-const repositoryId = basename(process.argv[3] ?? "")
+const repositoryId = basename(process.argv[2] ?? "")
 if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(repositoryId)) {
   console.error(
     "Usage: kiln-relay backup-password <repository>; the recovery code is read from standard input"

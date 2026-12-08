@@ -364,7 +364,7 @@ The helper runs the Relay's own image, found through the Relay's container
 (`KILN_RELAY_CONTAINER` or its hostname), which every Relay running in
 Docker has without a pull. Apps and volumes can't be backed up by a Relay
 that doesn't run in Docker. The image is distroless, so a restore's steps
-run the Relay's own Node code (`tar-restore-helper`). Helpers have no
+run the Relay's own code (`kiln-relay tar-restore-helper`). Helpers have no
 network, run as root so files keep their owners, and are removed after
 each step, or at the Relay's next start.
 

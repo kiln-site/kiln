@@ -4,6 +4,33 @@ This document describes how the Relay runs on a host: how it talks to Docker,
 how Docker checks its health, and how to read its memory use. The Relay runs on
 every node, so its idle cost is paid once per host.
 
+## One executable
+
+Every entry into the Relay's image runs `/usr/local/bin/kiln-relay`
+(`apps/relay/src/kiln-relay.ts`). With no role it's the Relay, and the
+commands it doesn't know as roles, such as `platform`, `pair` and the
+settings commands, go to the Relay's own command line. A role runs one job
+on its own, with no Relay:
+
+| Role                        | Run by                                                                        |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `updater`                   | The Relay, from the new release's image, to replace itself or Hearth.         |
+| `replace`                   | The installer, to replace a Relay already installed with the image it pulled. |
+| `backup-password`           | People, to read an incremental backup's password from Kiln's recovery code.   |
+| `host-files-helper`         | The Relay, to recreate itself with the host's files mounted.                  |
+| `security-inventory-helper` | The Relay, to inventory the host or an image with Syft.                       |
+| `tar-restore-helper`        | The Relay, for each step of swapping a restored volume in.                    |
+
+A helper container runs the Relay's own image with
+`Entrypoint: ["/usr/local/bin/kiln-relay"]` and its role first in `Cmd`
+(`relayRoleCommand` in `apps/relay/src/relay-executable.ts`). In development
+the Relay runs from its source in a stock Node image, so its helpers run
+`node --import tsx src/kiln-relay.ts <role>` there instead. Roles run with
+zod set jitless, so nothing compiles code from strings.
+
+The image still has `dist/src/updater.mjs` beside the executable: a Relay
+from before this release starts the new release's updater by that path.
+
 ## Snapshot loop
 
 The Relay keeps one snapshot sampler running at all times, even without a

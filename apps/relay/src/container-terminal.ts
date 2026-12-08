@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto"
-import { createRequire } from "node:module"
 import type { Duplex } from "node:stream"
 
 import type {
@@ -15,7 +14,9 @@ import {
   terminalColors,
   terminalCursor,
 } from "@workspace/contracts"
-import type { ITerminalAddon, Terminal } from "@xterm/headless"
+import { SerializeAddon } from "@xterm/addon-serialize/lib/addon-serialize.mjs"
+import type { Terminal } from "@xterm/headless"
+import { Terminal as HeadlessTerminal } from "@xterm/headless/lib-headless/xterm-headless.mjs"
 import { Effect } from "effect"
 
 import type { RelayConfig } from "./config.js"
@@ -56,20 +57,6 @@ const PID_FILE_PREFIX = "/tmp/.kiln-terminal-"
 // the file only once it's gone, so a client that survives is found again.
 const HANG_UP_FUNCTION =
   'hang_up() { pid=$(cat "$1") || return 0; if kill -HUP "$pid" 2>/dev/null; then sleep 1; kill -KILL "$pid" 2>/dev/null; for _ in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done; fi; kill -0 "$pid" 2>/dev/null || rm -f "$1"; }'
-// Both packages ship UMD bundles that ESM loaders don't all unwrap the same
-// way, so they load through Node's own CommonJS loader.
-const require = createRequire(import.meta.url)
-const { Terminal: HeadlessTerminal } =
-  require("@xterm/headless") as typeof import("@xterm/headless")
-// Typed here: the addon's own typings import the browser @xterm/xterm,
-// which would bring DOM types into the Relay.
-interface SerializeAddon extends ITerminalAddon {
-  serialize(options?: { scrollback?: number }): string
-}
-const { SerializeAddon: HeadlessSerializeAddon } =
-  require("@xterm/addon-serialize") as {
-    SerializeAddon: new () => SerializeAddon
-  }
 
 // What a terminal session runs, and where.
 export interface TerminalSpec {
@@ -450,7 +437,7 @@ export class ContainerTerminals {
       rows: input.rows,
       scrollback: SCROLLBACK_LINES,
     })
-    const serializer = new HeadlessSerializeAddon()
+    const serializer = new SerializeAddon()
     screen.loadAddon(serializer)
     const session: TerminalSession = {
       appliedSeq: 0,

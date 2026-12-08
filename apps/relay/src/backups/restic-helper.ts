@@ -8,11 +8,11 @@ import { Effect, Fiber } from "effect"
 import type { RelayConfig } from "../config.js"
 import { DockerExecProcess, type DockerEngine } from "../docker-engine.js"
 import { promiseEffect } from "../effect/promise.js"
+import { helpersInDevelopment } from "../relay-executable.js"
 import type { ResticSpawn } from "../restic.js"
 import {
   helperBody,
   helperName,
-  helpersInDevelopment,
   relayContainer,
   type TarSource,
 } from "./tar-archives.js"
@@ -59,9 +59,8 @@ export function resticHelperSpawn(options: {
             source: resolve(host, relative(config.dataDirectory, path)),
             target: path,
           })),
-          cmd: args,
+          command: { Cmd: args, Entrypoint: [command] },
           development: helpersInDevelopment(),
-          entrypoint: command,
           env,
           memoryBytes: null,
           networkMode: local ? "none" : `container:${relay.Id}`,

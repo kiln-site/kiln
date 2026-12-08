@@ -353,6 +353,9 @@ class MysqlSession implements SqlSession {
     const connection = mysql.createConnection({
       charset: "utf8mb4",
       database: target.databaseName,
+      // mysql2 otherwise generates each result set's row parser with
+      // `new Function`, which the compiled Relay doesn't allow.
+      disableEval: true,
       multipleStatements,
       password: target.password,
       stream: () => new ContainerSocket(target.open),

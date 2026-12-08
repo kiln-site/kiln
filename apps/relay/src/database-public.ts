@@ -35,7 +35,7 @@ import { Effect, Result } from "effect"
 import { pack as tarPack } from "tar-stream"
 import { z } from "zod"
 
-import { helpersInDevelopment, relayContainer } from "./backups/tar-archives.js"
+import { relayContainer } from "./backups/tar-archives.js"
 import type { RelayConfig } from "./config.js"
 import {
   ensuringPromise,
@@ -57,6 +57,7 @@ import type {
 } from "./effect/state.js"
 import type { HostPorts } from "./host-ports.js"
 import { physicalKey } from "./instance-keys.js"
+import { helpersInDevelopment } from "./relay-executable.js"
 import { relayOwnerLabels, relayOwnsLabels } from "./relay-resources.js"
 import type {
   DatabaseCertificateName,
