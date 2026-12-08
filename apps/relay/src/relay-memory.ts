@@ -18,23 +18,77 @@ let containerSample: {
   readonly value: Promise<ContainerMemory | null>
 } | null = null
 let cgroupUnavailable = false
+let smapsUnavailable = false
 let metricsReportedAt = 0
 
-const memoryGauges = {
-  rss: memoryGauge("relay.memory.rss", "Relay process resident set"),
-  heapUsed: memoryGauge("relay.memory.heap_used", "Relay V8 heap in use"),
-  external: memoryGauge("relay.memory.external", "Relay memory outside V8"),
-  containerUsed: memoryGauge(
-    "relay.memory.container.used",
-    "Relay container memory, including page cache"
+// Each gauge reports the largest value its snapshots saw since the last
+// report, so a spike between reports isn't lost.
+const peakReadings: ReadonlyArray<
+  readonly [
+    gauge: ReturnType<typeof memoryGauge>,
+    read: (memory: RelayProcessMemory) => number | null | undefined,
+  ]
+> = [
+  [
+    peakGauge("relay.memory.rss", "Relay process resident set"),
+    (memory) => memory.process.rssBytes,
+  ],
+  [
+    peakGauge("relay.memory.heap_used", "Relay V8 heap in use"),
+    (memory) => memory.process.heapUsedBytes,
+  ],
+  [
+    peakGauge(
+      "relay.memory.heap_total",
+      "Relay V8 heap committed, in use or not"
+    ),
+    (memory) => memory.process.heapTotalBytes,
+  ],
+  [
+    peakGauge("relay.memory.external", "Relay memory outside V8"),
+    (memory) => memory.process.externalBytes,
+  ],
+  [
+    peakGauge(
+      "relay.memory.array_buffers",
+      "Relay ArrayBuffer and Buffer memory, part of external"
+    ),
+    (memory) => memory.process.arrayBuffersBytes,
+  ],
+  [
+    peakGauge(
+      "relay.memory.container.used",
+      "Relay container memory, including page cache"
+    ),
+    (memory) => memory.container?.usedBytes,
+  ],
+  [
+    peakGauge(
+      "relay.memory.container.anon",
+      "Relay container anonymous memory"
+    ),
+    (memory) => memory.container?.anonBytes,
+  ],
+  [
+    peakGauge("relay.memory.container.file", "Relay container page cache"),
+    (memory) => memory.container?.fileBytes,
+  ],
+  [
+    memoryGauge("relay.memory.container.limit", "Relay container memory limit"),
+    (memory) => memory.container?.limitBytes,
+  ],
+]
+// -1 until a snapshot reports the value.
+const peaks = peakReadings.map(() => -1)
+
+const rssGauges = {
+  anon: memoryGauge(
+    "relay.memory.rss.anon",
+    "Relay process resident anonymous memory: heaps, stacks and malloc arenas, read at each report"
   ),
-  containerAnon: memoryGauge(
-    "relay.memory.container.anon",
-    "Relay container anonymous memory"
-  ),
-  containerFile: memoryGauge(
-    "relay.memory.container.file",
-    "Relay container page cache"
+  file: memoryGauge(
+    "relay.memory.rss.file",
+    "Relay process resident file-backed memory, mostly the Node binary and its libraries, read at each report"
   ),
 }
 
@@ -57,30 +111,41 @@ export async function relayProcessMemory(): Promise<RelayProcessMemory> {
   }
 }
 
-/** Records Relay memory gauges at most once a minute. */
+/**
+ * Tracks each snapshot's memory and records the gauges at most once a minute,
+ * with the peak of each value since the previous report.
+ */
 export function reportRelayMemoryMetrics(
   memory: RelayProcessMemory | undefined
 ): void {
+  if (!memory) return
+  for (let index = 0; index < peakReadings.length; index++) {
+    const value = peakReadings[index]![1](memory)
+    if (value != null && value > peaks[index]!) peaks[index] = value
+  }
   const now = Date.now()
-  if (!memory || now - metricsReportedAt < metricsIntervalMs) return
+  if (now - metricsReportedAt < metricsIntervalMs) return
   metricsReportedAt = now
-  const readings = [
-    [memoryGauges.rss, memory.process.rssBytes],
-    [memoryGauges.heapUsed, memory.process.heapUsedBytes],
-    [memoryGauges.external, memory.process.externalBytes],
-    [memoryGauges.containerUsed, memory.container?.usedBytes],
-    [memoryGauges.containerAnon, memory.container?.anonBytes],
-    [memoryGauges.containerFile, memory.container?.fileBytes],
-  ] as const
+  const readings = peakReadings.map(
+    ([gauge], index) => [gauge, peaks[index]!] as const
+  )
+  peaks.fill(-1)
   forkRelayEffect(
     "relay.memory.metrics",
-    Effect.forEach(
-      readings,
-      ([gauge, value]) =>
-        value == null ? Effect.void : Metric.update(gauge, value),
-      { discard: true }
+    Effect.andThen(
+      Effect.forEach(
+        readings,
+        ([gauge, value]) =>
+          value < 0 ? Effect.void : Metric.update(gauge, value),
+        { discard: true }
+      ),
+      reportRssSplit()
     )
   )
+}
+
+function peakGauge(name: string, description: string) {
+  return memoryGauge(name, `${description}, peak over the reporting interval`)
 }
 
 function memoryGauge(name: string, description: string) {
@@ -88,6 +153,43 @@ function memoryGauge(name: string, description: string) {
     description: `${description}, in bytes`,
     attributes: { unit: "By" },
   })
+}
+
+// smaps_rollup sums the process's mappings page by page. `Anonymous` is the
+// resident anonymous memory; the rest of `Rss` is file-backed (shared memory,
+// which the Relay doesn't map, would count there too). Rss rather than
+// Pss_File keeps the two adding up to resident memory and works on kernels
+// before 5.9. It walks every mapping, so it's read only when reporting.
+const reportRssSplit = Effect.fnUntraced(function* () {
+  if (smapsUnavailable) return
+  const rollup = yield* Effect.tryPromise({
+    try: () => readFile("/proc/self/smaps_rollup", "utf8"),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.catchIf(isMissingFile, () =>
+      // Not Linux, or a kernel before 4.14; neither changes while the Relay
+      // runs.
+      Effect.sync(() => {
+        smapsUnavailable = true
+        return null
+      })
+    ),
+    // Other failures skip this report.
+    Effect.orElseSucceed(() => null)
+  )
+  if (rollup === null) return
+  const rss = kibibytes(rssLine.exec(rollup))
+  const anon = kibibytes(anonymousLine.exec(rollup))
+  if (rss === null || anon === null) return
+  yield* Metric.update(rssGauges.anon, anon * 1024)
+  yield* Metric.update(rssGauges.file, Math.max(0, rss - anon) * 1024)
+})
+
+const rssLine = /^Rss:\s+(\d+) kB$/m
+const anonymousLine = /^Anonymous:\s+(\d+) kB$/m
+
+function kibibytes(match: RegExpExecArray | null): number | null {
+  return match ? byteCount(match[1]!) : null
 }
 
 function containerMemory(): Promise<ContainerMemory | null> {
