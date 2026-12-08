@@ -370,9 +370,11 @@ Relay requests. When OpenTelemetry export is configured, the Relay also reports
 | `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                        |
 | `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Node binary. Linux only. |
 
-Every gauge but `relay.memory.rss.peak` is read at the moment of the report,
-so they can be compared with each other: resident anonymous memory well above
-`heap_physical` plus `external` points at native allocations V8 doesn't track.
+Every gauge but `relay.memory.rss.peak` is sampled around the moment of the
+report (container readings can be a few seconds older), so they can be
+compared with each other. Resident anonymous memory that stays well above
+`heap_physical` plus `external` across several reports points at native
+allocations V8 doesn't track.
 
 ## Capacity metrics
 
