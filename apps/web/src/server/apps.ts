@@ -5,6 +5,7 @@ import {
   appRepositoryPathSchema,
   brickSourceSchema,
   brickVariableValuesSchema,
+  databaseFlagsSchema,
   databaseIdSchema,
   MAXIMUM_APP_FILE_LENGTH,
   githubBranchNameSchema,
@@ -52,6 +53,7 @@ export const createAppInputSchema = z.strictObject({
         brick: brickSourceSchema,
         kind: z.literal("new"),
         variables: brickVariableValuesSchema.optional(),
+        flags: databaseFlagsSchema.optional(),
         // The App's own when left out.
         name: relayDatabaseNameSchema.optional(),
       }),

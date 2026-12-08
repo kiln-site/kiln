@@ -1,9 +1,11 @@
 import { isInstanceId, type CliDatabaseConnections } from "@workspace/contracts"
 import { Effect } from "effect"
-import { Argument, Command } from "effect/cli"
+import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { noun } from "../kinds.js"
+import { usageError } from "../errors.js"
+import { databaseFlag } from "../inputs.js"
+import { noun, wrongKind } from "../kinds.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 
@@ -120,4 +122,73 @@ export const disconnect = change("disconnect").pipe(
   Command.withDescription(
     "Disconnect a game server, an App or another database from a database, at once and without asking. It leaves the database's private network."
   )
+)
+
+const flagLines = (flags: ReadonlyArray<string>) =>
+  flags.length === 0 ? ["None: its server starts with its defaults."] : flags
+
+/** `kiln database flags <id> [--flag=<argument>]... [--clear]`. */
+export const flags = Command.make(
+  "flags",
+  {
+    id: instanceId,
+    flag: databaseFlag,
+    clear: Flag.Boolean("clear").pipe(
+      Flag.withDescription("Start its server without flags"),
+      Flag.withoutNegation,
+      Flag.withDefault(false)
+    ),
+  },
+  asking(({ clear, flag, id }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      if (clear && flag.length > 0) {
+        return yield* usageError("Pass --flag or --clear, not both.")
+      }
+      if (!clear && flag.length === 0) {
+        const found = yield* api.instances.info({
+          params: { id },
+          query: { storage: "skip" },
+        })
+        if (found.kind !== "database") {
+          return yield* wrongKind(found, "database", "flags")
+        }
+        return answer({ id, flags: found.flags }, (database) =>
+          lines(flagLines(database.flags))
+        )
+      }
+      const changed = yield* api.databases
+        .flags({ params: { id }, payload: { flags: clear ? [] : flag } })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(changed, (database) =>
+        lines([
+          `Deployed ${database.name} again with ${database.flags.length === 0 ? "no flags" : "its new flags"}.`,
+          ...flagLines(database.flags),
+        ])
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription(
+    "Show or change what a database's server starts with"
+  ),
+  Command.withDescription(
+    "Show the flags a database's server starts with, after its Brick's own command, or change them: each --flag is one argument, in order, and the first starts with a dash. Changing them deploys the database again over the same data; if its server doesn't get ready with them, it is put back with the flags it had. It takes the database's deploy permission."
+  ),
+  Command.withExamples([
+    {
+      command:
+        "kiln database flags <database-id> --flag=--sql-mode=NO_ENGINE_SUBSTITUTION --flag=--character-set-server=utf8mb4",
+      description: "Run MySQL with a laxer SQL mode and utf8mb4",
+    },
+    {
+      command:
+        "kiln database flags <database-id> --flag=-c --flag=max_connections=200",
+      description: "Raise Postgres's connection limit",
+    },
+    {
+      command: "kiln database flags <database-id> --clear",
+      description: "Start it with its defaults again",
+    },
+  ])
 )

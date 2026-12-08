@@ -206,6 +206,18 @@ export const kilnDatabaseFlag = Flag.String("kiln-database").pipe(
   Flag.mapTryCatch(parseKilnDatabases, refusedMessage)
 )
 
+/**
+ * `--flag=<argument>`, repeatable: what a database's server starts with,
+ * one argument each, in order. One that starts with a dash is given with
+ * `=`, so it isn't read as a flag of the CLI's own.
+ */
+export const databaseFlag = Flag.String("flag").pipe(
+  Flag.withDescription(
+    "An argument its server starts with, in order, as --flag=--sql-mode=; repeat it for each"
+  ),
+  Flag.atLeast(0)
+)
+
 /** `--variable name=value`, repeatable: a Brick's inputs. */
 export const variableFlag = Flag.String("variable").pipe(
   Flag.withDescription("Set a Brick variable, name=value"),

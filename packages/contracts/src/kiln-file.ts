@@ -11,6 +11,7 @@ import {
   brickTemplateProblem,
   type BrickInputValue,
 } from "./brick-recipe.js"
+import { databaseFlagsSchema } from "./database-flags.js"
 import {
   appConfigSchema,
   appMountsSchema,
@@ -92,6 +93,8 @@ const databaseKeySchema = z
 const databaseSchema = z.strictObject({
   brick: brickIdSchema,
   databaseName: z.string().min(1).max(64).optional(),
+  // What its engine's server starts with, one argument each.
+  flags: databaseFlagsSchema.optional(),
   inputs: brickInputValuesSchema.optional(),
   username: z.string().min(1).max(64).optional(),
 })
@@ -214,6 +217,11 @@ export interface KilnDatabase {
   /** The database Brick it is made from, by its ID in Kiln's catalog. */
   brick: string
   databaseName?: string
+  /**
+   * The flags its server starts with, when the file sets them: those it
+   * is made with, and for a followed file those it keeps.
+   */
+  flags?: ReadonlyArray<string>
   inputs: Readonly<Record<string, BrickInputValue>>
   username?: string
 }
@@ -383,6 +391,7 @@ export function readKilnFile(
       ...(database.databaseName === undefined
         ? {}
         : { databaseName: database.databaseName }),
+      ...(database.flags === undefined ? {} : { flags: database.flags }),
       inputs: database.inputs ?? {},
       ...(database.username === undefined
         ? {}

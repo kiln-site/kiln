@@ -202,6 +202,7 @@ function describe(info: CliInstanceInfo): string {
         `Engine: ${info.engine}`,
         `Image: ${info.image}`,
         `Database: ${info.databaseName}`,
+        ...(info.flags.length === 0 ? [] : [`Flags: ${info.flags.join(" ")}`]),
         `Created: ${info.createdAt}`,
         ...(info.limits ? limitLines(info.limits) : []),
         ...(info.diskUsedBytes === null

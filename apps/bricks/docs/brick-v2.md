@@ -357,6 +357,13 @@ and in `connection`.
 A database listens on its first port, keeps its data in its first volume,
 and is ready when its `ready` command succeeds.
 
+A database's flags are its own, not its Brick's: what someone gives it in
+Hearth, the CLI or a Kiln file, such as MySQL's `--sql-mode=` or
+Postgres's `-c max_connections=200`. Its server starts with them after the
+Brick's `command`, or alone when the Brick has none: every type's image
+runs its server with arguments that start with a dash, so the first flag
+must. A Brick never says them, and a newer revision keeps them.
+
 | Type                           | What Kiln adds                                              |
 | ------------------------------ | ----------------------------------------------------------- |
 | `postgres`, `mysql`, `mariadb` | The table viewer, dumps and restores, and password rotation |

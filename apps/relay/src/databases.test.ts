@@ -381,6 +381,105 @@ describe("managed database redeploy", () => {
   })
 })
 
+describe("managed database flags", () => {
+  function createWithFlags(
+    harness: RelayHarness,
+    id: string,
+    engine: DatabaseEngine,
+    flags: Array<string>
+  ) {
+    return harness.databases.create(
+      relayCreateDatabaseSchema.parse({
+        databaseName: "kiln_app",
+        ...databaseBrick(engine),
+        flags,
+        id,
+        name: "Main database",
+        password,
+        username: "kiln_user",
+      })
+    )
+  }
+
+  it("starts its server with them, keeps them across deploys, and changes them by one", async () => {
+    const harness = await relayHarness()
+    const id = "f".repeat(12)
+    const flags = [
+      "--mysql-native-password=ON",
+      "--sql-mode=NO_ENGINE_SUBSTITUTION",
+    ]
+    await createWithFlags(harness, id, "mysql", flags)
+    // The image's entrypoint runs mysqld with arguments that start with a
+    // dash.
+    expect(databaseContainer(id).cmd).toEqual(flags)
+
+    // Deployed again as it is, and from a fresh Relay, it keeps them.
+    await harness.databases.redeploy(id)
+    expect(databaseContainer(id).cmd).toEqual(flags)
+    const [recovered] = await (await harness.restart()).databases.list()
+    expect(recovered?.flags).toEqual(flags)
+
+    const changed = ["--character-set-server=utf8mb4"]
+    const database = await harness.databases.redeploy(
+      id,
+      undefined,
+      undefined,
+      undefined,
+      changed
+    )
+    expect(database.flags).toEqual(changed)
+    expect(databaseContainer(id).cmd).toEqual(changed)
+
+    await harness.databases.redeploy(id, undefined, undefined, undefined, [])
+    expect(databaseContainer(id).cmd).toEqual([])
+    expect(databaseContainer(id).labels).not.toHaveProperty(
+      "kiln.database.flags"
+    )
+    expect((await harness.databases.list())[0]?.flags).toEqual([])
+  })
+
+  it("adds them after its Brick's own command", async () => {
+    const harness = await relayHarness()
+    const id = "f".repeat(12)
+    await createWithFlags(harness, id, "redis", ["--maxmemory", "100mb"])
+
+    const cmd = databaseContainer(id).cmd
+    expect(cmd[0]).toBe("redis-server")
+    expect(cmd).toContain("--aclfile")
+    expect(cmd.slice(-2)).toEqual(["--maxmemory", "100mb"])
+  })
+
+  it("keeps the flags it had, and says why, when its server won't start with new ones", async () => {
+    const harness = await relayHarness()
+    const id = "f".repeat(12)
+    // Its server, which runs until it's told a flag it doesn't know.
+    fakeDocker.entrypoints.set("", (container) => {
+      if (!container.cmd.includes("--no-such-option")) {
+        return new Promise(() => {})
+      }
+      container.logs.push({
+        text: "[ERROR] [Server] unknown variable 'no-such-option'.",
+        time: new Date().toISOString(),
+      })
+      return Promise.resolve({ exitCode: 1 })
+    })
+    await createWithFlags(harness, id, "mariadb", ["--max-connections=200"])
+    const before = databaseContainer(id)
+
+    await expect(
+      harness.databases.redeploy(id, undefined, undefined, undefined, [
+        "--no-such-option",
+      ])
+    ).rejects.toThrow("unknown variable 'no-such-option'")
+
+    expect(databaseContainer(id).id).toBe(before.id)
+    expect(databaseContainer(id).state.running).toBe(true)
+    expect((await harness.databases.list())[0]?.flags).toEqual([
+      "--max-connections=200",
+    ])
+  })
+})
+
 describe("managed database power state", () => {
   it("shows a database someone killed as stopped, and one that crashed as failed", async () => {
     const harness = await relayHarness()

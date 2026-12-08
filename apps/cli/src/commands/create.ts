@@ -12,7 +12,12 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { usageError } from "../errors.js"
-import { kilnDatabaseFlag, readText, variableFlag } from "../inputs.js"
+import {
+  databaseFlag,
+  kilnDatabaseFlag,
+  readText,
+  variableFlag,
+} from "../inputs.js"
 import { answer, line, lines } from "../output.js"
 import { brickArgument, brickFlag, instanceName, relayId } from "../params.js"
 
@@ -337,6 +342,7 @@ export const createDatabase = Command.make(
       "The database to make in it; generated when left out"
     ),
     username: textFlag("username", "Its user; generated when left out"),
+    flag: databaseFlag,
   },
   asking((input) =>
     Effect.gen(function* () {
@@ -358,6 +364,7 @@ export const createDatabase = Command.make(
               onNone: () => ({}),
               onSome: (username) => ({ username }),
             }),
+            ...(input.flag.length > 0 ? { flags: input.flag } : {}),
             // As an App's: sent again, it is refused rather than made twice.
             idempotencyKey: randomUUID(),
           },
@@ -371,6 +378,6 @@ export const createDatabase = Command.make(
 ).pipe(
   Command.withShortDescription("Create a database on a Relay from a Brick"),
   Command.withDescription(
-    "Create a database on a Relay from one of Kiln's database Bricks, such as postgres; `kiln bricks list --kind database` shows them and their versions. Its database and user are generated unless named."
+    "Create a database on a Relay from one of Kiln's database Bricks, such as postgres; `kiln bricks list --kind database` shows them and their versions. Its database and user are generated unless named. Each --flag is an argument its server starts with, such as --flag=--sql-mode=NO_ENGINE_SUBSTITUTION."
   )
 )

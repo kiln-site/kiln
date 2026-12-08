@@ -147,6 +147,7 @@ export const databases: MigratedKind = {
             relayId: migration.destination.relayId,
             username: record.username,
             variables: running.variables,
+            flags: running.flags,
           },
           migration.destination.id
         )

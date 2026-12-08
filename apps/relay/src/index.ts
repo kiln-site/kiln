@@ -3731,7 +3731,9 @@ async function executeControlRequest(
               ? `Moving the database to version ${String(input.variables.version)}`
               : input.recipeDefinition
                 ? "Updating the database's Brick"
-                : "Redeploying the database",
+                : input.flags !== undefined
+                  ? "Changing the database's flags"
+                  : "Redeploying the database",
             (onPhase, note) =>
               databases.redeploy(
                 input.id,
@@ -3743,7 +3745,8 @@ async function executeControlRequest(
                       recipeDefinition: input.recipeDefinition,
                       variables: input.variables,
                     }
-                  : undefined
+                  : undefined,
+                input.flags
               ),
             "database"
           )

@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import { APP_ENVIRONMENT_NAME_PATTERN } from "../app-environment.js"
 import { brickInputKeyPattern, brickNamePattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
+import { databaseFlagsIssue } from "../database-flags.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
@@ -240,6 +241,8 @@ export const CliInstanceInfo = Schema.Union([
     engine: Schema.String,
     image: Schema.String,
     databaseName: Schema.String,
+    // What its server starts with after its Brick's command.
+    flags: Schema.Array(Schema.String),
     limits: Schema.NullOr(CliLimits),
     // Its data volume's size when its Relay last measured it.
     diskUsedBytes: Bytes,
@@ -1206,11 +1209,20 @@ export const CliCreatedApp = Schema.Struct({
 })
 
 /** A database, from one of Kiln's database Bricks. */
+/**
+ * What a database's server starts with after its Brick's command, one
+ * argument each, the first a flag (`databaseFlagsIssue`).
+ */
+export const CliDatabaseFlags = Schema.Array(Schema.String).check(
+  Schema.makeFilter((flags) => databaseFlagsIssue(flags) ?? true)
+)
+
 export const CliCreateDatabaseRequest = Schema.Struct({
   relayId: InstanceId,
   brick: CliBrick,
   name: CliInstanceName,
   variables: Schema.optionalKey(CliVariables),
+  flags: Schema.optionalKey(CliDatabaseFlags),
   // Each generated when left out.
   databaseName: Schema.optionalKey(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(48))
@@ -1247,6 +1259,19 @@ export const CliDatabaseConnections = Schema.Struct({
   ),
 })
 export type CliDatabaseConnections = typeof CliDatabaseConnections.Type
+
+/** A database's flags to start with from now on, in place of its own. */
+export const CliDatabaseFlagsRequest = Schema.Struct({
+  flags: CliDatabaseFlags,
+})
+
+/** A database after its flags changed: deployed again with them. */
+export const CliDatabaseFlagsChange = Schema.Struct({
+  id: InstanceId,
+  name: Name,
+  state: State,
+  flags: Schema.Array(Schema.String),
+})
 
 /**
  * A game server's startup: another Brick, which starts from its defaults

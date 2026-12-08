@@ -43,6 +43,8 @@ import {
   CliCreatedDatabase,
   CliCreatedServer,
   CliDatabaseConnections,
+  CliDatabaseFlagsChange,
+  CliDatabaseFlagsRequest,
   CliDeleteRequest,
   CliDeleted,
   CliDeployRequest,
@@ -303,6 +305,12 @@ export class CliDatabasesApi extends HttpApiGroup.make("databases").add(
   HttpApiEndpoint.delete("disconnect", "/instances/:id/connections/:memberId", {
     params: { ...instance, memberId: InstanceId },
     success: CliDatabaseConnections,
+  }).middleware(CliChanges),
+  // Deploys it again with them, as its Info page does.
+  HttpApiEndpoint.put("flags", "/instances/:id/flags", {
+    params: instance,
+    payload: CliDatabaseFlagsRequest,
+    success: CliDatabaseFlagsChange,
   }).middleware(CliChanges)
 ) {}
 

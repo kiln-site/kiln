@@ -42,6 +42,7 @@ vi.mock("@/lib/relay-connection", () => ({
     operation: string,
     payload: Record<string, unknown> & {
       databaseIds?: Array<string>
+      flags?: Array<string>
       recipeDefinition?: {
         inputs?: Array<{ default?: unknown; key: string }>
         type?: string
@@ -89,6 +90,7 @@ vi.mock("@/lib/relay-connection", () => ({
             ?.default
         relay.databases.set(String(payload.id), {
           ...database,
+          flags: payload.flags ?? [],
           provisioning: { attempt: 0, error: null, phase: "queued" },
           variables: { version },
         })
@@ -106,9 +108,15 @@ vi.mock("@/lib/relay-connection", () => ({
       case "instance.deploy": {
         const id = String(payload.id)
         const database = relay.databases.get(id) ?? {}
-        relay.jobs.push(`deploy:${id}:${String(payload.variables?.version)}`)
+        if (payload.variables !== undefined || payload.flags === undefined) {
+          relay.jobs.push(`deploy:${id}:${String(payload.variables?.version)}`)
+        }
+        if (payload.flags !== undefined) {
+          relay.jobs.push(`flags:${id}:${payload.flags.join(" ")}`)
+        }
         const deployed = {
           ...database,
+          ...(payload.flags === undefined ? {} : { flags: payload.flags }),
           variables: {
             ...(database.variables as Record<string, unknown>),
             ...payload.variables,
@@ -556,6 +564,10 @@ databases:
   store: { brick: mariadb, inputs: { version: "${version}" } }
 `
 
+// The same, starting its server with these flags.
+const flagged = (version: string, flags: ReadonlyArray<string>) =>
+  store(version).replace("inputs:", `flags: ${JSON.stringify(flags)}, inputs:`)
+
 // Its source, as a deployment finds it.
 const saveSource = (appId: string) =>
   saveAppGitHubSourceEffect({
@@ -743,6 +755,56 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
             assert.include(yield* deployed(appId, "b"), refusal)
             assert.deepStrictEqual(relay.jobs, [])
           }
+        })
+    )
+
+    it.effect(
+      "starts a database with its flags, and deploys it again when a commit changes them",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "database.network.write",
+            "instance.deploy",
+          ])
+          kilnFile = flagged("11.8", ["--sql-mode=", "--max-connections=200"])
+          const { created } = yield* create()
+          const appId = created?.id ?? ""
+          yield* saveSource(appId)
+          const [made] = yield* databases
+          const storeId = made?.database_id ?? ""
+          assert.deepStrictEqual(relay.databases.get(storeId)?.flags, [
+            "--sql-mode=",
+            "--max-connections=200",
+          ])
+          relay.jobs.length = 0
+
+          // The same flags: nothing to deploy.
+          assert.isNull(yield* deployed(appId, "a"))
+          assert.deepStrictEqual(relay.jobs, [])
+
+          kilnFile = flagged("11.8", ["--sql-mode=ANSI"])
+          assert.isNull(yield* deployed(appId, "b"))
+          assert.deepStrictEqual(relay.jobs, [
+            `flags:${storeId}:--sql-mode=ANSI`,
+          ])
+
+          // With a newer version, in the same deployment.
+          relay.jobs.length = 0
+          kilnFile = flagged("11.9", [])
+          assert.isNull(yield* deployed(appId, "c"))
+          assert.deepStrictEqual(relay.jobs, [
+            `deploy:${storeId}:11.9`,
+            `flags:${storeId}:`,
+          ])
+
+          // A commit that no longer says any leaves them its owner's.
+          relay.jobs.length = 0
+          kilnFile = store("11.9")
+          assert.isNull(yield* deployed(appId, "d"))
+          assert.deepStrictEqual(relay.jobs, [])
         })
     )
 

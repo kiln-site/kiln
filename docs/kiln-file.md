@@ -154,8 +154,32 @@ same database, whatever it is called in Hearth.
 | -------------- | ------------------------------------------------------- | --------------- |
 | `brick`        | One of Kiln's database Bricks: `mysql`, `postgres`, ... | Required        |
 | `inputs`       | That Brick's answers, such as its `version`             | Its defaults    |
+| `flags`        | What its server starts with, one argument each          | Its owner's     |
 | `databaseName` | The database's name inside it                           | `kiln_<its ID>` |
 | `username`     | Its login's name                                        | `kiln_<random>` |
+
+`flags` are the database's server flags, as its Info page's Server flags
+section saves them: arguments its engine's server starts with after its
+Brick's command, in order, each as it is, with no shell to read them. The
+first starts with a dash, so the engine's image runs its own server with
+them and never another command; at most 64, each one line of at most 1,024
+characters. Whoever can see the database sees them, in its page and its
+deployments' logs, so a flag never holds a secret.
+
+```yaml
+databases:
+  main:
+    brick: mysql
+    # A login PHP 7.3 and older can use, made so when it is created.
+    flags:
+      - --mysql-native-password=ON
+      - --authentication-policy=mysql_native_password
+      - --sql-mode=NO_ENGINE_SUBSTITUTION
+      - --character-set-server=utf8mb4
+  reports:
+    brick: postgres
+    flags: [-c, max_connections=200]
+```
 
 `connect` gives the App its variables for reaching each, under its key:
 each a template of what Kiln gives for a database, as a group Brick's
@@ -251,6 +275,8 @@ own keeps it when it follows a file that names none.
 | Gives a database another `brick`   | The deployment fails: give the new one another key     |
 | Raises a database's `version`      | It deploys again on that version, then the commit does |
 | Lowers a database's `version`      | The deployment fails, and the database stays as it is  |
+| Changes a database's `flags`       | It deploys again with them, then the commit does       |
+| Removes a database's `flags`       | They stay as they are, its owner's to change           |
 | Changes a database's other inputs  | The deployment fails: they are what it was made with   |
 | Can't be read or applied           | The deployment fails, and the App stays as it was      |
 | Has no Kiln file                   | The deployment fails: put it back, or stop following   |
@@ -270,6 +296,15 @@ then it is disconnected, unless another key still names it. A commit that
 names it again before then, as a revert, keeps the same database. An App that starts following a file has the
 databases it names made by its first deployment. A database made by a
 deployment isn't put in a group.
+
+A database a commit gives other `flags` deploys again with them, over the
+same data and with the same login, as saving them on its page does; with a
+newer `version` too, both in one deployment. It takes the database's
+`instance.deploy` of the App's owner, and one other instances are
+connected to as well is its owner's to change, from its own page. Its
+server that won't get ready with them is put back with the flags it had,
+and the deployment fails. A change to them in Hearth is the database's
+until a commit that changes the file's `flags` deploys.
 
 A database moves to a newer `version` as its Brick's update does: the
 revision its catalog has now, which offers that version, is installed with

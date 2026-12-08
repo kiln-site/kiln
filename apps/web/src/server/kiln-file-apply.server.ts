@@ -1,5 +1,6 @@
 import {
   databaseVersionChangeProblem,
+  sameDatabaseFlags,
   type KilnFile,
 } from "@workspace/contracts"
 import { Effect } from "effect"
@@ -209,9 +210,12 @@ const applyKilnFile = resourceOperation({
       ...databases.dropped.map(
         (key) => `Disconnects database ${key} once this deploys`
       ),
-      ...databases.move.map(
-        ({ key, version }) => `Moves database ${key} to version ${version}`
-      )
+      ...databases.move.flatMap(({ flags, key, version }) => [
+        ...(version === undefined
+          ? []
+          : [`Moves database ${key} to version ${version}`]),
+        ...(flags === undefined ? [] : [`Changes database ${key}'s flags`]),
+      ])
     )
     // Before its configuration says it mounts them. A volume its Relay
     // won't make, as one being deleted just then, is said by the file.
@@ -301,7 +305,9 @@ const applyKilnFile = resourceOperation({
 // kept. One it says is of
 // another engine is refused, and the App stays as it was. One it gives a
 // newer version moves to it, as its own Brick's revision does; any other
-// change to its inputs, which it was made with, is refused.
+// change to its inputs, which it was made with, is refused. Flags it sets
+// that the database doesn't start with are deployed with, with its
+// version when that moves too; flags it doesn't set are its owner's.
 const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
   function* (follows: AppKilnFile, input: ApplyKilnFileInput) {
     const { path } = follows
@@ -311,6 +317,7 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
     const connect: Array<string> = []
     const make: Array<KilnDatabaseToMake> = []
     const versions = new Map<string, unknown>()
+    const flagsOf = new Map<string, ReadonlyArray<string>>()
     const move: Array<KilnDatabaseToMove> = []
     // Each database there as its Relay has it now: its answers, such as
     // its version, and what else is connected to it.
@@ -360,6 +367,28 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
           })
         }
         if (version !== undefined) versions.set(databaseId, version)
+        // And one set of flags.
+        const flags = database.flags
+        const others = flags === undefined ? undefined : flagsOf.get(databaseId)
+        if (
+          flags !== undefined &&
+          others !== undefined &&
+          !sameDatabaseFlags(others, flags)
+        ) {
+          return yield* new KilnFileError({
+            message: `${path}: databases.${key} is the database another key names, with other flags. Give them the same ones.`,
+          })
+        }
+        if (flags !== undefined) flagsOf.set(databaseId, flags)
+        if (
+          flags !== undefined &&
+          there !== undefined &&
+          !sameDatabaseFlags(there.flags, flags)
+        ) {
+          const moving = move.find((other) => other.id === databaseId)
+          if (moving) moving.flags = flags
+          else move.push({ brick: kept.brickId, flags, id: databaseId, key })
+        }
         const now = there?.variables ?? {}
         for (const [name, value] of Object.entries(database.inputs)) {
           const was = now[name]
@@ -380,8 +409,12 @@ const followedDatabasesEffect = Effect.fn("KilnFile.databases.followed")(
             })
           }
           // Its own Brick's revision now, which offers that version, once
-          // for a database two keys name.
-          if (move.some((other) => other.id === databaseId)) continue
+          // for a database two keys name, with the flags it moves to.
+          const moving = move.find((other) => other.id === databaseId)
+          if (moving) {
+            moving.version ??= String(value)
+            continue
+          }
           move.push({
             brick: kept.brickId,
             id: databaseId,

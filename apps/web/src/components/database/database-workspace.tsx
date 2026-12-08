@@ -186,6 +186,7 @@ function useDatabaseWorkspaceQuery(
           members: [],
           public: null,
           variables: {},
+          flags: [],
           observedState: "failed" as const,
           startedAt: null,
           status: "Unavailable",
