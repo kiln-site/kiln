@@ -3,9 +3,23 @@ import { Argument, Command } from "effect/cli"
 
 import { asking, Hearth, selected } from "../api.js"
 import { Profile, Url } from "../globals.js"
-import { answer, answering, line, lines } from "../output.js"
+import {
+  answer,
+  answering,
+  formatBytes,
+  line,
+  lines,
+  type Step,
+  withSteps,
+} from "../output.js"
 import { signIn, signInFlags, signOut } from "../sign-in.js"
-import { updateCliEffect } from "../update.js"
+import {
+  CliUpdateProgress,
+  type CliUpdateResult,
+  type CliUpdateStep,
+  describeMissingCliBinary,
+  updateCliEffect,
+} from "../update.js"
 
 // `kiln login`, `logout`, `whoami` and `update`. Signing in and out is
 // `kiln profile add` and `remove`'s too, so both live in ../sign-in.ts.
@@ -58,20 +72,79 @@ const whoami = Command.make(
   )
 ).pipe(Command.withDescription("Show who you are signed in as, and where"))
 
+const updateStep = (step: CliUpdateStep): Step => {
+  switch (step.step) {
+    case "checking":
+      return {
+        key: "checking",
+        text: "Checking for a newer Kiln CLI…",
+        done: "No newer Kiln CLI available",
+      }
+    case "found":
+      return {
+        key: "checking",
+        text: "Checking for a newer Kiln CLI…",
+        done: `Kiln CLI ${step.version} available`,
+        finished: true,
+      }
+    case "downloading": {
+      const percent = Math.floor((step.received / step.total) * 100)
+      return {
+        key: step.step,
+        text: `Downloading Kiln CLI ${step.version}… ${formatBytes(step.received)} of ${formatBytes(step.total)} (${percent}%)`,
+        done: `Downloaded Kiln CLI ${step.version} (${formatBytes(step.total)})`,
+      }
+    }
+    case "verifying":
+      return {
+        key: step.step,
+        text: `Verifying Kiln CLI ${step.version}…`,
+        done: `Verified Kiln CLI ${step.version}`,
+      }
+    case "installing":
+      return {
+        key: step.step,
+        text: `Installing Kiln CLI ${step.version}…`,
+        done: `Installed Kiln CLI ${step.version}`,
+      }
+  }
+}
+
+// A newer release passed over for lacking this platform's CLI.
+const passedOver = (result: CliUpdateResult) => {
+  if (!result.missing) return undefined
+  const { link, next, problem } = describeMissingCliBinary(result.missing)
+  return lines([
+    `Warning: ${problem} Installed ${result.version}, the newest with one. ${next}`,
+    `Hint: ${link}`,
+  ])
+}
+
 const updating = (hint?: string) =>
   answering(() =>
-    Effect.map(updateCliEffect(), (result) =>
-      answer(
-        result,
-        () =>
-          lines([
-            result.updated
-              ? `Kiln CLI updated to ${result.version}.`
-              : `Kiln CLI ${result.version} is already up to date.`,
-          ]),
-        undefined,
-        hint === undefined ? undefined : () => line(hint)
+    withSteps((show) =>
+      updateCliEffect().pipe(
+        Effect.provideService(CliUpdateProgress, (step) =>
+          show(updateStep(step))
+        )
       )
+    ).pipe(
+      Effect.map((result) => {
+        const warnings = [passedOver(result), hint && line(hint)].filter(
+          (warning) => warning !== undefined
+        )
+        return answer(
+          result,
+          () =>
+            line(
+              result.updated
+                ? `Kiln CLI updated to ${result.version}.`
+                : `Kiln CLI ${result.version} is already up to date.`
+            ),
+          undefined,
+          warnings.length === 0 ? undefined : () => warnings.join("")
+        )
+      })
     )
   )
 

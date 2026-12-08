@@ -53,7 +53,7 @@ if (process.argv[2] === "--version") {
     if (String(url).startsWith("https://api.github.com/")) {
       if (String(url) !== "https://api.github.com/repos/example/native-fixture/releases/latest") throw new Error("Wrong source repository: " + url)
       return Response.json({ tag_name: "v1.1.0", draft: false, prerelease: false,
-        assets: [{ name, size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"),
+        assets: [{ name, state: "uploaded", size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"),
           browser_download_url: cliGitRepository + "/releases/download/v1.1.0/" + name }] })
     }
     return new Response(bytes)
@@ -122,7 +122,7 @@ const assetUrl = "https://github.com/example/native-fixture/releases/download/v1
 globalThis.fetch = async (url) => {
   if (url === "https://api.github.com/repos/example/native-fixture/releases/tags/v1.0.0")
     return Response.json({ tag_name: "v1.0.0", draft: false, prerelease: false,
-      assets: [{ name, size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"), browser_download_url: assetUrl }] })
+      assets: [{ name, state: "uploaded", size: bytes.length, digest: "sha256:" + createHash("sha256").update(bytes).digest("hex"), browser_download_url: assetUrl }] })
   if (url === assetUrl) return new Response(bytes)
   throw new Error("Unexpected GitHub request: " + url)
 }
