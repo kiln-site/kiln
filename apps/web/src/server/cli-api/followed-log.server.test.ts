@@ -152,4 +152,42 @@ describe("followedLog", () => {
       assert.isTrue(truncated)
     }).pipe(Effect.scoped)
   )
+
+  // A busy log's new lines don't keep its first ones waiting for older.
+  it.effect("doesn't hold a busy log's lines waiting for older ones", () =>
+    Effect.gen(function* () {
+      const { next, send } = yield* following(2_000)
+      yield* send(reset(range(41, 60), true), history(range(31, 40), true))
+      const first = yield* Effect.forkScoped(next)
+      // A line every 400ms, more often than the wait for older lines.
+      for (let step = 0; step < 16; step++) {
+        if (step % 4 === 0) yield* send(newLine(61 + step / 4))
+        yield* TestClock.adjust("100 millis")
+      }
+      const { shown } = yield* Fiber.join(first)
+      assert.deepStrictEqual(shown, [
+        "history",
+        ...steps(31, 60),
+        "step 61",
+        "step 62",
+      ])
+      assert.deepStrictEqual((yield* next).shown, ["line", "step 63"])
+      assert.deepStrictEqual((yield* next).shown, ["line", "step 64"])
+    }).pipe(Effect.scoped)
+  )
+
+  // A deployment replaced while its lines were gathered still shows how it
+  // ended, such as its error, before the new one's.
+  it.effect("keeps the last of a log that a new one replaces", () =>
+    Effect.gen(function* () {
+      const { next, send } = yield* following(2_000)
+      yield* send(
+        reset(range(1, 3), true),
+        newLine(4),
+        reset(range(10, 11), false, REDEPLOYED)
+      )
+      assert.deepStrictEqual((yield* next).shown, ["history", ...steps(1, 4)])
+      assert.deepStrictEqual((yield* next).shown, ["reset", ...steps(10, 11)])
+    }).pipe(Effect.scoped)
+  )
 })

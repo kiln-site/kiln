@@ -4,7 +4,7 @@ import {
   type RelayConsoleLine,
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
-import { Array as Arr, Effect, Option, Queue, Stream } from "effect"
+import { Array as Arr, Clock, Effect, Option, Queue, Stream } from "effect"
 
 export type RelayLogEvent = Exclude<RelayConsoleStreamEvent, { type: "ready" }>
 type RelayLogBatch = Extract<RelayLogEvent, { type: "reset" }>
@@ -16,8 +16,10 @@ export const cliLogLine = (line: RelayConsoleLine) => ({
 })
 
 // How long a log's first lines wait for the next of its older ones before
-// they go without them. The Relay sends them back to back.
-const OLDER_LINES_WAIT = "500 millis"
+// they go without them, and how long they wait for all of them. The Relay
+// sends them back to back; new lines meanwhile don't hold them up.
+const OLDER_LINES_WAIT_MS = 500
+const FIRST_LINES_WAIT_MS = 3_000
 
 /**
  * A Relay console as the CLI follows it. The Relay starts each log, when it
@@ -37,18 +39,27 @@ export const followedLog = <E>(
     Effect.gen(function* () {
       const queue = yield* Stream.toQueue(events, { capacity: 64 })
       let sent = false
+      // A new log that came while the last one's lines were gathered.
+      let replacing: RelayLogBatch | undefined
 
       // A log's lines from its first batch, gathered until there are
-      // `limit`, none older are left, or none come for a while. One that
-      // ends meanwhile sends what it has; the next pull ends it.
-      const gather = Effect.fnUntraced(function* (first: RelayLogBatch) {
-        let reset = first
-        let lines = [...first.lines]
-        let newer: Array<RelayConsoleLine> = []
-        let truncated = first.truncated
+      // `limit`, none older are left, or they stop coming. One that ends
+      // meanwhile sends what it has; the next pull ends it. A new log
+      // meanwhile sends them too, so the last of the old one, such as the
+      // error it ended with, isn't lost.
+      const gather = Effect.fnUntraced(function* (reset: RelayLogBatch) {
+        const startedAt = lifecycleEventTime(reset.lifecycle, "started")
+        let lines = [...reset.lines]
+        const newer: Array<RelayConsoleLine> = []
+        let truncated = reset.truncated
+        const began = yield* Clock.currentTimeMillis
+        const cap = began + FIRST_LINES_WAIT_MS
+        let until = Math.min(began + OLDER_LINES_WAIT_MS, cap)
         while (truncated && lines.length + newer.length < limit) {
+          const now = yield* Clock.currentTimeMillis
+          if (now >= until) break
           const next = yield* Queue.take(queue).pipe(
-            Effect.timeoutOption(OLDER_LINES_WAIT),
+            Effect.timeoutOption(until - now),
             Effect.option,
             Effect.map(Option.flatten)
           )
@@ -56,17 +67,17 @@ export const followedLog = <E>(
           const event = next.value
           if (event.type === "line") newer.push(event.line)
           else if (event.type === "reset") {
-            // Replaced before it was sent: only the new log matters.
-            reset = event
-            lines = [...event.lines]
-            newer = []
-            truncated = event.truncated
+            replacing = event
+            break
           } else if (
-            lifecycleEventTime(event.lifecycle, "started") ===
-            lifecycleEventTime(reset.lifecycle, "started")
+            lifecycleEventTime(event.lifecycle, "started") === startedAt
           ) {
             lines = [...event.lines, ...lines]
             truncated = event.truncated
+            until = Math.min(
+              (yield* Clock.currentTimeMillis) + OLDER_LINES_WAIT_MS,
+              cap
+            )
           }
         }
         const all = [...lines, ...newer]
@@ -82,7 +93,8 @@ export const followedLog = <E>(
 
       const pull = Effect.gen(function* () {
         for (;;) {
-          const event = yield* Queue.take(queue)
+          const event = replacing ?? (yield* Queue.take(queue))
+          replacing = undefined
           if (event.type === "line") {
             return Arr.of<CliLogEvent>({
               type: "line",
