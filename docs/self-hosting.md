@@ -314,6 +314,10 @@ These are passed on to Hearth when set on the Relay: `KILN_ENABLE_SIGNUPS`,
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER` and
 `OTEL_TRACES_SAMPLER_ARG`.
 
+Most of these are also [Kiln's settings](kiln-settings.md). For those, the
+value set here is only the first one: once Hearth has started with it, change
+it in **Kiln › Info › Settings**, and what's set here no longer counts.
+
 Hearth checks all of its settings as it starts. One it can't use, such as a
 port that isn't a number, stops it with an error naming the variable, rather
 than failing the first request that needs it. A blank value counts as unset.
