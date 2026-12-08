@@ -10,7 +10,7 @@ import { Effect, Fiber, Option, Schema } from "effect"
 import { WebSocket } from "ws"
 
 import { listenForDialWake } from "./dial-wake.js"
-import type { RelayStateStore } from "./effect/state.js"
+import type { RelayClientRecord, RelayStateStore } from "./effect/state.js"
 
 // Dialing: besides answering the control connections Hearth opens, a Relay
 // opens one to each Hearth that asked it to (`auth.response`'s `dial`, or
@@ -116,7 +116,7 @@ interface Dial {
  * process wakes it (`ControlDials.wake`).
  */
 export const saveControlDial = (
-  state: RelayStateStore["Service"],
+  state: Pick<RelayStateStore["Service"], "setMetadata">,
   clientId: string,
   url: string | null
 ) =>
@@ -124,6 +124,38 @@ export const saveControlDial = (
     `${DIAL_METADATA_PREFIX}${clientId}`,
     url && relayDialUrl(url) ? url : ""
   )
+
+/**
+ * Follows a Hearth of the Relay's installation to Kiln's new address: where
+ * its pages open terminals and files from, and where the Relay dials it.
+ * Each only where it was Kiln's old address, so a dial address set apart
+ * from Kiln's stays. Pages at the old address are still accepted, since
+ * Hearth is there until it restarts.
+ */
+export const followKilnAddress = Effect.fn("Relay.controlDial.follow")(
+  function* (
+    state: Pick<
+      RelayStateStore["Service"],
+      "getMetadata" | "setClientOrigins" | "setMetadata"
+    >,
+    client: Pick<RelayClientRecord, "id" | "origins">,
+    from: string,
+    to: string
+  ) {
+    if (from === to) return
+    if (client.origins.includes(from)) {
+      yield* state.setClientOrigins(client.id, [to, from])
+    }
+    const dial = yield* state.getMetadata(`${DIAL_METADATA_PREFIX}${client.id}`)
+    if (dial && URL.canParse(dial) && new URL(dial).origin === from) {
+      yield* saveControlDial(
+        state,
+        client.id,
+        new URL(relayControlDialPath, to).href
+      )
+    }
+  }
+)
 
 export function startControlDials(options: ControlDialOptions): ControlDials {
   const dials = new Map<string, Dial>()

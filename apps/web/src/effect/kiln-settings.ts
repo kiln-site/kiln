@@ -2,6 +2,7 @@ import * as MysqlClient from "@effect/sql-mysql2/MysqlClient"
 import {
   kilnSetting,
   kilnSettings,
+  kilnSettingToSave,
   kilnSettingValue,
   relayKilnSettings,
   relaySettingsAnswerSchema,
@@ -153,10 +154,33 @@ export function loadKilnSettings(): Promise<void> {
   )
 }
 
-/** Reads the table again, after an import replaced it under Hearth. */
+/**
+ * Reads the table again, after an import replaced it under Hearth. Kiln
+ * stays at its address: an export's is where it was made, which may be
+ * another machine's.
+ */
 export const reloadKilnSettings = Effect.fn("KilnSettings.reload")(
   function* () {
-    takeSavedSettings(yield* readRows())
+    const database = yield* Database
+    const before = savedSettings()?.rows
+    const rows = yield* readRows()
+    for (const setting of kilnSettings) {
+      if (!setting.installationWide) continue
+      const kept = before?.get(setting.name)
+      if (rows.get(setting.name) === kept) continue
+      if (kept === undefined) {
+        yield* database.execute(
+          "kilnSettings.forget",
+          `DELETE FROM ${databaseTable("installation_setting")} WHERE name = ?`,
+          [setting.name]
+        )
+        rows.delete(setting.name)
+      } else {
+        yield* save(setting, kept)
+        rows.set(setting.name, kept)
+      }
+    }
+    takeSavedSettings(rows)
   }
 )
 
@@ -171,7 +195,7 @@ export const saveKilnSetting = Effect.fn("KilnSettings.save")(function* (
 ) {
   const value = yield* Effect.try({
     try: () => {
-      const checked = kilnSettingValue(name, given)
+      const checked = kilnSettingToSave(name, given)
       checkHearthSettings(new Map([[name, checked]]))
       return checked
     },

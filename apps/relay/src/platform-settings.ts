@@ -7,7 +7,7 @@
  * It runs on the Relay that runs Kiln, which reaches Hearth's database
  * whether or not Hearth is up. See docs/kiln-settings.md.
  */
-import { kilnSetting, kilnSettingValue } from "@workspace/contracts"
+import { kilnSetting, kilnSettingToSave } from "@workspace/contracts"
 import { Effect } from "effect"
 
 import { hearthTable, runHearthSql } from "./platform-backups.js"
@@ -37,7 +37,7 @@ export const setPlatformSetting = Effect.fn("Relay.platform.cli.set")(
     }
     // The refusal names the variable, as the page's does.
     const value = yield* Effect.try({
-      try: () => kilnSettingValue(name, given),
+      try: () => kilnSettingToSave(name, given),
       catch: (cause) =>
         new PlatformError({
           reason: cause instanceof Error ? cause.message : String(cause),

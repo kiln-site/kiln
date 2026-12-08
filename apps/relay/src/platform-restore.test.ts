@@ -285,6 +285,19 @@ describe("restoring Kiln", () => {
     ).toBe(lost.code)
   })
 
+  it("starts a restored Hearth at the address it's given here, not the backup's", async () => {
+    const lost = await runningKiln()
+    const fresh = await machine()
+    const moved = "https://moved.example.test"
+
+    await fresh.restore(lost.backup, lost.code, { KILN_URL: moved })
+
+    expect(await fresh.record()).toMatchObject({ hearth: { url: moved } })
+    // Hearth reads its address from its settings, which the backup holds as
+    // they were, so the restore puts this machine's there.
+    expect(fresh.imported()).toContain(Buffer.from(moved).toString("hex"))
+  })
+
   it("lets its Hearth's pages reach the Relay at a new address, and no other's", async () => {
     const lost = await runningKiln()
     const fresh = await machine()

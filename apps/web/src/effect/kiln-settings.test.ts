@@ -153,5 +153,44 @@ describeMysql("Kiln's settings", () => {
         assert.strictEqual(cliDefaultAccessDays(), 7)
       })
     )
+
+    it.effect(
+      "keep Kiln at its address through an import, and never without one",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          vi.stubEnv("KILN_URL", "https://kiln.example.com/")
+          yield* startKilnSettings()
+          assert.strictEqual(
+            yield* storedValue("KILN_URL"),
+            "https://kiln.example.com"
+          )
+
+          const cleared = yield* Effect.flip(saveKilnSetting("KILN_URL", ""))
+          assert.match(String(cleared), /KILN_URL can't be left unset/u)
+          const refused = yield* Effect.flip(
+            saveKilnSetting("KILN_URL", "https://kiln.example.com/panel")
+          )
+          assert.match(String(refused), /KILN_URL/u)
+
+          // An export holds the address of the Kiln it was made on.
+          const database = yield* Database
+          yield* database.execute(
+            "test.kilnSettings.importAddress",
+            `UPDATE ${databaseTable("installation_setting")}
+                SET value = 'https://elsewhere.example.com'
+              WHERE name = 'KILN_URL'`
+          )
+          yield* reloadKilnSettings()
+          assert.strictEqual(
+            yield* storedValue("KILN_URL"),
+            "https://kiln.example.com"
+          )
+          assert.strictEqual(
+            kilnSettingsForRelays().KILN_URL,
+            "https://kiln.example.com"
+          )
+        })
+    )
   })
 })
