@@ -1755,6 +1755,9 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     // Holding the Relay paused freezes it for every Hearth.
     case "relay.pause.write":
       return "relay.configure"
+    // Only a Hearth of the Relay's installation, which the handler checks.
+    case "relay.settings.write":
+      return "relay.configure"
     case "relay.audit.list":
       return "relay.audit.read"
     case "tunnel.list":

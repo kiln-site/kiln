@@ -1,0 +1,228 @@
+import type { IncomingMessage } from "node:http"
+import type { Duplex } from "node:stream"
+
+import { createStartHandler } from "@tanstack/react-start/server"
+import { createServerEntry } from "@tanstack/react-start/server-entry"
+import { Effect, Schedule } from "effect"
+
+import { hearthStreamHandler } from "./app-server-handler"
+import { loadInstallationId } from "./effect/installation"
+import {
+  disposeAppRuntime,
+  forkAppEffect,
+  forkAppWorker,
+  reportAppError,
+} from "./effect/runtime"
+import { forkPromise } from "./effect/promise"
+import { resumeInvitationDelivery } from "./lib/access-invitation-delivery"
+import { scheduleBackupCopyProcessing } from "./lib/backup-copy"
+import { checkAuthSchema } from "./lib/auth"
+import { stopWarmCacheRefreshes } from "./lib/cache"
+import { wakePendingAuthorizationDelivery } from "./lib/authorization-delivery"
+import { scheduleInstancePostProvisionProcessing } from "./lib/instance-post-provision"
+import { stopPollingWorkers } from "./lib/polling-worker"
+import { startKilnUpdateNotifications } from "./lib/kiln-update-notifications"
+import {
+  startInstanceDirectorySync,
+  stopInstanceDirectorySync,
+} from "./lib/instance-directory-sync"
+import {
+  startGitHubSyncPolling,
+  stopGitHubSyncPolling,
+} from "./lib/github-sync.server"
+import {
+  startAppDeploymentPolling,
+  stopAppDeploymentPolling,
+} from "./lib/app-deployments.server"
+import { resumeTunnelDeletion } from "./lib/tunnel-deletion.server"
+import { reconcileResourceDeletions } from "./lib/resource-deletion.server"
+import {
+  startInstanceUpdateChecks,
+  stopInstanceUpdateChecks,
+} from "./lib/instance-updates.server"
+import {
+  startIconDetection,
+  stopIconDetection,
+} from "./lib/icon-detection.server"
+import { startDiskLimitWarnings } from "./lib/disk-limit-warnings.server"
+import { startNotificationPushes } from "./lib/notification-pushes.server"
+import { startDnsWorker } from "./lib/dns-worker.server"
+import { startOperationsEngine } from "./operations/startup"
+import {
+  startBackupMaintenance,
+  stopBackupMaintenance,
+} from "./lib/backup-maintenance.server"
+import {
+  initializeRelayFromEnvironment,
+  maintainPersistedRelayConnections,
+} from "./lib/relay-registry"
+import { relayConnectionsCapacity } from "./lib/relay-connection"
+import { handleRelayControlUpgrade } from "./lib/relay-control-dial.server"
+import { handleDesktopUpgrade } from "./lib/relay-desktop.server"
+import {
+  startSecurityScans,
+  stopSecurityScans,
+} from "./lib/security-scans.server"
+import { startHearthMetrics, stopHearthMetrics } from "./lib/hearth-metrics"
+import { startRelayMetrics, stopRelayMetrics } from "./lib/relay-metrics"
+import { relayPassthroughUsages } from "./lib/relay-passthrough-limits.server"
+import { stopScheduleDeliveries } from "./server/schedule-deployment.server"
+
+// Hearth itself, loaded by `server.ts` once the database is migrated and
+// Kiln's settings are read from it.
+await checkAuthSchema()
+// Before the app runtime starts, so telemetry carries the ID, and before
+// Relays connect, since Hearth sends it to them.
+await loadInstallationId()
+startInstanceDirectorySync()
+startGitHubSyncPolling()
+startAppDeploymentPolling()
+startInstanceUpdateChecks()
+startIconDetection()
+startSecurityScans()
+startRelayMetrics(relayConnectionsCapacity, relayPassthroughUsages)
+startHearthMetrics()
+
+const pairRelayFromEnvironment = Effect.tryPromise({
+  try: initializeRelayFromEnvironment,
+  catch: (cause) => cause,
+}).pipe(
+  Effect.tap((relay) =>
+    Effect.sync(() => {
+      if (relay) console.log(`Automatically paired Relay ${relay.name}`)
+    })
+  ),
+  Effect.tap(() =>
+    Effect.tryPromise({
+      try: maintainPersistedRelayConnections,
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.sync(() => {
+          reportAppError(cause, { operation: "relay.connection.maintain" })
+        })
+      ),
+      Effect.forkDetach
+    )
+  )
+)
+
+await Effect.runPromise(
+  pairRelayFromEnvironment.pipe(
+    Effect.catch((cause) =>
+      Effect.sync(() => {
+        reportAppError(cause, { operation: "relay.bootstrap" })
+        console.warn("Automatic Relay pairing did not complete:", cause)
+      }).pipe(
+        // The Relay may still be starting, as when one that installed Kiln
+        // restarts beside it. Keep trying for half an hour.
+        Effect.andThen(
+          pairRelayFromEnvironment.pipe(
+            Effect.retry({
+              schedule: Schedule.spaced("15 seconds"),
+              times: 120,
+            }),
+            Effect.delay("15 seconds"),
+            Effect.catch((retryCause) =>
+              Effect.sync(() => {
+                reportAppError(retryCause, { operation: "relay.bootstrap" })
+                console.warn(
+                  "Automatic Relay pairing gave up; pair the Relay from the Relays page:",
+                  retryCause
+                )
+              })
+            ),
+            Effect.forkDetach
+          )
+        )
+      )
+    )
+  )
+)
+
+// Invitations the old delivery worker hadn't sent go through the lanes.
+forkAppEffect(
+  "invitations.resumeDelivery",
+  resumeInvitationDelivery().pipe(
+    Effect.retry(Schedule.spaced("30 seconds")),
+    Effect.ignore
+  )
+)
+scheduleBackupCopyProcessing()
+scheduleInstancePostProvisionProcessing()
+// Deletions a previous Hearth, or the final-delete worker before it, left
+// running carry on, each as the operation it was, and any attempt recorded
+// but never admitted is admitted: now, then every half minute.
+forkAppWorker(
+  reconcileResourceDeletions().pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Resource deletions weren't reconciled", cause)
+    ),
+    Effect.repeat(Schedule.spaced("30 seconds")),
+    Effect.asVoid
+  )
+)
+forkAppEffect(
+  "TailscaleCleanup.resume",
+  resumeTunnelDeletion().pipe(
+    Effect.retry(Schedule.spaced("30 seconds")),
+    Effect.ignore
+  )
+)
+startKilnUpdateNotifications()
+startDiskLimitWarnings()
+startNotificationPushes()
+startBackupMaintenance()
+startDnsWorker()
+startOperationsEngine()
+// After the lanes close for startup, so what it queues waits behind the
+// operations a previous Hearth left running.
+forkPromise(wakePendingAuthorizationDelivery, (cause) => {
+  reportAppError(cause, { operation: "authorization.delivery.recover" })
+})
+
+const handleStartRequest = createStartHandler(hearthStreamHandler)
+
+/**
+ * Takes a WebSocket upgrade the fetch handler can't: a Relay opening its
+ * control connection to Hearth, or a desktop page's stream. False for any
+ * other.
+ */
+export function handleUpgrade(
+  request: IncomingMessage,
+  socket: Duplex,
+  head: Buffer
+): boolean {
+  return (
+    handleRelayControlUpgrade(request, socket, head) ||
+    handleDesktopUpgrade(request, socket, head)
+  )
+}
+
+let shutdownPromise: Promise<void> | undefined
+
+export function shutdownHearth(): Promise<void> {
+  // Disposing the runtime also flushes pending telemetry.
+  shutdownPromise ??= Promise.all([
+    stopInstanceDirectorySync(),
+    stopGitHubSyncPolling(),
+    stopAppDeploymentPolling(),
+    stopInstanceUpdateChecks(),
+    stopIconDetection(),
+    stopBackupMaintenance(),
+    stopPollingWorkers(),
+    stopSecurityScans(),
+    stopRelayMetrics(),
+    stopHearthMetrics(),
+    stopScheduleDeliveries(),
+  ])
+    .then(() => Effect.runPromise(stopWarmCacheRefreshes))
+    .then(disposeAppRuntime)
+  return shutdownPromise
+}
+
+export default createServerEntry({
+  fetch(request: Request) {
+    return handleStartRequest(request)
+  },
+})

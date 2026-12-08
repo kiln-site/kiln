@@ -323,12 +323,18 @@ function relayControlUpgrades(): Plugin {
           socket.destroy()
           return
         }
+        // Hearth's entry first, as serve.mjs loads it: it reads Kiln's
+        // settings before anything of Hearth's runs with them.
+        const load = <Module>(path: string) =>
+          environment.runner
+            .import("/src/server.ts")
+            .then(() => environment.runner.import<Module>(path))
         if (desktop) {
           Effect.runFork(
             Effect.tryPromise(() =>
-              environment.runner.import<
-                typeof import("./src/lib/relay-desktop.server")
-              >("/src/lib/relay-desktop.server.ts")
+              load<typeof import("./src/lib/relay-desktop.server")>(
+                "/src/lib/relay-desktop.server.ts"
+              )
             ).pipe(
               Effect.match({
                 onFailure: () => socket.destroy(),
@@ -344,9 +350,9 @@ function relayControlUpgrades(): Plugin {
         }
         Effect.runFork(
           Effect.tryPromise(() =>
-            environment.runner.import<
-              typeof import("./src/lib/relay-control-dial.server")
-            >("/src/lib/relay-control-dial.server.ts")
+            load<typeof import("./src/lib/relay-control-dial.server")>(
+              "/src/lib/relay-control-dial.server.ts"
+            )
           ).pipe(
             Effect.match({
               onFailure: (cause) => {

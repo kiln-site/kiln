@@ -231,6 +231,7 @@ request is answered once.
 | `relay:<id>#version`                | The version Hearth has recorded for a Relay            |
 | `cloudflare-connection:<id>`        | A Cloudflare connection                                |
 | `hearth`                            | Hearth: its update, backups, services and database     |
+| `hearth#settings`                   | Kiln's settings: saving one, sending them to Relays    |
 | `backup:<id>`                       | A backup: changing it, or restoring from it            |
 | `backup-storage:<id>`               | A backup destination; `#settings` saving it            |
 | `<resource>#backup-policy`          | What its backups keep, leave out, and where they go    |

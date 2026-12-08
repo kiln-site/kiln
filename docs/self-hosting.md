@@ -309,10 +309,14 @@ Set these on the Relay. Everything else is generated.
 These are passed on to Hearth when set on the Relay: `KILN_ENABLE_SIGNUPS`,
 `KILN_MARKETING_URL`, `KILN_SUPER_USER_EMAIL`, `KILN_SUPER_USER_PASSWORD`,
 `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `MCLOGS_API_URL`, `BETTER_AUTH_URL`,
-`BETTER_AUTH_TRUSTED_ORIGINS`, `TZ`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`BETTER_AUTH_TRUSTED_ORIGINS`, `TZ`, `DO_NOT_TRACK`, `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_LOGS_EXPORTER`, `OTEL_METRICS_EXPORTER`,
 `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SDK_DISABLED`, `OTEL_TRACES_EXPORTER` and
 `OTEL_TRACES_SAMPLER_ARG`.
+
+Most of these are also [Kiln's settings](kiln-settings.md). For those, the
+value set here is only the first one: once Hearth has started with it, change
+it in **Kiln › Info › Settings**, and what's set here no longer counts.
 
 Hearth checks all of its settings as it starts. One it can't use, such as a
 port that isn't a number, stops it with an error naming the variable, rather

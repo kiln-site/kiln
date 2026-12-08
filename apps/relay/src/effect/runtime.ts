@@ -21,7 +21,10 @@ const telemetryDefaults: Telemetry.TelemetryDefaults =
 let runtime: ManagedRuntime.ManagedRuntime<RelayStateStore, unknown> | null =
   null
 
-export function initializeRelayRuntime(config: RelayConfig): void {
+export function initializeRelayRuntime(
+  config: RelayConfig,
+  environment: Telemetry.TelemetryEnvironment
+): void {
   if (runtime) return
   // The installation ID and Relay name are the ones saved when the Relay
   // starts; changes to either are reported from the next start. Relays of one
@@ -57,7 +60,8 @@ export function initializeRelayRuntime(config: RelayConfig): void {
               : {}),
           },
         },
-        telemetryDefaults
+        telemetryDefaults,
+        environment
       )
     })
   )

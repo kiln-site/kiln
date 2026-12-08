@@ -157,6 +157,8 @@ export interface RelayConfig {
   directBrowserOrigin: string
   directPublicPort: number
   discoveredPublicIp: string | null
+  /** Whether a Relay given no host looks up its public IP to advertise. */
+  discoversPublicIp: boolean
   dockerSocket: string
   dataDirectory: string
   // Whether Hearth may open shells on, and browse the files of, the host the
@@ -414,6 +416,7 @@ export function loadConfig(
     directBrowserOrigin,
     directPublicPort,
     discoveredPublicIp: null,
+    discoversPublicIp: read(trueOrFalse("KILN_RELAY_DISCOVER_PUBLIC_IP", true)),
     dockerSocket: "/var/run/docker.sock",
     dataDirectory,
     hostAccess: read(trueOrFalse("KILN_RELAY_HOST_ACCESS", true)),
@@ -813,9 +816,7 @@ export const discoverRelayAdvertisedHostEffect = Effect.fn(
   "RelayConfig.discoverAdvertisedHost"
 )(function* (config: RelayConfig) {
   if (!config.advertisedHostInferred) return "configured"
-  if (!processSetting(trueOrFalse("KILN_RELAY_DISCOVER_PUBLIC_IP", true))) {
-    return "hostname"
-  }
+  if (!config.discoversPublicIp) return "hostname"
   const address = yield* discoverAddress().pipe(
     Effect.catch(() => Effect.succeed(null))
   )

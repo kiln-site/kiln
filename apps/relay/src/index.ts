@@ -22,6 +22,7 @@ import {
   backupTaskListRequestSchema,
   decodeRelayJoinLink,
   relayInstallationReplaceInputSchema,
+  relaySettingsWriteSchema,
   backupTaskInputSchema,
   redactRelayBackupTask,
   relayConsoleCommandSchema,
@@ -245,6 +246,7 @@ import {
   loadInstallationId,
   replaceInstallationId,
 } from "./installation.js"
+import { loadInstallationSettings } from "./installation-settings.js"
 import { LifecycleDriver, newInstanceId } from "./lifecycle.js"
 import { nodeSnapshot } from "./node.js"
 import { reportRelayMemoryMetrics } from "./relay-memory.js"
@@ -374,7 +376,10 @@ import type {
 
 const WEB_ROUTE_RECOVERY_METADATA_KEY = "web_routes_recovery_v1"
 
-const config = loadConfig()
+// The installation's settings as the Relay last kept them, which it reads
+// its own from along with its container's environment.
+const installationSettings = loadInstallationSettings()
+const config = loadConfig(installationSettings.environment)
 // The installer reads what `platform environment` prints, so it runs before
 // anything else could print beside it, and before the Relay's first start.
 if (process.argv[2] === "platform" && process.argv[3] === "environment") {
@@ -417,7 +422,7 @@ await mkdir(`${config.dataDirectory}/network`, {
   recursive: true,
   mode: 0o700,
 })
-initializeRelayRuntime(config)
+initializeRelayRuntime(config, installationSettings.environment)
 // `platform restore` puts back the Relay's identity and TLS authority, so it
 // runs before they're loaded or made.
 if (process.argv[2] === "platform" && process.argv[3] === "restore") {
@@ -4441,6 +4446,20 @@ async function executeControlRequest(
         ...(input.action === "restart" ? { role: input.role } : {}),
       })
       return kilnStatus(record)
+    }
+    case "relay.settings.write": {
+      const input = relaySettingsWriteSchema.parse(request.payload)
+      // Settings can hold a credential, and another installation's Hearth
+      // isn't this Relay's to take them from.
+      if (input.installationId !== config.installationId) {
+        throw new Error(
+          "Only a Hearth of this Relay's installation can send its settings"
+        )
+      }
+      return runRelayEffect(
+        "relay.settings.write",
+        installationSettings.take(input)
+      )
     }
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))

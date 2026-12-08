@@ -20,6 +20,7 @@ export const hearthRealtimeTopics = [
   "instance-directory",
   "instance-groups",
   "instance-web-routes",
+  "kiln-settings",
   "notifications",
   "preferences",
   "relay-health",
