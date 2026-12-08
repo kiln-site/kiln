@@ -358,6 +358,7 @@ import {
   type PlatformContext,
   type PlatformPassResult,
 } from "./platform.js"
+import { setPlatformSetting } from "./platform-settings.js"
 import { applySavedSettings } from "./saved-settings.js"
 import { askHearthForBucketBackups, ScheduleManager } from "./schedules.js"
 import { migrateInstanceIds } from "./instance-id-migration.js"
@@ -1456,6 +1457,17 @@ async function runRelayCli(arguments_: ReadonlyArray<string>): Promise<void> {
       })
     )
     console.log(renderPairingInvitation(invitation))
+    return
+  }
+  if (resource === "platform" && command === "set") {
+    await runRelayEffect(
+      "relay.cli.platform.set",
+      setPlatformSetting(
+        arguments_.slice(2),
+        { config, engine: relayEngine },
+        (text) => console.log(text)
+      )
+    )
     return
   }
   if (resource === "platform") {

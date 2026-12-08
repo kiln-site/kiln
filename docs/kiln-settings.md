@@ -63,6 +63,26 @@ A Relay reads all of its settings as it starts, so each one a Relay reads
 waits for **Restart Relay** on that Relay's page. Its game servers, Apps and
 databases keep running through one.
 
+## Without the page
+
+When a setting keeps people out of Hearth, change it on the host of the Relay
+that runs Kiln:
+
+```sh
+docker exec kiln-relay kiln-relay platform set KILN_CLI_DEFAULT_ACCESS_DAYS 30
+docker exec kiln-relay kiln-relay platform set BETTER_AUTH_TRUSTED_ORIGINS
+```
+
+The first gives the setting a value; the second, with no value, clears it so
+its default applies. The value is checked as the page checks it and written
+to the same row, by the MySQL client in the database's own container, so it
+works while Hearth is down. Hearth is then restarted to read it, unless
+`stop-hearth` holds it stopped. Relays get a setting they read as they
+reconnect to Hearth.
+
+A secret can be cleared this way but not set, since Hearth encrypts a secret
+as it saves it. Set it on the page afterwards.
+
 ## Telemetry
 
 `OTEL_SDK_DISABLED` turns off every export. `DO_NOT_TRACK=1`, the opt-out

@@ -422,6 +422,7 @@ it covers, and how to turn it off with `KILN_RELAY_WORKLOAD_MEMORY_LIMIT=false`.
 | `restore <backup>`       | Puts a platform backup back, here or on a new machine                      |
 | `environment`            | Prints the record's settings for Hearth, one `NAME=VALUE` line each        |
 | `pair`                   | Prints an invitation for the installed Hearth, such as after a restore     |
+| `set <NAME> [<value>]`   | Changes one of [Kiln's settings](kiln-settings.md) and restarts Hearth     |
 
 Run them with `docker exec kiln-relay kiln-relay platform <command>`. If the
 Relay itself won't start, run them from a recovery container on the same
