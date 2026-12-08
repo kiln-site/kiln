@@ -42,16 +42,22 @@ export default defineConfig({
       // Remove to preserve subpath imports as written (the new default).
       // https://tsdown.dev/options/dependencies#deps-resolvedepsubpath
       resolveDepSubpath: true,
-      // Bundle the workspace packages while production dependencies stay in
-      // the separately cached runtime layer.
+      // Bundle the workspace packages and Effect while the other production
+      // dependencies stay in the separately cached runtime layer. Effect is
+      // written to be tree-shaken: loaded whole from node_modules, its barrel
+      // evaluates every module it re-exports, about 7 MB of code. Its SQLite
+      // driver is bundled with it so nothing loads a second copy of Effect.
       alwaysBundle: [
         "@workspace/contracts",
         "@workspace/contracts/schedules",
         "@workspace/contracts/settings",
         "@workspace/operations",
         "@workspace/telemetry",
+        "effect",
+        /^effect\//,
+        "@effect/sql-sqlite-node",
       ],
-      onlyBundle: ["cron-parser", "luxon"],
+      onlyBundle: ["@effect/sql-sqlite-node", "cron-parser", "effect", "luxon"],
     },
     // Named so outputs keep their dist/src paths: older Relays start
     // dist/src/updater.mjs from a new image during self-update.

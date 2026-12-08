@@ -9,7 +9,10 @@ test("Relay runtime manifest includes every external dependency", async () => {
     readPackage("apps/relay/package.json"),
     readPackage("apps/relay/package.runtime.json"),
   ])
+  // apps/relay/vite.config.ts bundles these (deps.alwaysBundle).
   const bundledDependencies = new Set([
+    "@effect/sql-sqlite-node",
+    "effect",
     "@workspace/contracts",
     "@workspace/operations",
     "@workspace/telemetry",

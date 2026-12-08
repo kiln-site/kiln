@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "effect": "4.2.0",
     "srvx": "1.0.5"
   }
 }
