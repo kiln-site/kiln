@@ -18,6 +18,7 @@ import {
   runPlatformCli,
   startPlatform,
 } from "./platform.js"
+import { setPlatformSetting } from "./platform-settings.js"
 import { fakeDocker } from "./test/docker.js"
 import { relayHarness, TEST_NAMESPACE } from "./test/relay.js"
 
@@ -67,6 +68,9 @@ async function platformRelay(environment: Record<string, string> = {}) {
         })
       ),
     pass: () => run(reconcilePlatform(context)),
+    /** `kiln-relay platform set`. */
+    set: (...args: Array<string>) =>
+      run(setPlatformSetting(args, context, () => undefined)),
     cli: async (...args: Array<string>) => {
       const printed: Array<string> = []
       await run(
@@ -116,6 +120,38 @@ describe("platform mode", () => {
 
     await relay.cli("start-hearth")
     expect(fakeDocker.container(names.hearth)?.state.running).toBe(true)
+  })
+
+  it("changes a setting from the command line only as the Settings page would", async () => {
+    const relay = await platformRelay()
+    await relay.start()
+    await relay.pass()
+    const database = fakeDocker.container(names.database)!
+    const hearth = fakeDocker.container(names.hearth)!
+    const starts = hearth.starts
+
+    // Not one of Kiln's settings, a value one can't hold, and a secret,
+    // which only Hearth can encrypt.
+    await expect(relay.set("DB_HOST", "elsewhere")).rejects.toThrow("DB_HOST")
+    await expect(
+      relay.set("KILN_CLI_DEFAULT_ACCESS_DAYS", "0")
+    ).rejects.toThrow("KILN_CLI_DEFAULT_ACCESS_DAYS")
+    await expect(relay.set("RESEND_API_KEY", "re_secret")).rejects.toThrow(
+      "secret"
+    )
+    expect(database.executedSql).toEqual([])
+    expect(hearth.starts).toBe(starts)
+
+    // What's typed is stored as the value, never run as SQL.
+    const origins =
+      "https://kiln.example.test', NULL, 0); DROP TABLE kiln_user; --"
+    await relay.set("BETTER_AUTH_TRUSTED_ORIGINS", origins)
+    expect(database.executedSql).toHaveLength(1)
+    expect(database.executedSql[0]).toContain(
+      Buffer.from(origins).toString("hex")
+    )
+    expect(database.executedSql[0]).not.toContain("DROP TABLE")
+    expect(hearth.starts).toBe(starts + 1)
   })
 
   it("lets only the Hearth it installed manage Kiln's services", async () => {

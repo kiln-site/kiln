@@ -30,6 +30,7 @@ import {
 import { provenDatabaseContainer, provenHearthRunning } from "./platform.js"
 import { relayOwnsLabels } from "./relay-resources.js"
 import {
+  completeWithInput,
   DockerEngine,
   type DockerContainerInspect,
   type DockerContainerSummary,
@@ -654,6 +655,39 @@ const PLATFORM_DUMP =
 const PLATFORM_IMPORT =
   'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; mysql --user=root -e "CREATE DATABASE IF NOT EXISTS \\`$MYSQL_DATABASE\\`"; exec mysql --user=root "$MYSQL_DATABASE"'
 
+// Statements from standard input, in the database Kiln's backups dump.
+const PLATFORM_SQL =
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --user=root "$MYSQL_DATABASE"'
+
+/**
+ * Runs SQL in Hearth's database, as Kiln's backups reach it: by the MySQL
+ * client in the database's own container, which works while Hearth is down.
+ */
+export async function runHearthSql(
+  config: RelayConfig,
+  installationId: string,
+  sql: string
+): Promise<void> {
+  const { container, databaseName } = await hearthDatabaseContainer(
+    config,
+    installationId
+  )
+  const child = await startPlatformClient(
+    config,
+    container,
+    PLATFORM_SQL,
+    databaseName
+  )
+  await Effect.runPromise(
+    completeWithInput(child, {
+      input: sql,
+      maxOutputBytes: MAX_PLATFORM_ERROR_BYTES,
+      operation: "run SQL in Hearth's database",
+      overflow: "Hearth's database answered with more than expected",
+    })
+  )
+}
+
 const DEFAULT_TABLE_PREFIX = "kiln_"
 
 /** A Hearth table's name, with its DB_TABLE_PREFIX, which Hearth checks too. */
@@ -705,7 +739,7 @@ function startPlatformClient(
         ...(config.platformDatabase && {
           env: [`MYSQL_DATABASE=${databaseName}`],
         }),
-        stdin: script === PLATFORM_IMPORT,
+        stdin: script !== PLATFORM_DUMP,
       }
     )
   )

@@ -2297,6 +2297,7 @@ const CLI_USAGE = `Usage: kiln-relay platform <command>
   start-hearth                   Let Hearth run again
   restore <backup>               Put a platform backup back, here or on a new machine
   environment                    Print Hearth's settings in the record, as NAME=VALUE lines
+  set <NAME> [<value>]           Change one of Kiln's settings without Hearth's Settings page
   recover --confirm <id>         Start an empty database after its volume was lost`
 
 /**
