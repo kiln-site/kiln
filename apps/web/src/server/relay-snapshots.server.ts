@@ -369,7 +369,7 @@ export async function readRelayOverviews(
 }
 
 /**
- * Live node usage for the Relays table and the Relay Info page, from each
+ * Live node usage for the overview map and the Relay Info page, from each
  * Relay's overview. A Relay shows no reading while this process has no
  * connection to it.
  */

@@ -606,7 +606,10 @@ export function relayReachabilityQueryOptions() {
   })
 }
 
-/** Polled only while a Relay memory cell is mounted and the tab is visible. */
+/**
+ * Polled only while the overview map or a Relay node card is mounted and the
+ * tab is visible.
+ */
 export type RelayNodeReading = Awaited<
   ReturnType<typeof getRelayNodeReadings>
 >[number]
