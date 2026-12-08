@@ -144,7 +144,6 @@ import {
   accessibleDestinationsForServer,
   accessibleDestinationsForTunnel,
   accessibleInfrastructureDestinations,
-  appDestinationLink,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
@@ -948,7 +947,8 @@ const AppTabNavigation = React.memo(function AppTabNavigation({
     <SidebarMenuItem key={item.id}>
       <SidebarMenuButton asChild tooltip={item.label}>
         <Link
-          {...appDestinationLink(item.id, app.id)}
+          to={appTabRoute(item.id)}
+          params={{ appId: app.id }}
           activeOptions={{ exact: item.id !== "files", includeSearch: false }}
           activeProps={{ "data-active": true }}
           preload="intent"
@@ -960,6 +960,21 @@ const AppTabNavigation = React.memo(function AppTabNavigation({
     </SidebarMenuItem>
   ))
 })
+
+function appTabRoute(tab: AppDestinationId) {
+  switch (tab) {
+    case "files":
+      return "/app/$appId/files/$" as const
+    case "info":
+      return "/app/$appId/info" as const
+    case "logs":
+      return "/app/$appId/logs" as const
+    case "network":
+      return "/app/$appId/network" as const
+    case "terminal":
+      return "/app/$appId/terminal" as const
+  }
+}
 
 function SidebarDatabaseNavigation({
   capabilities,
@@ -1333,7 +1348,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
         const tab = appTabFromPathname(window.location.pathname)
         void navigate(
           tab
-            ? appDestinationLink(tab, appId)
+            ? { to: appTabRoute(tab), params: { appId } }
             : { to: "/app/$appId", params: { appId } }
         )
         return
