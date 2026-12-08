@@ -37,15 +37,16 @@ path. The AOT image's executable takes that path as the `updater` role.
 
 The Dockerfile's `runtime-aot` target compiles the Relay ahead of time with
 Bun (`bun compile --aot`) into that one executable, on distroless `cc`
-(glibc) without Node. The Node `runtime` target stays the default for now.
+(glibc) without Node. It's the Dockerfile's last stage, so the Relay image
+Kiln publishes; the Node `runtime` target is left for the update test below.
 Bun compiles only for the machine it runs on, so each architecture builds
-natively. Build and run it as the Node image:
+natively. Build and run it:
 
 ```sh
-docker build -f apps/relay/Dockerfile --target runtime-aot -t kiln-relay:aot .
+docker build -f apps/relay/Dockerfile -t kiln-relay .
 docker run -d --name kiln-relay \
   -v /var/run/docker.sock:/var/run/docker.sock -v kiln-relay-data:/data \
-  kiln-relay:aot
+  kiln-relay
 ```
 
 How it differs from the Node image:
@@ -408,7 +409,7 @@ the container, cache and kernel readings in its tooltip.
 
 | Reading      | Source                         | Meaning                                                                                                                                      |
 | ------------ | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Process      | `process.memoryUsage()`        | The Relay's Node.js process: resident memory (RSS), JavaScript heap, and native buffers.                                                     |
+| Process      | `process.memoryUsage()`        | The Relay's own process: resident memory (RSS), JavaScript heap, and native buffers.                                                         |
 | Container    | cgroup v2 `memory.current`     | Everything charged to the Relay container, including page cache.                                                                             |
 | Cache        | `memory.stat` `file`           | Page cache charged to the container, mostly from reading files for backups and downloads. The kernel reclaims it under memory pressure.      |
 | Kernel       | `memory.stat` `kernel`         | Kernel memory charged to the container, including the inode and directory caches from scanning server directories. Some kernels report none. |
@@ -427,14 +428,14 @@ Hearth reads these values from its live Relay connection, so the column adds no
 Relay requests. When OpenTelemetry export is configured, the Relay also reports
 `relay.memory.*` gauges once a minute:
 
-| Metric                                                                                                                         | Meaning                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory V8 tracks, and the `ArrayBuffer`s and `Buffer`s within it.        |
-| `relay.memory.container.used`, `relay.memory.container.anon`, `relay.memory.container.file`                                    | The container readings above: everything, the anonymous part, and page cache.                                                                                          |
-| `relay.memory.container.limit`                                                                                                 | The container's memory limit. Absent when it has none.                                                                                                                 |
-| `relay.memory.rss.peak`                                                                                                        | The highest resident memory the 2-second snapshots saw since the last report, so a short spike isn't lost.                                                             |
-| `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                        |
-| `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Node binary. Linux only. |
+| Metric                                                                                                                         | Meaning                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory V8 tracks, and the `ArrayBuffer`s and `Buffer`s within it.               |
+| `relay.memory.container.used`, `relay.memory.container.anon`, `relay.memory.container.file`                                    | The container readings above: everything, the anonymous part, and page cache.                                                                                                 |
+| `relay.memory.container.limit`                                                                                                 | The container's memory limit. Absent when it has none.                                                                                                                        |
+| `relay.memory.rss.peak`                                                                                                        | The highest resident memory the 2-second snapshots saw since the last report, so a short spike isn't lost.                                                                    |
+| `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                               |
+| `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Relay's executable. Linux only. |
 
 Every gauge but `relay.memory.rss.peak` is sampled around the moment of the
 report (container readings can be a few seconds older), so they can be
