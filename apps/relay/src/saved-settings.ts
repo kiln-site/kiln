@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { Cause, Data, Effect, Exit, Result, Schema } from "effect"
 
 import {
+  IGNORE_SAVED_SETTINGS,
   editableKilnSetting,
   kilnSettingsByScope,
   normalizeKilnSettingValue,
@@ -20,9 +21,11 @@ import { writeFileAtomic } from "./effect/atomic-file.js"
  * every connect and change; a restart applies them.
  *
  * Saved settings that no longer load, as after a change outside Kiln makes
- * them clash, are set aside for that start: the Relay starts from its
- * container's variables alone, so it can still reach Hearth to be fixed, and
- * reports why.
+ * them clash, are set aside for that start, as are ones the Relay failed to
+ * start with: it starts from its container's variables alone, so it can
+ * still reach Hearth to be fixed, and reports why. `KILN_IGNORE_SAVED_SETTINGS`
+ * on its container does the same on purpose, for settings that load but lock
+ * everyone out.
  */
 
 const FILE = "settings.json"
@@ -32,6 +35,8 @@ const SavedFile = Schema.Struct({
   /** The Hearth client that sent them. */
   writtenBy: Schema.NullOr(Schema.String),
   settings: Schema.Record(Schema.String, Schema.String),
+  /** Why the Relay failed to start with them, until they're saved again. */
+  aside: Schema.NullOr(Schema.String),
 })
 type SavedFile = typeof SavedFile.Type
 const decodeSavedFile = Schema.decodeUnknownSync(
@@ -69,6 +74,12 @@ export interface RelaySavedSettings {
    * reaches Hearth.
    */
   platformEnvironment(): NodeJS.ProcessEnv
+  /**
+   * Sets the saved settings aside from the next start on, after the Relay
+   * failed to start with them, until they're saved again. Nothing when it
+   * started without them.
+   */
+  setAside(reason: string): Effect.Effect<void, RelaySettingsError>
 }
 
 /**
@@ -89,6 +100,7 @@ export const openRelaySettings = Effect.fn("Relay.settings.open")(function* (
   let saved: Record<string, string> = {}
   // The Hearth whose settings, apart from its address, are held.
   let writtenBy: string | null = null
+  let aside: string | null = null
   let error: string | null = null
 
   const store = (file: SavedFile) =>
@@ -111,6 +123,7 @@ export const openRelaySettings = Effect.fn("Relay.settings.open")(function* (
   if (Result.isSuccess(read)) {
     saved = keptOnly(read.success.settings)
     writtenBy = read.success.writtenBy
+    aside = read.success.aside
   } else if (!isMissing(read.failure)) {
     error = `The saved settings file couldn't be read: ${messageOf(read.failure)}`
   }
@@ -126,7 +139,11 @@ export const openRelaySettings = Effect.fn("Relay.settings.open")(function* (
     return { ...base, ...next }
   }
   let applied = false
-  if (error === null && Object.keys(saved).length > 0) {
+  if (/^(?:1|true|yes|on)$/iu.test(container[IGNORE_SAVED_SETTINGS] ?? "")) {
+    error = `${IGNORE_SAVED_SETTINGS} is set, so the Relay started from its container's settings alone. Remove it once the saved ones are fixed.`
+  } else if (aside !== null) {
+    error = `Started from its container's settings, since it failed to start with the saved ones: ${aside}`
+  } else if (error === null && Object.keys(saved).length > 0) {
     const candidate = environmentWith(saved)
     const checked = yield* Effect.exit(check(candidate))
     if (Exit.isSuccess(checked)) {
@@ -150,8 +167,11 @@ export const openRelaySettings = Effect.fn("Relay.settings.open")(function* (
   const startedHearthUrl = applied ? saved[HEARTH_URL] : undefined
 
   const report = (): RelaySettingsReport => {
-    // What its next start runs with.
-    const next = environmentWith(saved)
+    // What its next start runs with, unless the saved ones stay aside.
+    const next =
+      aside !== null || error?.startsWith(IGNORE_SAVED_SETTINGS)
+        ? active
+        : environmentWith(saved)
     return {
       error,
       settings: [...kilnSettingsByScope.relay.values()].map((setting) => {
@@ -223,14 +243,33 @@ export const openRelaySettings = Effect.fn("Relay.settings.open")(function* (
           )
         )
         const nextWriter = keepHeld ? writtenBy : asker.clientId
-        yield* store({ version: 1, writtenBy: nextWriter, settings: next })
+        // Sent again unchanged, as on every connect, they don't count as
+        // fixed: ones it failed to start with stay aside.
+        const changed = !sameSettings(next, saved)
+        yield* store({
+          version: 1,
+          writtenBy: nextWriter,
+          settings: next,
+          aside: changed ? null : aside,
+        })
         saved = next
         writtenBy = nextWriter
+        if (!changed) return report()
+        aside = null
         // Saved settings that load clear why the last ones couldn't, from
-        // the next start on.
-        error = null
+        // the next start on; only the container can stop ignoring them.
+        if (!error?.startsWith(IGNORE_SAVED_SETTINGS)) error = null
         return report()
       }),
+    setAside: (reason) =>
+      applied
+        ? store({
+            version: 1,
+            writtenBy,
+            settings: saved,
+            aside: reason,
+          })
+        : Effect.void,
   }
   return settings
 })
@@ -254,6 +293,17 @@ const telemetryEndpoints = [...kilnSettingsByScope.relay.keys()].filter(
 const telemetryHeaders = [...kilnSettingsByScope.relay.keys()].filter((name) =>
   /^OTEL_EXPORTER_OTLP_(?:\w+_)?HEADERS$/u.test(name)
 )
+
+function sameSettings(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>
+): boolean {
+  const names = Object.keys(a)
+  return (
+    names.length === Object.keys(b).length &&
+    names.every((name) => a[name] === b[name])
+  )
+}
 
 function isMissing(cause: unknown): boolean {
   return (

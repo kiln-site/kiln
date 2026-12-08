@@ -105,6 +105,12 @@ export const kilnSettingGroups: Readonly<
 
 const restartHearth = "restart" as const
 
+/**
+ * Starts Hearth or a Relay from its container's settings alone, setting the
+ * saved ones aside: the way back in when a saved address locks everyone out.
+ */
+export const IGNORE_SAVED_SETTINGS = "KILN_IGNORE_SAVED_SETTINGS"
+
 const signals = ["TRACES", "LOGS", "METRICS"] as const
 
 // What both Hearth and a Relay read to send their telemetry
@@ -768,6 +774,7 @@ export const kilnSettings: ReadonlyArray<KilnSettingDefinition> = [
         text(),
       ],
       ["KILN_RELAY_PLATFORM_DATABASE_NAME", "Kiln's database name", text()],
+      [IGNORE_SAVED_SETTINGS, "Ignore saved settings", flag],
     ] as const
   ).map(([name, label, input]) =>
     relay({
@@ -783,6 +790,9 @@ export const kilnSettings: ReadonlyArray<KilnSettingDefinition> = [
 ]
 
 function startupDescription(scope: KilnSettingScope, name: string): string {
+  if (name === IGNORE_SAVED_SETTINGS) {
+    return "Starts the Relay from its container's settings alone, setting what's saved here aside: the way back if saved settings cut it off from Hearth. Set it on the container, fix the setting here, then remove it."
+  }
   if (scope === "hearth") {
     if (name.startsWith("KILN_RELAY_")) {
       return "Pairs the Relay beside Hearth as it first starts. Change that Relay's own settings under Relays."

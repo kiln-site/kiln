@@ -71,6 +71,32 @@ describe("Relay saved settings", () => {
   )
 
   it.effect(
+    "stay aside after the Relay failed to start with them, until saved again",
+    () =>
+      Effect.gen(function* () {
+        const environment = relayEnvironment()
+        yield* send(yield* open(environment), {
+          KILN_RELAY_GAME_HOST: "play.example.com",
+        })
+        const failed = { ...environment }
+        yield* (yield* open(failed)).setAside("certificate doesn't match")
+        const recovered = { ...environment }
+        const settings = yield* open(recovered)
+        expect(recovered.KILN_RELAY_GAME_HOST).toBeUndefined()
+        expect(settings.report().error).toMatch(/certificate doesn't match/u)
+        // Sent again unchanged, as Hearth does on connecting, they stay aside.
+        yield* send(settings, { KILN_RELAY_GAME_HOST: "play.example.com" })
+        const reconnected = { ...environment }
+        yield* open(reconnected)
+        expect(reconnected.KILN_RELAY_GAME_HOST).toBeUndefined()
+        yield* send(settings, { KILN_RELAY_GAME_HOST: "fixed.example.com" })
+        const fixed = { ...environment }
+        expect((yield* open(fixed)).report().error).toBeNull()
+        expect(fixed.KILN_RELAY_GAME_HOST).toBe("fixed.example.com")
+      })
+  )
+
+  it.effect(
     "keep the machine's telemetry credentials from a collector Hearth names",
     () =>
       Effect.gen(function* () {
@@ -160,6 +186,7 @@ describe("Relay saved settings", () => {
               KILN_RELAY_TLS_CERT_FILE: "/missing/relay.pem",
               KILN_RELAY_TLS_KEY_FILE: "/missing/relay-key.pem",
             },
+            aside: null,
           })
         )
         const settings = yield* open(environment)
@@ -167,6 +194,22 @@ describe("Relay saved settings", () => {
         expect(() => loadConfig(environment)).not.toThrow()
         expect(settings.report().error).toMatch(/read_external_certificate/u)
       })
+  )
+
+  it.effect("are set aside on purpose while the container says to", () =>
+    Effect.gen(function* () {
+      const environment = relayEnvironment()
+      yield* send(yield* open(environment), {
+        KILN_RELAY_GAME_HOST: "wrong.example.com",
+      })
+      const restarted: NodeJS.ProcessEnv = {
+        ...environment,
+        KILN_IGNORE_SAVED_SETTINGS: "true",
+      }
+      const settings = yield* open(restarted)
+      expect(restarted.KILN_RELAY_GAME_HOST).toBeUndefined()
+      expect(settings.report().error).toMatch(/KILN_IGNORE_SAVED_SETTINGS/u)
+    })
   )
 
   it.effect("route only the address of the Hearth the Relay installed", () =>

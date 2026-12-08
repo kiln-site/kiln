@@ -181,7 +181,7 @@ import { TarRestoreFences } from "./backups/tar-restore-journal.js"
 import { attachBrowserSocket } from "./browser-socket.js"
 import {
   discoverRelayAdvertisedHost,
-  discoverRelayGameHost,
+  discoverRelayGameHostEffect,
   loadConfig,
   relayContainerId,
 } from "./config.js"
@@ -378,7 +378,8 @@ import type {
 const WEB_ROUTE_RECOVERY_METADATA_KEY = "web_routes_recovery_v1"
 
 // The host the Relay discovered as it started, once it has. A Relay given
-// its host never discovered one, so a candidate without it skips the match.
+// its host never discovered one, so a candidate without it skips the match;
+// should it then fail to start, its saved settings are set aside.
 let discoveredHost: string | null = null
 // Whether the Relay would start with `environment`: its configuration, how
 // it hosts Kiln, and the certificate files it names.
@@ -408,6 +409,16 @@ const checkRelaySettings = (environment: NodeJS.ProcessEnv) =>
 const savedSettings = await Effect.runPromise(
   openRelaySettings(process.env, checkRelaySettings)
 )
+// Saved settings the Relay fails to start with are set aside for its next
+// start, so it comes back able to reach Hearth.
+const startingWithSaved = <A, E extends { readonly message: string }, R>(
+  effect: Effect.Effect<A, E, R>
+) =>
+  effect.pipe(
+    Effect.tapError((error) =>
+      savedSettings.setAside(error.message).pipe(Effect.ignore)
+    )
+  )
 const config = loadConfig()
 // The installer reads what `platform environment` prints, so it runs before
 // anything else could print beside it, and before the Relay's first start.
@@ -443,7 +454,9 @@ if (advertisedHostSource !== "configured") {
     "The inferred Relay endpoint is unverified and may be unusable behind NAT, inside Docker, or when an origin address should remain hidden. Set KILN_RELAY_HOST explicitly after checking reachability."
   )
 }
-const gameHostSource = await discoverRelayGameHost(config)
+const gameHostSource = await Effect.runPromise(
+  startingWithSaved(discoverRelayGameHostEffect(config))
+)
 if (gameHostSource === "public_ip") {
   console.info(
     `KILN_RELAY_GAME_HOST=public-ip; discovered ${config.gameHost} from public DNS for game traffic.`
@@ -1020,7 +1033,10 @@ for (const snapshot of databaseConnectionSnapshots) {
 }
 const startupProxySettings = await lifecycle.proxySettings()
 lifecycle.hydrateProxySettings(startupProxySettings)
-let activeTls = await runRelayEffect("relay.startup.tls", loadRelayTls(config))
+let activeTls = await runRelayEffect(
+  "relay.startup.tls",
+  startingWithSaved(loadRelayTls(config))
+)
 const startup = { ...startupCore, tls: activeTls }
 if (
   cliArguments[0] === "pair" ||

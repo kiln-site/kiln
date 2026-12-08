@@ -79,15 +79,26 @@ refuses ones it couldn't, loading external certificate files as it would at
 start, and matching them to its host once it's known; for one Relay, Hearth saves a change only once the Relay
 takes it. A Relay that isn't connected gets its settings when it connects;
 Hearth sends them in the same lanes as a save, so an older set never lands
-after a newer one. If saved settings stop loading on a Relay, it sets them
-aside, starts from its container's variables alone so it can still reach
-Hearth to be fixed, and reports why.
+after a newer one. If saved settings stop loading on a Relay, or it fails to
+start with them, as when its certificate doesn't match the host it
+discovers, it sets them aside, starts from its container's variables alone
+so it can still reach Hearth to be fixed, and reports why. They stay aside
+until different settings are saved for it; the same ones sent again, as on
+every connect, leave them aside.
 
 A Relay paired with more than one Hearth keeps what the last one sent,
 except that a Hearth with nothing saved for it leaves another's settings
 alone, and only the Hearth it installed gives the address it routes. Its
 proxy mode, Traefik image and ACME email are changed under **Proxy** on the
 Relay's Info page, which tries a switch before making it.
+
+## When saved settings cut something off
+
+A Relay whose
+saved settings load but keep it from reaching Hearth can be started without
+them: set `KILN_IGNORE_SAVED_SETTINGS=true` on its container and restart it.
+It starts from its container's variables alone and says so on the page. Fix
+the setting there, remove the variable, and restart again.
 
 ## Set where Kiln starts
 
