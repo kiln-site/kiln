@@ -634,7 +634,29 @@ export function appDestinationHref(
   destination: AppDestination,
   instanceId: string
 ): string {
-  return destination.to.replace("$appId", encodeURIComponent(instanceId))
+  const appId = encodeURIComponent(instanceId)
+  return destination.to.replace("$appId", appId).replace(/\/\$$/u, "/")
+}
+
+// A link to one of an App's pages. Files opens at the App folder's top: a
+// link that leaves out the folder takes the current URL's path instead, so
+// from a missing page's URL it would open a folder that isn't there.
+export function appDestinationLink(id: AppDestinationId, appId: string) {
+  switch (id) {
+    case "files":
+      return {
+        params: { _splat: "", appId },
+        to: "/app/$appId/files/$",
+      } as const
+    case "info":
+      return { params: { appId }, to: "/app/$appId/info" } as const
+    case "logs":
+      return { params: { appId }, to: "/app/$appId/logs" } as const
+    case "network":
+      return { params: { appId }, to: "/app/$appId/network" } as const
+    case "terminal":
+      return { params: { appId }, to: "/app/$appId/terminal" } as const
+  }
 }
 
 export type RelayDestinationId =
