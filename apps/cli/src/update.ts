@@ -39,6 +39,8 @@ const releaseSchema = Schema.Struct({
   assets: Schema.Array(
     Schema.Struct({
       name: Schema.String,
+      // "starter" while an upload runs, or after one failed.
+      state: Schema.String,
       size: Schema.Number,
       digest: Schema.optional(Schema.NullOr(Schema.String)),
       browser_download_url: Schema.String,
@@ -174,7 +176,9 @@ export const updateCliEffect = Effect.fn("cli.update")(function* () {
   // without one: take the newest release that has this platform's.
   const release = newer.find((candidate) =>
     candidate.assets.some(
-      (asset) => asset.name === binaryName(candidate, binaryPlatform)
+      (asset) =>
+        asset.name === binaryName(candidate, binaryPlatform) &&
+        asset.state === "uploaded"
     )
   )
   if (!release) {

@@ -27,6 +27,7 @@ function release(
     assets: [
       {
         name: asset,
+        state: "uploaded",
         size: bytes.length,
         digest: sha256(bytes),
         browser_download_url: `${repository}/releases/download/v${version}/${asset}`,
@@ -67,6 +68,13 @@ function stubGitHub(
 const nightly = (stamp: string) => `0.1.0-nightly.${stamp}`
 // Released, but without a CLI binary for any platform.
 const withoutCli = (version: string) => ({ ...release(version), assets: [] })
+// Released, with its CLI binary's upload unfinished or failed.
+const uploadingCli = (version: string) => {
+  const metadata = release(version)
+  metadata.assets[0]!.state = "starter"
+  metadata.assets[0]!.size = 0
+  return metadata
+}
 
 async function fixture(
   run: (directory: string, target: string) => Promise<void>
@@ -139,7 +147,7 @@ describe("CLI GitHub updates", () => {
       const older = nightly("20260102.000000")
       const newest = nightly("20260103.000000")
       stubGitHub(
-        [withoutCli(newest), release(older)],
+        [uploadingCli(newest), release(older)],
         () => new Response(binary(older)),
         { status: "completed", conclusion: "failure" }
       )
