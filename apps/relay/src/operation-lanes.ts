@@ -55,6 +55,8 @@ export const laneKeys = {
   instanceMetadata: (id: string) => `instance:${id}/metadata`,
   /** Web routes, game ports, and the edge proxy shared by every resource. */
   routes: "relay:routes",
+  /** The settings saved for the Relay from Kiln's Settings page. */
+  settings: "relay:settings",
   /**
    * The node's memory and disk, which instances' limits reserve: checking a
    * change against the others and applying it happen together.

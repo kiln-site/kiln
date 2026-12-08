@@ -324,6 +324,10 @@ settings, keeping the image Kiln's updates moved it to. The database and cache
 are recreated only if their own settings change, which after the first start
 they don't.
 
+The settings worth changing while Kiln runs can be saved from Hearth instead,
+for the whole installation, without recreating anything: see
+[Kiln's settings](kiln-settings.md).
+
 ### Safeguards
 
 - **It installs only on a new Relay.** A Relay that has paired with a Hearth or
@@ -623,6 +627,8 @@ Platform administrators open Kiln itself from the **Kiln** button beside
   export (Kiln seals each with a SHA-256 of its contents; up to 32 MB) from the same version of Kiln, whose tables have the
   same shape, and only when a Kiln backup from the last day exists to come
   back to.
+  Its **Settings** tab saves settings for the whole installation
+  ([Kiln's settings](kiln-settings.md)).
 - **Viewer** browses and edits Hearth's tables through the Relay, with the
   login Hearth itself uses.
 - **Logs** follows each container's output live.

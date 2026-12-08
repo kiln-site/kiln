@@ -499,6 +499,7 @@ export function controlRequestLocks(
     case "relay.volumes.read":
     case "relay.docker.storage":
     case "relay.rename":
+    case "relay.settings.read":
     case "relay.audit.list":
     case "tunnel.list":
     case "tunnel.state":
@@ -655,6 +656,9 @@ export function controlRequestLocks(
     case "backup.repository.access":
       return null
 
+    // Each write saves every setting, so two mustn't interleave.
+    case "relay.settings.write":
+      return [exclusive(laneKeys.settings)]
     case "relay.proxy.write":
     case "relay.proxy.trial":
     // May write the bundled Traefik's routes again.

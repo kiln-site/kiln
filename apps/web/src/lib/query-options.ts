@@ -24,6 +24,7 @@ import {
   getUnfinishedRestores,
 } from "@/server/backups"
 import { getBackupStorage } from "@/server/backup-storage"
+import { getKilnSettings, getKilnSettingsRelays } from "@/server/kiln-settings"
 import { getKilnPlatform } from "@/server/platform"
 import { getRecoveryCodeStatus } from "@/server/recovery-code"
 import {
@@ -345,6 +346,12 @@ export const queryKeys = {
   tunnels: ["tailscale", "tunnels"] as const,
   kilnPlatform: {
     all: ["kiln-platform"] as const,
+  },
+  // The installation's, and what each Relay has beside them.
+  kilnSettings: {
+    all: ["kiln-settings"] as const,
+    installation: ["kiln-settings", "installation"] as const,
+    relays: ["kiln-settings", "relays"] as const,
   },
   recoveryCode: ["recovery-code"] as const,
   // The eligibility and latest-release reads sit under the overview, so
@@ -1051,6 +1058,40 @@ export function kilnPlatformQueryOptions() {
     refetchInterval: 10_000,
     retry: false,
     staleTime: 5_000,
+  })
+}
+
+/**
+ * Kiln's settings for the installation. Read again while a saved one waits
+ * for Hearth to restart, so the page shows when it took effect.
+ */
+export function kilnSettingsQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.installation,
+    queryFn: () => getKilnSettings(),
+    refetchInterval: ({ state }) =>
+      state.data?.values.some((value) => value.pending) ? 5_000 : false,
+    retry: false,
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * What each Relay has for the settings Relays read. Read again while one
+ * waits for a Relay to restart.
+ */
+export function kilnSettingsRelaysQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.relays,
+    queryFn: () => getKilnSettingsRelays(),
+    refetchInterval: ({ state }) =>
+      state.data?.some((relay) =>
+        relay.settings.some((setting) => setting.pending)
+      )
+        ? 5_000
+        : false,
+    retry: false,
+    staleTime: 30_000,
   })
 }
 

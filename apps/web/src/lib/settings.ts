@@ -234,8 +234,11 @@ export function readHearthSetting<A>(config: Config.Config<A>): A {
 /**
  * Reads every setting, so Hearth stops at startup, naming the variable, when
  * one is set to something it can't use, rather than when a request first
- * needs it.
+ * needs it. Given another environment, says whether Hearth could start with
+ * that one, as saving a setting asks first.
  */
-export function checkHearthSettings(): void {
-  readHearthSetting(Config.all(hearthSettings))
+export function checkHearthSettings(
+  environment: Readonly<Record<string, string | undefined>> = process.env
+): void {
+  readSetting(Config.all(hearthSettings), environmentSettings(environment))
 }

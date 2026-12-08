@@ -143,6 +143,8 @@ import {
   RelayBrowserAuthorizationReviseSchema,
   relayBrowserAuthorizationReviseMaxItems,
   relayPlatformActionInputSchema,
+  kilnSettingWriteSchema,
+  relaySettingsReadSchema,
   type RelayPlatformActionInput,
   RelayTunnelOpenSchema,
   webRouteService,
@@ -357,6 +359,7 @@ import {
   type PlatformContext,
   type PlatformPassResult,
 } from "./platform.js"
+import { applySavedSettings } from "./saved-settings.js"
 import { askHearthForBucketBackups, ScheduleManager } from "./schedules.js"
 import { migrateInstanceIds } from "./instance-id-migration.js"
 import {
@@ -374,6 +377,9 @@ import type {
 
 const WEB_ROUTE_RECOVERY_METADATA_KEY = "web_routes_recovery_v1"
 
+// Before anything reads a setting: what Kiln's Settings page saved for this
+// Relay stands in for its container's environment.
+const savedSettings = applySavedSettings()
 const config = loadConfig()
 // The installer reads what `platform environment` prints, so it runs before
 // anything else could print beside it, and before the Relay's first start.
@@ -4442,6 +4448,17 @@ async function executeControlRequest(
       })
       return kilnStatus(record)
     }
+    case "relay.settings.read":
+      return savedSettings.read(
+        relaySettingsReadSchema.parse(request.payload).installation
+      )
+    case "relay.settings.write":
+      return runRelayEffect(
+        "relay.settings.write",
+        savedSettings
+          .write(kilnSettingWriteSchema.parse(request.payload))
+          .pipe(Effect.as({ saved: true }))
+      )
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))
       await snapshotHub.refresh()

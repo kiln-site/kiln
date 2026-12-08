@@ -70,6 +70,7 @@ import {
 export * from "./access-permissions.js"
 export * from "./web-routes.js"
 export * from "./relay-protocol.js"
+export * from "./kiln-settings.js"
 export * from "./relay-transfers.js"
 export * from "./installation-id.js"
 export * from "./recovery-code.js"

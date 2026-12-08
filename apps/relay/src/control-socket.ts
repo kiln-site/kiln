@@ -1752,6 +1752,10 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
       return "relay.update"
     case "relay.rename":
       return "relay.rename"
+    // A read shows what the Relay was started with.
+    case "relay.settings.read":
+    case "relay.settings.write":
+      return "relay.configure"
     // Holding the Relay paused freezes it for every Hearth.
     case "relay.pause.write":
       return "relay.configure"
