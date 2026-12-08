@@ -35,6 +35,16 @@ export interface KilnSetting {
    * restart. A Relay reads every one of its settings as it starts.
    */
   readonly restart?: true
+  /**
+   * The installation has one, whatever a Relay's container sets: a Relay
+   * takes Hearth's as it's sent, and acts on it then rather than as it
+   * starts.
+   */
+  readonly installationWide?: true
+  /** Kiln can't run without it, so it can't be cleared. */
+  readonly required?: true
+  /** The one way a value is kept, when it can be written several ways. */
+  readonly normal?: (value: string) => string
   /** Reads a value someone gave, failing with why Kiln can't use it. */
   readonly valid: Config.Config<unknown>
 }
@@ -64,6 +74,25 @@ const webUrl: Rule = (name) =>
     (value) =>
       URL.canParse(value) && /^https?:$/u.test(new URL(value).protocol),
     `${name} must be an http or https URL`
+  )
+
+// Where Hearth is opened, which every address Kiln gives out is built on.
+const address: Rule = (name) =>
+  matching(
+    name,
+    (value) => {
+      if (!URL.canParse(value)) return false
+      const url = new URL(value)
+      return (
+        /^https?:$/u.test(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        !url.search &&
+        !url.hash &&
+        url.pathname === "/"
+      )
+    },
+    `${name} must be an http or https address with nothing after the host, such as https://kiln.example.com`
   )
 
 const exporter: Rule = (name) =>
@@ -110,8 +139,21 @@ const telemetry = (
   })
 
 export const kilnSettings: ReadonlyArray<KilnSetting> = [
+  define("KILN_URL", address, {
+    group: "Address and sign-in",
+    description:
+      "The address people open Hearth at. Changing it moves Kiln there, and passkeys made at the old host stop working.",
+    kind: "text",
+    hearth: true,
+    relay: true,
+    restart: true,
+    installationWide: true,
+    required: true,
+    // A trailing slash or a default port is the same address.
+    normal: (value) => (URL.canParse(value) ? new URL(value).origin : value),
+  }),
   define("BETTER_AUTH_TRUSTED_ORIGINS", text, {
-    group: "Sign-in",
+    group: "Address and sign-in",
     description:
       "Other addresses Hearth is opened at, which sign-in accepts beside its own, separated by commas.",
     kind: "text",
@@ -119,14 +161,14 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     restart: true,
   }),
   define("KILN_ENABLE_SIGNUPS", onOff, {
-    group: "Sign-in",
+    group: "Address and sign-in",
     description: "Lets anyone who can open Hearth create an account.",
     kind: "flag",
     fallback: "false",
     hearth: true,
   }),
   define("KILN_CLI_DEFAULT_ACCESS_DAYS", whole(1, 365), {
-    group: "Sign-in",
+    group: "Address and sign-in",
     description: "How many days a CLI sign-in lasts unless it asks otherwise.",
     kind: "number",
     fallback: "30",
@@ -399,6 +441,21 @@ export function kilnSettingValue(
       )
     )
   }
+  return setting.normal ? setting.normal(value) : value
+}
+
+/**
+ * Checks a value someone is saving, as `kilnSettingValue` does, and refuses
+ * to clear a setting Kiln can't run without.
+ */
+export function kilnSettingToSave(
+  name: string,
+  given: string | null | undefined
+): string | null {
+  const value = kilnSettingValue(name, given)
+  if (value === null && byName.get(name)?.required) {
+    throw new Error(`${name} can't be left unset`)
+  }
   return value
 }
 
@@ -420,6 +477,7 @@ function effective(
   value: string | null | undefined
 ): string {
   const given = value?.trim() || setting.fallback || ""
+  if (setting.normal) return setting.normal(given)
   if (setting.kind !== "flag") return given
   return ON.test(given) ? "true" : OFF.test(given) ? "false" : given
 }

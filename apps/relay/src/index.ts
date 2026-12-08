@@ -186,7 +186,7 @@ import {
   relayContainerId,
 } from "./config.js"
 import { attachControlSocket } from "./control-socket.js"
-import { startControlDials } from "./control-dial.js"
+import { followKilnAddress, startControlDials } from "./control-dial.js"
 import { dialWakePath, sendDialWake } from "./dial-wake.js"
 import { openControlTunnel } from "./control-tunnel.js"
 import { DockerDriver } from "./docker.js"
@@ -470,6 +470,12 @@ const platformStartup = await runRelayEffect(
       config,
       new DockerEngine(config.dockerSocket),
       {
+        // Kiln's address is the installation's once the Relay has been
+        // sent it, in place of the one its container was started with.
+        environment: {
+          ...process.env,
+          KILN_URL: installationSettings.environment.KILN_URL,
+        },
         pairedClients: clients.length,
         saveInputs: cliArguments.length === 0,
       }
@@ -4468,10 +4474,34 @@ async function executeControlRequest(
           "Only a Hearth of this Relay's installation can send its settings"
         )
       }
-      return runRelayEffect(
+      const address = installationSettings.kept("KILN_URL")
+      const answer = await runRelayEffect(
         "relay.settings.write",
-        installationSettings.take(input)
+        Effect.gen(function* () {
+          const taken = yield* installationSettings.take(input)
+          // Kiln's address is the one setting a Relay acts on as it takes
+          // it: it goes on reaching this Hearth where Kiln is from now on.
+          const moved = installationSettings.kept("KILN_URL")
+          const sender = yield* startup.state.findClientById(client.id)
+          if (sender && address && moved) {
+            yield* followKilnAddress(startup.state, sender, address, moved)
+          }
+          return taken
+        })
       )
+      const moved = installationSettings.kept("KILN_URL")
+      if (moved !== address) controlDials.wake()
+      // The Relay that runs Kiln moves it as it starts, so it restarts,
+      // once Hearth has its answer. One that can't just now says the address
+      // waits on its restart, and tries again when it's next sent it.
+      const platform = platformPass.state ?? platformStartup.state
+      if (!platform || !moved || platform.hearth.url === moved) return answer
+      const restart = await recoverPromise(reserveRelayRestart, () => null)
+      if (!restart) {
+        return { ...answer, restart: [...answer.restart, "KILN_URL"] }
+      }
+      restartRelayContainer(restart)
+      return answer
     }
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))

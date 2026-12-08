@@ -7,7 +7,9 @@
  *
  * A setting the Relay's own container sets stays as the container has it,
  * and the Relay answers that it differs, until Hearth tells it to take the
- * installation's. See docs/kiln-settings.md.
+ * installation's. One the installation has a single value for, as it has one
+ * address, is always the installation's once the Relay has been sent it.
+ * See docs/kiln-settings.md.
  *
  * The file's format outlives a release: `settings` holds each variable's
  * value, null for one the installation leaves unset, and `taken` the ones
@@ -17,6 +19,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import {
+  kilnSetting,
   kilnSettingValue,
   kilnSettingsAgree,
   relayKilnSettings,
@@ -52,6 +55,8 @@ export interface InstallationSettings {
   readonly take: (
     sent: Pick<RelaySettingsWrite, "settings" | "take">
   ) => Effect.Effect<RelaySettingsAnswer, unknown>
+  /** What the Relay keeps of the installation's for one setting, if any. */
+  readonly kept: (name: string) => string | null
 }
 
 /**
@@ -71,6 +76,7 @@ export function loadInstallationSettings(
 
   return {
     environment: running,
+    kept: (name) => kept.settings[name] ?? null,
     take: Effect.fn("Relay.settings.take")(function* (sent) {
       const next = yield* Effect.try({
         try: () => {
@@ -121,6 +127,8 @@ export function loadInstallationSettings(
         restart: relayKilnSettings
           .filter(
             (setting) =>
+              // The Relay acts on one of these as it takes it.
+              !setting.installationWide &&
               !kilnSettingsAgree(
                 setting,
                 wanted[setting.name],
@@ -140,7 +148,7 @@ function ownValue(
   kept: Kept,
   name: string
 ): string | undefined {
-  return kept.taken.includes(name)
+  return kept.taken.includes(name) || kilnSetting(name)?.installationWide
     ? undefined
     : container[name]?.trim() || undefined
 }

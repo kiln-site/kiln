@@ -239,7 +239,9 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
           : null
       if (undo) print(`Saved what was here to ${undo}`)
       print("Restoring Kiln's database")
-      const afterwards = yield* ownRelayAddress(restoreConfig, installed)
+      const afterwards =
+        (yield* ownRelayAddress(restoreConfig, installed)) +
+        kilnAddress(installed)
       yield* Effect.tryPromise({
         try: () =>
           restoreEncryptedPlatformBackup(
@@ -801,6 +803,32 @@ UPDATE ${hearthTable(installation.database.tablePrefix ?? null, "relay")}
  WHERE fingerprint = ${text(fingerprint(identity.publicKeyPem))};
 `
 })
+
+/**
+ * Keeps Kiln at the address this Relay runs Hearth at, in place of the one
+ * in the backup's settings, which is where Kiln was when it was made. A
+ * backup from before the settings table has none to replace: Hearth adds it
+ * from its container as it starts.
+ */
+function kilnAddress(installation: PlatformState): string {
+  const table = hearthTable(
+    installation.database.tablePrefix ?? null,
+    "installation_setting"
+  )
+  const address = Buffer.from(installation.hearth.url, "utf8").toString("hex")
+  return `
+SET @kiln_address = IF(
+  (SELECT COUNT(*) FROM information_schema.tables
+   WHERE table_schema = DATABASE() AND table_name = '${table}') = 1,
+  'INSERT INTO ${table} (name, value, updated_at)
+   VALUES (''KILN_URL'', CONVERT(0x${address} USING utf8mb4), ${Date.now()})
+   ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)',
+  'DO 0');
+PREPARE kiln_address FROM @kiln_address;
+EXECUTE kiln_address;
+DEALLOCATE PREPARE kiln_address;
+`
+}
 
 /**
  * Saves the database as it is, as a platform backup in the Relay's data; null

@@ -142,6 +142,45 @@ describe("the installation's settings a Relay keeps", () => {
     )
   )
 
+  it.effect(
+    "have Kiln's address in place of the one the Relay was started with",
+    () =>
+      withDataFolder((folder) =>
+        Effect.gen(function* () {
+          // The Relay that runs Kiln is started with the address to install
+          // it at, which is the installation's from then on.
+          const container = {
+            KILN_RELAY_DATA_DIR: folder,
+            KILN_URL: "https://kiln.example.test",
+          }
+          const relay = loadInstallationSettings(container)
+          assert.strictEqual(relay.kept("KILN_URL"), null)
+          const answer = yield* relay.take({
+            settings: { KILN_URL: "https://moved.example.test/" },
+            take: [],
+          })
+          // Neither its own to keep, nor one it waits on a restart for.
+          assert.deepStrictEqual(answer, { differs: [], restart: [] })
+          assert.strictEqual(
+            relay.kept("KILN_URL"),
+            "https://moved.example.test"
+          )
+          assert.strictEqual(
+            loadInstallationSettings(container).environment.KILN_URL,
+            "https://moved.example.test"
+          )
+
+          const refused = yield* Effect.flip(
+            relay.take({
+              settings: { KILN_URL: "https://user:pass@moved.example.test" },
+              take: [],
+            })
+          )
+          assert.match(String(refused), /KILN_URL/u)
+        })
+      )
+  )
+
   it("start the Relay without a file it can't read", () => {
     const folder = mkdtempSync(join(tmpdir(), "kiln-relay-settings-"))
     try {

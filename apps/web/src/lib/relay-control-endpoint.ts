@@ -3,7 +3,11 @@ import { Option } from "effect"
 import { relayControlDialPath } from "@workspace/contracts"
 
 import { kilnPublicUrl } from "@/lib/environment"
-import { hearthSettings, readHearthSetting } from "@/lib/settings"
+import {
+  hearthSettings,
+  readHearthSetting,
+  savedSettings,
+} from "@/lib/settings"
 
 // Which side opens a Relay's control connection: Hearth dialing the Relay,
 // or the Relay dialing Hearth.
@@ -23,14 +27,23 @@ export interface RelayEndpoint {
 /**
  * Where Relays should open their control connections to this Hearth:
  * KILN_RELAY_DIAL_URL when Relays reach it at another address than people
- * do, such as the platform Relay beside it, else Hearth's public URL. Null
+ * do, such as the platform Relay beside it, else Kiln's address. Null
  * when that's this machine's own loopback, which no Relay can dial.
+ *
+ * Kiln's address is the one saved, which Relays are sent as a setting too,
+ * even while Hearth still runs at the last: Kiln is there once Hearth
+ * restarts, and a Relay told the old one would go on dialing it.
  */
 export function hearthDialUrl(): string | null {
   const configured = Option.getOrUndefined(
     readHearthSetting(hearthSettings.relayDialUrl)
   )
-  const base = configured ? new URL(configured) : kilnPublicUrl()
+  const saved = savedSettings()?.rows.get("KILN_URL")
+  const base = configured
+    ? new URL(configured)
+    : saved
+      ? new URL(saved)
+      : kilnPublicUrl()
   if (!configured && isLoopbackHost(base.hostname)) return null
   return new URL(relayControlDialPath, base.origin).href
 }
