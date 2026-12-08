@@ -1,0 +1,131 @@
+import {
+  cliLogEventMaxBytes,
+  relayInstanceLifecycleEventTime as lifecycleEventTime,
+  type CliLogEvent,
+  type RelayConsoleLine,
+  type RelayConsoleStreamEvent,
+} from "@workspace/contracts"
+import { Array as Arr, Clock, Effect, Option, Queue, Stream } from "effect"
+
+export type RelayLogEvent = Exclude<RelayConsoleStreamEvent, { type: "ready" }>
+type RelayLogBatch = Extract<RelayLogEvent, { type: "reset" }>
+
+export const cliLogLine = (line: RelayConsoleLine) => ({
+  timestamp: line.timestamp,
+  level: line.level,
+  text: line.text,
+})
+
+// How long a log's first lines wait for the next of its older ones before
+// they go without them, and how long they wait for all of them. The Relay
+// sends them back to back; new lines meanwhile don't hold them up.
+const OLDER_LINES_WAIT_MS = 500
+const FIRST_LINES_WAIT_MS = 3_000
+
+// Room in a batch for what isn't its lines: its type, its flag and the
+// brackets around them.
+const BATCH_ENVELOPE_BYTES = 256
+
+type CliLogLine = ReturnType<typeof cliLogLine>
+
+// The newest of `lines` whose batch fits in the event the CLI reads. A
+// Relay's line fits in one on its own, being cut to fit a smaller frame.
+const newestThatFit = (lines: ReadonlyArray<CliLogLine>) => {
+  let bytes = BATCH_ENVELOPE_BYTES
+  let start = lines.length
+  while (start > 0) {
+    const size = Buffer.byteLength(JSON.stringify(lines[start - 1])) + 1
+    if (bytes + size > cliLogEventMaxBytes) break
+    bytes += size
+    start -= 1
+  }
+  return lines.slice(start)
+}
+
+const lineEvent = (line: RelayConsoleLine): CliLogEvent => ({
+  type: "line",
+  line: cliLogLine(line),
+})
+
+/**
+ * A Relay console as the CLI follows it. The Relay starts each log, when it
+ * is subscribed to and whenever a new one replaces it (a new deployment, or
+ * the container starting again), with a `reset` of its newest lines, and
+ * sends its older lines after that as `history`, newest first. This gathers
+ * a log's latest lines, up to `limit` that fit in one event, into one batch:
+ * the first as `history`, a later one, from a new log, as `reset`. New lines
+ * that come meanwhile follow it, each once and in order. Older lines that
+ * come once a batch has gone, such as from a slow backfill, came before what
+ * was sent and are dropped.
+ */
+export const followedLog = <E>(
+  events: Stream.Stream<RelayLogEvent, E>,
+  limit: number
+): Stream.Stream<CliLogEvent, E> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const queue = yield* Stream.toQueue(events, { capacity: 64 })
+      let sent = false
+      // A new log that came while the last one's lines were gathered.
+      let replacing: RelayLogBatch | undefined
+
+      // A log's batch, gathered until it has `limit` lines, none older are
+      // left, or they stop coming, then the new lines that came meanwhile.
+      // One that ends meanwhile sends what it has; the next pull ends it. A
+      // new log meanwhile sends them too, so the last of the old one, such
+      // as the error it ended with, isn't lost.
+      const gather = Effect.fnUntraced(function* (reset: RelayLogBatch) {
+        const startedAt = lifecycleEventTime(reset.lifecycle, "started")
+        let lines = [...reset.lines]
+        const newer: Array<RelayConsoleLine> = []
+        let truncated = reset.truncated
+        const began = yield* Clock.currentTimeMillis
+        const cap = began + FIRST_LINES_WAIT_MS
+        let until = Math.min(began + OLDER_LINES_WAIT_MS, cap)
+        while (truncated && lines.length < limit) {
+          const now = yield* Clock.currentTimeMillis
+          if (now >= until) break
+          const next = yield* Queue.take(queue).pipe(
+            Effect.timeoutOption(until - now),
+            Effect.option,
+            Effect.map(Option.flatten)
+          )
+          if (Option.isNone(next)) break
+          const event = next.value
+          if (event.type === "line") newer.push(event.line)
+          else if (event.type === "reset") {
+            replacing = event
+            break
+          } else if (
+            lifecycleEventTime(event.lifecycle, "started") === startedAt
+          ) {
+            lines = [...event.lines, ...lines]
+            truncated = event.truncated
+            until = Math.min(
+              (yield* Clock.currentTimeMillis) + OLDER_LINES_WAIT_MS,
+              cap
+            )
+          }
+        }
+        const kept = newestThatFit(lines.slice(-limit).map(cliLogLine))
+        const batch: CliLogEvent = {
+          type: sent ? "reset" : "history",
+          lines: kept,
+          truncated: truncated || kept.length < lines.length,
+        }
+        sent = true
+        return Arr.prepend(newer.map(lineEvent), batch)
+      })
+
+      const pull = Effect.gen(function* () {
+        for (;;) {
+          const event = replacing ?? (yield* Queue.take(queue))
+          replacing = undefined
+          if (event.type === "line") return Arr.of(lineEvent(event.line))
+          if (event.type === "reset") return yield* gather(event)
+          // Older lines of a log whose batch has gone.
+        }
+      })
+      return Stream.fromPull(Effect.succeed(pull))
+    })
+  )

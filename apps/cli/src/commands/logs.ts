@@ -1,5 +1,5 @@
 import type { CliLogEvent } from "@workspace/contracts"
-import { Array as Arr, Effect, Option, Stream } from "effect"
+import { Effect, Stream } from "effect"
 import { Command, Flag } from "effect/cli"
 
 import { asking, askingStream, Hearth } from "../api.js"
@@ -23,50 +23,35 @@ const history = (id: string, kind: InstanceKind | undefined, count: number) =>
     )
   })
 
-type LogLine = Extract<CliLogEvent, { type: "line" }>["line"]
-
-const sameLine = (a: LogLine, b: LogLine) =>
-  a.timestamp === b.timestamp && a.level === b.level && a.text === b.text
-
 /**
- * Follows a log: what it holds so far, up to `count` lines, then each new
- * line. A later batch (`reset`) is the log again from its start, after a
- * reconnect or once it was replaced: `--json` passes it on whole, and a
- * person is shown what follows the last line they saw in it, or, when it
- * isn't there, a marker and the batch's last `count` lines.
+ * Follows a log: its latest lines, up to `count`, then each new line. Hearth
+ * sends a `reset` only when a new log replaces it, such as a new
+ * deployment's: `--json` passes it on, and a person is told the log changed
+ * before its lines.
  */
 const follow = (id: string, kind: InstanceKind | undefined, count: number) =>
   Stream.unwrap(
     Effect.gen(function* () {
       yield* expectKind(id, kind, "logs")
       const { api } = yield* Hearth
-      const events = yield* api.logs.stream({ params: { id } })
-      let first = true
-      let last: LogLine | undefined
-      const shown = (shownLines: ReadonlyArray<LogLine>) => {
-        last = shownLines.at(-1) ?? last
-        return lines(shownLines.map((logLine) => logLine.text))
-      }
-      const human = (event: CliLogEvent) => {
-        if (event.type === "line") return shown([event.line])
-        const seen = last
-        const at = seen
-          ? Arr.findLastIndex(event.lines, (logLine) => sameLine(logLine, seen))
-          : Option.none<number>()
-        if (Option.isSome(at)) return shown(event.lines.slice(at.value + 1))
-        return `${seen ? line("--- The log was replaced; its latest lines follow ---") : ""}${shown(event.lines.slice(-count))}`
-      }
-      return Stream.map(events, (event) => {
-        if (event.type === "line" || !first) return answer(event, human)
-        first = false
-        // The first batch, to as many lines as were asked for.
-        const limited = {
-          ...event,
-          lines: event.lines.slice(-count),
-          truncated: event.truncated || event.lines.length > count,
-        }
-        return answer(limited, human)
+      const events = yield* api.logs.stream({
+        params: { id },
+        query: { limit: count },
       })
+      const human = (event: CliLogEvent) => {
+        const texts =
+          event.type === "line"
+            ? [event.line.text]
+            : event.lines.map((logLine) => logLine.text)
+        const marker =
+          event.type === "reset"
+            ? line(
+                "--- New log: a new deployment started, or the container started again ---"
+              )
+            : ""
+        return `${marker}${lines(texts)}`
+      }
+      return Stream.map(events, (event) => answer(event, human))
     })
   )
 

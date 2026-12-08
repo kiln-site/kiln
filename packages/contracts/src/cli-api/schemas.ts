@@ -275,8 +275,10 @@ export const CliLogs = Schema.Struct({
 })
 
 /**
- * One line of a followed log: what it had so far (`history`), all of it
- * again after the log was replaced (`reset`), or a new line.
+ * What a followed log sends: its latest lines when following starts
+ * (`history`), then each new line. A `reset` is a new log that replaced it,
+ * such as a new deployment's or a container's that started again, with its
+ * latest lines; lines already sent are never sent again.
  */
 export const CliLogEvent = Schema.Union([
   Schema.Struct({
@@ -287,6 +289,10 @@ export const CliLogEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("line"), line: CliLogLine }),
 ])
 export type CliLogEvent = typeof CliLogEvent.Type
+
+// The most one followed log's event takes, encoded: Hearth keeps a batch's
+// newest lines that fit, and the CLI reads no more.
+export const cliLogEventMaxBytes = 1024 * 1024
 
 /**
  * A path inside an instance's files, relative to its root: never absolute,

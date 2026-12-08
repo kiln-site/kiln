@@ -464,6 +464,53 @@ describe("kiln", () => {
       })
     })
   )
+
+  // A followed log prints each line once, and says a new log began only
+  // when Hearth sends one.
+  it.effect("follows a log through a new deployment's", () =>
+    Effect.gen(function* () {
+      const logLine = (text: string) => ({
+        timestamp: "2026-12-08T10:00:00.000Z",
+        level: "info",
+        text,
+      })
+      const events = [
+        {
+          type: "history",
+          lines: [logLine("build 1"), logLine("build 2")],
+          truncated: false,
+        },
+        { type: "line", line: logLine("build 3") },
+        // The new deployment starts with the line the last one ended with.
+        {
+          type: "reset",
+          lines: [logLine("build 3"), logLine("rebuild 1")],
+          truncated: false,
+        },
+        { type: "line", line: logLine("rebuild 2") },
+      ]
+      const result = yield* kiln(["logs", ID, "--follow", ...auth], {
+        status: 200,
+        body: events.map((event) => `${JSON.stringify(event)}\n`).join(""),
+        raw: true,
+        headers: { "content-type": "application/x-ndjson" },
+      })
+      assert.strictEqual(result.exitCode, 0, result.stderr)
+      const printed = result.stdout.split("\n")
+      // Some marker between the logs, whatever it says.
+      assert.match(printed[3]!, /^--- .+ ---$/u)
+      printed.splice(3, 1)
+      assert.deepStrictEqual(printed, [
+        "build 1",
+        "build 2",
+        "build 3",
+        "build 3",
+        "rebuild 1",
+        "rebuild 2",
+        "",
+      ])
+    })
+  )
 })
 
 // Where a credential, a password or a signed link can end up.

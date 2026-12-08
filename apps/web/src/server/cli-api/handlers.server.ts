@@ -23,7 +23,6 @@ import {
   type CliBackupKind,
   type CliBackupRequest,
   type CliInstanceChange,
-  type CliLogEvent,
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
@@ -169,6 +168,11 @@ import {
 } from "@/server/instance-domains.server"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
+import {
+  cliLogLine,
+  followedLog,
+  type RelayLogEvent,
+} from "@/server/cli-api/followed-log.server"
 import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 import {
   appVolumesFor,
@@ -651,28 +655,6 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
       }).pipe(refusals)
     )
 )
-
-type RelayConsoleLine = Extract<
-  RelayConsoleStreamEvent,
-  { type: "line" }
->["line"]
-
-const logLine = (line: RelayConsoleLine) => ({
-  timestamp: line.timestamp,
-  level: line.level,
-  text: line.text,
-})
-
-type RelayLogEvent = Exclude<RelayConsoleStreamEvent, { type: "ready" }>
-
-const logEvent = (event: RelayLogEvent): CliLogEvent =>
-  event.type === "line"
-    ? { type: "line", line: logLine(event.line) }
-    : {
-        type: event.type,
-        lines: event.lines.map(logLine),
-        truncated: event.truncated,
-      }
 
 // What follows each kind's log: a game server's console, an App's or a
 // database's output, a gateway's as its Relay calls it, a tunnel.
@@ -1277,12 +1259,12 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
           query.limit
         )
         return {
-          lines: history.lines.map(logLine),
+          lines: history.lines.map(cliLogLine),
           truncated: history.truncated,
         }
       }).pipe(refusals)
     )
-    .handle("stream", ({ params }) =>
+    .handle("stream", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
         const resource = consoleResource(target)
@@ -1323,7 +1305,7 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
           Stream.filter(
             (event): event is RelayLogEvent => event.type !== "ready"
           ),
-          Stream.map(logEvent)
+          (events) => followedLog(events, query.limit)
         )
       }).pipe(refusals)
     )
