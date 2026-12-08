@@ -1,4 +1,5 @@
 import {
+  cliLogEventMaxBytes,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
   type CliLogEvent,
   type RelayConsoleLine,
@@ -20,6 +21,26 @@ export const cliLogLine = (line: RelayConsoleLine) => ({
 // sends them back to back; new lines meanwhile don't hold them up.
 const OLDER_LINES_WAIT_MS = 500
 const FIRST_LINES_WAIT_MS = 3_000
+
+// Room in a batch for what isn't its lines: its type, its flag and the
+// brackets around them.
+const BATCH_ENVELOPE_BYTES = 256
+
+type CliLogLine = ReturnType<typeof cliLogLine>
+
+// The newest of `lines` whose batch fits in the event the CLI reads. A
+// Relay's line fits in one on its own, being cut to fit a smaller frame.
+const newestThatFit = (lines: ReadonlyArray<CliLogLine>) => {
+  let bytes = BATCH_ENVELOPE_BYTES
+  let start = lines.length
+  while (start > 0) {
+    const size = Buffer.byteLength(JSON.stringify(lines[start - 1])) + 1
+    if (bytes + size > cliLogEventMaxBytes) break
+    bytes += size
+    start -= 1
+  }
+  return lines.slice(start)
+}
 
 /**
  * A Relay console as the CLI follows it. The Relay starts each log, when it
@@ -81,10 +102,10 @@ export const followedLog = <E>(
           }
         }
         const all = [...lines, ...newer]
-        const kept = all.slice(-limit)
+        const kept = newestThatFit(all.slice(-limit).map(cliLogLine))
         const batch: CliLogEvent = {
           type: sent ? "reset" : "history",
-          lines: kept.map(cliLogLine),
+          lines: kept,
           truncated: truncated || kept.length < all.length,
         }
         sent = true

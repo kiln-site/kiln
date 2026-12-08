@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest"
-import type { CliLogEvent, RelayConsoleLine } from "@workspace/contracts"
+import {
+  cliLogEventMaxBytes,
+  type CliLogEvent,
+  type RelayConsoleLine,
+} from "@workspace/contracts"
 import { Effect, Fiber, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 
@@ -188,6 +192,27 @@ describe("followedLog", () => {
       )
       assert.deepStrictEqual((yield* next).shown, ["history", ...steps(1, 4)])
       assert.deepStrictEqual((yield* next).shown, ["reset", ...steps(10, 11)])
+    }).pipe(Effect.scoped)
+  )
+
+  // However long its lines, a batch fits in the event the CLI reads.
+  it.effect("keeps a batch's newest lines that the CLI can read", () =>
+    Effect.gen(function* () {
+      const { next, send } = yield* following(2_000)
+      const long = range(1, 2_000).map((logLine) => ({
+        ...logLine,
+        text: `${logLine.text} ${"x".repeat(1_000)}`,
+      }))
+      yield* send(reset(long, false))
+      const { event, truncated } = yield* next
+      assert.isAtMost(
+        Buffer.byteLength(JSON.stringify(event)),
+        cliLogEventMaxBytes
+      )
+      assert.isTrue(truncated)
+      const shown = texts(event)
+      assert.isAbove(shown.length, 0)
+      assert.strictEqual(shown.at(-1), long.at(-1)!.text)
     }).pipe(Effect.scoped)
   )
 })

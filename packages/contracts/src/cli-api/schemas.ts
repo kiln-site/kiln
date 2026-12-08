@@ -290,6 +290,10 @@ export const CliLogEvent = Schema.Union([
 ])
 export type CliLogEvent = typeof CliLogEvent.Type
 
+// The most one followed log's event takes, encoded: Hearth keeps a batch's
+// newest lines that fit, and the CLI reads no more.
+export const cliLogEventMaxBytes = 1024 * 1024
+
 /**
  * A path inside an instance's files, relative to its root: never absolute,
  * and never stepping out of it.

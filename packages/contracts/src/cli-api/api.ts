@@ -77,6 +77,7 @@ import {
   CliLimitsRequest,
   CliListKind,
   CliLogEvent,
+  cliLogEventMaxBytes,
   CliLogs,
   CliPortChange,
   CliPortName,
@@ -317,7 +318,10 @@ export class CliLogsApi extends HttpApiGroup.make("logs").add(
     params: instance,
     // How many of each log's latest lines come first.
     query: { limit: limit(2_000, 5_000) },
-    success: HttpApiSchema.StreamNdjson({ schema: CliLogEvent }),
+    success: HttpApiSchema.StreamNdjson({
+      schema: CliLogEvent,
+      maxElementBytes: cliLogEventMaxBytes,
+    }),
   })
 ) {}
 

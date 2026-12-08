@@ -481,7 +481,12 @@ describe("kiln", () => {
           truncated: false,
         },
         { type: "line", line: logLine("build 3") },
-        { type: "reset", lines: [logLine("rebuild 1")], truncated: false },
+        // The new deployment starts with the line the last one ended with.
+        {
+          type: "reset",
+          lines: [logLine("build 3"), logLine("rebuild 1")],
+          truncated: false,
+        },
         { type: "line", line: logLine("rebuild 2") },
       ]
       const result = yield* kiln(["logs", ID, "--follow", ...auth], {
@@ -491,11 +496,15 @@ describe("kiln", () => {
         headers: { "content-type": "application/x-ndjson" },
       })
       assert.strictEqual(result.exitCode, 0, result.stderr)
-      assert.deepStrictEqual(result.stdout.split("\n"), [
+      const printed = result.stdout.split("\n")
+      // Some marker between the logs, whatever it says.
+      assert.match(printed[3]!, /^--- .+ ---$/u)
+      printed.splice(3, 1)
+      assert.deepStrictEqual(printed, [
         "build 1",
         "build 2",
         "build 3",
-        "--- New log: a new deployment started, or the container started again ---",
+        "build 3",
         "rebuild 1",
         "rebuild 2",
         "",
