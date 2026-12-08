@@ -38,19 +38,17 @@ const follow = (id: string, kind: InstanceKind | undefined, count: number) =>
         params: { id },
         query: { limit: count },
       })
-      let shown = false
       const human = (event: CliLogEvent) => {
         const texts =
           event.type === "line"
             ? [event.line.text]
             : event.lines.map((logLine) => logLine.text)
         const marker =
-          event.type === "reset" && shown
+          event.type === "reset"
             ? line(
                 "--- New log: a new deployment started, or the container started again ---"
               )
             : ""
-        shown ||= texts.length > 0
         return `${marker}${lines(texts)}`
       }
       return Stream.map(events, (event) => answer(event, human))

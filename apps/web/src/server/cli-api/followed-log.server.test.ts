@@ -96,8 +96,9 @@ describe("followedLog", () => {
           history(range(1, 20), false)
         )
         const first = yield* next
-        assert.deepStrictEqual(first.shown, ["history", ...steps(1, 61)])
+        assert.deepStrictEqual(first.shown, ["history", ...steps(1, 60)])
         assert.isFalse(first.truncated)
+        assert.deepStrictEqual((yield* next).shown, ["line", "step 61"])
 
         // Older lines that come late, as a backfill's, aren't new.
         yield* send(history(range(1, 5), false), newLine(62))
@@ -168,15 +169,13 @@ describe("followedLog", () => {
         if (step % 4 === 0) yield* send(newLine(61 + step / 4))
         yield* TestClock.adjust("100 millis")
       }
-      const { shown } = yield* Fiber.join(first)
-      assert.deepStrictEqual(shown, [
+      assert.deepStrictEqual((yield* Fiber.join(first)).shown, [
         "history",
         ...steps(31, 60),
-        "step 61",
-        "step 62",
       ])
-      assert.deepStrictEqual((yield* next).shown, ["line", "step 63"])
-      assert.deepStrictEqual((yield* next).shown, ["line", "step 64"])
+      for (const step of steps(61, 64)) {
+        assert.deepStrictEqual((yield* next).shown, ["line", step])
+      }
     }).pipe(Effect.scoped)
   )
 
@@ -190,7 +189,8 @@ describe("followedLog", () => {
         newLine(4),
         reset(range(10, 11), false, REDEPLOYED)
       )
-      assert.deepStrictEqual((yield* next).shown, ["history", ...steps(1, 4)])
+      assert.deepStrictEqual((yield* next).shown, ["history", ...steps(1, 3)])
+      assert.deepStrictEqual((yield* next).shown, ["line", "step 4"])
       assert.deepStrictEqual((yield* next).shown, ["reset", ...steps(10, 11)])
     }).pipe(Effect.scoped)
   )
@@ -213,6 +213,39 @@ describe("followedLog", () => {
       const shown = texts(event)
       assert.isAbove(shown.length, 0)
       assert.strictEqual(shown.at(-1), long.at(-1)!.text)
+    }).pipe(Effect.scoped)
+  )
+
+  // New lines that come while a batch is gathered aren't cut to fit it.
+  it.effect("sends each new line that comes while a batch is gathered", () =>
+    Effect.gen(function* () {
+      const { next, send } = yield* following(2_000)
+      const long = (n: number): RelayLogEvent => ({
+        type: "line",
+        line: { ...line(n), text: `step ${n} ${"x".repeat(220 * 1024)}` },
+      })
+      yield* send(reset(range(1, 3), true), ...[4, 5, 6, 7, 8].map(long))
+      const first = yield* Effect.forkScoped(next)
+      for (let step = 0; step < 10; step++) {
+        yield* TestClock.adjust("100 millis")
+      }
+      const sent = [yield* Fiber.join(first)]
+      for (let index = 0; index < 5; index++) sent.push(yield* next)
+      assert.deepStrictEqual(sent[0]!.shown, ["history", ...steps(1, 3)])
+      assert.deepStrictEqual(
+        sent
+          .slice(1)
+          .map(({ event }) =>
+            event.type === "line" ? event.line.text.split(" x")[0] : event.type
+          ),
+        steps(4, 8)
+      )
+      for (const { event } of sent) {
+        assert.isAtMost(
+          Buffer.byteLength(JSON.stringify(event)),
+          cliLogEventMaxBytes
+        )
+      }
     }).pipe(Effect.scoped)
   )
 })

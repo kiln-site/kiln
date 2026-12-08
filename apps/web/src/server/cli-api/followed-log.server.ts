@@ -42,15 +42,21 @@ const newestThatFit = (lines: ReadonlyArray<CliLogLine>) => {
   return lines.slice(start)
 }
 
+const lineEvent = (line: RelayConsoleLine): CliLogEvent => ({
+  type: "line",
+  line: cliLogLine(line),
+})
+
 /**
  * A Relay console as the CLI follows it. The Relay starts each log, when it
  * is subscribed to and whenever a new one replaces it (a new deployment, or
  * the container starting again), with a `reset` of its newest lines, and
  * sends its older lines after that as `history`, newest first. This gathers
- * a log's lines, up to `limit`, into one batch: the first as `history`, a
- * later one, from a new log, as `reset`. Older lines that come once a batch
- * has gone, such as from a slow backfill, came before what was sent and
- * are dropped; new ones follow as they come.
+ * a log's latest lines, up to `limit` that fit in one event, into one batch:
+ * the first as `history`, a later one, from a new log, as `reset`. New lines
+ * that come meanwhile follow it, each once and in order. Older lines that
+ * come once a batch has gone, such as from a slow backfill, came before what
+ * was sent and are dropped.
  */
 export const followedLog = <E>(
   events: Stream.Stream<RelayLogEvent, E>,
@@ -63,11 +69,11 @@ export const followedLog = <E>(
       // A new log that came while the last one's lines were gathered.
       let replacing: RelayLogBatch | undefined
 
-      // A log's lines from its first batch, gathered until there are
-      // `limit`, none older are left, or they stop coming. One that ends
-      // meanwhile sends what it has; the next pull ends it. A new log
-      // meanwhile sends them too, so the last of the old one, such as the
-      // error it ended with, isn't lost.
+      // A log's batch, gathered until it has `limit` lines, none older are
+      // left, or they stop coming, then the new lines that came meanwhile.
+      // One that ends meanwhile sends what it has; the next pull ends it. A
+      // new log meanwhile sends them too, so the last of the old one, such
+      // as the error it ended with, isn't lost.
       const gather = Effect.fnUntraced(function* (reset: RelayLogBatch) {
         const startedAt = lifecycleEventTime(reset.lifecycle, "started")
         let lines = [...reset.lines]
@@ -76,7 +82,7 @@ export const followedLog = <E>(
         const began = yield* Clock.currentTimeMillis
         const cap = began + FIRST_LINES_WAIT_MS
         let until = Math.min(began + OLDER_LINES_WAIT_MS, cap)
-        while (truncated && lines.length + newer.length < limit) {
+        while (truncated && lines.length < limit) {
           const now = yield* Clock.currentTimeMillis
           if (now >= until) break
           const next = yield* Queue.take(queue).pipe(
@@ -101,28 +107,22 @@ export const followedLog = <E>(
             )
           }
         }
-        const all = [...lines, ...newer]
-        const kept = newestThatFit(all.slice(-limit).map(cliLogLine))
+        const kept = newestThatFit(lines.slice(-limit).map(cliLogLine))
         const batch: CliLogEvent = {
           type: sent ? "reset" : "history",
           lines: kept,
-          truncated: truncated || kept.length < all.length,
+          truncated: truncated || kept.length < lines.length,
         }
         sent = true
-        return batch
+        return Arr.prepend(newer.map(lineEvent), batch)
       })
 
       const pull = Effect.gen(function* () {
         for (;;) {
           const event = replacing ?? (yield* Queue.take(queue))
           replacing = undefined
-          if (event.type === "line") {
-            return Arr.of<CliLogEvent>({
-              type: "line",
-              line: cliLogLine(event.line),
-            })
-          }
-          if (event.type === "reset") return Arr.of(yield* gather(event))
+          if (event.type === "line") return Arr.of(lineEvent(event.line))
+          if (event.type === "reset") return yield* gather(event)
           // Older lines of a log whose batch has gone.
         }
       })
