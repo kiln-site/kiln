@@ -1335,7 +1335,7 @@ refresh_relay() {
 # waiting for it, not the replacement.
 replace_relay() {
   dk run --rm --sig-proxy=false --network none --volumes-from "$container" \
-    --entrypoint kiln-relay "$image" replace "$container" "$image"
+    "$image" dist/src/replace-relay.mjs "$container" "$image"
 }
 
 # One line per container on this machine from the Relay's image (it labels
