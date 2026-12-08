@@ -6,8 +6,9 @@ import { dirname, extname, join } from "node:path"
  */
 export const RELAY_EXECUTABLE = "/usr/local/bin/kiln-relay"
 
-/** What a container of the Relay's own image is started to do. */
+/** What a helper process or container of the Relay is started to do. */
 export type RelayRole =
+  | "database-browser-worker"
   | "host-files-helper"
   | "security-inventory-helper"
   | "tar-restore-helper"
@@ -37,5 +38,23 @@ export function relayRoleCommand(
   return {
     Cmd: ["--import", "tsx", entry, role, ...args],
     Entrypoint: [process.execPath],
+  }
+}
+
+/**
+ * How the running Relay starts `role` as a child process of its own. Node
+ * runs the Relay's entry again; a compiled Relay is the executable itself,
+ * whose embedded entry Bun names under `/$bunfs/`.
+ */
+export function relayRoleProcess(role: RelayRole): {
+  readonly args: Array<string>
+  readonly command: string
+} {
+  const entry = process.argv[1] ?? ""
+  return {
+    args: entry.startsWith("/$bunfs/")
+      ? [role]
+      : ["--disable-warning=ExperimentalWarning", entry, role],
+    command: process.execPath,
   }
 }

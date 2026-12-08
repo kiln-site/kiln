@@ -100,6 +100,72 @@ FROM restic/restic:0.20.0 AS restic
 # vulnerability checks, in helpers the Relay starts from its own image.
 FROM ghcr.io/anchore/syft:v1.55.0@sha256:4cc92b64ca74ffca4c94d4c8fcc01f217731375300be14d0b6eeb2e82eaa110a AS syft
 
+# The tools both runtimes ship, at their paths in the image. Compose runs on
+# its own from PATH; buildx is a plugin, where Compose and the Relay find it.
+FROM scratch AS tools
+COPY --from=compose /docker-compose /usr/local/bin/docker-compose
+COPY --from=compose /docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+COPY --from=restic /usr/bin/restic /usr/bin/restic
+COPY --from=syft /syft /usr/local/bin/syft
+COPY --from=healthcheck /out/kiln-relay-healthcheck /usr/local/bin/kiln-relay-healthcheck
+COPY --from=database-gate /out/kiln-database-gate /usr/local/bin/kiln-database-gate
+
+# Bun compiles the Relay's bundle ahead of time into one native executable
+# with every role in it, for the platform it builds on. It's a canary, the
+# first with `bun compile --aot`, pinned by digest.
+FROM oven/bun:canary@sha256:eadf4c0b0526fff32af65905b56d825c7198a0ed3685f47ebff6faad43bcf792 AS aot-build
+
+WORKDIR /app
+COPY --from=runtime-deps /runtime/node_modules ./node_modules
+COPY apps/relay/package.runtime.json ./package.json
+COPY --from=build /source/apps/relay/dist ./dist
+# sharp loads libvips from beside its own package, which can't be embedded,
+# so it stays on disk: its packages, out of pnpm's links. Nothing compiles
+# code from strings once zod is jitless, so the executable refuses to.
+RUN bun compile --aot --aot-allow-code-from-disk \
+    --disallow-code-generation-from-strings --external sharp \
+    --outfile /out/kiln-relay dist/src/kiln-relay.mjs \
+  && mkdir /out/node_modules \
+  && cp -RL node_modules/.pnpm/sharp@*/node_modules/. /out/node_modules/
+
+# The Relay as one executable Bun compiled ahead of time, on glibc without
+# Node. Build it with --target runtime-aot.
+FROM gcr.io/distroless/cc-debian12 AS runtime-aot
+
+ARG KILN_GIT_REPO=https://github.com/kiln-site/kiln
+ENV KILN_GIT_REPO=$KILN_GIT_REPO
+ENV KILN_DEFAULT_GIT_REPO=$KILN_GIT_REPO
+ENV NODE_ENV=production
+WORKDIR /app
+
+COPY --from=tools / /
+COPY --from=aot-build /out/node_modules ./node_modules
+COPY --from=aot-build /out/kiln-relay /usr/local/bin/kiln-relay
+
+ARG KILN_VERSION
+ARG SOURCE_COMMIT
+
+# Keep the legacy source label until older Relays have received the
+# repository-rename compatibility check. io.kiln.relay.features names what
+# the installer can ask of this Relay: ip-certificates, a Let's Encrypt
+# certificate for an IP address behind its Traefik; control-dial, a Relay
+# that connects to Kiln itself; replace, `kiln-relay replace`, which
+# replaces a Relay already installed with this image.
+ARG KILN_IMAGE_SOURCE=https://github.com/kiln-site/hearth
+LABEL org.opencontainers.image.source="${KILN_IMAGE_SOURCE}" \
+  org.opencontainers.image.version="${KILN_VERSION}" \
+  org.opencontainers.image.revision="${SOURCE_COMMIT}" \
+  io.kiln.component="relay" \
+  io.kiln.relay.features="ip-certificates,control-dial,replace"
+
+EXPOSE 4100 2022
+# The checker probes the loopback-only plain-HTTP listener on
+# KILN_RELAY_HEALTH_PORT (default 4101), which is never published. The 1s start
+# interval lets the self-updater see a replacement become healthy quickly.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --start-interval=1s --retries=3 \
+  CMD ["/usr/local/bin/kiln-relay-healthcheck"]
+ENTRYPOINT ["/usr/local/bin/kiln-relay"]
+
 FROM gcr.io/distroless/nodejs24-debian12 AS runtime
 
 ARG KILN_GIT_REPO=https://github.com/kiln-site/kiln
@@ -112,14 +178,7 @@ ENV NODE_ENV=production
 ENV NODE_OPTIONS=--disable-warning=ExperimentalWarning
 WORKDIR /app
 
-# Compose runs on its own from PATH; buildx is a plugin, where Compose and
-# the Relay find it.
-COPY --from=compose /docker-compose /usr/local/bin/docker-compose
-COPY --from=compose /docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
-COPY --from=restic /usr/bin/restic /usr/bin/restic
-COPY --from=syft /syft /usr/local/bin/syft
-COPY --from=healthcheck /out/kiln-relay-healthcheck /usr/local/bin/kiln-relay-healthcheck
-COPY --from=database-gate /out/kiln-database-gate /usr/local/bin/kiln-database-gate
+COPY --from=tools / /
 COPY --from=runtime-deps /runtime/node_modules ./node_modules
 COPY apps/relay/package.runtime.json ./package.json
 RUN ["/nodejs/bin/node", "--input-type=module", "-e", "await import('reflect-metadata'); const manifest = await import('./package.json', { with: { type: 'json' } }); await Promise.all(Object.keys(manifest.default.dependencies).map((name) => import(name)))"]

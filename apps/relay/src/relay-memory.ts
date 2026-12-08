@@ -21,6 +21,10 @@ let containerSample: {
 let cgroupUnavailable = false
 let smapsUnavailable = false
 let metricsReportedAt = 0
+// Bun reports no ArrayBuffers, leaves Buffers out of external memory, and
+// its heap statistics aren't V8's estimate of what's resident, so a
+// compiled Relay exports none of those three.
+const v8Memory = process.versions.bun === undefined
 
 // Read from one snapshot at each report, so they can be compared with each
 // other. A value the snapshot lacks clears its gauge rather than leaving the
@@ -51,14 +55,14 @@ const snapshotReadings: ReadonlyArray<
       "relay.memory.external",
       "Relay native memory tracked by V8, including ArrayBuffers and Buffers"
     ),
-    (memory) => memory.process.externalBytes,
+    (memory) => (v8Memory ? memory.process.externalBytes : null),
   ],
   [
     memoryGauge(
       "relay.memory.array_buffers",
       "Relay ArrayBuffer and Buffer memory, part of external"
     ),
-    (memory) => memory.process.arrayBuffersBytes,
+    (memory) => (v8Memory ? memory.process.arrayBuffersBytes : null),
   ],
   [
     memoryGauge(
@@ -152,10 +156,12 @@ export function reportRelayMemoryMetrics(
           : Metric.update(gauge, value)
       }
       if (peak >= 0) yield* Metric.update(rssPeakGauge, peak)
-      yield* Metric.update(
-        heapPhysicalGauge,
-        getHeapStatistics().total_physical_size
-      )
+      if (v8Memory) {
+        yield* Metric.update(
+          heapPhysicalGauge,
+          getHeapStatistics().total_physical_size
+        )
+      }
       yield* reportRssSplit()
     })
   )
