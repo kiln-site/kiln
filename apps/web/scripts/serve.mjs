@@ -1,6 +1,5 @@
 import { fileURLToPath } from "node:url"
 
-import { Cause, Effect } from "effect"
 import { serve } from "srvx/node"
 import { loggerMiddleware } from "srvx/log"
 import { staticMiddleware } from "srvx/static"
@@ -49,13 +48,6 @@ server.node?.server?.on("upgrade", (request, socket, head) => {
   if (!appModule.handleUpgrade?.(request, socket, head)) socket.destroy()
 })
 
-const shutdownHearth = Effect.fn("hearth.shutdown")(function* () {
-  yield* Effect.tryPromise(() => server.close(true))
-  yield* Effect.tryPromise(async () => {
-    await appModule.shutdownHearth?.()
-  })
-})
-
 let shuttingDown = false
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {
@@ -65,21 +57,30 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   })
 }
 
-function shutdown(signal) {
-  const exitCode = shutdownHearth().pipe(
-    Effect.timeout("10 seconds"),
-    Effect.matchCause({
-      onFailure(cause) {
-        console.error(
-          `Failed to shut Hearth down after ${signal}`,
-          Cause.squash(cause)
-        )
-        return 1
-      },
-      onSuccess: () => 0,
-    })
+// Plain promises rather than Effect: this script runs unbundled, and importing
+// effect here would load the whole package from node_modules beside the copy
+// tree-shaken into Hearth's bundle.
+async function shutdown(signal) {
+  let timer
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error("Shutting down took longer than 10 seconds")),
+      10_000
+    )
+  })
+  const stopped = (async () => {
+    await server.close(true)
+    await appModule.shutdownHearth?.()
+  })()
+  const exitCode = await Promise.race([stopped, timeout]).then(
+    () => 0,
+    (error) => {
+      console.error(`Failed to shut Hearth down after ${signal}`, error)
+      return 1
+    }
   )
-  void Effect.runPromise(exitCode).then((code) => process.exit(code))
+  clearTimeout(timer)
+  process.exit(exitCode)
 }
 
 async function cacheImmutableAssets(request, next) {

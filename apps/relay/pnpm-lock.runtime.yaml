@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@effect/sql-sqlite-node':
-        specifier: 4.2.0
-        version: 4.2.0(effect@4.2.0)
       '@peculiar/x509':
         specifier: 2.1.0
         version: 2.1.0
@@ -23,9 +20,6 @@ importers:
       compress-commons:
         specifier: 7.0.1
         version: 7.0.1
-      effect:
-        specifier: 4.2.0
-        version: 4.2.0
       minimatch:
         specifier: 10.2.6
         version: 10.2.6
@@ -61,11 +55,6 @@ importers:
         version: 4.6.5
 
 packages:
-
-  '@effect/sql-sqlite-node@4.2.0':
-    resolution: {integrity: sha512-nfhXkslZZESO7jrLhMCxkZLcY1ebfzOsfUL/Jv0Us9Vctw/qmSGhHEuV2ZfZqJzogHpdDnACa2berUdblZdOMw==}
-    peerDependencies:
-      effect: ^4.2.0
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -395,9 +384,6 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
-  effect@4.2.0:
-    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
-
   event-target-shim@5.0.1:
     resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
     engines: {node: '>=6'}
@@ -616,10 +602,6 @@ packages:
     resolution: {integrity: sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q==}
 
 snapshots:
-
-  '@effect/sql-sqlite-node@4.2.0(effect@4.2.0)':
-    dependencies:
-      effect: 4.2.0
 
   '@emnapi/runtime@1.11.3':
     dependencies:
@@ -935,8 +917,6 @@ snapshots:
       readable-stream: 4.7.0
 
   detect-libc@2.1.2: {}
-
-  effect@4.2.0: {}
 
   event-target-shim@5.0.1: {}
 

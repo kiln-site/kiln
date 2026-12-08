@@ -138,6 +138,20 @@ const config = defineConfig(({ command, mode }) => {
       ],
       tsconfigPaths: true,
     },
+    environments: {
+      ssr: {
+        build: {
+          rolldownOptions: {
+            // Vite leaves server output unminified. Minified, the server
+            // bundle is about a third smaller and an idle Hearth holds about
+            // 12 MB less. Names stay unmangled, so stack traces still name
+            // their functions, and keepNames holds every function's and
+            // class's `name`, which bundled libraries compare at runtime.
+            output: { keepNames: true, minify: { mangle: false } },
+          },
+        },
+      },
+    },
     ssr: {
       external: ["better-sqlite3", "pg", "tedious"],
       ...(command === "serve" ? {} : { noExternal: true }),
