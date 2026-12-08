@@ -77,6 +77,8 @@ export const laneKeys = {
   desktop: "relay:desktop",
   /** Downloading the desktop image, which nobody attaching should wait for. */
   desktopImage: "relay:desktop-image",
+  /** The settings Hearth saved for the Relay's next start. See saved-settings.ts. */
+  settings: "relay:settings",
 } as const
 
 /**

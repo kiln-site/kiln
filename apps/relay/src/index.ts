@@ -17,6 +17,7 @@ import { logException } from "@workspace/telemetry"
 
 import {
   RelayInventoryLookupSchema,
+  relaySettingsWriteSchema,
   backupRestoreResolveSchema,
   backupTaskCancelRequestSchema,
   backupTaskListRequestSchema,
@@ -285,7 +286,7 @@ import type {
   RelayResourceFreezeUndo,
   RelayStoredPendingPrimaryPort,
 } from "./effect/state.js"
-import { loadRelayTls } from "./effect/tls.js"
+import { checkRelayTls, loadRelayTls } from "./effect/tls.js"
 import { applyStoredInstanceNames } from "./instance-names.js"
 import { normalizedRoute } from "./route-label.js"
 import { uploadConsoleLogToMclogs } from "./mclogs.js"
@@ -341,6 +342,7 @@ import {
   isPlatformOwner,
   identifyHearth,
   platformAction,
+  platformInputs,
   platformSetupUrl,
   printPlatformHearthSettings,
   platformStatus,
@@ -365,6 +367,7 @@ import {
   migrateTunnelNames,
 } from "./tunnel-ids.js"
 import { assignRelayWebRouteIds, webRouteCollision } from "./web-route-ids.js"
+import { openRelaySettings } from "./saved-settings.js"
 import { planWebRouteRecovery } from "./web-route-labels.js"
 import type {
   IncomingMessage,
@@ -374,6 +377,37 @@ import type {
 
 const WEB_ROUTE_RECOVERY_METADATA_KEY = "web_routes_recovery_v1"
 
+// The host the Relay discovered as it started, once it has. A Relay given
+// its host never discovered one, so a candidate without it skips the match.
+let discoveredHost: string | null = null
+// Whether the Relay would start with `environment`: its configuration, how
+// it hosts Kiln, and the certificate files it names.
+const checkRelaySettings = (environment: NodeJS.ProcessEnv) =>
+  Effect.gen(function* () {
+    const checked = yield* Effect.try({
+      try: () => loadConfig(environment),
+      catch: (cause) => cause,
+    })
+    if (checked.mode === "platform") {
+      yield* Effect.try({
+        try: () => platformInputs(environment),
+        catch: (cause) => cause,
+      })
+    }
+    // A host the Relay discovers as it starts is matched once it's known.
+    const host = checked.advertisedHostInferred
+      ? discoveredHost
+      : checked.advertisedHost
+    yield* checkRelayTls(
+      host === null ? checked : { ...checked, advertisedHost: host },
+      host !== null
+    )
+  })
+// Before anything reads a setting, so what Hearth saved for this Relay
+// applies over its container's variables.
+const savedSettings = await Effect.runPromise(
+  openRelaySettings(process.env, checkRelaySettings)
+)
 const config = loadConfig()
 // The installer reads what `platform environment` prints, so it runs before
 // anything else could print beside it, and before the Relay's first start.
@@ -396,6 +430,9 @@ if (process.argv[2] === "platform" && process.argv[3] === "environment") {
   process.exit()
 }
 const advertisedHostSource = await discoverRelayAdvertisedHost(config)
+if (advertisedHostSource !== "configured") {
+  discoveredHost = config.advertisedHost
+}
 if (advertisedHostSource !== "configured") {
   console.warn(
     advertisedHostSource === "public_ip"
@@ -464,6 +501,7 @@ const platformStartup = await runRelayEffect(
       config,
       new DockerEngine(config.dockerSocket),
       {
+        environment: savedSettings.platformEnvironment(),
         pairedClients: clients.length,
         saveInputs: cliArguments.length === 0,
       }
@@ -1411,6 +1449,7 @@ async function runPlatformRestore(
       return yield* restorePlatform({
         config,
         engine: new DockerEngine(config.dockerSocket),
+        environment: savedSettings.platformEnvironment(),
         move: arguments_.includes("--move"),
         print: (text) => console.log(text),
         recoveryCode: readRecoveryCode,
@@ -4442,6 +4481,19 @@ async function executeControlRequest(
       })
       return kilnStatus(record)
     }
+    case "relay.settings.read":
+      return savedSettings.report()
+    case "relay.settings.write": {
+      const input = relaySettingsWriteSchema.parse(payload)
+      const report = await runRelayEffect(
+        "Relay.settings.write",
+        savedSettings.write(input, await settingsAsker(client.id))
+      )
+      await appendRelayAudit("relay.settings.saved", client.id, request.id, {
+        names: Object.keys(input.settings).sort(),
+      })
+      return report
+    }
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))
       await snapshotHub.refresh()
@@ -4537,6 +4589,7 @@ async function startKilnRestore(
             {
               config,
               engine: relayEngine,
+              environment: savedSettings.platformEnvironment(),
               source: path,
               state: startup.state,
             },
@@ -4599,6 +4652,16 @@ async function requirePlatformOwner(clientId: string): Promise<void> {
     throw new Error(
       "Only the Hearth this Relay installed can open shells in Kiln's services"
     )
+  }
+}
+
+// Which Hearth sends the Relay's settings: only the one it installed gives
+// the address it routes to Hearth.
+async function settingsAsker(clientId: string) {
+  const state = platformPass.state ?? platformStartup.state
+  return {
+    clientId,
+    ownsKiln: isPlatformOwner(state, await clientRecord(clientId)),
   }
 }
 

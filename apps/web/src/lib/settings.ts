@@ -16,6 +16,12 @@ import {
 } from "@workspace/contracts/settings"
 
 import { parseSecretKeyring } from "../../keyring.mjs"
+import {
+  appliedSavedSettings,
+  loadSavedSettings,
+  markSettingsStarted,
+  setSavedSettingsAside,
+} from "./saved-settings"
 
 /**
  * Every setting Hearth reads from its environment, described with Effect's
@@ -25,6 +31,9 @@ import { parseSecretKeyring } from "../../keyring.mjs"
  *
  * Secrets are `Redacted` until the code that uses one reads it, so they
  * never reach a log, a trace or an error message.
+ *
+ * Values saved from Kiln's Settings page replace their variables in the
+ * process environment before this module runs (see `saved-settings.ts`).
  */
 
 const optional = <A>(config: Config.Config<A>) => Config.option(config)
@@ -224,6 +233,51 @@ const provider = environmentSettings(process.env)
 /** Reads one of {@link hearthSettings} now. */
 export function readHearthSetting<A>(config: Config.Config<A>): A {
   return readSetting(config, provider)
+}
+
+/**
+ * Checks every setting as `environment` would give it, throwing an error
+ * that names the first one Hearth can't use.
+ */
+export function checkHearthSettingsIn(
+  environment: Readonly<Record<string, string | undefined>>
+): void {
+  readSetting(Config.all(hearthSettings), environmentSettings(environment))
+}
+
+/**
+ * Sets saved settings aside when Hearth can't use them with its container's
+ * variables, as after a variable changed under them, so Hearth still starts
+ * and they can be fixed from its Settings page.
+ */
+function setAsideUnusableSavedSettings(): void {
+  if (appliedSavedSettings().size === 0) return
+  const checked = Result.try(() =>
+    readHearthSetting(Config.all(hearthSettings))
+  )
+  if (Result.isSuccess(checked)) return
+  const cause = checked.failure
+  const message = cause instanceof Error ? cause.message : String(cause)
+  setSavedSettingsAside(
+    `Hearth started from its environment, since its saved settings don't load: ${message}`
+  )
+  console.error(
+    "Hearth set its saved settings aside, since they don't load:",
+    message
+  )
+}
+
+// Before any module that reads a setting runs.
+setAsideUnusableSavedSettings()
+
+/**
+ * Loads saved settings again, once migrations have created their table,
+ * and records what Hearth starts with.
+ */
+export async function loadSavedHearthSettings(): Promise<void> {
+  await loadSavedSettings()
+  setAsideUnusableSavedSettings()
+  markSettingsStarted()
 }
 
 /**

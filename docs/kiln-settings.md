@@ -1,0 +1,111 @@
+# Kiln settings
+
+Kiln's **Settings** tab (Kiln › Info › Settings) holds every setting Hearth
+and its Relays read from their environment. Platform administrators change
+them there, for Hearth, for every Relay, or for one Relay, and search them by
+name, variable or description. Nobody needs to edit an environment variable
+after Kiln is installed.
+
+Environment variables only give a setting its first value. A value saved in
+Kiln takes precedence over its variable; resetting it goes back to the
+variable, or to Kiln's default when there's none. The catalog of settings,
+with what each means and when it applies, is
+`packages/contracts/src/kiln-settings.ts`.
+
+## Hearth's settings
+
+Hearth keeps its settings in its database (`kiln_setting`, scope `hearth`),
+so they're in every Kiln backup. A secret, such as `RESEND_API_KEY`, is
+encrypted with Hearth's keyring and never shown again. As Hearth starts, it
+encrypts again under the keyring's newest key any saved secret, Hearth's or a
+Relay's, still under an older one, so the older key can be retired. A secret
+the keyring can no longer decrypt is left out until it's saved again or
+reset.
+
+Before any of Hearth's code reads a setting, `apps/web/src/lib/saved-settings.ts`
+reads the saved ones and puts them in place of their variables in Hearth's
+process environment, so every reader, Hearth's settings and its telemetry
+alike, sees the saved value. It needs only what is never saved there: the
+database's own settings and the keyring.
+
+Each setting says when a change applies:
+
+- **At once**, such as public sign-up or the CLI's sign-in lifetime: Hearth
+  reads it on its next use.
+- **When Hearth restarts**, such as its address, sign-in origins, email and
+  telemetry, which Hearth reads as it starts. The page lists what's waiting
+  and, with a Relay that hosts Kiln, offers to restart Hearth.
+
+Hearth checks a change against all its other settings before saving it, and
+refuses one it couldn't start with. If saved settings stop loading or can't
+be read, as after a variable changed under them, Hearth sets them all aside,
+starts from its environment alone, and says why on the page, so they can be
+fixed there.
+
+### Hearth's address
+
+Hearth's address (`KILN_URL`) is the one saved, else its `KILN_URL` variable,
+else `http://localhost:3000`.
+
+Hearth's address is sent with every Relay's settings. The
+Relay that installed this Hearth routes it once it restarts, and one that's
+away gets it when it connects; any other Relay ignores it. With Kiln hosted
+on a Relay, the page offers to restart that Relay, which routes the new
+address and restarts Hearth with it. A Relay that dials Hearth, rather than
+Hearth reaching it, learns the new address only once it's connected again,
+so keep the old address routing to Hearth until those Relays have
+reconnected, or give them a lasting one with `KILN_RELAY_DIAL_URL`. It's the only
+saved setting the Relay passes on to the Hearth it hosts: Hearth's container
+otherwise gets the Relay's container's variables, never the Relay's own saved
+settings.
+
+## Relays' settings
+
+Hearth keeps Relays' settings too: those for every Relay (scope `relays`) and
+those for one (`relay:<id>`), which replace every Relay's for that one. On
+every connect and every change, Hearth sends a Relay all of its settings at
+once (`relay.settings.write`), and the Relay keeps them in
+`/data/settings.json`. As it starts, before it reads anything else, the
+Relay puts them in place of its container's variables, so they apply even
+before Hearth answers. A Relay's settings apply when it restarts; the page
+offers to restart it, and its game servers, Apps and databases keep running.
+
+Telemetry credentials in a Relay's container go only to its container's
+collector: once Hearth names a collector, the Relay sends only the headers
+Hearth gives with it.
+
+A Relay checks the settings it's sent against what it would start with and
+refuses ones it couldn't, loading external certificate files as it would at
+start, and matching them to its host once it's known; for one Relay, Hearth saves a change only once the Relay
+takes it. A Relay that isn't connected gets its settings when it connects;
+Hearth sends them in the same lanes as a save, so an older set never lands
+after a newer one. A paused Relay refuses new settings, as it refuses every
+change, until it's resumed and they're saved again or it reconnects. If saved settings stop loading on a Relay, it sets them
+aside, starts from its container's variables alone so it can still reach
+Hearth to be fixed, and reports why.
+
+A Relay paired with more than one Hearth keeps what the last one sent,
+except that a Hearth with nothing saved for it leaves another's settings
+alone, and only the Hearth it installed gives the address it routes. Its
+proxy mode, Traefik image and ACME email are changed under **Proxy** on the
+Relay's Info page, which tries a switch before making it.
+
+## Set where Kiln starts
+
+Some settings can't be saved in Kiln, and the page shows them read-only:
+
+- What's needed before Hearth can read its saved settings: its database and
+  cache, its keyring (`BETTER_AUTH_SECRETS`), and `KILN_ENVIRONMENT`.
+- What never changes after the first start, such as installation IDs, the
+  platform backup key, and a Relay's data folder, join link and mode.
+- Ports Docker publishes where the Relay's container is created, and how a
+  Relay that hosts Kiln publishes Hearth (its proxy, port and bind address),
+  since changing those recreates Hearth's container.
+- Where a Relay's tools are in its image, and the images it installs Kiln
+  from, which are chosen once.
+- What a Relay allows: host access, new instances, and development SFTP
+  sign-in, and the image its remote desktops run with the machine's display.
+  These are the Relay's machine's to decide, so Hearth can't widen its own
+  access.
+- Only used to create the first administrator: `KILN_SUPER_USER_*` and
+  `KILN_SETUP_TOKEN`.

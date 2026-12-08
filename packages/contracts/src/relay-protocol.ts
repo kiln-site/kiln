@@ -47,6 +47,8 @@ export const relayControlOperations = [
   "relay.restart",
   "relay.resources.read",
   "relay.rename",
+  "relay.settings.read",
+  "relay.settings.write",
   "relay.audit.list",
   "tunnel.apply",
   "tunnel.dns",
@@ -197,6 +199,7 @@ export type RelayControlOperation = (typeof relayControlOperations)[number]
 const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "relay.desktop.attach",
   "relay.rename",
+  "relay.settings.write",
   "relay.update.apply",
   "relay.restart",
   "relay.host.restart",
@@ -292,6 +295,7 @@ export function relayControlOperationChanges(
     case "relay.update.status":
     case "relay.resources.read":
     case "relay.audit.list":
+    case "relay.settings.read":
     case "tunnel.list":
     case "tunnel.state":
     case "relay.host.read":
@@ -361,6 +365,7 @@ export function relayControlOperationChanges(
     case "relay.update.apply":
     case "relay.restart":
     case "relay.rename":
+    case "relay.settings.write":
     case "tunnel.apply":
     case "tunnel.dns":
     case "tunnel.remove":

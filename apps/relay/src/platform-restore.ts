@@ -295,7 +295,10 @@ export const restorePlatform = Effect.fn("Relay.platform.restore")(function* (
  */
 export const restoreForHearth = Effect.fn("Relay.platform.restoreForHearth")(
   function* (
-    input: Pick<PlatformRestoreInput, "config" | "engine" | "source" | "state">,
+    input: Pick<
+      PlatformRestoreInput,
+      "config" | "engine" | "environment" | "source" | "state"
+    >,
     backupCreatedAt: string
   ) {
     const { config, engine, state } = input

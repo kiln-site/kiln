@@ -57,9 +57,22 @@ export const loadRelayTls = Effect.fn("RelayTls.load")(function* (
   return yield* loadOrCreateManagedTls(config, now)
 })
 
+/**
+ * Loads the certificate files `config` names the way startup would, keeping
+ * nothing: settings that would stop the Relay starting are refused before
+ * they're saved, and set aside if they're found at start.
+ */
+export const checkRelayTls = (config: RelayConfig, hostKnown: boolean) =>
+  config.tlsMode === "external" &&
+  config.proxyMode !== "coolify" &&
+  config.proxyMode !== "traefik"
+    ? Effect.asVoid(loadExternalTls(config, Date.now(), hostKnown))
+    : Effect.void
+
 const loadExternalTls = Effect.fn("RelayTls.loadExternal")(function* (
   config: RelayConfig,
-  now: number
+  now: number,
+  checkHost = true
 ) {
   if (!config.tlsCertificatePath || !config.tlsKeyPath) {
     return yield* Effect.fail(
@@ -74,7 +87,7 @@ const loadExternalTls = Effect.fn("RelayTls.loadExternal")(function* (
     readText(config.tlsKeyPath, "read_external_key"),
   ])
   return yield* validateMaterial({
-    advertisedHost: config.advertisedHost,
+    advertisedHost: checkHost ? config.advertisedHost : null,
     caCertificatePem: null,
     certificatePem,
     keyPem,
@@ -336,7 +349,8 @@ const createManagedLeaf = Effect.fn("RelayTls.createManagedLeaf")(
 
 const validateMaterial = Effect.fn("RelayTls.validateMaterial")(
   function* (input: {
-    readonly advertisedHost: string
+    /** Null skips matching it, for a host not known yet. */
+    readonly advertisedHost: string | null
     readonly caCertificatePem: string | null
     readonly certificatePem: string
     readonly keyPem: string
@@ -394,9 +408,10 @@ const validateMaterial = Effect.fn("RelayTls.validateMaterial")(
         })
       )
     }
-    const hostMatch = isIP(input.advertisedHost)
-      ? certificate.checkIP(input.advertisedHost)
-      : certificate.checkHost(input.advertisedHost)
+    const host = input.advertisedHost
+    const hostMatch =
+      host === null ||
+      (isIP(host) ? certificate.checkIP(host) : certificate.checkHost(host))
     if (!hostMatch) {
       return yield* Effect.fail(
         RelayTlsError.make({

@@ -5,6 +5,7 @@ import {
   Fiber,
   Option,
   Result,
+  Schedule,
   Schema,
   Semaphore,
   Tracer,
@@ -463,8 +464,7 @@ function noteRelayUpdatesAbsent(relayId: string): void {
   if (
     !reported ||
     reported.expiry ||
-    (!isRelayUpdating(relayId) &&
-      !reported.updates.some(isRunningHearthUpdate))
+    (!isRelayUpdating(relayId) && !reported.updates.some(isRunningHearthUpdate))
   ) {
     return
   }
@@ -751,6 +751,7 @@ class RelayConnection {
   #wantsPaused: boolean | null = null
   #toldPaused: boolean | null = null
   #pauseFiber: Fiber.Fiber<void, unknown> | null = null
+  #settingsFiber: Fiber.Fiber<void, unknown> | null = null
   // Hands the Relay its Apps' database connections, once (see
   // lib/app-database-connections.server.ts).
   #connectionsFiber: Fiber.Fiber<void, unknown> | null = null
@@ -1384,6 +1385,8 @@ class RelayConnection {
     this.#livenessFiber = null
     this.#pauseFiber?.interruptUnsafe()
     this.#pauseFiber = null
+    this.#settingsFiber?.interruptUnsafe()
+    this.#settingsFiber = null
     this.#connectionsFiber?.interruptUnsafe()
     this.#connectionsFiber = null
     this.#socket?.close(1000, "Hearth connection closed")
@@ -1932,6 +1935,8 @@ class RelayConnection {
         this.#livenessFiber = null
         this.#pauseFiber?.interruptUnsafe()
         this.#pauseFiber = null
+        this.#settingsFiber?.interruptUnsafe()
+        this.#settingsFiber = null
         this.#connectionsFiber?.interruptUnsafe()
         this.#connectionsFiber = null
         this.#rejectBrowserAuthorizationReadiness(error)
@@ -2598,6 +2603,35 @@ class RelayConnection {
         }).pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Relay pause sync after connect failed", {
+              cause,
+              relayId: this.#relay.id,
+            })
+          )
+        )
+      )
+      // The Relay keeps the settings Hearth saved for it in its own volume,
+      // to apply as it starts. It gets them all on every connect, so one
+      // saved while it was away arrives.
+      this.#settingsFiber?.interruptUnsafe()
+      this.#settingsFiber = forkAppEffect(
+        "relay.settings.syncOnConnect",
+        Effect.gen({ self: this }, function* () {
+          const { syncRelaySettings } = yield* Effect.promise(
+            () => import("@/server/kiln-settings.server")
+          )
+          // In the settings' lanes, so a save can't land between reading
+          // them and the Relay taking them.
+          yield* syncRelaySettings(this.#relay.id, (settings) =>
+            this.request("relay.settings.write", settings, 15_000)
+          ).pipe(
+            Effect.retry({
+              schedule: Schedule.exponential("2 seconds"),
+              times: 4,
+            })
+          )
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Relay settings sync after connect failed", {
               cause,
               relayId: this.#relay.id,
             })

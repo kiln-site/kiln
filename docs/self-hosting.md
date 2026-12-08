@@ -318,8 +318,10 @@ Hearth checks all of its settings as it starts. One it can't use, such as a
 port that isn't a number, stops it with an error naming the variable, rather
 than failing the first request that needs it. A blank value counts as unset.
 
-Changing a setting means recreating the Relay's container with the new
-environment. On its next pass the Relay recreates Hearth with the new
+Once Kiln runs, change Hearth's and the Relay's settings from Kiln's
+**Settings** tab instead (see [Kiln settings](kiln-settings.md)): a value
+saved there takes precedence over the variable. Changing a variable means
+recreating the Relay's container with the new environment. On its next pass the Relay recreates Hearth with the new
 settings, keeping the image Kiln's updates moved it to. The database and cache
 are recreated only if their own settings change, which after the first start
 they don't.
@@ -625,6 +627,11 @@ Platform administrators open Kiln itself from the **Kiln** button beside
   back to.
 - **Viewer** browses and edits Hearth's tables through the Relay, with the
   login Hearth itself uses.
+- **Settings** changes every setting Hearth and its Relays read from their
+  environment, such as Hearth's address, email and sign-up, and each Relay's
+  network, certificates and limits, for Hearth, every Relay, or one. A value
+  saved there replaces its variable, which only gives the first value. See
+  [Kiln settings](kiln-settings.md).
 - **Logs** follows each container's output live.
 - **Terminal** opens a shell in the database, the cache, or the Traefik the
   Relay runs. Hearth's image has no shell.

@@ -25,6 +25,8 @@ import {
 } from "@/server/backups"
 import { getBackupStorage } from "@/server/backup-storage"
 import { getKilnPlatform } from "@/server/platform"
+import { getKilnSettings } from "@/server/kiln-settings"
+import type { KilnSettingsTarget } from "@/server/kiln-settings.server"
 import { getRecoveryCodeStatus } from "@/server/recovery-code"
 import {
   getBrickCatalog,
@@ -345,6 +347,14 @@ export const queryKeys = {
   tunnels: ["tailscale", "tunnels"] as const,
   kilnPlatform: {
     all: ["kiln-platform"] as const,
+  },
+  kilnSettings: {
+    all: ["kiln-settings"] as const,
+    target: (target: KilnSettingsTarget) =>
+      [
+        "kiln-settings",
+        target.scope === "relay" ? `relay:${target.relayId}` : target.scope,
+      ] as const,
   },
   recoveryCode: ["recovery-code"] as const,
   // The eligibility and latest-release reads sit under the overview, so
@@ -1051,6 +1061,16 @@ export function kilnPlatformQueryOptions() {
     refetchInterval: 10_000,
     retry: false,
     staleTime: 5_000,
+  })
+}
+
+/** Kiln's settings for Hearth, every Relay, or one. Platform administrators only. */
+export function kilnSettingsQueryOptions(target: KilnSettingsTarget) {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.target(target),
+    queryFn: () => getKilnSettings({ data: target }),
+    retry: false,
+    staleTime: 10_000,
   })
 }
 

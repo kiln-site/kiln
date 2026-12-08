@@ -1755,6 +1755,11 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     // Holding the Relay paused freezes it for every Hearth.
     case "relay.pause.write":
       return "relay.configure"
+    // Its settings name its addresses and limits, and change them for every
+    // Hearth once it restarts.
+    case "relay.settings.read":
+    case "relay.settings.write":
+      return "relay.configure"
     case "relay.audit.list":
       return "relay.audit.read"
     case "tunnel.list":

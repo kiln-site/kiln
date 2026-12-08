@@ -352,6 +352,7 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
     return "Changed an App’s configuration"
   }
   if (operation === "relay.rename") return "Renamed a Relay"
+  if (operation === "relay.settings.write") return "Saved Relay settings"
   if (operation === "relay.proxy.write") return "Updated Relay proxy settings"
   if (operation === "relay.proxy.trial") return "Tried a Relay's public route"
   if (operation === "relay.networking.write") {
@@ -438,6 +439,7 @@ export function activityPermissionForAudit(
   if (operation === "relay.host.packages.update") return "relay.terminal"
   if (operation === "relay.rename") return "relay.rename"
   if (operation === "relay.networking.write") return "relay.configure"
+  if (operation === "relay.settings.write") return "relay.configure"
   if (
     operation === "relay.tailscale.install" ||
     operation === "relay.tailscale.write" ||
