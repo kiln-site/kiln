@@ -444,6 +444,12 @@ takes both:
   `sourceError`. `databases` names, by key, a database already on the Relay
   to use for one the file names; the rest are made. `group: false` keeps
   the App and the databases made with it out of a group.
+- Creating an App, from a Brick or a Kiln file, answers with the ID of
+  everything made or connected with it, so a caller finds each again
+  without listing: `databases` (each `{ id, key, made }`, in the file's
+  order, `key` null for a Brick's App), `volumes` (`{ id, name }`),
+  `groupId`, and `routes` (`{ hostname, path }`, as saved; none when
+  `routeError` says why). `databaseId` is the first of `databases`, or null.
 - A Kiln file's problem is answered in Hearth's words alone, which quote
   nothing the file holds. What its parser says of a file it can't read
   quotes the file, a setting it refuses is said with the value written,

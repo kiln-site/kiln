@@ -40,16 +40,25 @@ const textFlag = (name: string, description: string) =>
 const isRepository = Schema.is(CliGitHubRepository)
 const isSourceId = Schema.is(CliSourceId)
 
-// An App that was made, whatever it was made from.
+// An App that was made, whatever it was made from, and what was made or
+// connected with it, each by the ID that finds it again.
 const created = (app: typeof CliCreatedApp.Type) =>
   answer(
     app,
     (made) =>
       lines([
         `Created ${made.name} (${made.id}).`,
-        ...(made.databaseId
-          ? [`Connected to database ${made.databaseId}.`]
-          : []),
+        ...made.databases.map(
+          ({ id, key, made: isNew }) =>
+            `${isNew ? "Created" : "Connected to"} database ${id}${key === null ? "" : ` for ${key}`}.`
+        ),
+        ...made.volumes.map(
+          ({ id, name }) => `Created volume ${name} (${id}).`
+        ),
+        ...(made.groupId === null ? [] : [`Put it in group ${made.groupId}.`]),
+        ...made.routes.map(
+          ({ hostname, path }) => `Routed ${hostname}${path ?? ""}.`
+        ),
       ]),
     undefined,
     // Made either way: what didn't happen after is a warning.

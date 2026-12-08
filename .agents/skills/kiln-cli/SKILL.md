@@ -599,6 +599,14 @@ group, the command still exits 0 and prints the created line, with each
 problem as a `Warning:` line on stderr. With `--json` the answer carries
 them as `sourceError`, `deployError`, `routeError` and `groupError` (null
 when fine) and stderr stays empty.
+
+The created line is followed by a line for each database, volume, group
+and route made or connected with it, by ID. With `--json` they are
+`databases` (`[{ id, key, made }]`: `key` is the Kiln file's name for it,
+null for a Brick's App; `made` is false for one already on the Relay),
+`volumes` (`[{ id, name }]`), `groupId` (null for none) and `routes`
+(`[{ hostname, path }]`, empty when `routeError` says why). `databaseId`
+is the first of `databases`, or null.
 Read them, then fix the App from its page in Hearth. Each command sends
 Hearth one key, so a request sent again is refused because the name is
 taken, never made twice. Creating an App needs a full-access credential

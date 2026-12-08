@@ -541,8 +541,10 @@ async function kilnDatabasesFor(
  * every setting is its owner's to change in Hearth. Followed, every commit
  * the App deploys is read, and what the file sets is the file's.
  *
- * The App is made whether or not its routes or its source could be saved:
- * each says why it wasn't (`routeFailure`, `sourceFailure`).
+ * The App is made whether or not its routes or its source could be saved,
+ * or it could be put in a group: each says why it wasn't (`routeFailure`,
+ * `sourceFailure`, `groupFailure`). What was made or connected with it is
+ * answered by ID: its databases, volumes, group and routes.
  */
 export function createAppFromKilnFile(
   caller: PersonCaller,
@@ -660,7 +662,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   // It and the databases made for it, kept together. A group that couldn't
   // be made is said; everything in it is made either way.
   const newDatabases = databases.filter(({ existing }) => !existing)
-  const groupFailure: unknown =
+  const group: { failure: unknown; id: string | null } =
     data.group !== false && newDatabases.length > 0
       ? await recoverPromise(
           () =>
@@ -672,10 +674,10 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
                 name: data.name,
               },
               caller
-            ).then(() => null),
-          (cause) => cause
+            ).then(({ id }) => ({ failure: null, id })),
+          (cause) => ({ failure: cause, id: null })
         )
-      : null
+      : { failure: null, id: null }
   // An address of Kiln's when the file says no route of its own.
   if (file.routes.length === 0) await addressNewApp(caller, created)
   // Its repository, and its first deployment, by what saves any App's. The
@@ -701,5 +703,26 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       ).then(() => null),
     (cause) => cause
   )
-  return { ...created, groupFailure, sourceFailure }
+  return {
+    ...created,
+    // What was made or connected with it, each by the ID that finds it
+    // again: every database its file names, in the file's order, the
+    // volumes it mounts, its group, and the routes saved for it.
+    databases: databases.map(({ existing, id, key }) => ({
+      id,
+      key,
+      made: !existing,
+    })),
+    groupFailure: group.failure,
+    groupId: group.id,
+    routes:
+      created.routeFailure === null
+        ? file.routes.map((route) => ({
+            hostname: route.hostname,
+            path: route.path ?? null,
+          }))
+        : [],
+    sourceFailure,
+    volumes: made.volumes.map(({ id, name }) => ({ id, name })),
+  }
 }

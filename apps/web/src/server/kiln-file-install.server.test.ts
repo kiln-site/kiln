@@ -15,6 +15,7 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTableName } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
+import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -24,16 +25,18 @@ import {
   selectRows,
 } from "@/test/seed"
 
-vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 afterAll(() => disposeAppRuntime())
 
 // The Relay control channel and GitHub are the external boundaries here.
-// The Relay keeps each new instance's job, and the databases each App was
-// made connected to.
+// The Relay keeps each new instance's job, the databases each App was made
+// connected to, the volumes it was asked to make, and each App's routes.
 const relay = vi.hoisted(() => ({
   connected: new Map<string, ReadonlyArray<string>>(),
   databases: new Map<string, Record<string, unknown>>(),
   jobs: [] as Array<string>,
+  routes: new Map<string, ReadonlyArray<Record<string, unknown>>>(),
+  volumes: new Map<string, string>(),
 }))
 
 vi.mock("@/lib/relay-connection", () => ({
@@ -95,14 +98,24 @@ vi.mock("@/lib/relay-connection", () => ({
         return database
       }
       case "instance.network.routes.read":
+      case "instance.network.routes.write": {
+        const id = String(payload.id)
+        const sent = payload.routes as
+          | ReadonlyArray<Record<string, unknown>>
+          | undefined
+        if (sent) relay.routes.set(id, sent)
         return {
           edgeConnected: true,
           message: "Ready",
           proxyConnected: true,
           requiresRestart: false,
-          routes: [],
+          routes: (relay.routes.get(id) ?? []).map((route, index) => ({
+            ...route,
+            id: `0000000${index}`,
+          })),
           status: "ready",
         }
+      }
       case "instance.deploy": {
         const id = String(payload.id)
         const database = relay.databases.get(id) ?? {}
@@ -175,6 +188,22 @@ vi.mock("@/lib/relay-connection", () => ({
       }
       case "app.provision.claim":
         return { cancelled: false }
+      case "relay.volumes.create": {
+        const id = String(payload.id)
+        const name = String(payload.name)
+        relay.volumes.set(id, name)
+        return {
+          createdAt: null,
+          dockerName: `kiln-${id.slice(0, 12)}`,
+          id,
+          kind: "kiln",
+          mountpoint: null,
+          mounts: [],
+          name,
+          sizeBytes: null,
+          users: [],
+        }
+      }
       default:
         return {}
     }
@@ -204,7 +233,10 @@ vi.mock("@/server/brick-catalogs.server", async () => {
   )
   return { defaultBrickCatalog: async () => ({ bricks }) }
 })
-vi.mock("@/server/web-hostname-access.server", () => ({
+vi.mock("@/server/web-hostname-access.server", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/server/web-hostname-access.server")
+  >()),
   generateAppHostnameBestEffort: () => Promise.resolve(),
 }))
 
@@ -352,6 +384,8 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
     relay.connected.clear()
     relay.databases.clear()
     relay.jobs.length = 0
+    relay.routes.clear()
+    relay.volumes.clear()
     kilnFile = mainOnly
     yield* insertRelay(relayId, { enabled: 1 })
     yield* insertUser("alice", { emailVerifiedAt: new Date(0) })
@@ -444,6 +478,73 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
           assert.sameMembers(
             group?.members.map(({ instanceId }) => instanceId) ?? [],
             [appId, databaseId]
+          )
+        })
+    )
+
+    // The CLI's answer is all a script has to find what was made: each
+    // thing the file made, by the ID that finds it again (a regression:
+    // the database's was answered as null).
+    it.effect(
+      "answers the CLI with the IDs of the database, volume, group and routes made with it",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "instance.network.write",
+          ])
+          kilnFile = `${mainOnly}mounts:
+  - { path: /srv/images, volume: images }
+routes:
+  - { hostname: shop.example.test, targetPort: 8080 }
+`
+          const { token } = yield* insertCliCredential("alice")
+
+          const created = yield* askCliApi("/apps/kiln-file", {
+            body: {
+              relayId,
+              name: "Shop",
+              repository: "octo/site",
+              mode: "follow",
+              source: connectionId,
+              idempotencyKey: randomUUID(),
+            },
+            method: "POST",
+            token,
+          })
+
+          assert.strictEqual(created.status, 200, created.text)
+          const appId = String(created.body?.id)
+          const [database] = yield* databases
+          const databaseId = database?.database_id ?? ""
+          const group = yield* instanceGroupOfEffect(appId)
+          const volumes = [...relay.volumes].map(([id, name]) => ({ id, name }))
+          assert.lengthOf(volumes, 1)
+          const routes = (relay.routes.get(appId) ?? []).map(
+            ({ hostname, path }) => ({ hostname, path: path ?? null })
+          )
+          assert.lengthOf(routes, 1, created.text)
+          assert.deepStrictEqual(
+            {
+              databaseId: created.body?.databaseId,
+              databases: created.body?.databases,
+              volumes: created.body?.volumes,
+              groupId: created.body?.groupId,
+              groupError: created.body?.groupError,
+              routes: created.body?.routes,
+              routeError: created.body?.routeError,
+            },
+            {
+              databaseId,
+              databases: [{ id: databaseId, key: "main", made: true }],
+              volumes,
+              groupId: group?.id,
+              groupError: null,
+              routes,
+              routeError: null,
+            }
           )
         })
     )
