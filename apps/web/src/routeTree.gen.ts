@@ -92,6 +92,7 @@ import { Route as ApiGithubWebhookRouteImport } from './routes/api.github.webhoo
 import { Route as ApiIconsSplatRouteImport } from './routes/api.icons.$'
 import { Route as ApiKilnDatabaseExportRouteImport } from './routes/api.kiln.database-export'
 import { Route as ApiRelaysJoinRouteImport } from './routes/api.relays.join'
+import { Route as DatabaseDatabaseIdSplatRouteImport } from './routes/database.$databaseId.$'
 import { Route as AppAppAppIdIndexRouteImport } from './routes/_app/app/$appId.index'
 import { Route as AppAppAppIdSplatRouteImport } from './routes/_app/app/$appId.$'
 import { Route as AppAppAppIdFilesRouteImport } from './routes/_app/app/$appId.files'
@@ -569,6 +570,11 @@ const ApiRelaysJoinRoute = ApiRelaysJoinRouteImport.update({
   path: '/api/relays/join',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DatabaseDatabaseIdSplatRoute = DatabaseDatabaseIdSplatRouteImport.update({
+  id: '/database/$databaseId/$',
+  path: '/database/$databaseId/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppAppAppIdIndexRoute = AppAppAppIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -959,6 +965,7 @@ export interface FileRoutesByFullPath {
   '/api/icons/$': typeof ApiIconsSplatRoute
   '/api/kiln/database-export': typeof ApiKilnDatabaseExportRoute
   '/api/relays/join': typeof ApiRelaysJoinRoute
+  '/database/$databaseId/$': typeof DatabaseDatabaseIdSplatRoute
   '/automations/': typeof AppAutomationsIndexRoute
   '/backups/': typeof AppBackupsIndexRoute
   '/infra/': typeof AppInfraIndexRoute
@@ -1092,6 +1099,7 @@ export interface FileRoutesByTo {
   '/api/icons/$': typeof ApiIconsSplatRoute
   '/api/kiln/database-export': typeof ApiKilnDatabaseExportRoute
   '/api/relays/join': typeof ApiRelaysJoinRoute
+  '/database/$databaseId/$': typeof DatabaseDatabaseIdSplatRoute
   '/automations': typeof AppAutomationsIndexRoute
   '/backups': typeof AppBackupsIndexRoute
   '/infra': typeof AppInfraIndexRoute
@@ -1238,6 +1246,7 @@ export interface FileRoutesById {
   '/api/icons/$': typeof ApiIconsSplatRoute
   '/api/kiln/database-export': typeof ApiKilnDatabaseExportRoute
   '/api/relays/join': typeof ApiRelaysJoinRoute
+  '/database/$databaseId/$': typeof DatabaseDatabaseIdSplatRoute
   '/_app/automations/': typeof AppAutomationsIndexRoute
   '/_app/backups/': typeof AppBackupsIndexRoute
   '/_app/infra/': typeof AppInfraIndexRoute
@@ -1384,6 +1393,7 @@ export interface FileRouteTypes {
     | '/api/icons/$'
     | '/api/kiln/database-export'
     | '/api/relays/join'
+    | '/database/$databaseId/$'
     | '/automations/'
     | '/backups/'
     | '/infra/'
@@ -1517,6 +1527,7 @@ export interface FileRouteTypes {
     | '/api/icons/$'
     | '/api/kiln/database-export'
     | '/api/relays/join'
+    | '/database/$databaseId/$'
     | '/automations'
     | '/backups'
     | '/infra'
@@ -1662,6 +1673,7 @@ export interface FileRouteTypes {
     | '/api/icons/$'
     | '/api/kiln/database-export'
     | '/api/relays/join'
+    | '/database/$databaseId/$'
     | '/_app/automations/'
     | '/_app/backups/'
     | '/_app/infra/'
@@ -1762,6 +1774,7 @@ export interface RootRouteChildren {
   ApiIconsSplatRoute: typeof ApiIconsSplatRoute
   ApiKilnDatabaseExportRoute: typeof ApiKilnDatabaseExportRoute
   ApiRelaysJoinRoute: typeof ApiRelaysJoinRoute
+  DatabaseDatabaseIdSplatRoute: typeof DatabaseDatabaseIdSplatRoute
   ApiCliAuthDeviceRoute: typeof ApiCliAuthDeviceRoute
   ApiCliAuthTokenRoute: typeof ApiCliAuthTokenRoute
   ApiCliV1SplatRoute: typeof ApiCliV1SplatRoute
@@ -2352,6 +2365,13 @@ declare module '@tanstack/react-router' {
       path: '/api/relays/join'
       fullPath: '/api/relays/join'
       preLoaderRoute: typeof ApiRelaysJoinRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/database/$databaseId/$': {
+      id: '/database/$databaseId/$'
+      path: '/database/$databaseId/$'
+      fullPath: '/database/$databaseId/$'
+      preLoaderRoute: typeof DatabaseDatabaseIdSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/app/$appId/': {
@@ -3173,6 +3193,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiIconsSplatRoute: ApiIconsSplatRoute,
   ApiKilnDatabaseExportRoute: ApiKilnDatabaseExportRoute,
   ApiRelaysJoinRoute: ApiRelaysJoinRoute,
+  DatabaseDatabaseIdSplatRoute: DatabaseDatabaseIdSplatRoute,
   ApiCliAuthDeviceRoute: ApiCliAuthDeviceRoute,
   ApiCliAuthTokenRoute: ApiCliAuthTokenRoute,
   ApiCliV1SplatRoute: ApiCliV1SplatRoute,
