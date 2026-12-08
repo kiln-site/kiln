@@ -363,15 +363,16 @@ Relay requests. When OpenTelemetry export is configured, the Relay also reports
 
 | Metric                                                                                                                         | Meaning                                                                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory, and the `ArrayBuffer`s and `Buffer`s within it.                  |
+| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory V8 tracks, and the `ArrayBuffer`s and `Buffer`s within it.        |
 | `relay.memory.container.used`, `relay.memory.container.anon`, `relay.memory.container.file`                                    | The container readings above: everything, the anonymous part, and page cache.                                                                                          |
 | `relay.memory.container.limit`                                                                                                 | The container's memory limit. Absent when it has none.                                                                                                                 |
+| `relay.memory.rss.peak`                                                                                                        | The highest resident memory the 2-second snapshots saw since the last report, so a short spike isn't lost.                                                             |
+| `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                        |
 | `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Node binary. Linux only. |
 
-The process and container gauges report the highest value the 2-second
-snapshots saw since the last report, so a short spike isn't lost. The resident
-split is read once, at each report, so it can sum to less than
-`relay.memory.rss`.
+Every gauge but `relay.memory.rss.peak` is read at the moment of the report,
+so they can be compared with each other: resident anonymous memory well above
+`heap_physical` plus `external` points at native allocations V8 doesn't track.
 
 ## Capacity metrics
 

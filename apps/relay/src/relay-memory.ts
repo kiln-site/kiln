@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises"
+import { getHeapStatistics } from "node:v8"
 
 import type { RelayProcessMemory } from "@workspace/contracts"
 import { Effect, Metric, Predicate } from "effect"
@@ -21,56 +22,60 @@ let cgroupUnavailable = false
 let smapsUnavailable = false
 let metricsReportedAt = 0
 
-// Each gauge reports the largest value its snapshots saw since the last
-// report, so a spike between reports isn't lost.
-const peakReadings: ReadonlyArray<
+// Read from one snapshot at each report, so they can be compared with each
+// other. A value the snapshot lacks clears its gauge rather than leaving the
+// last reading exported.
+const snapshotReadings: ReadonlyArray<
   readonly [
     gauge: ReturnType<typeof memoryGauge>,
     read: (memory: RelayProcessMemory) => number | null | undefined,
   ]
 > = [
   [
-    peakGauge("relay.memory.rss", "Relay process resident set"),
+    memoryGauge("relay.memory.rss", "Relay process resident set"),
     (memory) => memory.process.rssBytes,
   ],
   [
-    peakGauge("relay.memory.heap_used", "Relay V8 heap in use"),
+    memoryGauge("relay.memory.heap_used", "Relay V8 heap in use"),
     (memory) => memory.process.heapUsedBytes,
   ],
   [
-    peakGauge(
+    memoryGauge(
       "relay.memory.heap_total",
       "Relay V8 heap committed, in use or not"
     ),
     (memory) => memory.process.heapTotalBytes,
   ],
   [
-    peakGauge("relay.memory.external", "Relay memory outside V8"),
+    memoryGauge(
+      "relay.memory.external",
+      "Relay native memory tracked by V8, including ArrayBuffers and Buffers"
+    ),
     (memory) => memory.process.externalBytes,
   ],
   [
-    peakGauge(
+    memoryGauge(
       "relay.memory.array_buffers",
       "Relay ArrayBuffer and Buffer memory, part of external"
     ),
     (memory) => memory.process.arrayBuffersBytes,
   ],
   [
-    peakGauge(
+    memoryGauge(
       "relay.memory.container.used",
       "Relay container memory, including page cache"
     ),
     (memory) => memory.container?.usedBytes,
   ],
   [
-    peakGauge(
+    memoryGauge(
       "relay.memory.container.anon",
       "Relay container anonymous memory"
     ),
     (memory) => memory.container?.anonBytes,
   ],
   [
-    peakGauge("relay.memory.container.file", "Relay container page cache"),
+    memoryGauge("relay.memory.container.file", "Relay container page cache"),
     (memory) => memory.container?.fileBytes,
   ],
   [
@@ -78,17 +83,27 @@ const peakReadings: ReadonlyArray<
     (memory) => memory.container?.limitBytes,
   ],
 ]
-// -1 until a snapshot reports the value.
-const peaks = peakReadings.map(() => -1)
+
+const rssPeakGauge = memoryGauge(
+  "relay.memory.rss.peak",
+  "Relay process resident set, highest of the snapshots since the last report"
+)
+// -1 until a snapshot reports it.
+let rssPeak = -1
+
+const heapPhysicalGauge = memoryGauge(
+  "relay.memory.heap_physical",
+  "Relay V8 heap resident in memory, V8's own estimate"
+)
 
 const rssGauges = {
   anon: memoryGauge(
     "relay.memory.rss.anon",
-    "Relay process resident anonymous memory: heaps, stacks and malloc arenas, read at each report"
+    "Relay process resident anonymous memory: heaps, stacks and malloc arenas"
   ),
   file: memoryGauge(
     "relay.memory.rss.file",
-    "Relay process resident file-backed memory, mostly the Node binary and its libraries, read at each report"
+    "Relay process resident file-backed memory, mostly the Node binary and its libraries"
   ),
 }
 
@@ -112,40 +127,38 @@ export async function relayProcessMemory(): Promise<RelayProcessMemory> {
 }
 
 /**
- * Tracks each snapshot's memory and records the gauges at most once a minute,
- * with the peak of each value since the previous report.
+ * Tracks the highest resident set across snapshots and records the gauges at
+ * most once a minute.
  */
 export function reportRelayMemoryMetrics(
   memory: RelayProcessMemory | undefined
 ): void {
   if (!memory) return
-  for (let index = 0; index < peakReadings.length; index++) {
-    const value = peakReadings[index]![1](memory)
-    if (value != null && value > peaks[index]!) peaks[index] = value
-  }
+  if (memory.process.rssBytes > rssPeak) rssPeak = memory.process.rssBytes
   const now = Date.now()
   if (now - metricsReportedAt < metricsIntervalMs) return
   metricsReportedAt = now
-  const readings = peakReadings.map(
-    ([gauge], index) => [gauge, peaks[index]!] as const
+  const peak = rssPeak
+  rssPeak = -1
+  const readings = snapshotReadings.map(
+    ([gauge, read]) => [gauge, read(memory)] as const
   )
-  peaks.fill(-1)
   forkRelayEffect(
     "relay.memory.metrics",
-    Effect.andThen(
-      Effect.forEach(
-        readings,
-        ([gauge, value]) =>
-          value < 0 ? Effect.void : Metric.update(gauge, value),
-        { discard: true }
-      ),
-      reportRssSplit()
-    )
+    Effect.gen(function* () {
+      for (const [gauge, value] of readings) {
+        yield* value == null
+          ? Metric.remove(gauge)
+          : Metric.update(gauge, value)
+      }
+      if (peak >= 0) yield* Metric.update(rssPeakGauge, peak)
+      yield* Metric.update(
+        heapPhysicalGauge,
+        getHeapStatistics().total_physical_size
+      )
+      yield* reportRssSplit()
+    })
   )
-}
-
-function peakGauge(name: string, description: string) {
-  return memoryGauge(name, `${description}, peak over the reporting interval`)
 }
 
 function memoryGauge(name: string, description: string) {
@@ -161,6 +174,10 @@ function memoryGauge(name: string, description: string) {
 // Pss_File keeps the two adding up to resident memory and works on kernels
 // before 5.9. It walks every mapping, so it's read only when reporting.
 const reportRssSplit = Effect.fnUntraced(function* () {
+  const clear = Effect.andThen(
+    Metric.remove(rssGauges.anon),
+    Metric.remove(rssGauges.file)
+  )
   if (smapsUnavailable) return
   const rollup = yield* Effect.tryPromise({
     try: () => readFile("/proc/self/smaps_rollup", "utf8"),
@@ -177,10 +194,10 @@ const reportRssSplit = Effect.fnUntraced(function* () {
     // Other failures skip this report.
     Effect.orElseSucceed(() => null)
   )
-  if (rollup === null) return
+  if (rollup === null) return yield* clear
   const rss = kibibytes(rssLine.exec(rollup))
   const anon = kibibytes(anonymousLine.exec(rollup))
-  if (rss === null || anon === null) return
+  if (rss === null || anon === null) return yield* clear
   yield* Metric.update(rssGauges.anon, anon * 1024)
   yield* Metric.update(rssGauges.file, Math.max(0, rss - anon) * 1024)
 })
