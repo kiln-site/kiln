@@ -474,6 +474,9 @@ export function relayControlOperationRefusedWhilePaused(
 ): boolean {
   if (
     operation === "relay.pause.write" ||
+    // Saves what applies when the Relay next starts, and changes nothing
+    // running; Hearth sends it on every connect.
+    operation === "relay.settings.write" ||
     operation === "browser.authorization.revise" ||
     // Only adds protection, which restoring Hearth's database needs.
     operation === "relay.volumes.references.hold" ||

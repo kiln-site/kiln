@@ -227,7 +227,7 @@ const platformAdministrator = (user: AuthenticatedUser | null) =>
 
 type SettingsRelay = KilnSettingsRelay & { readonly endpoint: PersistedRelay }
 
-// Every Relay, paused ones too, which refuse new settings until resumed.
+// Every Relay, paused ones too, which still take settings while connected.
 async function settingsRelays(): Promise<Array<SettingsRelay>> {
   const [{ listPersistedRelays }, connection] = await Promise.all([
     import("@/lib/relay-registry"),

@@ -637,6 +637,11 @@ function authenticateSocket(
         : options.lanes.admit({
             label: message.operation,
             locks,
+            // Saved settings change nothing running, so they're taken while
+            // paused too (see relayControlOperationRefusedWhilePaused).
+            ...(message.operation === "relay.settings.write" && {
+              carriesOnWhilePaused: true,
+            }),
           })
     const request: InFlightRequest = {
       controller,

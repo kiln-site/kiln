@@ -79,8 +79,7 @@ refuses ones it couldn't, loading external certificate files as it would at
 start, and matching them to its host once it's known; for one Relay, Hearth saves a change only once the Relay
 takes it. A Relay that isn't connected gets its settings when it connects;
 Hearth sends them in the same lanes as a save, so an older set never lands
-after a newer one. A paused Relay refuses new settings, as it refuses every
-change, until it's resumed and they're saved again or it reconnects. If saved settings stop loading on a Relay, it sets them
+after a newer one. If saved settings stop loading on a Relay, it sets them
 aside, starts from its container's variables alone so it can still reach
 Hearth to be fixed, and reports why.
 
