@@ -196,8 +196,10 @@ directory must be writable. It updates only the CLI, not Hearth, Relays, or serv
 
 npm users can also reinstall through their package manager. `kiln --version` is
 the executable version; npm's package metadata is unchanged by a GitHub update.
-On a terminal it shows what it is doing (checking, downloading with progress,
-verifying, installing) on stderr; `--json` and redirected output show none.
+On a terminal it shows a line per step on stderr (checking, downloading with
+progress, verifying, installing), checked off as each finishes and crossed out
+where it failed; `--json` and redirected output show none. `NO_COLOR` drops
+the marks' color.
 
 A Kiln release goes out before its CLI binaries are built. When the newest
 release has no binary for this platform, `kiln update` installs the newest

@@ -1,4 +1,4 @@
-import { Cause, Effect, Schema, Stdio, Stream } from "effect"
+import { Cause, Effect, Exit, Schema, Stdio, Stream } from "effect"
 
 import {
   CliCommandError,
@@ -147,47 +147,67 @@ function renderHuman(error: CliCommandError): string {
 const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 
 /**
- * Runs a long command with one line on the terminal's stderr saying what it
- * is doing, redrawn in place and erased before its answer prints. `show`
- * changes the line; with `--json` or no terminal nothing is drawn.
+ * One step of a long command: `text` while it runs, `done` once it has, and
+ * `key` to tell a new step from the same one's progress.
  */
-export const withStatus = <A, E, R>(
-  run: (show: (text: string) => void) => Effect.Effect<A, E, R>
+export interface Step {
+  readonly key: string
+  readonly text: string
+  readonly done: string
+}
+
+/**
+ * Runs a long command with a line per step on the terminal's stderr: the
+ * running step's line is redrawn in place with a spinner, and checked off
+ * when the next starts or the command ends, or crossed out where it failed.
+ * With `--json` or no terminal nothing is drawn.
+ */
+export const withSteps = <A, E, R>(
+  run: (show: (step: Step) => void) => Effect.Effect<A, E, R>
 ) =>
   Effect.gen(function* () {
     const stream = process.stderr
     if ((yield* Json) || !stream.isTTY) return yield* run(() => undefined)
+    const color = !process.env.NO_COLOR
+    const passed = color ? "\x1b[32m✔\x1b[39m" : "✔"
+    const failed = color ? "\x1b[31m✖\x1b[39m" : "✖"
+    // A line wider than the terminal wraps, and `\r` then redraws only its
+    // last row.
+    const fit = (text: string) => {
+      const width = Math.max((stream.columns || 80) - 3, 1)
+      return text.length > width ? `${text.slice(0, width - 1)}…` : text
+    }
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
-        let text = ""
+        let current: Step | undefined
         let frame = 0
         const draw = () => {
-          if (text === "") return
-          // A line wider than the terminal wraps, and `\r` then redraws only
-          // its last row.
-          const width = Math.max((stream.columns || 80) - 3, 1)
-          const shown =
-            text.length > width ? `${text.slice(0, width - 1)}…` : text
-          stream.write(`\r\x1b[2K${spinner[frame]} ${shown}`)
+          if (!current) return
+          stream.write(`\r\x1b[2K${spinner[frame]} ${fit(current.text)}`)
           frame = (frame + 1) % spinner.length
         }
+        const finish = (mark: string, text: string) =>
+          stream.write(`\r\x1b[2K${mark} ${fit(text)}\n`)
         // Redrawn on a timer, so a download's progress costs one write a tick.
         const timer = setInterval(draw, 80)
         timer.unref()
         return {
-          show: (next: string) => {
-            const first = text === ""
-            text = next
-            if (first) draw()
+          show: (next: Step) => {
+            const started = current?.key !== next.key
+            if (started && current) finish(passed, current.done)
+            current = next
+            if (started) draw()
           },
-          clear: () => {
+          end: (succeeded: boolean) => {
             clearInterval(timer)
-            if (text !== "") stream.write("\r\x1b[2K")
+            if (!current) return
+            if (succeeded) finish(passed, current.done)
+            else finish(failed, current.text)
           },
         }
       }),
-      (status) => run(status.show),
-      (status) => Effect.sync(status.clear)
+      (steps) => run(steps.show),
+      (steps, exit) => Effect.sync(() => steps.end(Exit.isSuccess(exit)))
     )
   })
 

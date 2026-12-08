@@ -9,7 +9,8 @@ import {
   formatBytes,
   line,
   lines,
-  withStatus,
+  type Step,
+  withSteps,
 } from "../output.js"
 import { signIn, signInFlags, signOut } from "../sign-in.js"
 import {
@@ -71,18 +72,34 @@ const whoami = Command.make(
   )
 ).pipe(Command.withDescription("Show who you are signed in as, and where"))
 
-const updateStep = (step: CliUpdateStep) => {
+const updateStep = (step: CliUpdateStep): Step => {
   switch (step.step) {
     case "checking":
-      return "Checking for a newer Kiln CLI…"
+      return {
+        key: step.step,
+        text: "Checking for a newer Kiln CLI…",
+        done: "Checked for a newer Kiln CLI",
+      }
     case "downloading": {
       const percent = Math.floor((step.received / step.total) * 100)
-      return `Downloading Kiln CLI ${step.version}… ${formatBytes(step.received)} of ${formatBytes(step.total)} (${percent}%)`
+      return {
+        key: step.step,
+        text: `Downloading Kiln CLI ${step.version}… ${formatBytes(step.received)} of ${formatBytes(step.total)} (${percent}%)`,
+        done: `Downloaded Kiln CLI ${step.version} (${formatBytes(step.total)})`,
+      }
     }
     case "verifying":
-      return `Verifying Kiln CLI ${step.version}…`
+      return {
+        key: step.step,
+        text: `Verifying Kiln CLI ${step.version}…`,
+        done: `Verified Kiln CLI ${step.version}`,
+      }
     case "installing":
-      return `Installing Kiln CLI ${step.version}…`
+      return {
+        key: step.step,
+        text: `Installing Kiln CLI ${step.version}…`,
+        done: `Installed Kiln CLI ${step.version}`,
+      }
   }
 }
 
@@ -98,7 +115,7 @@ const passedOver = (result: CliUpdateResult) => {
 
 const updating = (hint?: string) =>
   answering(() =>
-    withStatus((show) =>
+    withSteps((show) =>
       updateCliEffect().pipe(
         Effect.provideService(CliUpdateProgress, (step) =>
           show(updateStep(step))
