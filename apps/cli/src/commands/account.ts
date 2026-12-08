@@ -76,9 +76,16 @@ const updateStep = (step: CliUpdateStep): Step => {
   switch (step.step) {
     case "checking":
       return {
-        key: step.step,
+        key: "checking",
         text: "Checking for a newer Kiln CLI…",
-        done: "Checked for a newer Kiln CLI",
+        done: "No newer Kiln CLI available",
+      }
+    case "found":
+      return {
+        key: "checking",
+        text: "Checking for a newer Kiln CLI…",
+        done: `Kiln CLI ${step.version} available`,
+        finished: true,
       }
     case "downloading": {
       const percent = Math.floor((step.received / step.total) * 100)

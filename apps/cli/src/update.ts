@@ -79,6 +79,7 @@ export const CliInstallation = Context.Reference<{
 /** What `kiln update` is doing, for a terminal to show while it runs. */
 export type CliUpdateStep =
   | { readonly step: "checking" }
+  | { readonly step: "found"; readonly version: string }
   | {
       readonly step: "downloading"
       readonly version: string
@@ -190,6 +191,7 @@ export const updateCliEffect = Effect.fn("cli.update")(function* () {
     try: () => selectBinary(release, repository, binaryPlatform),
     catch: updateError,
   })
+  progress({ step: "found", version })
   const target = yield* updateOperation(() => realpath(executablePath))
 
   // Lock the actual executable, including when invoked through a symlink.

@@ -148,12 +148,14 @@ const spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 
 /**
  * One step of a long command: `text` while it runs, `done` once it has, and
- * `key` to tell a new step from the same one's progress.
+ * `key` to tell a new step from the same one's progress. `finished` checks
+ * it off now, rather than when the next step starts.
  */
 export interface Step {
   readonly key: string
   readonly text: string
   readonly done: string
+  readonly finished?: boolean
 }
 
 /**
@@ -195,6 +197,11 @@ export const withSteps = <A, E, R>(
           show: (next: Step) => {
             const started = current?.key !== next.key
             if (started && current) finish(passed, current.done)
+            if (next.finished) {
+              finish(passed, next.done)
+              current = undefined
+              return
+            }
             current = next
             if (started) draw()
           },
