@@ -171,14 +171,19 @@ image). A platform Relay mounts the `kiln-hearth-data` volume at `/var/lib/kiln`
 so it survives Hearth's updates; a Hearth run any other way without a volume
 there downloads it again each time its container is recreated.
 
-| Variable                    | Where  | Default                                                    |
-| --------------------------- | ------ | ---------------------------------------------------------- |
-| `KILN_RELAY_SYFT_PATH`      | Relay  | `/usr/local/bin/syft`                                      |
-| `KILN_GRYPE_PATH`           | Hearth | `grype` on `PATH`                                          |
-| `KILN_VULNERABILITY_DB_DIR` | Hearth | `/var/lib/kiln/vulnerability-db`, or a temporary directory |
+| Variable                     | Where  | Default                                                    |
+| ---------------------------- | ------ | ---------------------------------------------------------- |
+| `KILN_RELAY_SYFT_PATH`       | Relay  | `/usr/local/bin/syft`                                      |
+| `KILN_GRYPE_PATH`            | Hearth | `grype` on `PATH`                                          |
+| `KILN_VULNERABILITY_DB_DIR`  | Hearth | `/var/lib/kiln/vulnerability-db`, or a temporary directory |
+| `KILN_SECURITY_SCANS_PAUSED` | Hearth | `false`; `true` in the development stack                   |
 
 The Relay's data directory must be a volume, as it is in every supported
 install, so its helpers can hand inventories back to it.
+
+`KILN_SECURITY_SCANS_PAUSED` decides whether scans run until a platform
+administrator pauses or resumes them in Security, after which their choice
+holds. The development stack starts with them paused.
 
 ## Limits
 

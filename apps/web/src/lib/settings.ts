@@ -214,6 +214,11 @@ export const hearthSettings = {
   ),
   grypePath: text("KILN_GRYPE_PATH").pipe(Config.withDefault("grype")),
   vulnerabilityDatabaseDirectory: optional(text("KILN_VULNERABILITY_DB_DIR")),
+  // Whether security scans are paused until an administrator pauses or
+  // resumes them in Security. The development stack starts them paused.
+  securityScansPaused: flag("KILN_SECURITY_SCANS_PAUSED").pipe(
+    Config.withDefault(false)
+  ),
   mclogsApiUrl: text("MCLOGS_API_URL").pipe(
     Config.withDefault("https://api.mclo.gs/1/log")
   ),

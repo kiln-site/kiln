@@ -267,6 +267,8 @@ services:
       npm_config_store_dir: /root/.local/share/pnpm/store
       KILN_GRYPE_PATH: /opt/kiln-tools/grype
       KILN_VULNERABILITY_DB_DIR: /opt/kiln-tools/vulnerability-db
+      # Scans are heavy on a dev box; turn them on in Security when needed.
+      KILN_SECURITY_SCANS_PAUSED: ${KILN_SECURITY_SCANS_PAUSED:-true}
     command:
       - /bin/sh
       - -lc
