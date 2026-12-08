@@ -36,6 +36,11 @@ vi.mock("@/lib/hearth-audit.server", async () => {
     recordRelayChangeStarted: () => Effect.void,
   }
 })
+// What Hearth sends a Relay as it connects, which these Relays answer by
+// hand and don't expect.
+vi.mock("@/server/kiln-settings.server", () => ({
+  offerKilnSettings: vi.fn(async () => undefined),
+}))
 vi.mock("@/lib/authorization-delivery", () => ({
   synchronizeRelayIssuerGeneration: vi.fn(async () => 0),
   synchronizeRelayIssuerGenerationMinimum: vi.fn(async () => 0),
