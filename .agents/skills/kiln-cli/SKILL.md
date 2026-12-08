@@ -202,9 +202,10 @@ where it failed; `--json` and redirected output show none. `NO_COLOR` drops
 the marks' color.
 
 A Kiln release goes out before its CLI binaries are built. When the newest
-release has no binary for this platform, `kiln update` installs the newest
-release that has one and warns which was passed over (`missing` in `--json`);
-when no newer release has one, it fails with `cli_update_unavailable`. Both say
+nightly has no binary for this platform, `kiln update` installs the newest
+nightly that has one and warns which was passed over (`missing` in `--json`);
+when no newer nightly has one, or the latest stable release has none, it fails
+with `cli_update_unavailable`. Both say
 whether that release's build is still running (retry in a few minutes) or
 failed (a later release will include it), with a link to the build. Other
 codes: `cli_update_check_failed` (GitHub's release list could not be read,

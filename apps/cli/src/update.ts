@@ -192,6 +192,8 @@ export const updateCliEffect = Effect.fn("cli.update")(function* () {
     catch: updateError,
   })
   progress({ step: "found", version })
+  // Download begins here, so a failure setting it up is marked on its line.
+  progress({ step: "downloading", version, received: 0, total: asset.size })
   const target = yield* updateOperation(() => realpath(executablePath))
 
   // Lock the actual executable, including when invoked through a symlink.
@@ -505,7 +507,6 @@ const downloadBinary = Effect.fn("cli.update.downloadBinary")(function* (
     updateOperation(() => open(destination, "wx", 0o700)),
     (file) =>
       Effect.gen(function* () {
-        report(0)
         const response = yield* Effect.tryPromise({
           try: () => fetch(asset.browser_download_url, { signal }),
           catch: (cause) => downloadFailed(cause),
