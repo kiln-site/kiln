@@ -20,6 +20,7 @@ on its own, with no Relay:
 | `host-files-helper`         | The Relay, to recreate itself with the host's files mounted.                  |
 | `security-inventory-helper` | The Relay, to inventory the host or an image with Syft.                       |
 | `tar-restore-helper`        | The Relay, for each step of swapping a restored volume in.                    |
+| `database-browser-worker`   | The Relay, as a child process, for the database browser's SQLite jobs.        |
 
 A helper container runs the Relay's own image with
 `Entrypoint: ["/usr/local/bin/kiln-relay"]` and its role first in `Cmd`
@@ -28,8 +29,46 @@ the Relay runs from its source in a stock Node image, so its helpers run
 `node --import tsx src/kiln-relay.ts <role>` there instead. Roles run with
 zod set jitless, so nothing compiles code from strings.
 
-The image still has `dist/src/updater.mjs` beside the executable: a Relay
-from before this release starts the new release's updater by that path.
+The Node image still has `dist/src/updater.mjs` beside the executable: a
+Relay from before this release starts the new release's updater by that
+path. The AOT image's executable takes that path as the `updater` role.
+
+### AOT image
+
+The Dockerfile's `runtime-aot` target compiles the Relay ahead of time with
+Bun (`bun compile --aot`) into that one executable, on distroless `cc`
+(glibc) without Node. The Node `runtime` target stays the default for now.
+Bun compiles only for the machine it runs on, so each architecture builds
+natively. Build and run it as the Node image:
+
+```sh
+docker build -f apps/relay/Dockerfile --target runtime-aot -t kiln-relay:aot .
+docker run -d --name kiln-relay \
+  -v /var/run/docker.sock:/var/run/docker.sock -v kiln-relay-data:/data \
+  kiln-relay:aot
+```
+
+How it differs from the Node image:
+
+- The Bun it's compiled with is a canary, pinned by digest in the
+  Dockerfile's `aot-build` stage.
+- sharp stays a package on disk in `/app/node_modules`, beside its libvips,
+  which Bun can't embed; the executable loads it from there. Every other
+  package is compiled in.
+- The executable refuses to compile code from strings
+  (`--disallow-code-generation-from-strings`), so zod runs jitless.
+- The database browser's worker is the executable started again in its
+  role, not a script Node forks.
+- `relay.memory.external`, `relay.memory.array_buffers` and
+  `relay.memory.heap_physical` aren't exported: Bun doesn't measure them as
+  V8 does. Telemetry's `process.runtime.name` (`bun` or `nodejs`) and
+  `process.runtime.version` tell the two apart.
+
+The Relay AOT image workflow (`.github/workflows/relay-aot.yml`) builds it on
+both architectures and runs `scripts/relay-aot`: the Relay boots against a
+fake Docker API and becomes healthy with sharp loaded, each role runs, the
+database browser's worker reads and writes SQLite, and, in a Docker daemon of
+its own, the AOT image's updater replaces a Relay from the Node image.
 
 ## Snapshot loop
 

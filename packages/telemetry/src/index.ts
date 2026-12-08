@@ -89,7 +89,13 @@ export const layer = (
 ): Layer.Layer<never> =>
   Layer.effect(Tracer.Tracer, sampledTracer).pipe(
     Layer.provideMerge(
-      Otlp.layerFromConfig({ resource, loggerMergeWithExisting: true })
+      Otlp.layerFromConfig({
+        resource: {
+          ...resource,
+          attributes: { ...runtimeAttributes(), ...resource.attributes },
+        },
+        loggerMergeWithExisting: true,
+      })
     ),
     Layer.provide(OtlpSerialization.layerProtobuf),
     Layer.provide(FetchHttpClient.layer),
@@ -102,6 +108,19 @@ export const layer = (
       return Layer.empty
     })
   )
+
+// Which runtime runs the process, by OpenTelemetry's names, so a Relay
+// compiled by Bun can be told from one on Node.
+const runtimeAttributes = () =>
+  process.versions.bun === undefined
+    ? {
+        "process.runtime.name": "nodejs",
+        "process.runtime.version": process.versions.node,
+      }
+    : {
+        "process.runtime.name": "bun",
+        "process.runtime.version": process.versions.bun,
+      }
 
 export type TelemetryDefaults = Readonly<Record<string, string | undefined>>
 

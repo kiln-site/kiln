@@ -1,4 +1,9 @@
-import { type ChildProcess, fork } from "node:child_process"
+import {
+  type ChildProcess,
+  fork,
+  spawn,
+  type SpawnOptions,
+} from "node:child_process"
 import { constants as fsConstants } from "node:fs"
 import { access, lstat, open, stat } from "node:fs/promises"
 import type { Duplex } from "node:stream"
@@ -25,6 +30,7 @@ import type {
 import { RelayDatabaseBrowserError } from "./effect/errors.js"
 import { promiseEffect } from "./effect/promise.js"
 import type { FilesystemDriver } from "./files.js"
+import { relayRoleProcess } from "./relay-executable.js"
 
 const WORKER_TIMEOUT = "20 seconds"
 const WORKER_IDLE = "30 seconds"
@@ -297,23 +303,24 @@ function exchange(
 }
 
 function spawnWorker() {
-  const development = import.meta.url.endsWith(".ts")
-  const entry = new URL(
-    development
-      ? "./database-browser-worker.ts"
-      : "./database-browser-worker.mjs",
-    import.meta.url
-  )
-  return fork(fileURLToPath(entry), [], {
-    // Production workers start without the Relay's flags; development loads
-    // tsx explicitly so the TypeScript entry also runs under tests.
-    execArgv: [
-      ...(development ? ["--import", "tsx"] : []),
-      "--disable-warning=ExperimentalWarning",
-    ],
+  const options = {
     serialization: "advanced",
     stdio: ["ignore", "inherit", "inherit", "pipe", "ipc"],
-  })
+  } satisfies SpawnOptions
+  // The Relay's own executable in its worker role. Development and tests
+  // run the TypeScript entry through tsx instead.
+  if (!import.meta.url.endsWith(".ts")) {
+    const worker = relayRoleProcess("database-browser-worker")
+    return spawn(worker.command, worker.args, options)
+  }
+  return fork(
+    fileURLToPath(new URL("./database-browser-worker.ts", import.meta.url)),
+    [],
+    {
+      ...options,
+      execArgv: ["--import", "tsx", "--disable-warning=ExperimentalWarning"],
+    }
+  )
 }
 
 function stopWorker(worker: ChildProcess) {
