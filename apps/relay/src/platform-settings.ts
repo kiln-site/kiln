@@ -12,7 +12,11 @@ import { Effect } from "effect"
 
 import { hearthTable, runHearthSql } from "./platform-backups.js"
 import { type PlatformContext, restartPlatformService } from "./platform.js"
-import { PlatformError, readPlatformState } from "./platform-state.js"
+import {
+  PlatformError,
+  readPlatformState,
+  withPlatformLock,
+} from "./platform-state.js"
 
 const USAGE =
   "Usage: kiln-relay platform set <NAME> [<value>]; without a value the setting is cleared, and its default applies"
@@ -28,12 +32,8 @@ export const setPlatformSetting = Effect.fn("Relay.platform.cli.set")(
       return yield* new PlatformError({ reason: USAGE })
     }
     const { config } = context
-    const state = yield* readPlatformState(config.dataDirectory)
-    if (!state) {
-      return yield* new PlatformError({
-        reason:
-          "This Relay doesn't run Kiln. Run it on the Relay that does, or change the setting on Hearth's Settings page.",
-      })
+    if (!(yield* readPlatformState(config.dataDirectory))) {
+      return yield* notInstalled
     }
     // The refusal names the variable, as the page's does.
     const value = yield* Effect.try({
@@ -49,26 +49,36 @@ export const setPlatformSetting = Effect.fn("Relay.platform.cli.set")(
         reason: `${name} is a secret, which Hearth encrypts as it saves it. Clear it with \`kiln-relay platform set ${name}\`, then set it on Hearth's Settings page.`,
       })
     }
-    yield* Effect.tryPromise({
-      try: () =>
-        runHearthSql(
-          config,
-          state.installationId,
-          settingStatement(
-            hearthTable(
-              state.database.tablePrefix ?? null,
-              "installation_setting"
+    // Under the installation's lock, as a restore replaces Hearth's database
+    // under it: the row is written before one or after it, never into it.
+    const state = yield* withPlatformLock(
+      config.dataDirectory,
+      Effect.gen(function* () {
+        const installed = yield* readPlatformState(config.dataDirectory)
+        if (!installed) return yield* notInstalled
+        yield* Effect.tryPromise({
+          try: () =>
+            runHearthSql(
+              config,
+              installed.installationId,
+              settingStatement(
+                hearthTable(
+                  installed.database.tablePrefix ?? null,
+                  "installation_setting"
+                ),
+                name,
+                value
+              )
             ),
-            name,
-            value
-          )
-        ),
-      catch: (cause) =>
-        new PlatformError({
-          cause,
-          reason: `${name} wasn't saved: ${cause instanceof Error ? cause.message : String(cause)}`,
-        }),
-    })
+          catch: (cause) =>
+            new PlatformError({
+              cause,
+              reason: `${name} wasn't saved: ${cause instanceof Error ? cause.message : String(cause)}`,
+            }),
+        })
+        return installed
+      })
+    )
     const saved = value === null ? `${name} is cleared` : `${name} is saved`
     if (state.phase === "maintenance") {
       print(`${saved}. Hearth is held stopped, and reads it when it starts.`)
@@ -86,6 +96,11 @@ export const setPlatformSetting = Effect.fn("Relay.platform.cli.set")(
     print(`${saved}, and Hearth restarted to read it.`)
   }
 )
+
+const notInstalled = new PlatformError({
+  reason:
+    "This Relay doesn't run Kiln. Run it on the Relay that does, or change the setting on Hearth's Settings page.",
+})
 
 // The row the Settings page writes. The name is one of the catalog's, and
 // the value goes in as bytes, so nothing typed is read as SQL.
