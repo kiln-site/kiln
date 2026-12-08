@@ -18,6 +18,7 @@ import {
   type SecurityFindingSummary,
   type SecurityTarget,
 } from "@/lib/security"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 // What Hearth keeps of each Relay's inventories and what Grype found in
 // them. See migration 0027 for the tables.
@@ -333,7 +334,8 @@ export const pendingMatchesEffect = Effect.fn("security.pendingMatches")(
 )
 
 // Whether someone paused every scan, across every Relay: one Hearth-wide
-// setting, read each sweep, so every Hearth stops.
+// setting, read each sweep, so every Hearth stops. Until someone changes it,
+// KILN_SECURITY_SCANS_PAUSED decides.
 const scansSettingId = "00000000-0000-4000-8000-000000000005"
 const scansSettingKey = "security.scans"
 
@@ -350,7 +352,9 @@ export const securityScansPausedEffect = Effect.fn("security.scansPaused")(
         LIMIT 1`,
       [scansSettingId, scansSettingKey]
     )
-    const raw = rows[0]?.setting_value
+    const row = rows[0]
+    if (!row) return readHearthSetting(hearthSettings.securityScansPaused)
+    const raw = row.setting_value
     const value: unknown = typeof raw === "string" ? JSON.parse(raw) : raw
     return Predicate.hasProperty(value, "paused") && value.paused === true
   }
