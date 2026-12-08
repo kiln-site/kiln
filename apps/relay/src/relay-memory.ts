@@ -40,13 +40,13 @@ const snapshotReadings: ReadonlyArray<
     (memory) => memory.process.rssBytes,
   ],
   [
-    memoryGauge("relay.memory.heap_used", "Relay V8 heap in use"),
+    memoryGauge("relay.memory.heap_used", "Relay JavaScript heap in use"),
     (memory) => memory.process.heapUsedBytes,
   ],
   [
     memoryGauge(
       "relay.memory.heap_total",
-      "Relay V8 heap committed, in use or not"
+      "Relay JavaScript heap committed, in use or not"
     ),
     (memory) => memory.process.heapTotalBytes,
   ],
