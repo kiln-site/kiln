@@ -11,7 +11,8 @@ That table is where a setting's value lives:
   start, before anything reads a setting, so nothing else in Kiln changes.
 - An environment variable only gives a setting its first value. When Hearth
   starts, a setting with no row yet takes what Hearth's container was started
-  with, once. After that the row is its value, whatever the container says.
+  with, once, unless that's a value the page would refuse. After that the row
+  is its value, whatever the container says.
 - A setting nobody has given a value has no row, and the page shows its
   default. Clearing one leaves it at its default too.
 - A value is checked before it's saved, by the rule the setting is listed
@@ -34,9 +35,11 @@ Each row shows which of Hearth and the Relays read the setting.
 
 A Relay reads its settings as it starts, before it can reach Hearth, so it
 keeps its own copy of the ones Relays read, in `settings.json` in its data
-folder. Hearth sends them (`relay.settings.write`) when a Relay joins and
-whenever one changes. A Relay takes settings only from the Hearth of its own
-installation.
+folder. Hearth sends them (`relay.settings.write`) when a Relay joins, when
+a paused one is resumed, and whenever one changes. They hold a credential, so
+Hearth asks a Relay which installation it belongs to first, and sends them
+only to its own; a Relay paired from another installation gets none, and
+would refuse them.
 
 A Relay whose own container sets a setting to something else keeps its own
 when it joins, and says so. Hearth keeps what each Relay answered in

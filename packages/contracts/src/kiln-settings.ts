@@ -1,4 +1,4 @@
-import { Config } from "effect"
+import { Config, Result } from "effect"
 import { z } from "zod"
 
 import {
@@ -70,13 +70,20 @@ const webUrl = (name: string) =>
 const exporter = (name: string) =>
   oneOf(name, ["otlp", "none"], `${name} must be otlp or none`)
 
-// As OpenTelemetry writes them: name=value pairs separated by commas.
+// As OpenTelemetry writes them: name=value pairs separated by commas, each
+// value percent-encoded, which the exporter decodes.
 const pairs = (name: string) =>
   matching(
     name,
     (value) =>
-      value.split(",").every((pair) => /^[^=\s]+=.*$/u.test(pair.trim())),
-    `${name} must be name=value pairs separated by commas`
+      value.split(",").every((pair) => {
+        const match = /^[^=\s]+=(.*)$/u.exec(pair.trim())
+        return (
+          match !== null &&
+          Result.isSuccess(Result.try(() => decodeURIComponent(match[1]!)))
+        )
+      }),
+    `${name} must be name=value pairs separated by commas, each value percent-encoded`
   )
 
 const portRange = (name: string) =>
@@ -426,6 +433,9 @@ export function kilnSettingEffective(
 const ON = /^(?:1|true|yes|on)$/iu
 const OFF = /^(?:0|false|no|off)$/iu
 
+// The longest value a setting holds, however it's saved.
+const KILN_SETTING_MAX_LENGTH = 8_192
+
 /**
  * Checks a value someone gave for a setting, and gives it back as it's kept:
  * trimmed unless it's a secret, and null when it's blank, which leaves the
@@ -439,6 +449,9 @@ export function checkedKilnSetting(
   const setting = kilnSettings.find((candidate) => candidate.name === name)
   if (!setting) throw new Error(`${name} isn't one of Kiln's settings`)
   if (!value?.trim()) return null
+  if (value.length > KILN_SETTING_MAX_LENGTH) {
+    throw new Error(`${name} can't be longer than 8,192 characters`)
+  }
   if (/[\r\n\0]/u.test(value)) {
     throw new Error(`${name} can't hold a line break`)
   }
@@ -449,7 +462,7 @@ export function checkedKilnSetting(
 /** One setting to save; a null or blank value leaves it unset. */
 export const kilnSettingWriteSchema = z.object({
   name: z.string().min(1).max(120),
-  value: z.string().max(8_192).nullable(),
+  value: z.string().max(KILN_SETTING_MAX_LENGTH).nullable(),
 })
 export type KilnSettingWrite = z.infer<typeof kilnSettingWriteSchema>
 

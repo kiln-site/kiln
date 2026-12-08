@@ -4,12 +4,11 @@ import {
   kilnSettings,
   type KilnSettingWrite,
 } from "@workspace/contracts"
-import { Effect } from "effect"
 import { z } from "zod"
 
 import { promiseEffect } from "@/effect/promise"
 import type { PersistedRelay } from "@/lib/relay-registry"
-import { exclusive, hearthKey, partKey, relayKey } from "@/operations/lanes"
+import { exclusive, settingsKey } from "@/operations/lanes"
 import {
   operation,
   platformAdministrator,
@@ -54,27 +53,12 @@ export const getKilnInstallationId = createServerFn({ method: "GET" }).handler(
   }
 )
 
-// The setting, and the connected Relays a change to it is sent to.
-const administrator = (
-  user: Parameters<typeof platformAdministrator>[0],
-  name: string
-) =>
-  platformAdministrator(user).pipe(
-    Effect.flatMap((person) =>
-      promiseEffect(async () => {
-        const setting = kilnSettings.find(
-          (candidate) => candidate.name === name
-        )
-        if (!setting) throw new Error(`${name} isn't one of Kiln's settings`)
-        return { relays: await connectedRelays(setting.relay), user: person }
-      })
-    )
-  )
-
-async function connectedRelays(
-  read: true | undefined
-): Promise<Array<PersistedRelay>> {
-  if (!read) return []
+// The connected Relays a change to a setting is sent to, read once the
+// change has its turn: one that connects after is sent the settings then.
+async function connectedRelays(name: string): Promise<Array<PersistedRelay>> {
+  const setting = kilnSettings.find((candidate) => candidate.name === name)
+  if (!setting) throw new Error(`${name} isn't one of Kiln's settings`)
+  if (!setting.relay) return []
   const [{ listPersistedRelays }, { relayConnected }] = await Promise.all([
     import("@/lib/relay-registry"),
     import("@/lib/relay-connection"),
@@ -84,24 +68,15 @@ async function connectedRelays(
   )
 }
 
-const settingsLocks = (context: {
-  readonly relays: ReadonlyArray<PersistedRelay>
-}) => [
-  exclusive(partKey(hearthKey, "settings")),
-  ...context.relays.map((relay) =>
-    exclusive(partKey(relayKey(relay.id), "settings"))
-  ),
-]
-
 // The variable is recorded, never its value, which may be a secret.
 const settingAudit = (name: string) => ({ id: name, kind: "platform" })
 
 const saveSetting = operation<KilnSettingWrite>()({
   name: "kiln.settings.save",
   doing: "Changing Kiln's settings",
-  authorize: ({ input, user }) => administrator(user, input.name),
-  locks: ({ context }) => settingsLocks(context),
-  run: ({ context: { relays }, input, subject }) =>
+  authorize: ({ user }) => platformAdministrator(user),
+  locks: () => [exclusive(settingsKey)],
+  run: ({ input, subject }) =>
     promiseEffect(async (): Promise<KilnSettingsSent> => {
       const [settings, relaySettings] = await Promise.all([
         import("@/lib/saved-settings"),
@@ -111,8 +86,8 @@ const saveSetting = operation<KilnSettingWrite>()({
       // Relays first, each told to take it whatever its container says: one
       // refuses what it couldn't start with, and when they all do nothing
       // is saved.
-      const refused = await relaySettings.sendKilnSettings(
-        relays,
+      const { refused, taken } = await relaySettings.sendKilnSettings(
+        await connectedRelays(input.name),
         {
           force: [input.name],
           settings: {
@@ -122,9 +97,7 @@ const saveSetting = operation<KilnSettingWrite>()({
         },
         subject
       )
-      if (refused.length > 0 && refused.length === relays.length) {
-        throw refused[0]!.cause
-      }
+      if (refused[0] && taken.length === 0) throw refused[0].cause
       await settings.saveInstallationSetting(input)
       relaySettings.publishKilnSettings()
       return { failed: refused.map(failure) }
@@ -145,9 +118,9 @@ export const saveKilnSetting = createServerFn({ method: "POST" })
 const syncSetting = operation<z.infer<typeof syncSchema>>()({
   name: "kiln.settings.sync",
   doing: "Changing Kiln's settings",
-  authorize: ({ input, user }) => administrator(user, input.name),
-  locks: ({ context }) => settingsLocks(context),
-  run: ({ context: { relays }, input, subject }) =>
+  authorize: ({ user }) => platformAdministrator(user),
+  locks: () => [exclusive(settingsKey)],
+  run: ({ input, subject }) =>
     promiseEffect(async (): Promise<KilnSettingsSent> => {
       const [settings, relaySettings] = await Promise.all([
         import("@/lib/saved-settings"),
@@ -156,13 +129,13 @@ const syncSetting = operation<z.infer<typeof syncSchema>>()({
       const row = (await relaySettings.kilnSettingRows()).find(
         ({ name }) => name === input.name
       )
-      const conflicting = relays.filter((relay) =>
+      const conflicting = (await connectedRelays(input.name)).filter((relay) =>
         row?.conflicts.some(({ relayId }) => relayId === relay.id)
       )
       if (conflicting.length === 0) {
         throw new Error("No connected Relay differs on it")
       }
-      const refused = await relaySettings.sendKilnSettings(
+      const { refused, taken } = await relaySettings.sendKilnSettings(
         conflicting,
         {
           force: [input.name],
@@ -170,7 +143,7 @@ const syncSetting = operation<z.infer<typeof syncSchema>>()({
         },
         subject
       )
-      if (refused.length === conflicting.length) throw refused[0]!.cause
+      if (refused[0] && taken.length === 0) throw refused[0].cause
       return { failed: refused.map(failure) }
     }),
   audit: ({ input }) => settingAudit(input.name),

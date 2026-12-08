@@ -41,6 +41,7 @@ const save = (
 ) => Effect.promise(() => hearth.saveInstallationSetting({ name, value }))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
@@ -160,10 +161,64 @@ describeMysql("Kiln's settings", () => {
         yield* refused("OTEL_TRACES_SAMPLER_ARG", "50%")
         yield* refused("KILN_ENABLE_SIGNUPS", "yes")
         yield* refused("KILN_RELAY_GAME_PORT_RANGE", "40000-30000")
+        // The exporter couldn't decode it, and would send nothing.
+        yield* refused("OTEL_EXPORTER_OTLP_HEADERS", "authorization=example%")
+        yield* refused("OTEL_RESOURCE_ATTRIBUTES", `a=${"x".repeat(8_192)}`)
         // Not settings of Kiln's, though Hearth reads them.
         yield* refused("DB_HOST", "elsewhere")
         yield* refused("NODE_OPTIONS", "--require /tmp/evil.js")
         expect(yield* rows).toEqual([])
+      })
+    )
+
+    it.effect(
+      "take no first value a save would refuse, nor send Relays one",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          vi.spyOn(console, "warn").mockImplementation(() => undefined)
+          const hearth = yield* startHearth({
+            KILN_ENABLE_SIGNUPS: "true",
+            KILN_RELAY_CRASH_RETRY_LIMIT: "11",
+          })
+          expect(yield* rows).toMatchObject([
+            { name: "KILN_ENABLE_SIGNUPS", value: "true" },
+          ])
+          expect(hearth.installationSettingsForRelays()).toMatchObject({
+            KILN_RELAY_CRASH_RETRY_LIMIT: null,
+          })
+        })
+    )
+
+    it.effect("wait for a MySQL that's still starting", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        yield* startHearth({ KILN_ENABLE_SIGNUPS: "true" })
+        yield* Effect.promise(async () => {
+          vi.resetModules()
+          delete (globalThis as { kilnSavedSettings?: unknown })
+            .kilnSavedSettings
+          vi.stubEnv("KILN_ENABLE_SIGNUPS", undefined)
+          const { databasePool } = await import("@/lib/database")
+          const query = databasePool.query.bind(databasePool)
+          let refusals = 2
+          vi.spyOn(databasePool, "query").mockImplementation(((
+            ...asked: Parameters<typeof query>
+          ) =>
+            refusals-- > 0
+              ? Promise.reject(
+                  Object.assign(new Error("connect ECONNREFUSED"), {
+                    code: "ECONNREFUSED",
+                  })
+                )
+              : query(...asked)) as typeof databasePool.query)
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+          const settings = await import("@/lib/saved-settings")
+          const started = settings.applySavedSettings()
+          await vi.advanceTimersByTimeAsync(4_000)
+          await started
+        })
+        expect(process.env.KILN_ENABLE_SIGNUPS).toBe("true")
       })
     )
 

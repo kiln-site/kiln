@@ -21,7 +21,7 @@ import {
   type KilnSettingWrite,
 } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
-import { Effect, Predicate, Result } from "effect"
+import { Effect, Predicate, Result, Schedule } from "effect"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { databasePool } from "@/lib/database"
@@ -68,22 +68,33 @@ const state: State = (globalState.kilnSavedSettings ??= {
  * unset.
  */
 export async function applySavedSettings(): Promise<void> {
-  state.rows = await load()
+  state.rows = await load("starting")
   for (const setting of hearthKilnSettings) apply(setting.name)
 }
 
 /**
  * Gives each setting that has no row yet the value this container was
- * started with, if it was started with one. After that the row is its value,
- * whatever the container says.
+ * started with, if it was started with one Kiln can run with. After that the
+ * row is its value, whatever the container says.
  */
 export async function seedSettings(): Promise<void> {
   const now = Date.now()
   const seeds = kilnSettings.flatMap((setting) => {
-    const value = state.started[setting.name]?.trim()
-    return value && !state.rows.has(setting.name)
-      ? [[setting.name, stored(setting, value), now] as const]
-      : []
+    if (state.rows.has(setting.name)) return []
+    // Checked as a save is, so no row holds what the page would refuse.
+    const value = Result.try(() =>
+      checkedKilnSetting(setting.name, state.started[setting.name] ?? null)
+    )
+    if (Result.isFailure(value)) {
+      console.warn(
+        `Hearth's container sets ${setting.name} to a value Kiln can't keep:`,
+        value.failure instanceof Error ? value.failure.message : value.failure
+      )
+      return []
+    }
+    return value.success === null
+      ? []
+      : [[setting.name, stored(setting, value.success), now] as const]
   })
   for (const seed of seeds) {
     // Another Hearth of this installation may have started first.
@@ -151,13 +162,13 @@ export function installationSettings(): Array<InstallationSetting> {
 
 /**
  * The settings Relays read, as the installation has them and as a Relay is
- * sent them: null for one that's unset.
+ * sent them: each one's row, and null for one that's unset.
  */
 export function installationSettingsForRelays(): Record<string, string | null> {
   return Object.fromEntries(
     relayKilnSettings.map((setting) => [
       setting.name,
-      installationValue(setting),
+      state.rows.get(setting.name) || null,
     ])
   )
 }
@@ -203,7 +214,7 @@ const stored = (setting: KilnSetting, value: string) =>
     ? encryptWithKeyring(value, keyring(), purpose)
     : value
 
-async function load(): Promise<Map<string, string | null>> {
+async function load(when?: "starting"): Promise<Map<string, string | null>> {
   const rows = await Effect.runPromise(
     Effect.tryPromise({
       try: () =>
@@ -212,6 +223,13 @@ async function load(): Promise<Map<string, string | null>> {
         >(`SELECT name, value FROM ${databaseTable("installation_setting")}`),
       catch: (cause) => cause,
     }).pipe(
+      // MySQL can still be starting alongside Hearth, as its migrations
+      // allow for.
+      Effect.retry({
+        schedule: Schedule.spaced("2 seconds"),
+        times: when === "starting" ? 30 : 0,
+        while: isUnanswered,
+      }),
       Effect.map(([found]) => found),
       // Its migration hasn't run yet, on a new database or the first start
       // after an update.
@@ -280,6 +298,11 @@ async function rotate(
     ).pipe(Effect.ignore)
   )
 }
+
+// MySQL answers a query it refuses with its SQL state; a connection it
+// never took has none.
+const isUnanswered = (cause: unknown) =>
+  !Predicate.hasProperty(cause, "sqlState")
 
 const isMissingTable = (cause: unknown) =>
   Predicate.hasProperty(cause, "code") && cause.code === "ER_NO_SUCH_TABLE"

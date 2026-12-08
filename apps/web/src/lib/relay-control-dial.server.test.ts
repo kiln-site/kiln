@@ -39,7 +39,7 @@ vi.mock("@/lib/hearth-audit.server", async () => {
 // What Hearth sends a Relay as it connects, which these Relays answer by
 // hand and don't expect.
 vi.mock("@/server/kiln-settings.server", () => ({
-  offerKilnSettings: vi.fn(async () => undefined),
+  offerKilnSettings: vi.fn(),
 }))
 vi.mock("@/lib/authorization-delivery", () => ({
   synchronizeRelayIssuerGeneration: vi.fn(async () => 0),

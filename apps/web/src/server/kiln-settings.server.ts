@@ -1,24 +1,29 @@
 import {
+  relayInstallationSchema,
   relaySettingsStateSchema,
   type RelaySettingsState,
   type RelaySettingsWrite,
 } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
+import { Effect } from "effect"
 import { z } from "zod"
 
-import { settlePromises } from "@/effect/promise"
+import { promiseEffect, settlePromises } from "@/effect/promise"
+import { forkAppEffect } from "@/effect/runtime"
 import { databasePool } from "@/lib/database"
 import { databaseTable } from "@/lib/database-config"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import type { RelayEndpoint } from "@/lib/relay-control-endpoint"
 import type { InstallationSetting } from "@/lib/saved-settings"
+import { outsideOperation } from "@/operations/current"
+import { exclusive, settingsKey } from "@/operations/lanes"
+import { operation, runOperation } from "@/operations/operation"
 
-// Kiln's settings between Hearth and its Relays. Hearth sends each Relay the
-// settings Relays read when it joins and when one changes, and keeps what
-// the Relay answers: the settings its own container sets otherwise, and the
-// ones it runs with another value of until it restarts.
-
-type SentRelay = RelayEndpoint & { readonly enabled?: boolean }
+// Kiln's settings between Hearth and its Relays. Hearth sends each Relay of
+// its installation the settings Relays read when it joins and when one
+// changes, and keeps what the Relay answers: the settings its own container
+// sets otherwise, and the ones it runs with another value of until it
+// restarts.
 
 /** One setting as the page shows it, with where the Relays stand. */
 export interface KilnSettingRow extends InstallationSetting {
@@ -76,15 +81,21 @@ export async function kilnSettingRows(): Promise<Array<KilnSettingRow>> {
 
 /**
  * Sends Relays the installation's settings, and keeps what each answers.
- * A Relay takes the ones in `force` whatever its own container says.
- * Answers with the Relays that didn't take them, and why.
+ * A Relay takes the ones in `force` whatever its own container says. Only
+ * this installation's Relays are sent them, since they hold a credential:
+ * one paired from another installation is left out, neither taken nor
+ * refused. Answers with the Relays that took them, and the ones that didn't
+ * and why.
  */
-export async function sendKilnSettings<Relay extends SentRelay>(
+export async function sendKilnSettings<Relay extends RelayEndpoint>(
   relays: ReadonlyArray<Relay>,
   input: Pick<RelaySettingsWrite, "force" | "settings">,
   subject?: string
-): Promise<Array<{ readonly relay: Relay; readonly cause: unknown }>> {
-  if (relays.length === 0) return []
+): Promise<{
+  readonly refused: Array<{ readonly relay: Relay; readonly cause: unknown }>
+  readonly taken: Array<Relay>
+}> {
+  if (relays.length === 0) return { refused: [], taken: [] }
   const [{ relayRpc }, { kilnInstallationId }] = await Promise.all([
     import("@/lib/relay-connection"),
     import("@/effect/installation"),
@@ -93,33 +104,74 @@ export async function sendKilnSettings<Relay extends SentRelay>(
     ...input,
     installationId: kilnInstallationId(),
   }
-  const settled = await settlePromises(relays, async (relay) =>
-    keep(
+  const settled = await settlePromises(relays, async (relay) => {
+    const { installationId } = relayInstallationSchema.parse(
+      await relayRpc(relay, "relay.installation.read", {}, 10_000, subject)
+    )
+    if (installationId !== payload.installationId) return false
+    await keep(
       relay.id,
       relaySettingsStateSchema.parse(
         await relayRpc(relay, "relay.settings.write", payload, 10_000, subject)
       )
     )
-  )
+    return true
+  })
   publishKilnSettings()
-  return settled.flatMap((result) =>
-    result.status === "rejected"
-      ? [{ cause: result.reason, relay: result.input }]
-      : []
-  )
+  return {
+    refused: settled.flatMap((result) =>
+      result.status === "rejected"
+        ? [{ cause: result.reason, relay: result.input }]
+        : []
+    ),
+    taken: settled.flatMap((result) =>
+      result.status === "fulfilled" && result.value ? [result.input] : []
+    ),
+  }
 }
 
+// Sent without `force`, so the Relay keeps its own where its container sets
+// one otherwise, and says so. A paused Relay takes no changes, and one that
+// has gone is sent them when it's back.
+const offerSettings = operation<string>()({
+  name: "kiln.settings.offer",
+  doing: "Sending a Relay Kiln's settings",
+  locks: () => [exclusive(settingsKey)],
+  run: ({ input: relayId }) =>
+    promiseEffect(async () => {
+      const [settings, registry, { relayConnected }] = await Promise.all([
+        import("@/lib/saved-settings"),
+        import("@/lib/relay-registry"),
+        import("@/lib/relay-connection"),
+      ])
+      const relay = await registry.loadPersistedRelay(relayId)
+      if (!relay?.enabled || !relayConnected(relayId)) return
+      const { refused } = await sendKilnSettings([relay], {
+        force: [],
+        settings: settings.installationSettingsForRelays(),
+      })
+      if (refused[0]) throw refused[0].cause
+    }),
+})
+
 /**
- * Sends one Relay the installation's settings as it joins. It keeps its own
- * where its container sets one otherwise, and says so.
+ * Starts sending one Relay the installation's settings, as it joins or is
+ * resumed, and doesn't wait for it: it takes its turn behind a save.
  */
-export async function offerKilnSettings(relay: SentRelay): Promise<void> {
-  const settings = await import("@/lib/saved-settings")
-  const [refused] = await sendKilnSettings([relay], {
-    force: [],
-    settings: settings.installationSettingsForRelays(),
-  })
-  if (refused) throw refused.cause
+export function offerKilnSettings(relayId: string): void {
+  outsideOperation(() =>
+    forkAppEffect(
+      "kiln.settings.offer",
+      runOperation(offerSettings, relayId, { user: null }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Relay didn't take Kiln's settings", {
+            cause,
+            relayId,
+          })
+        )
+      )
+    )
+  )
 }
 
 /**

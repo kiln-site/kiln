@@ -2612,15 +2612,8 @@ class RelayConnection {
         promiseEffect(async () => {
           const { offerKilnSettings } =
             await import("@/server/kiln-settings.server")
-          await offerKilnSettings(this.#relay)
-        }).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Relay didn't take Kiln's settings", {
-              cause,
-              relayId: this.#relay.id,
-            })
-          )
-        )
+          offerKilnSettings(this.#relay.id)
+        })
       )
       // The Relay keeps which volumes this Hearth's Apps' configurations
       // name, to refuse deleting them, and counts only those this
