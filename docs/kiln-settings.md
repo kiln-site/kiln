@@ -6,10 +6,12 @@ them there, for Hearth, for every Relay, or for one Relay, and search them by
 name, variable or description. Nobody needs to edit an environment variable
 after Kiln is installed.
 
-Environment variables only give a setting its first value. A value saved in
-Kiln takes precedence over its variable; resetting it goes back to the
-variable, or to Kiln's default when there's none. The catalog of settings,
-with what each means and when it applies, is
+Environment variables only seed the settings. On its first start, Hearth
+copies each editable setting's variable into Kiln, once, and a Relay keeps
+its container's values as its initial ones. From then on the variables are
+ignored: a setting runs with what's saved in Kiln, else, on a Relay, its
+initial value, else Kiln's default, and resetting one goes back to that. The
+catalog of settings, with what each means and when it applies, is
 `packages/contracts/src/kiln-settings.ts`.
 
 ## Hearth's settings
@@ -26,7 +28,11 @@ Before any of Hearth's code reads a setting, `apps/web/src/lib/saved-settings.ts
 reads the saved ones and puts them in place of their variables in Hearth's
 process environment, so every reader, Hearth's settings and its telemetry
 alike, sees the saved value. It needs only what is never saved there: the
-database's own settings and the keyring.
+database's own settings and the keyring. The first time it finds the table,
+it copies in every editable setting's variable that's set and isn't saved
+already, and marks Hearth seeded (`kiln_setting_seed`); after that, an
+editable setting without a saved value takes Kiln's default, whatever its
+variable says. Hearth's address is the one exception, below.
 
 Each setting says when a change applies:
 
@@ -45,7 +51,9 @@ fixed there.
 ### Hearth's address
 
 Hearth's address (`KILN_URL`) is the one saved, else its `KILN_URL` variable,
-else `http://localhost:3000`.
+else `http://localhost:3000`. Its variable stays a fallback, rather than
+being copied in once, because a Relay that hosts Kiln sets it on every start
+from the address it routes.
 
 Hearth's address is sent with every Relay's settings. The
 Relay that installed this Hearth routes it once it restarts, and one that's
@@ -70,9 +78,12 @@ Relay puts them in place of its container's variables, so they apply even
 before Hearth answers. A Relay's settings apply when it restarts; the page
 offers to restart it, and its game servers, Apps and databases keep running.
 
-Telemetry credentials in a Relay's container go only to its container's
-collector: once Hearth names a collector, the Relay sends only the headers
-Hearth gives with it.
+On its first start, a Relay keeps what its container sets for every editable
+setting in that file as its initial values, shown as **Initial** on the
+page, and reads those from then on in place of its container's variables.
+One-off commands, such as a restore, only read them. Telemetry credentials
+among its initial values go only to its initial collector: once Hearth names
+a collector, the Relay sends only the headers Hearth gives with it.
 
 A Relay checks the settings it's sent against what it would start with and
 refuses ones it couldn't, loading external certificate files as it would at

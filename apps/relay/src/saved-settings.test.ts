@@ -16,7 +16,7 @@ const check = (environment: NodeJS.ProcessEnv) =>
     catch: (cause) => cause,
   }).pipe(Effect.flatMap((config) => checkRelayTls(config, true)))
 const open = (environment: NodeJS.ProcessEnv) =>
-  openRelaySettings(environment, check)
+  openRelaySettings(environment, check, { keepsInitial: true })
 
 const owner = { clientId: "installed-hearth", ownsKiln: true }
 const other = { clientId: "another-hearth", ownsKiln: false }
@@ -70,6 +70,32 @@ describe("Relay saved settings", () => {
     })
   )
 
+  it.effect("take the container's variables only on the first start", () =>
+    Effect.gen(function* () {
+      const environment = relayEnvironment()
+      environment.KILN_RELAY_GAME_PORT_RANGE = "30000-39999"
+      yield* open(environment)
+      // A variable changed later is ignored, saved settings or none.
+      const changed = {
+        ...environment,
+        KILN_RELAY_GAME_PORT_RANGE: "50000-50999",
+        KILN_RELAY_GAME_HOST: "late.example.com",
+      }
+      const reopened = yield* open(changed)
+      expect(changed.KILN_RELAY_GAME_PORT_RANGE).toBe("30000-39999")
+      expect(changed.KILN_RELAY_GAME_HOST).toBeUndefined()
+      expect(
+        setting(reopened.report(), "KILN_RELAY_GAME_PORT_RANGE")?.environment
+      ).toBe("30000-39999")
+      // Reset, a setting goes back to its initial value.
+      yield* send(reopened, { KILN_RELAY_GAME_PORT_RANGE: "40000-40999" })
+      yield* send(reopened, {})
+      const reset = { ...changed }
+      yield* open(reset)
+      expect(reset.KILN_RELAY_GAME_PORT_RANGE).toBe("30000-39999")
+    })
+  )
+
   it.effect(
     "stay aside after the Relay failed to start with them, until saved again",
     () =>
@@ -94,6 +120,20 @@ describe("Relay saved settings", () => {
         expect((yield* open(fixed)).report().error).toBeNull()
         expect(fixed.KILN_RELAY_GAME_HOST).toBe("fixed.example.com")
       })
+  )
+
+  it.effect("keep initial values only from the Relay itself", () =>
+    Effect.gen(function* () {
+      // A one-off command, as a restore runs in a container of its own.
+      const command = relayEnvironment()
+      yield* openRelaySettings(command, check, { keepsInitial: false })
+      const relay = {
+        ...command,
+        KILN_RELAY_GAME_HOST: "play.example.com",
+      }
+      yield* open(relay)
+      expect(relay.KILN_RELAY_GAME_HOST).toBe("play.example.com")
+    })
   )
 
   it.effect(
@@ -186,6 +226,7 @@ describe("Relay saved settings", () => {
               KILN_RELAY_TLS_CERT_FILE: "/missing/relay.pem",
               KILN_RELAY_TLS_KEY_FILE: "/missing/relay-key.pem",
             },
+            initial: {},
             aside: null,
           })
         )

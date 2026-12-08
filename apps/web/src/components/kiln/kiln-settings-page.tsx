@@ -50,8 +50,9 @@ import type {
 import { restartRelay } from "@/server/relay-host"
 
 // Kiln's Settings tab: every setting Hearth and its Relays read from their
-// environment, saved in Kiln in their place (docs/kiln-settings.md). The
-// rail picks whose: Hearth's, every Relay's, or one Relay's.
+// environment, which only seeds them; saved in Kiln, they're what runs
+// (docs/kiln-settings.md). The rail picks whose: Hearth's, every Relay's, or
+// one Relay's.
 
 export function KilnSettingsPage({
   target,
@@ -229,10 +230,10 @@ function SettingsHeader({
         </h2>
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
           {target.scope === "hearth"
-            ? "Saved here, a setting replaces Hearth's environment variable, which only gives its first value."
+            ? "Hearth took these from its environment once, on its first start. From then on what's saved here runs, and a setting without a value takes Kiln's default."
             : target.scope === "relays"
               ? "Given to every Relay. One Relay's own settings replace these, and each applies them when it restarts."
-              : "Saved here, a setting replaces the Relay's environment variable, and applies when the Relay restarts."}
+              : "Saved here, a setting replaces the value the Relay started with first, and applies when the Relay restarts."}
         </p>
       </div>
       <div className="relative w-full sm:w-64">
@@ -451,7 +452,12 @@ function sourceOf(
     }
   }
   if (state.inheritedSet) return { label: "All Relays", saved: false }
-  if (state.environmentSet) return { label: "Environment", saved: false }
+  if (state.environmentSet) {
+    return {
+      label: target.scope === "hearth" ? "Environment" : "Initial",
+      saved: false,
+    }
+  }
   return { label: "Default", saved: false }
 }
 
@@ -608,7 +614,9 @@ function SettingControl({
       title={
         target.scope === "relay" && state.inheritedSet
           ? "Reset to All Relays'"
-          : "Reset to the environment or default"
+          : target.scope === "hearth"
+            ? "Reset to Kiln's default"
+            : "Reset to the Relay's initial value or default"
       }
       type="button"
       variant="ghost"
@@ -725,7 +733,9 @@ function TextControl({
       : state.inheritedSet
         ? "From All Relays · type to replace"
         : state.environmentSet
-          ? "Set in the environment · type to replace"
+          ? target.scope === "hearth"
+            ? "Set in the environment · type to replace"
+            : "Set when the Relay first started · type to replace"
           : setting.fallback
     : placeholderFor(setting, target)
   const unit = setting.input.kind === "integer" ? setting.input.unit : undefined

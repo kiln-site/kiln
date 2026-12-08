@@ -7,7 +7,7 @@ import { disposeAppRuntime, runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { PlatformRole } from "@/lib/permissions"
 import { databaseTable } from "@/lib/database-config"
-import { cliDefaultAccessDays } from "@/lib/environment"
+import { cliDefaultAccessDays, terminalIdleTimeoutMs } from "@/lib/environment"
 import {
   applySavedSettings,
   loadSavedSettings,
@@ -31,6 +31,11 @@ import {
 // in its own process, and a Relay checks its own before they're saved.
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+// As Hearth's container sets it, to be copied in on its first start: set
+// before any module takes the container's variables.
+vi.hoisted(() => {
+  process.env.KILN_DATABASE_TERMINAL_IDLE_TIMEOUT_MINUTES = "45"
+})
 
 const relayId = "1".repeat(12)
 
@@ -184,9 +189,10 @@ describeMysql("Kiln settings", () => {
       })
     )
 
-    it.effect("applies Hearth's saved settings as it starts", () =>
+    it.effect("copies Hearth's environment in only once", () =>
       Effect.gen(function* () {
         yield* seed
+        // Its saved address, unlike what it copies in, isn't one it had.
         const database = yield* Database
         yield* database.execute(
           "test.kilnSettings.savedAddress",
@@ -195,9 +201,30 @@ describeMysql("Kiln settings", () => {
            VALUES ('hearth', 'KILN_URL', 'https://kiln.example.com', 0, NULL, 0)`
         )
         yield* Effect.promise(loadSavedSettings)
-        // Applied before anything reads its address.
+        // Applied as it starts, before anything reads its address.
         assert.strictEqual(process.env.KILN_URL, "https://kiln.example.com")
         assert.isNull(savedSettingsError())
+        assert.deepStrictEqual(
+          (yield* rows).map((row) => [row.scope, row.name, row.value]),
+          [
+            ["hearth", "KILN_DATABASE_TERMINAL_IDLE_TIMEOUT_MINUTES", "45"],
+            ["hearth", "KILN_URL", "https://kiln.example.com"],
+          ]
+        )
+        assert.strictEqual(terminalIdleTimeoutMs(), 45 * 60_000)
+        // Reset from the page, it takes Kiln's default, though the variable
+        // is still set, and Hearth's next start doesn't copy it in again.
+        yield* write({
+          name: "KILN_DATABASE_TERMINAL_IDLE_TIMEOUT_MINUTES",
+          target: { scope: "hearth" },
+          value: null,
+        })
+        yield* Effect.promise(loadSavedSettings)
+        assert.deepStrictEqual(
+          (yield* rows).map((row) => row.name),
+          ["KILN_URL"]
+        )
+        assert.strictEqual(terminalIdleTimeoutMs(), 15 * 60_000)
       })
     )
 

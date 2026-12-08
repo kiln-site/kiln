@@ -407,7 +407,11 @@ const checkRelaySettings = (environment: NodeJS.ProcessEnv) =>
 // Before anything reads a setting, so what Hearth saved for this Relay
 // applies over its container's variables.
 const savedSettings = await Effect.runPromise(
-  openRelaySettings(process.env, checkRelaySettings)
+  // Only the Relay itself, started without a command, keeps its initial
+  // settings: a one-off command runs in a container of its own.
+  openRelaySettings(process.env, checkRelaySettings, {
+    keepsInitial: process.argv[2] === undefined,
+  })
 )
 // Saved settings the Relay fails to start with are set aside for its next
 // start, so it comes back able to reach Hearth.

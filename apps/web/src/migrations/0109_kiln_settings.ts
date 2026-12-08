@@ -8,7 +8,8 @@ import { databaseTableName } from "@/lib/database-config"
 // one row a setting, named by its environment variable, for Hearth
 // (`hearth`), every Relay (`relays`) or one Relay (`relay:<id>`). A saved
 // value takes precedence over the variable. A secret's value is encrypted
-// with Hearth's keyring. Safe to run again.
+// with Hearth's keyring. `kiln_setting_seed` records that Hearth copied its
+// environment in, once, on its first start with the table. Safe to run again.
 export const kilnSettings: Migration = {
   id: 109,
   name: "kiln_settings",
@@ -22,6 +23,11 @@ export const kilnSettings: Migration = {
   \`updated_by\` varchar(36) DEFAULT NULL,
   \`updated_at\` bigint unsigned NOT NULL,
   PRIMARY KEY (\`scope\`,\`name\`)
+)`)
+    yield* sql.unsafe(`CREATE TABLE IF NOT EXISTS \`${databaseTableName("kiln_setting_seed")}\` (
+  \`scope\` varchar(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  \`seeded_at\` bigint unsigned NOT NULL,
+  PRIMARY KEY (\`scope\`)
 )`)
   }),
 }

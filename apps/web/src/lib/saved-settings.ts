@@ -1,8 +1,8 @@
 import { Cause, Effect, Result } from "effect"
 import { createConnection } from "mysql2/promise"
-import type { RowDataPacket } from "mysql2/promise"
+import type { ResultSetHeader, RowDataPacket } from "mysql2/promise"
 
-import { editableKilnSetting } from "@workspace/contracts"
+import { editableKilnSetting, kilnSettingsByScope } from "@workspace/contracts"
 
 import {
   decryptWithKeyring,
@@ -12,9 +12,11 @@ import {
 
 /**
  * Hearth's own settings saved from Kiln's Settings page
- * (docs/kiln-settings.md). They take precedence over its environment
- * variables, which only give the first value, by replacing those variables
- * in Hearth's process environment, so everything that reads one, Hearth's
+ * (docs/kiln-settings.md). Its environment only seeds them: on its first
+ * start with the table, Hearth copies every editable setting's variable in,
+ * once, and from then on those variables are ignored, so a saved value or
+ * Kiln's default is what runs. They're applied by replacing the variables in
+ * Hearth's process environment, so everything that reads one, Hearth's
  * settings and its telemetry alike, reads the saved value.
  *
  * They're loaded before any module that reads a setting runs:
@@ -38,6 +40,8 @@ interface SavedSettingsState {
   started: Readonly<Record<string, string | undefined>> | null
   /** Why saved settings were set aside, when they were. */
   error: string | null
+  /** Whether the environment has been copied in, so it's no longer read. */
+  seeded: boolean
 }
 
 // Kept on globalThis because Vite reloads this module in development
@@ -51,6 +55,7 @@ function current(): SavedSettingsState {
     applied: new Map(),
     container: { ...process.env },
     error: null,
+    seeded: false,
     started: null,
   }
   return state.kilnSavedSettings
@@ -61,11 +66,38 @@ export function containerSetting(name: string): string | undefined {
   return current().container[name]
 }
 
-/** The container's variables with `saved` over them. */
+// The settings whose variables are copied in once and then ignored. Its
+// address is the exception: a Relay that hosts Kiln sets it from the address
+// it routes on every start, so one without a saved value follows that.
+const seededNames = [...kilnSettingsByScope.hearth.values()]
+  .filter(
+    (setting) => setting.applies !== "startup" && setting.name !== "KILN_URL"
+  )
+  .map((setting) => setting.name)
+
+/** Whether a Hearth setting's variable was copied in, and is now ignored. */
+export function seededSetting(name: string): boolean {
+  return (
+    current().seeded && current().error === null && seededNames.includes(name)
+  )
+}
+
+// The container's variables with `saved` over them, leaving out the
+// editable ones once they've been copied in.
+function environmentFor(
+  saved: ReadonlyMap<string, string>,
+  seeded: boolean
+): Record<string, string | undefined> {
+  const environment = { ...current().container }
+  if (seeded) for (const name of seededNames) delete environment[name]
+  return { ...environment, ...Object.fromEntries(saved) }
+}
+
+/** What Hearth would start with, given `saved`. */
 export function environmentWith(
   saved: ReadonlyMap<string, string>
 ): Record<string, string | undefined> {
-  return { ...current().container, ...Object.fromEntries(saved) }
+  return environmentFor(saved, current().seeded)
 }
 
 /** The saved values Hearth runs with now. */
@@ -85,13 +117,16 @@ export function savedSettingsError(): string | null {
 }
 
 /**
- * Applies `saved` over the container's variables, restoring a variable
- * whose saved value went away. What reads a setting sees it at once.
+ * Puts `saved` in place of the editable settings' variables: a setting with
+ * no saved value takes Kiln's default once the environment was copied in,
+ * or its container's variable before then, or while the saved ones are set
+ * aside. What reads a setting sees it at once.
  */
 export function applySavedSettings(saved: ReadonlyMap<string, string>): void {
   const settings = current()
-  const next = environmentWith(saved)
-  for (const name of new Set([...settings.applied.keys(), ...saved.keys()])) {
+  const next = environmentFor(saved, settings.seeded && settings.error === null)
+  const names = [...seededNames, ...settings.applied.keys(), ...saved.keys()]
+  for (const name of new Set(names)) {
     const value = next[name]
     if (value === undefined) delete process.env[name]
     else process.env[name] = value
@@ -146,7 +181,8 @@ const loadSaved = Effect.gen(function* () {
   if (!host || !database || !user) return
   const prefix = text("DB_TABLE_PREFIX") ?? "kiln_"
   const table = `${prefix}kiln_setting`
-  if (!/^[a-z][a-z0-9_]{0,63}$/u.test(table)) return
+  const seedTable = `${prefix}kiln_setting_seed`
+  if (!/^[a-z][a-z0-9_]{0,58}$/u.test(table)) return
   const keyring = yield* Effect.try(() =>
     parseSecretKeyring(environment.BETTER_AUTH_SECRETS)
   )
@@ -171,6 +207,60 @@ const loadSaved = Effect.gen(function* () {
               connection.query<Array<RowDataPacket>>(statement, [...values]),
             catch: (cause) => cause,
           })
+        // Copies the environment in, once: each editable setting's variable
+        // becomes its saved value, unless one is saved already. Claiming the
+        // marker first, in one transaction with them, makes a second Hearth
+        // starting beside it wait, and an interrupted copy leave nothing.
+        const now = Date.now()
+        yield* Effect.tryPromise({
+          try: () => connection.beginTransaction(),
+          catch: (cause) => cause,
+        })
+        yield* Effect.gen(function* () {
+          const [claimed] = yield* Effect.tryPromise({
+            try: () =>
+              connection.query<ResultSetHeader>(
+                `INSERT IGNORE INTO \`${seedTable}\` (scope, seeded_at) VALUES (?, ?)`,
+                [savedSettingsScope, now]
+              ),
+            catch: (cause) => cause,
+          })
+          if (claimed.affectedRows !== 1) return
+          for (const name of seededNames) {
+            const raw = environment[name]
+            if (!raw?.trim()) continue
+            const setting = editableKilnSetting("hearth", name)!
+            const secret = setting.input.kind === "secret"
+            yield* query(
+              `INSERT IGNORE INTO \`${table}\`
+                 (scope, name, value, secret, updated_by, updated_at)
+               VALUES (?, ?, ?, ?, NULL, ?)`,
+              [
+                savedSettingsScope,
+                name,
+                secret
+                  ? encryptWithKeyring(
+                      raw,
+                      keyring,
+                      savedSettingPurpose(savedSettingsScope, name)
+                    )
+                  : raw.trim(),
+                secret ? 1 : 0,
+                now,
+              ]
+            )
+          }
+        }).pipe(
+          Effect.andThen(
+            Effect.tryPromise({
+              try: () => connection.commit(),
+              catch: (cause) => cause,
+            })
+          ),
+          Effect.onError(() =>
+            Effect.tryPromise(() => connection.rollback()).pipe(Effect.ignore)
+          )
+        )
         // Every scope's secrets, to rotate them; Hearth's own, to apply.
         const [rows] = yield* query(
           `SELECT scope, name, value, secret FROM \`${table}\`
@@ -229,6 +319,7 @@ const loadSaved = Effect.gen(function* () {
     )
   )
   if (saved === null) return
+  current().seeded = true
   current().error = null
   applySavedSettings(saved)
 }).pipe(Effect.withSpan("Hearth.settings.load"))

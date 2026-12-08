@@ -28,6 +28,7 @@ import {
   environmentWith,
   savedSettingPurpose,
   savedSettingsError,
+  seededSetting,
   startedSetting,
 } from "@/lib/saved-settings"
 import { checkHearthSettingsIn } from "@/lib/settings"
@@ -303,7 +304,11 @@ export const readKilnSettings = Effect.fn("KilnSettings.read")(function* (
     const settings = definitions.map((setting): KilnSettingState => {
       const secret = setting.input.kind === "secret"
       const own = saved.get(setting.name)
-      const environment = containerSetting(setting.name)?.trim() || null
+      // Once Hearth copied its environment in, an editable setting's
+      // variable no longer counts.
+      const environment = seededSetting(setting.name)
+        ? null
+        : containerSetting(setting.name)?.trim() || null
       const now = process.env[setting.name]?.trim() || null
       const started = startedSetting(setting.name)?.trim() || null
       // What the next start runs with.
