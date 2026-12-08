@@ -30,6 +30,7 @@ import {
   emailDeliveryConfig,
   kilnPublicUrl,
   parseTrustedOrigins,
+  recoveryOrigins,
   publicSignupEnabled,
 } from "@/lib/environment"
 import { passwordConfirmation } from "@/lib/password-confirmation"
@@ -43,6 +44,7 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 const publicUrl = kilnPublicUrl()
 const authUrl = betterAuthUrl()
+const trustedOrigins = parseTrustedOrigins(publicUrl.origin, authUrl.origin)
 const emailDeliveryEnabled = emailDeliveryConfig() !== null
 const signupTrustedWithoutDelivery = () =>
   !emailDeliveryEnabled && publicSignupEnabled()
@@ -332,7 +334,12 @@ export const auth = betterAuth({
       }
     }),
   },
-  trustedOrigins: parseTrustedOrigins(publicUrl.origin, authUrl.origin),
+  // With Hearth's public IP and machine addresses for a request sent there,
+  // so sign-in always works at them.
+  trustedOrigins: (request) => [
+    ...trustedOrigins,
+    ...recoveryOrigins(request?.headers.get("host")),
+  ],
   advanced: {
     // Better Auth checks its tables when it initializes, which is before
     // Hearth migrates them, and keeps a mismatch until its own migrator

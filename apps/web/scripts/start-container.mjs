@@ -4,7 +4,6 @@ import { resolve } from "node:path"
 import { parseSecretKeyring } from "../keyring.mjs"
 
 process.env.NODE_ENV = "production"
-process.env.KILN_URL ||= "http://localhost:3000"
 parseSecretKeyring(process.env.BETTER_AUTH_SECRETS)
 
 const server = spawn(process.execPath, [resolve("scripts/serve.mjs")], {

@@ -51,9 +51,20 @@ fixed there.
 ### Hearth's address
 
 Hearth's address (`KILN_URL`) is the one saved, else its `KILN_URL` variable,
-else `http://localhost:3000`. Its variable stays a fallback, rather than
-being copied in once, because a Relay that hosts Kiln sets it on every start
-from the address it routes.
+else `http://<public IP>:<port>`, else `http://127.0.0.1:<port>`. Hearth
+finds its public IP once as it starts, by asking OpenDNS as a Relay does,
+and its port is `PORT` (3000 by default). Its variable stays a fallback,
+rather than being copied in once, because a Relay that hosts Kiln sets it on
+every start from the address it routes.
+
+Sign-in always works at Hearth's public IP and at `127.0.0.1` and
+`localhost` on its port, beside its address, so a saved address that's wrong
+can't lock everyone out. Each is trusted only for a request sent to it:
+another service can answer at the same IP on another port, so its pages
+aren't trusted for requests sent to Hearth's address. With an `https://` address, Hearth's sign-in cookies
+are Secure, which browsers keep only over HTTPS or on the machine itself: the
+plain-HTTP public IP then can't hold a session, while `127.0.0.1` (through an
+SSH tunnel, say) can. Passkeys only work at the address itself.
 
 Hearth's address is sent with every Relay's settings. The
 Relay that installed this Hearth routes it once it restarts, and one that's
@@ -105,11 +116,15 @@ Relay's Info page, which tries a switch before making it.
 
 ## When saved settings cut something off
 
-A Relay whose
+Hearth always accepts sign-in at its public IP and its machine's own
+address, so sign in there and fix its address on the page. A Relay whose
 saved settings load but keep it from reaching Hearth can be started without
 them: set `KILN_IGNORE_SAVED_SETTINGS=true` on its container and restart it.
 It starts from its container's variables alone and says so on the page. Fix
 the setting there, remove the variable, and restart again.
+
+Hearth can't yet serve HTTPS at its public IP itself; a Let's Encrypt
+certificate for it, on the Relay that hosts Kiln, is planned.
 
 ## Set where Kiln starts
 

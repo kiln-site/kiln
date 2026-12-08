@@ -8,6 +8,7 @@ import {
 
 import type { VersionedSecret } from "../../keyring.mjs"
 import { rootDomainForHostname } from "@/lib/domain-name"
+import { hearthPublicIp } from "@/lib/public-ip"
 import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 export interface EmailDeliveryConfig {
@@ -108,12 +109,60 @@ export function betterAuthSecrets(): Array<VersionedSecret> {
   return readHearthSetting(hearthSettings.betterAuthSecrets)
 }
 
+// The port Hearth listens on.
+function hearthPort(): number {
+  const port = Number(process.env.PORT?.trim())
+  return Number.isInteger(port) && port > 0 && port < 65_536 ? port : 3000
+}
+
+// Where Hearth is reached without a saved address, best first: its public
+// IP, then its machine itself.
+function fallbackOrigins(): Array<string> {
+  const ip = hearthPublicIp()
+  const port = hearthPort()
+  return [
+    ...(ip ? [`http://${ip}:${port}`] : []),
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+  ].map((origin) => new URL(origin).origin)
+}
+
+/**
+ * Hearth's address: the one saved, else its public IP, else its machine
+ * itself (docs/kiln-settings.md#hearths-address).
+ */
 export function kilnPublicUrl(): URL {
   return new URL(
     Option.getOrElse(
       readHearthSetting(hearthSettings.publicUrl),
-      () => "http://localhost:3000"
+      () => fallbackOrigins()[0]!
     )
+  )
+}
+
+/**
+ * Hearth's public IP and machine addresses, where it's always reached so a
+ * wrong address can't lock everyone out, that a request to `host` was sent
+ * to. Only those: another service can answer at the same IP on another
+ * port, so a page from one of them isn't trusted for a request sent
+ * elsewhere.
+ */
+export function recoveryOrigins(
+  host: string | null | undefined
+): Array<string> {
+  return fallbackOrigins().filter((origin) => new URL(origin).host === host)
+}
+
+/** Whether a request from `origin`, sent to `host`, is from Hearth's own page. */
+export function isHearthOrigin(
+  origin: string | undefined,
+  host: string | undefined
+): boolean {
+  if (!origin) return false
+  return (
+    origin === kilnPublicUrl().origin ||
+    origin === betterAuthUrl().origin ||
+    recoveryOrigins(host).includes(origin)
   )
 }
 

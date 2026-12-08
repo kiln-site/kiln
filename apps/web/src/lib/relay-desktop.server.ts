@@ -16,7 +16,7 @@ import {
   getAuthenticatedRealtimeIdentityFromHeaders,
   type AuthenticatedUser,
 } from "@/lib/auth-session"
-import { kilnPublicUrl } from "@/lib/environment"
+import { isHearthOrigin } from "@/lib/environment"
 import { relayControlEndpoint } from "@/lib/relay-control-endpoint"
 import {
   loadPersistedRelay,
@@ -130,10 +130,9 @@ export function handleDesktopUpgrade(
   if (url?.pathname !== SOCKET_PATH) return false
   socket.on("error", () => socket.destroy())
   // Only Hearth's own page: browsers let any site open a WebSocket here.
-  const session =
-    request.headers.origin === kilnPublicUrl().origin
-      ? findSession(url.searchParams.get("session") ?? "")
-      : null
+  const session = isHearthOrigin(request.headers.origin, request.headers.host)
+    ? findSession(url.searchParams.get("session") ?? "")
+    : null
   if (
     !session ||
     session.relay.id !== url.searchParams.get("relay") ||

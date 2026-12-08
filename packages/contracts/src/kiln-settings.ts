@@ -197,9 +197,10 @@ export const kilnSettings: ReadonlyArray<KilnSettingDefinition> = [
     group: "General",
     label: "Hearth address",
     description:
-      "Where people open Hearth. Links in emails, invitations and Relay pairing use it, and sign-in accepts it. A Relay that hosts Kiln is sent it too, and routes it once it restarts.",
+      "Where people open Hearth. Links in emails, invitations and Relay pairing use it. Sign-in accepts it, and always Hearth's public IP and its machine's own address too, so a wrong one can't lock you out. A Relay that hosts Kiln is sent it too, and routes it once it restarts.",
     input: web,
-    fallback: "http://localhost:3000",
+    fallback:
+      "Its KILN_URL variable, else its public IP, else http://127.0.0.1, on its port",
     applies: restartHearth,
   }),
   hearth({
