@@ -1,17 +1,21 @@
 import * as React from "react"
+import { useLiveQuery } from "@tanstack/react-db"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
   Fingerprint,
   LoaderCircle,
   RefreshCw,
-  RotateCcw,
   SearchX,
   Settings2,
   TriangleAlert,
 } from "lucide-react"
 
-import { kilnSettings, type KilnSetting } from "@workspace/contracts"
+import {
+  kilnSettingEffective,
+  kilnSettings,
+  type KilnSetting,
+} from "@workspace/contracts"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -38,61 +42,43 @@ import {
   SettingsPanel,
 } from "@/components/settings-panel"
 import { settlePromises } from "@/effect/promise"
-import {
-  kilnSettingsQueryOptions,
-  kilnSettingsRelaysQueryOptions,
-  queryKeys,
-} from "@/lib/query-options"
+import { kilnSettingsCollectionOptions } from "@/lib/collections/kiln-settings"
+import { kilnInstallationIdQueryOptions, queryKeys } from "@/lib/query-options"
 import {
   saveKilnSetting,
   syncKilnSetting,
-  type KilnSettingsRelay,
+  type KilnSettingRow,
   type KilnSettingsSent,
 } from "@/server/kiln-settings"
 
-// Kiln's settings are the environment variables worth changing while Kiln
-// runs, saved for the whole installation. A row is one variable, named as
-// it's set on a container, and saving one is setting it there, on Hearth and
-// on every Relay that reads it. See docs/kiln-settings.md.
-
-/** A Relay whose value for a setting isn't the installation's. */
-interface Differing {
-  readonly relay: string
-  /** Null when it has none, or it's a secret. */
-  readonly value: string | null
-}
-
-/** What the Relays have, by setting. */
-interface AcrossRelays {
-  readonly differing: ReadonlyMap<string, ReadonlyArray<Differing>>
-  /** The settings the Relay that runs this Kiln keeps in Hearth's place. */
-  readonly host: ReadonlyMap<
-    string,
-    { pending: boolean; saved: boolean; value: string | null }
-  >
-  /** Settings some Relay hasn't restarted for. */
-  readonly pending: ReadonlySet<string>
-  /** Relays with a saved setting they haven't restarted for. */
-  readonly restart: ReadonlyArray<{ name: string; relayId: string }>
-  /** Relays that couldn't be asked, with why. */
-  readonly unasked: ReadonlyArray<string>
-}
-
-const hostKept = new Set(
-  kilnSettings.filter((setting) => setting.host).map((setting) => setting.name)
-)
+// Kiln's settings are what's worth changing while Kiln runs, kept for the
+// whole installation in Hearth's database. A row is one setting, named as
+// the environment variable it's read as. The rows are a live collection, so
+// one someone else saves shows here at once. See docs/kiln-settings.md.
 
 export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
   const queryClient = useQueryClient()
-  const { data: installation } = useQuery(kilnSettingsQueryOptions())
-  const { data: relays } = useQuery(kilnSettingsRelaysQueryOptions())
+  const { data: installationId } = useQuery(kilnInstallationIdQueryOptions())
+  const { data: rows } = useLiveQuery((query) =>
+    query.from({ setting: kilnSettingsCollectionOptions })
+  )
   const [search, setSearch] = React.useState("")
   // The rows filter behind the typing, which stays immediate.
   const deferredSearch = React.useDeferredValue(search)
-  const across = React.useMemo(() => acrossRelays(relays ?? []), [relays])
-  const values = React.useMemo(
-    () => new Map(installation?.values.map((value) => [value.name, value])),
-    [installation]
+  const byName = React.useMemo(
+    () => new Map(rows?.map((row) => [row.name, row])),
+    [rows]
+  )
+  // The Relays some setting waits on, each once.
+  const restarting = React.useMemo(
+    () => [
+      ...new Map(
+        rows?.flatMap((row) =>
+          row.restarting.map((relay) => [relay.relayId, relay] as const)
+        )
+      ).values(),
+    ],
+    [rows]
   )
   const groups = React.useMemo(
     () => groupsMatching(deferredSearch),
@@ -108,7 +94,12 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
       if (settled?.status !== "fulfilled") {
         showToast({
           type: "error",
-          message: messageFrom(settled?.reason, "Couldn't save it"),
+          // A refused value names its variable, then says where it was
+          // read from, which here is the same name again.
+          message: messageFrom(settled?.reason, "Couldn't save it").replace(
+            / at \[[^\]]*\]$/u,
+            ""
+          ),
         })
         return false
       }
@@ -126,7 +117,7 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
     (name: string, value: string | null) =>
       sent(
         () => saveKilnSetting({ data: { name, value } }),
-        value === null ? `${name} reset` : `${name} saved`
+        value ? `${name} saved` : `${name} cleared`
       ),
     [sent]
   )
@@ -136,16 +127,16 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
     [sent]
   )
 
-  const hearthPending = installation?.values.some((value) => value.pending)
+  const hearthPending = rows?.some((row) => row.pending)
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <SettingsPage>
-        {installation?.installationId ? (
+        {installationId ? (
           <section className="overflow-hidden rounded-xl border bg-card/45">
             <CopyMetaRow
               icon={Fingerprint}
               label="Installation ID"
-              value={installation.installationId}
+              value={installationId}
             />
           </section>
         ) : null}
@@ -157,16 +148,8 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
-        {across.unasked.length > 0 ? (
-          <p className="rounded-lg border bg-card/45 px-3 py-2 text-xs leading-5 text-muted-foreground">
-            Couldn't ask {across.unasked.join("; ")}
-          </p>
-        ) : null}
-        {hearthPending || across.restart.length > 0 ? (
-          <PendingNotice
-            hearth={hearthPending === true}
-            relays={across.restart}
-          />
+        {hearthPending || restarting.length > 0 ? (
+          <PendingNotice hearth={hearthPending === true} relays={restarting} />
         ) : null}
         {groups.length === 0 ? (
           <div className="grid min-h-40 rounded-xl border border-dashed bg-card/25">
@@ -177,27 +160,15 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
         ) : (
           groups.map(([group, settings]) => (
             <SettingsPanel key={group} icon={<Settings2 />} title={group}>
-              {settings.map((setting) => {
-                const value = values.get(setting.name)
-                const host = across.host.get(setting.name)
-                return (
-                  <SettingRow
-                    key={setting.name}
-                    current={host?.value ?? value?.value ?? null}
-                    differing={across.differing.get(setting.name)}
-                    pending={
-                      value?.pending === true ||
-                      host?.pending === true ||
-                      across.pending.has(setting.name)
-                    }
-                    saved={host?.saved ?? value?.saved === true}
-                    set={host?.value != null || value?.set === true}
-                    setting={setting}
-                    onSave={save}
-                    onSync={sync}
-                  />
-                )
-              })}
+              {settings.map((setting) => (
+                <SettingRow
+                  key={setting.name}
+                  row={byName.get(setting.name)}
+                  setting={setting}
+                  onSave={save}
+                  onSync={sync}
+                />
+              ))}
             </SettingsPanel>
           ))
         )}
@@ -206,19 +177,19 @@ export const KilnSettingsPage = React.memo(function KilnSettingsPage() {
   )
 })
 
-// Says what a saved setting is waiting for, and where to restart it.
+// Says what a changed setting is waiting for, and where to restart it.
 function PendingNotice({
   hearth,
   relays,
 }: {
   hearth: boolean
-  relays: ReadonlyArray<{ name: string; relayId: string }>
+  relays: KilnSettingRow["restarting"]
 }) {
   const link = "font-medium text-foreground underline"
   const count = relays.length + (hearth ? 1 : 0)
   return (
     <p className="rounded-lg border bg-card/45 px-3 py-2 text-xs leading-5 text-muted-foreground">
-      Saved settings marked “Restart to apply” take effect when{" "}
+      Settings marked “Restart to apply” take effect when{" "}
       {hearth ? (
         <Link className={link} to="/kiln/info">
           Hearth
@@ -232,7 +203,7 @@ function PendingNotice({
             params={{ relayId: relay.relayId }}
             to="/relay/$relayId"
           >
-            {relay.name}
+            {relay.relay}
           </Link>
         </React.Fragment>
       ))}{" "}
@@ -242,25 +213,21 @@ function PendingNotice({
 }
 
 const SettingRow = React.memo(function SettingRow({
-  current,
-  differing,
   onSave,
   onSync,
-  pending,
-  saved,
-  set,
+  row,
   setting,
 }: {
-  /** The installation's value; null when unset, and always for a secret. */
-  current: string | null
-  differing: ReadonlyArray<Differing> | undefined
   onSave: (name: string, value: string | null) => Promise<boolean>
   onSync: (name: string) => Promise<boolean>
-  pending: boolean
-  saved: boolean
-  set: boolean
+  /** The setting's row; none until the collection has loaded. */
+  row: KilnSettingRow | undefined
   setting: KilnSetting
 }) {
+  const current = row?.value ?? null
+  const set = row?.set === true
+  const pending = row?.pending === true || (row?.restarting.length ?? 0) > 0
+  const conflicts = row?.conflicts ?? []
   // What's typed and not yet saved; null shows the installation's value.
   const [draft, setDraft] = React.useState<string | null>(null)
   const [busy, setBusy] = React.useState(false)
@@ -281,11 +248,10 @@ const SettingRow = React.memo(function SettingRow({
           <code className="font-mono text-[13px] font-medium break-all">
             {setting.name}
           </code>
-          {saved ? <Badge variant="outline">Saved</Badge> : null}
           {pending ? <Badge variant="secondary">Restart to apply</Badge> : null}
-          {differing ? (
+          {conflicts.length > 0 ? (
             <DifferingNotice
-              differing={differing}
+              differing={conflicts}
               secret={setting.kind === "secret"}
               onSync={() => onSync(setting.name)}
             />
@@ -305,22 +271,25 @@ const SettingRow = React.memo(function SettingRow({
           >
             Save
           </Button>
-        ) : saved ? (
+        ) : setting.kind === "secret" && set ? (
+          // Nothing shows of a secret, so there's nothing to clear by hand.
           <Button
-            aria-label={`Reset ${setting.name}`}
+            aria-label={`Clear ${setting.name}`}
             disabled={busy}
             size="sm"
             type="button"
             variant="ghost"
             onClick={() => void save(null)}
           >
-            <RotateCcw /> Reset
+            Clear
           </Button>
         ) : null}
         {setting.kind === "flag" ? (
           <Switch
             aria-label={setting.name}
-            checked={(current ?? setting.fallback) === "true"}
+            checked={
+              kilnSettingEffective(setting, current ?? undefined) === "true"
+            }
             disabled={busy}
             onCheckedChange={(checked) => void save(String(checked))}
           />
@@ -385,14 +354,14 @@ const ReadBy = React.memo(function ReadBy({
   )
 })
 
-// The Relays that have something else for a setting, and the way to give
-// them the installation's.
+// The Relays whose own containers set a setting otherwise, and the way to
+// give them the installation's.
 function DifferingNotice({
   differing,
   onSync,
   secret,
 }: {
-  differing: ReadonlyArray<Differing>
+  differing: KilnSettingRow["conflicts"]
   onSync: () => Promise<boolean>
   secret: boolean
 }) {
@@ -420,7 +389,7 @@ function DifferingNotice({
         <ul className="max-h-56 overflow-y-auto px-3 py-2 text-xs">
           {differing.map((entry) => (
             <li
-              key={entry.relay}
+              key={entry.relayId}
               className="flex items-baseline justify-between gap-3 py-1"
             >
               <span className="min-w-0 truncate">{entry.relay}</span>
@@ -450,37 +419,6 @@ function DifferingNotice({
       </PopoverContent>
     </Popover>
   )
-}
-
-function acrossRelays(relays: ReadonlyArray<KilnSettingsRelay>): AcrossRelays {
-  const differing = new Map<string, Array<Differing>>()
-  const host: Map<
-    string,
-    { pending: boolean; saved: boolean; value: string | null }
-  > = new Map()
-  const pending = new Set<string>()
-  const restart: Array<{ name: string; relayId: string }> = []
-  const unasked: Array<string> = []
-  for (const relay of relays) {
-    if (relay.error) unasked.push(`${relay.name}: ${relay.error}`)
-    for (const setting of relay.settings) {
-      if (relay.host && hostKept.has(setting.name)) {
-        host.set(setting.name, setting)
-      } else {
-        if (setting.pending) pending.add(setting.name)
-        if (setting.differs) {
-          const entry = { relay: relay.name, value: setting.value }
-          const entries = differing.get(setting.name)
-          if (entries) entries.push(entry)
-          else differing.set(setting.name, [entry])
-        }
-      }
-    }
-    if (relay.settings.some((setting) => setting.pending)) {
-      restart.push({ name: relay.name, relayId: relay.relayId })
-    }
-  }
-  return { differing, host, pending, restart, unasked }
 }
 
 // The groups in the catalog's order, keeping the settings that match the

@@ -68,12 +68,16 @@ import { startHearthMetrics, stopHearthMetrics } from "./lib/hearth-metrics"
 import { startRelayMetrics, stopRelayMetrics } from "./lib/relay-metrics"
 import { relayPassthroughUsages } from "./lib/relay-passthrough-limits.server"
 import { stopScheduleDeliveries } from "./server/schedule-deployment.server"
+import { seedSettings } from "./lib/saved-settings"
 import { checkHearthSettings } from "./lib/settings"
 
 // Before anything uses them, so a setting Hearth can't use stops it here,
 // naming the variable.
 checkHearthSettings()
 await migrateDatabase()
+// Once their table exists: a setting the installation has no value for yet
+// takes the one this container was started with.
+await seedSettings()
 await checkAuthSchema()
 // Before the app runtime starts, so telemetry carries the ID, and before
 // Relays connect, since Hearth sends it to them.

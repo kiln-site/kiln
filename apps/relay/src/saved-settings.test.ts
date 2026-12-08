@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -27,142 +26,137 @@ const container = (
 const file = () => join(dataDir, "settings.json")
 const stored = () => JSON.parse(readFileSync(file(), "utf8")) as unknown
 
-describe("a Relay's saved settings", () => {
-  it("are the Relay's environment from its next start, until reset", async () => {
-    const first = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "2" })
-    await Effect.runPromise(
-      applySavedSettings(first).write({
-        name: "KILN_RELAY_CRASH_RETRY_LIMIT",
-        value: "7",
+// A Relay as it starts, and what it answers Hearth sending it settings.
+const relay = (environment = container()) => {
+  const settings = applySavedSettings(environment)
+  return (
+    sent: Record<string, string | null>,
+    force: ReadonlyArray<string> = []
+  ) => Effect.runPromise(settings.take({ force: [...force], settings: sent }))
+}
+
+describe("the installation's settings on a Relay", () => {
+  it("are its environment from its next start, in place of its container's", async () => {
+    const take = relay()
+    expect(
+      await take({
+        KILN_RELAY_CRASH_RETRY_LIMIT: "7",
+        KILN_RELAY_CRASH_STABILITY_SECONDS: null,
       })
-    )
-    // The running Relay keeps what it started with.
-    expect(first.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("2")
-    expect(stored()).toEqual({ KILN_RELAY_CRASH_RETRY_LIMIT: "7" })
+    ).toEqual({ conflicts: [], pending: ["KILN_RELAY_CRASH_RETRY_LIMIT"] })
+    expect(stored()).toEqual({
+      KILN_RELAY_CRASH_RETRY_LIMIT: "7",
+      KILN_RELAY_CRASH_STABILITY_SECONDS: null,
+    })
 
-    const second = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "2" })
-    const settings = applySavedSettings(second)
-    expect(second.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("7")
-
-    await Effect.runPromise(
-      settings.write({ name: "KILN_RELAY_CRASH_RETRY_LIMIT", value: null })
-    )
-    const third = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "2" })
-    applySavedSettings(third)
-    expect(third.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("2")
+    // Started again, with no word from Hearth yet.
+    const restarted = container()
+    const again = relay(restarted)
+    expect(restarted.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("7")
+    // It runs with it now, and takes a later change.
+    expect(await again({ KILN_RELAY_CRASH_RETRY_LIMIT: "7" })).toEqual({
+      conflicts: [],
+      pending: [],
+    })
+    await again({ KILN_RELAY_CRASH_RETRY_LIMIT: null })
+    const third = container()
+    relay(third)
+    expect(third.KILN_RELAY_CRASH_RETRY_LIMIT).toBeUndefined()
   })
 
-  it("refuse a value the Relay couldn't start with, saving nothing", async () => {
-    const settings = applySavedSettings(container())
+  it("keep what its own container sets otherwise, until Hearth says to take theirs", async () => {
+    const take = relay(
+      container({
+        KILN_RELAY_CRASH_RETRY_LIMIT: "5",
+        // The default, written out: the same as the installation leaving it
+        // unset.
+        KILN_RELAY_CRASH_STABILITY_SECONDS: "300",
+      })
+    )
+    const installation = {
+      KILN_RELAY_CRASH_RETRY_LIMIT: "2",
+      KILN_RELAY_CRASH_STABILITY_SECONDS: null,
+    }
+    expect(await take(installation)).toEqual({
+      conflicts: [{ name: "KILN_RELAY_CRASH_RETRY_LIMIT", value: "5" }],
+      pending: [],
+    })
+    // Still its own the next time it joins.
+    const environment = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "5" })
+    const rejoined = relay(environment)
+    expect(environment.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("5")
+    expect((await rejoined(installation)).conflicts).toHaveLength(1)
+
+    expect(
+      await rejoined(installation, ["KILN_RELAY_CRASH_RETRY_LIMIT"])
+    ).toEqual({ conflicts: [], pending: ["KILN_RELAY_CRASH_RETRY_LIMIT"] })
+    const taken = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "5" })
+    const after = relay(taken)
+    expect(taken.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("2")
+    // Having taken it once, it follows the installation from then on.
+    expect(
+      await after({ ...installation, KILN_RELAY_CRASH_RETRY_LIMIT: "3" })
+    ).toEqual({ conflicts: [], pending: ["KILN_RELAY_CRASH_RETRY_LIMIT"] })
+  })
+
+  it("refuse what the Relay couldn't start with, keeping nothing", async () => {
+    const take = relay()
     await expect(
-      Effect.runPromise(
-        settings.write({
-          name: "KILN_RELAY_GAME_PORT_RANGE",
-          value: "not-a-range",
-        })
-      )
+      take({ KILN_RELAY_GAME_PORT_RANGE: "not-a-range" })
     ).rejects.toThrow("KILN_RELAY_GAME_PORT_RANGE")
+    // Read after the Relay's other settings, by a reader that takes only
+    // true or false.
+    await expect(
+      take({ KILN_RELAY_DISCOVER_PUBLIC_IP: "yes" })
+    ).rejects.toThrow("KILN_RELAY_DISCOVER_PUBLIC_IP")
+    // Allowed alone, but not beside the others: fewer than one game server
+    // may have.
+    await expect(
+      take({ KILN_RELAY_BROWSER_SESSIONS_MAX: "10" })
+    ).rejects.toThrow("KILN_RELAY_BROWSER_SESSIONS_PER_INSTANCE_MAX")
     expect(() => stored()).toThrow()
   })
 
-  it("takes only Kiln's settings, from the page or the file", async () => {
-    const settings = applySavedSettings(container())
+  it("are only the settings Relays read, from Hearth or the file", async () => {
     // What limits Hearth on this machine, where the Relay keeps its data,
-    // what isn't Kiln's, and Hearth's address on a Relay that doesn't run it.
-    for (const name of [
-      "KILN_RELAY_HOST_ACCESS",
-      "KILN_RELAY_DATA_DIR",
-      "NODE_OPTIONS",
-      "KILN_URL",
-    ]) {
-      await expect(
-        Effect.runPromise(settings.write({ name, value: "true" }))
-      ).rejects.toThrow(name)
-    }
+    // what its process runs, and a setting only Hearth reads.
+    await relay()({
+      KILN_ENABLE_SIGNUPS: "true",
+      KILN_RELAY_DATA_DIR: "/elsewhere",
+      KILN_RELAY_HOST_ACCESS: "true",
+      NODE_OPTIONS: "--require /tmp/evil.js",
+    })
+    expect(() => stored()).toThrow()
 
     writeFileSync(
       file(),
       JSON.stringify({
-        KILN_RELAY_CRASH_RETRY_LIMIT: "7",
+        KILN_RELAY_CRASH_RETRY_LIMIT: "4",
         KILN_RELAY_HOST_ACCESS: "true",
-        NODE_OPTIONS: "--require=/data/evil.js",
+        NODE_OPTIONS: "--require /tmp/evil.js",
       })
     )
     const environment = container()
-    applySavedSettings(environment)
-    expect(environment.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("7")
+    relay(environment)
+    expect(environment).toMatchObject({ KILN_RELAY_CRASH_RETRY_LIMIT: "4" })
     expect(environment.KILN_RELAY_HOST_ACCESS).toBeUndefined()
     expect(environment.NODE_OPTIONS).toBeUndefined()
   })
 
-  it("says where it differs from the installation, until it's given its value", async () => {
-    const settings = applySavedSettings(
-      container({ KILN_RELAY_CRASH_RETRY_LIMIT: "5" })
+  it("never answer with a secret", async () => {
+    const take = relay(
+      container({ OTEL_EXPORTER_OTLP_HEADERS: "authorization=its-own-token" })
     )
-    const installation = {
-      KILN_RELAY_CRASH_RETRY_LIMIT: "2",
-      // Unset here, which comes to the same as the default there.
-      KILN_RELAY_CRASH_STABILITY_SECONDS: "300",
-    }
-    const read = (name: string) =>
-      settings.read(installation).find((setting) => setting.name === name)
-
-    expect(read("KILN_RELAY_CRASH_RETRY_LIMIT")).toMatchObject({
-      differs: true,
-      value: "5",
+    const answer = await take({
+      OTEL_EXPORTER_OTLP_HEADERS: "authorization=the-installations",
     })
-    expect(read("KILN_RELAY_CRASH_STABILITY_SECONDS")?.differs).toBe(false)
-    // One the installation said nothing of.
-    expect(read("KILN_BACKUP_TIMEOUT")?.differs).toBe(false)
-
-    await Effect.runPromise(
-      settings.write({ name: "KILN_RELAY_CRASH_RETRY_LIMIT", value: "2" })
-    )
-    expect(read("KILN_RELAY_CRASH_RETRY_LIMIT")).toMatchObject({
-      differs: false,
-      // Still running with what it started with.
-      pending: true,
-      value: "2",
-    })
+    expect(answer.conflicts).toEqual([
+      { name: "OTEL_EXPORTER_OTLP_HEADERS", value: null },
+    ])
+    expect(JSON.stringify(answer)).not.toContain("token")
   })
 
-  it("leaves a setting unset over its container's value when saved blank", async () => {
-    await Effect.runPromise(
-      applySavedSettings(
-        container({ KILN_RELAY_CRASH_RETRY_LIMIT: "5" })
-      ).write({ name: "KILN_RELAY_CRASH_RETRY_LIMIT", value: "" })
-    )
-    const environment = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "5" })
-    const settings = applySavedSettings(environment)
-    expect(environment.KILN_RELAY_CRASH_RETRY_LIMIT).toBe("")
-    expect(
-      settings
-        .read({ KILN_RELAY_CRASH_RETRY_LIMIT: "2" })
-        .find(({ name }) => name === "KILN_RELAY_CRASH_RETRY_LIMIT")?.differs
-    ).toBe(false)
-  })
-
-  it("compares a secret without answering with it", async () => {
-    const settings = applySavedSettings(container())
-    await Effect.runPromise(
-      settings.write({
-        name: "OTEL_EXPORTER_OTLP_HEADERS",
-        value: "authorization=secret-token",
-      })
-    )
-    const sha256 = (value: string) =>
-      createHash("sha256").update(value).digest("hex")
-    const headers = (installation: string) =>
-      settings
-        .read({ OTEL_EXPORTER_OTLP_HEADERS: sha256(installation) })
-        .find(({ name }) => name === "OTEL_EXPORTER_OTLP_HEADERS")
-
-    expect(headers("authorization=secret-token")?.differs).toBe(false)
-    expect(headers("authorization=another")?.differs).toBe(true)
-    expect(JSON.stringify(settings.read({}))).not.toContain("secret-token")
-  })
-
-  it("starts without a file it can't read", () => {
+  it("start without a file that can't be read", () => {
     writeFileSync(file(), "{ not json")
     const environment = container({ KILN_RELAY_CRASH_RETRY_LIMIT: "2" })
     expect(() => applySavedSettings(environment)).not.toThrow()

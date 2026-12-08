@@ -143,8 +143,7 @@ import {
   RelayBrowserAuthorizationReviseSchema,
   relayBrowserAuthorizationReviseMaxItems,
   relayPlatformActionInputSchema,
-  kilnSettingWriteSchema,
-  relaySettingsReadSchema,
+  relaySettingsWriteSchema,
   type RelayPlatformActionInput,
   RelayTunnelOpenSchema,
   webRouteService,
@@ -4448,17 +4447,15 @@ async function executeControlRequest(
       })
       return kilnStatus(record)
     }
-    case "relay.settings.read":
-      return savedSettings.read(
-        relaySettingsReadSchema.parse(request.payload).installation
-      )
-    case "relay.settings.write":
-      return runRelayEffect(
-        "relay.settings.write",
-        savedSettings
-          .write(kilnSettingWriteSchema.parse(request.payload))
-          .pipe(Effect.as({ saved: true }))
-      )
+    case "relay.settings.write": {
+      const input = relaySettingsWriteSchema.parse(request.payload)
+      // Several Hearths may hold full access; only its own installation's
+      // sets a Relay's settings.
+      if (input.installationId !== config.installationId) {
+        throw new Error("This Relay belongs to another Kiln installation")
+      }
+      return runRelayEffect("relay.settings.write", savedSettings.take(input))
+    }
     case "relay.rename": {
       await renameRelay(requiredString(payload, "name"))
       await snapshotHub.refresh()

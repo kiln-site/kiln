@@ -1,12 +1,22 @@
+import { Config } from "effect"
 import { z } from "zod"
 
+import {
+  environmentSettings,
+  integer,
+  matching,
+  oneOf,
+  readSetting,
+  text,
+} from "./settings.js"
+
 /**
- * Kiln's settings: the environment variables someone would change while Kiln
- * runs, which Kiln's Settings page lists and saves for the whole
- * installation, Hearth and every Relay. A saved value is that variable's
- * value from the next start on, exactly as if the container had been started
- * with it, so nothing that reads a setting knows where its value came from.
- * See docs/kiln-settings.md.
+ * Kiln's settings: what someone would change while Kiln runs, which Kiln's
+ * Settings page lists and saves for the whole installation, Hearth and every
+ * Relay. Hearth's database holds them. Each is still read as the environment
+ * variable it's named for, which Hearth and each Relay put the installation's
+ * value in as they start, so nothing that reads a setting knows where its
+ * value came from. See docs/kiln-settings.md.
  *
  * Only what's worth changing from a page is here. A variable that has to
  * match how a container was started, is only read on first start, or differs
@@ -18,7 +28,10 @@ export interface KilnSetting {
   readonly group: string
   readonly description: string
   readonly kind: "text" | "secret" | "flag" | "number"
-  /** What Kiln uses while it's unset. */
+  /**
+   * What Kiln uses while it's unset. A telemetry setting has none: a
+   * release's build decides those, so unset is all that can be said of one.
+   */
   readonly fallback?: string
   /** Hearth reads it. */
   readonly hearth?: true
@@ -29,12 +42,75 @@ export interface KilnSetting {
    * Every Relay's does: a Relay reads all of its settings as it starts.
    */
   readonly restart?: true
-  /**
-   * When a Relay runs this Kiln, that Relay keeps it rather than Hearth,
-   * since it starts Hearth with it.
-   */
-  readonly host?: true
+  /** Reads a value someone gave, failing with why Kiln can't run with it. */
+  readonly valid: (name: string) => Config.Config<unknown>
 }
+
+const whole =
+  (minimum: number, maximum = Number.MAX_SAFE_INTEGER) =>
+  (name: string) =>
+    integer(name, { minimum, maximum })
+
+// Exactly these two, which every reader takes; not all take `yes` or `1`.
+const onOff = (name: string) =>
+  matching(
+    name,
+    (value) => value === "true" || value === "false",
+    `${name} must be true or false`
+  )
+
+const webUrl = (name: string) =>
+  matching(
+    name,
+    (value) =>
+      URL.canParse(value) && /^https?:$/u.test(new URL(value).protocol),
+    `${name} must be an http or https URL`
+  )
+
+const exporter = (name: string) =>
+  oneOf(name, ["otlp", "none"], `${name} must be otlp or none`)
+
+// As OpenTelemetry writes them: name=value pairs separated by commas.
+const pairs = (name: string) =>
+  matching(
+    name,
+    (value) =>
+      value.split(",").every((pair) => /^[^=\s]+=.*$/u.test(pair.trim())),
+    `${name} must be name=value pairs separated by commas`
+  )
+
+const portRange = (name: string) =>
+  matching(
+    name,
+    (value) => {
+      const match = /^(\d{1,5})-(\d{1,5})$/u.exec(value)
+      const start = Number(match?.[1])
+      const end = Number(match?.[2])
+      return match !== null && start >= 1 && end <= 65_535 && start <= end
+    },
+    `${name} must be an ascending port range such as 30000-39999`
+  )
+
+const memory = (name: string) =>
+  matching(
+    name,
+    (value) => /^\d+(?:\.\d+)? ?[kmgtp]?(?:i?b)?$/iu.test(value),
+    `${name} must be a size like 3g`
+  )
+
+const positive = (name: string) =>
+  matching(
+    name,
+    (value) => /^\d+(?:\.\d+)?$/u.test(value) && Number(value) > 0,
+    `${name} must be a positive number`
+  )
+
+const share = (name: string) =>
+  matching(
+    name,
+    (value) => /^\d+(?:\.\d+)?$/u.test(value) && Number(value) <= 1,
+    `${name} must be a number from 0 to 1`
+  )
 
 const browserSessions = (
   name: string,
@@ -47,27 +123,19 @@ const browserSessions = (
   kind: "number",
   fallback: String(fallback),
   relay: true,
+  valid: whole(1, 100_000),
 })
 
 export const kilnSettings: ReadonlyArray<KilnSetting> = [
   {
-    name: "KILN_URL",
-    group: "Address and sign-in",
-    description:
-      "Where people open Hearth. Invitations, downloads and Relays use it, and sign-in only works there.",
-    kind: "text",
-    hearth: true,
-    restart: true,
-    host: true,
-  },
-  {
     name: "BETTER_AUTH_TRUSTED_ORIGINS",
     group: "Address and sign-in",
     description:
-      "Other addresses Hearth is opened at, which sign-in accepts beside KILN_URL, separated by commas.",
+      "Other addresses Hearth is opened at, which sign-in accepts beside its own, separated by commas.",
     kind: "text",
     hearth: true,
     restart: true,
+    valid: text,
   },
   {
     name: "KILN_ENABLE_SIGNUPS",
@@ -76,6 +144,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "flag",
     fallback: "false",
     hearth: true,
+    valid: onOff,
   },
   {
     name: "KILN_CLI_DEFAULT_ACCESS_DAYS",
@@ -84,6 +153,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "30",
     hearth: true,
+    valid: whole(1, 365),
   },
   {
     name: "RESEND_API_KEY",
@@ -92,6 +162,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "secret",
     hearth: true,
     restart: true,
+    valid: text,
   },
   {
     name: "RESEND_FROM_EMAIL",
@@ -100,6 +171,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "text",
     hearth: true,
     restart: true,
+    valid: text,
   },
   {
     name: "KILN_RELAY_CRASH_RETRY_LIMIT",
@@ -109,6 +181,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "2",
     relay: true,
+    valid: whole(0, 10),
   },
   {
     name: "KILN_RELAY_CRASH_RETRY_DELAY_SECONDS",
@@ -118,6 +191,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "5",
     relay: true,
+    valid: whole(0, 300),
   },
   {
     name: "KILN_RELAY_CRASH_STABILITY_SECONDS",
@@ -127,6 +201,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "300",
     relay: true,
+    valid: whole(15, 3_600),
   },
   {
     name: "MCLOGS_API_URL",
@@ -136,6 +211,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     fallback: "https://api.mclo.gs/1/log",
     hearth: true,
     relay: true,
+    valid: webUrl,
   },
   {
     name: "KILN_RELAY_GAME_PORT_RANGE",
@@ -145,6 +221,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "text",
     fallback: "30000-39999",
     relay: true,
+    valid: portRange,
   },
   {
     name: "KILN_RELAY_DISCOVER_PUBLIC_IP",
@@ -154,6 +231,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "flag",
     fallback: "true",
     relay: true,
+    valid: onOff,
   },
   {
     name: "KILN_RELAY_RESERVED_MEMORY",
@@ -162,6 +240,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
       "Memory each Relay keeps back for Kiln and the OS, such as 3g. Unset, the Relay works it out from the machine.",
     kind: "text",
     relay: true,
+    valid: memory,
   },
   {
     name: "KILN_RELAY_WORKLOAD_MEMORY_LIMIT",
@@ -171,6 +250,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "flag",
     fallback: "true",
     relay: true,
+    valid: onOff,
   },
   {
     name: "KILN_BACKUP_TIMEOUT",
@@ -179,6 +259,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "60",
     relay: true,
+    valid: whole(1),
   },
   {
     name: "KILN_DATABASE_TERMINAL_IDLE_TIMEOUT_MINUTES",
@@ -188,6 +269,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "15",
     hearth: true,
+    valid: whole(1, 1_440),
   },
   browserSessions(
     "KILN_RELAY_BROWSER_SESSIONS_MAX",
@@ -217,6 +299,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     kind: "number",
     fallback: "64",
     hearth: true,
+    valid: whole(1),
   },
   {
     name: "KILN_RELAY_PASSTHROUGH_BYTES_PER_SECOND",
@@ -225,6 +308,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
       "Bytes a second those transfers may use together. Unset, there's no limit.",
     kind: "number",
     hearth: true,
+    valid: positive,
   },
   {
     name: "OTEL_SDK_DISABLED",
@@ -235,6 +319,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     hearth: true,
     relay: true,
     restart: true,
+    valid: onOff,
   },
   {
     name: "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -245,6 +330,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     hearth: true,
     relay: true,
     restart: true,
+    valid: webUrl,
   },
   {
     name: "OTEL_EXPORTER_OTLP_HEADERS",
@@ -255,46 +341,51 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     hearth: true,
     relay: true,
     restart: true,
+    valid: pairs,
   },
   {
     name: "OTEL_TRACES_EXPORTER",
     group: "Telemetry",
-    description: "otlp exports traces; none turns them off.",
+    description:
+      "otlp exports traces; none turns them off. Unset, this release's default applies.",
     kind: "text",
-    fallback: "otlp",
     hearth: true,
     relay: true,
     restart: true,
+    valid: exporter,
   },
   {
     name: "OTEL_LOGS_EXPORTER",
     group: "Telemetry",
-    description: "otlp exports logs; none turns them off.",
+    description:
+      "otlp exports logs; none turns them off. Unset, this release's default applies.",
     kind: "text",
-    fallback: "otlp",
     hearth: true,
     relay: true,
     restart: true,
+    valid: exporter,
   },
   {
     name: "OTEL_METRICS_EXPORTER",
     group: "Telemetry",
-    description: "otlp exports metrics, which some collectors refuse.",
+    description:
+      "otlp exports metrics, which some collectors refuse; none turns them off.",
     kind: "text",
-    fallback: "none",
     hearth: true,
     relay: true,
     restart: true,
+    valid: exporter,
   },
   {
     name: "OTEL_TRACES_SAMPLER_ARG",
     group: "Telemetry",
-    description: "The share of traces kept, from 0 to 1.",
+    description:
+      "The share of traces kept, from 0 to 1. Unset, this release's default applies.",
     kind: "number",
-    fallback: "0.05",
     hearth: true,
     relay: true,
     restart: true,
+    valid: share,
   },
   {
     name: "OTEL_RESOURCE_ATTRIBUTES",
@@ -305,22 +396,17 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
     hearth: true,
     relay: true,
     restart: true,
+    valid: pairs,
   },
 ]
 
-/** The settings Hearth reads, which go over its own environment. */
+/** The settings Hearth reads, which it puts in its own environment. */
 export const hearthKilnSettings = kilnSettings.filter(
   (setting) => setting.hearth
 )
 
-/**
- * The settings a Relay keeps: the ones every Relay reads and, on one that
- * runs Kiln, the ones it starts Hearth with.
- */
-export const relayKilnSettings = (
-  hostsKiln: boolean
-): ReadonlyArray<KilnSetting> =>
-  kilnSettings.filter((setting) => setting.relay || (hostsKiln && setting.host))
+/** The settings every Relay reads, which each keeps a copy of. */
+export const relayKilnSettings = kilnSettings.filter((setting) => setting.relay)
 
 /**
  * What a setting comes to: its value, or what Kiln uses while it's unset, or
@@ -329,48 +415,38 @@ export const relayKilnSettings = (
  */
 export function kilnSettingEffective(
   setting: KilnSetting,
-  value: string | undefined
+  value: string | null | undefined
 ): string {
-  return value?.trim() ? value.trim() : (setting.fallback ?? "")
+  const given = value?.trim() ? value.trim() : (setting.fallback ?? "")
+  // A container may spell a switch any way Kiln reads one.
+  if (setting.kind !== "flag") return given
+  return ON.test(given) ? "true" : OFF.test(given) ? "false" : given
 }
 
-/** One setting as the page shows it, for the installation. */
-export const kilnSettingValueSchema = z.object({
-  name: z.string(),
-  /** The installation's value; null when unset, and always for a secret. */
-  value: z.string().nullable(),
-  set: z.boolean(),
-  /** Saved from the page, rather than left to the containers. */
-  saved: z.boolean(),
-  /** Hearth is still running with another value, until it restarts. */
-  pending: z.boolean(),
-})
-export type KilnSettingValue = z.infer<typeof kilnSettingValueSchema>
+const ON = /^(?:1|true|yes|on)$/iu
+const OFF = /^(?:0|false|no|off)$/iu
 
 /**
- * What a Relay is asked with: the installation's values by variable, each as
- * `kilnSettingEffective` gives it, and a secret's as a SHA-256 of that, in
- * hex, so reading never sends one.
+ * Checks a value someone gave for a setting, and gives it back as it's kept:
+ * trimmed unless it's a secret, and null when it's blank, which leaves the
+ * setting unset. Throws, naming the variable, for a value Kiln couldn't run
+ * with or a variable that isn't one of Kiln's settings.
  */
-export const relaySettingsReadSchema = z.object({
-  installation: z.record(z.string().max(120), z.string().max(8_192)),
-})
+export function checkedKilnSetting(
+  name: string,
+  value: string | null
+): string | null {
+  const setting = kilnSettings.find((candidate) => candidate.name === name)
+  if (!setting) throw new Error(`${name} isn't one of Kiln's settings`)
+  if (!value?.trim()) return null
+  if (/[\r\n\0]/u.test(value)) {
+    throw new Error(`${name} can't hold a line break`)
+  }
+  readSetting(setting.valid(name), environmentSettings({ [name]: value }))
+  return setting.kind === "secret" ? value : value.trim()
+}
 
-/** What a Relay answers about one setting it keeps. */
-export const relaySettingSchema = z.object({
-  name: z.string(),
-  /** What it runs with from its next start; null when unset or a secret. */
-  value: z.string().nullable(),
-  saved: z.boolean(),
-  /** It's still running with another value, until it restarts. */
-  pending: z.boolean(),
-  /** It doesn't come to what the installation's does. */
-  differs: z.boolean(),
-})
-export type RelaySetting = z.infer<typeof relaySettingSchema>
-export const relaySettingsSchema = z.array(relaySettingSchema)
-
-/** One setting to save; a null value removes what's saved. */
+/** One setting to save; a null or blank value leaves it unset. */
 export const kilnSettingWriteSchema = z.object({
   name: z.string().min(1).max(120),
   value: z.string().max(8_192).nullable(),
@@ -378,23 +454,30 @@ export const kilnSettingWriteSchema = z.object({
 export type KilnSettingWrite = z.infer<typeof kilnSettingWriteSchema>
 
 /**
- * The saved settings with one written or removed. A saved value stands in
- * for the container's, and a blank one leaves the setting unset whatever the
- * container says. Throws, naming the variable, for one that isn't in
- * `catalog`.
+ * What Hearth sends a Relay: the settings Relays read, as the installation
+ * has them. The Relay keeps them for its next start, but for one its own
+ * container sets otherwise, which it keeps until it's told to take the
+ * installation's in `force`.
  */
-export function withKilnSetting(
-  catalog: ReadonlyArray<KilnSetting>,
-  saved: Readonly<Record<string, string>>,
-  write: KilnSettingWrite
-): Record<string, string> {
-  const setting = catalog.find((candidate) => candidate.name === write.name)
-  if (!setting) throw new Error(`${write.name} isn't one of Kiln's settings`)
-  const { [write.name]: _removed, ...rest } = saved
-  if (write.value === null) return rest
-  const value = setting.kind === "secret" ? write.value : write.value.trim()
-  if (/[\r\n\0]/u.test(value)) {
-    throw new Error(`${write.name} can't hold a line break`)
-  }
-  return { ...rest, [write.name]: value }
-}
+export const relaySettingsWriteSchema = z.object({
+  /** The Relay takes settings only from its own installation's Hearth. */
+  installationId: z.string().min(1).max(120),
+  /** By variable; null where the installation leaves one unset. */
+  settings: z.record(z.string().max(120), z.string().max(8_192).nullable()),
+  force: z.array(z.string().max(120)).max(200),
+})
+export type RelaySettingsWrite = z.infer<typeof relaySettingsWriteSchema>
+
+/** Where a Relay stands with the installation's settings. */
+export const relaySettingsStateSchema = z.object({
+  /**
+   * The settings its container sets otherwise, with what it has; null for a
+   * secret.
+   */
+  conflicts: z.array(
+    z.object({ name: z.string(), value: z.string().nullable() })
+  ),
+  /** The ones it runs with another value of until it restarts. */
+  pending: z.array(z.string()),
+})
+export type RelaySettingsState = z.infer<typeof relaySettingsStateSchema>

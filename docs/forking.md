@@ -36,7 +36,8 @@ destination is a fallback.
 The values ship inside every image, so the headers must only grant write
 access to telemetry. Header values are URI-encoded: write a space as `%20` and
 `=` as `%3D`. Deployment environment values override the baked defaults, and
-`OTEL_SDK_DISABLED=true` turns telemetry off. Browser telemetry goes through
+`OTEL_SDK_DISABLED=true` turns telemetry off, as does `DO_NOT_TRACK=1`, the
+opt-out many tools share. Browser telemetry goes through
 Hearth, so it follows Hearth's configuration. Hearth, its browsers, and its
 Relays tag their telemetry with the `kiln.installation_id` resource attribute.
 A Relay reports an installation ID Hearth gives it from its next start. Each

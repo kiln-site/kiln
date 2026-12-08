@@ -1,29 +1,27 @@
 /**
- * The settings saved for this installation from Kiln's Settings page:
- * environment variables by name, encrypted with Hearth's keyring in one row
- * of the `setting` table, so Kiln's backups carry them. The ones Hearth reads
- * are put over its environment before anything reads a setting, so from then
- * on Hearth runs exactly as if its container had been started with them. The
- * ones Relays read are sent to them when they're saved, and each Relay keeps
- * its own.
+ * The installation's settings, from Kiln's Settings page: one row for each in
+ * Hearth's database, which is where a setting's value lives. Hearth's
+ * environment only gives a setting its first value: one with no row yet takes
+ * what this container was started with, once.
+ *
+ * Each setting is still read as its environment variable, so Hearth puts the
+ * ones it reads in its environment before anything reads a setting. The ones
+ * Relays read are sent to them, and each Relay keeps its own copy.
  *
  * This module is loaded before the rest of Hearth (see `server.ts`), so it
  * imports only what reads the database. See docs/kiln-settings.md.
  */
-import { createHash } from "node:crypto"
-
 import {
+  checkedKilnSetting,
   hearthKilnSettings,
   kilnSettingEffective,
   kilnSettings,
-  withKilnSetting,
+  relayKilnSettings,
   type KilnSetting,
-  type KilnSettingValue,
   type KilnSettingWrite,
 } from "@workspace/contracts"
 import type { RowDataPacket } from "mysql2/promise"
 import { Effect, Predicate, Result } from "effect"
-import { z } from "zod"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
 import { databasePool } from "@/lib/database"
@@ -34,73 +32,115 @@ import {
   readHearthSetting,
 } from "@/lib/settings"
 
-const settingId = "00000000-0000-4000-8000-000000000008"
-const settingKey = "kiln-environment"
-const purpose = "kiln-saved-settings"
+const purpose = "kiln-installation-setting"
 
-const savedSchema = z.record(z.string(), z.string())
-// mysql2 returns JSON columns parsed, and MariaDB's as text.
-const rowSchema = z.preprocess(
-  (value) => (typeof value === "string" ? JSON.parse(value) : value),
-  z.object({ ciphertext: z.string() })
-)
+/** One setting as the page shows it, for the installation. */
+export interface InstallationSetting {
+  readonly name: string
+  /** Its value; null when unset, and always for a secret. */
+  readonly value: string | null
+  readonly set: boolean
+  /** Hearth is still running with another value, until it restarts. */
+  readonly pending: boolean
+}
 
 interface State {
-  /** What the page saved, by variable. */
-  saved: Record<string, string>
-  /** The environment Hearth's container gave it, which Reset goes back to. */
+  /** The table's rows by variable; null for one cleared to its default. */
+  rows: Map<string, string | null>
+  /** The environment Hearth's container gave it. */
   readonly started: Readonly<Record<string, string | undefined>>
 }
 
 // Kept across the development server's reloads, which would otherwise take
-// the environment with saved settings already over it for the container's.
+// the environment with the installation's settings already in it for the
+// container's.
 const globalState = globalThis as typeof globalThis & {
   kilnSavedSettings?: State
 }
 const state: State = (globalState.kilnSavedSettings ??= {
-  saved: {},
+  rows: new Map(),
   started: { ...process.env },
 })
 
 /**
- * Puts the saved settings Hearth reads over its environment. Ones that can't
- * be decrypted, as after losing the keyring, are reported and left out, so
- * Hearth starts with what its container gives it.
+ * Puts the settings Hearth reads in its environment, as Hearth starts. One
+ * that can't be decrypted, as after losing the keyring, is reported and left
+ * unset.
  */
 export async function applySavedSettings(): Promise<void> {
-  const stored = await load()
-  // Only Kiln's settings are taken, so nothing else Hearth starts with can
-  // be set from its database.
-  state.saved = Object.fromEntries(
-    Object.entries(stored).filter(([name]) =>
-      kilnSettings.some((setting) => setting.name === name)
+  state.rows = await load()
+  for (const setting of hearthKilnSettings) apply(setting.name)
+}
+
+/**
+ * Gives each setting that has no row yet the value this container was
+ * started with, if it was started with one. After that the row is its value,
+ * whatever the container says.
+ */
+export async function seedSettings(): Promise<void> {
+  const now = Date.now()
+  const seeds = kilnSettings.flatMap((setting) => {
+    const value = state.started[setting.name]?.trim()
+    return value && !state.rows.has(setting.name)
+      ? [[setting.name, stored(setting, value), now] as const]
+      : []
+  })
+  for (const seed of seeds) {
+    // Another Hearth of this installation may have started first.
+    await databasePool.execute(
+      `INSERT IGNORE INTO ${databaseTable("installation_setting")}
+         (name, value, updated_at) VALUES (?, ?, ?)`,
+      [...seed]
     )
-  )
+  }
+  if (seeds.length > 0) running(await load())
+}
+
+/**
+ * Reads the settings from the database again, as after an import replaced
+ * them while Hearth runs. Ones Hearth reads as it starts wait for its next
+ * start.
+ */
+export async function refreshSavedSettings(): Promise<void> {
+  running(await load())
+}
+
+// Hearth runs with these from now on, but for what it only reads as it
+// starts.
+function running(rows: Map<string, string | null>): void {
+  state.rows = rows
   for (const setting of hearthKilnSettings) {
-    restore(setting.name)
-    const value = state.saved[setting.name]
-    if (value !== undefined) process.env[setting.name] = value
+    if (!setting.restart) apply(setting.name)
   }
 }
 
-// What the installation has for a setting: what's saved, or else what
-// Hearth's container gives the ones Hearth reads.
-const installationValue = (setting: KilnSetting) =>
-  Object.hasOwn(state.saved, setting.name)
-    ? state.saved[setting.name]
+// What the installation has for a setting: its row, or else, until it has
+// one, what Hearth's container gives one Hearth reads.
+const installationValue = (setting: KilnSetting): string | null =>
+  (state.rows.has(setting.name)
+    ? state.rows.get(setting.name)
     : setting.hearth
-      ? state.started[setting.name]
-      : undefined
+      ? state.started[setting.name]?.trim()
+      : null) || null
 
-/** Every setting, with the installation's value and whether it's saved. */
-export function installationSettingValues(): Array<KilnSettingValue> {
+// Puts one variable as Hearth runs with it. One that's unset is unset for
+// every reader, not blank.
+function apply(name: string): void {
+  const value = state.rows.has(name)
+    ? state.rows.get(name)
+    : state.started[name]
+  if (value) process.env[name] = value
+  else delete process.env[name]
+}
+
+/** Every setting, with the installation's value. */
+export function installationSettings(): Array<InstallationSetting> {
   return kilnSettings.map((setting) => {
-    const value = installationValue(setting)?.trim() || undefined
+    const value = installationValue(setting)
     return {
       name: setting.name,
-      value: setting.kind === "secret" ? null : (value ?? null),
-      set: value !== undefined,
-      saved: Object.hasOwn(state.saved, setting.name),
+      value: setting.kind === "secret" ? null : value,
+      set: value !== null,
       pending:
         setting.hearth === true &&
         kilnSettingEffective(setting, value) !==
@@ -110,125 +150,135 @@ export function installationSettingValues(): Array<KilnSettingValue> {
 }
 
 /**
- * What a setting comes to for the installation, as a Relay that's brought
- * into line with it is given.
+ * The settings Relays read, as the installation has them and as a Relay is
+ * sent them: null for one that's unset.
  */
-export function installationSettingEffective(name: string): string {
-  const setting = kilnSettings.find((candidate) => candidate.name === name)
-  if (!setting) throw new Error(`${name} isn't one of Kiln's settings`)
-  return kilnSettingEffective(setting, installationValue(setting))
-}
-
-/**
- * What each setting Relays read comes to for the installation, which a
- * Relay compares its own with. A secret is given as a SHA-256 of it.
- */
-export function installationSettingsForRelays(): Record<string, string> {
+export function installationSettingsForRelays(): Record<string, string | null> {
   return Object.fromEntries(
-    kilnSettings
-      .filter((setting) => setting.relay)
-      .map((setting) => {
-        const effective = kilnSettingEffective(
-          setting,
-          installationValue(setting)
-        )
-        return [
-          setting.name,
-          setting.kind === "secret"
-            ? createHash("sha256").update(effective).digest("hex")
-            : effective,
-        ]
-      })
+    relayKilnSettings.map((setting) => [
+      setting.name,
+      installationValue(setting),
+    ])
   )
 }
 
-// The saved settings with one written, refused when Hearth couldn't start
-// with it.
-function checked(write: KilnSettingWrite): Record<string, string> {
-  const next = withKilnSetting(kilnSettings, state.saved, write)
-  checkHearthSettings({
-    ...state.started,
-    ...Object.fromEntries(
-      Object.entries(next).filter(([name]) =>
-        hearthKilnSettings.some((setting) => setting.name === name)
-      )
-    ),
-  })
-  return next
-}
-
-/** Throws, naming the variable, when Hearth couldn't start with it. */
-export function checkInstallationSetting(write: KilnSettingWrite): void {
-  checked(write)
+/**
+ * Checks a value before it's saved, and gives it back as it's kept. Throws,
+ * naming the variable, for one Kiln couldn't run with.
+ */
+export function checkInstallationSetting(
+  write: KilnSettingWrite
+): string | null {
+  const value = checkedKilnSetting(write.name, write.value)
+  if (hearthKilnSettings.some((setting) => setting.name === write.name)) {
+    // What a setting alone allows, Hearth's others together may not.
+    checkHearthSettings({ ...process.env, [write.name]: value ?? undefined })
+  }
+  return value
 }
 
 /**
- * Saves one for the installation, or removes what's saved. One Hearth reads
- * as it's used takes effect now; one it reads as it starts, when it next
- * does.
+ * Saves one setting's row, or clears it to its default. One Hearth reads as
+ * it's used takes effect now; one it reads as it starts, when it next does.
  */
 export async function saveInstallationSetting(
   write: KilnSettingWrite
 ): Promise<void> {
-  const next = checked(write)
-  const ciphertext = encryptWithKeyring(
-    JSON.stringify(next),
-    keyring(),
-    purpose
-  )
-  const now = Date.now()
+  const value = checkInstallationSetting(write)
+  const setting = kilnSettings.find(({ name }) => name === write.name)!
   await databasePool.execute(
-    `INSERT INTO ${databaseTable("setting")}
-       (id, user_id, setting_key, setting_value, created_at, updated_at)
-     VALUES (?, NULL, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
+    `INSERT INTO ${databaseTable("installation_setting")}
+       (name, value, updated_at) VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE value = VALUES(value),
                              updated_at = VALUES(updated_at)`,
-    [settingId, settingKey, JSON.stringify({ ciphertext }), now, now]
+    [write.name, value === null ? null : stored(setting, value), Date.now()]
   )
-  state.saved = next
-  const setting = hearthKilnSettings.find(({ name }) => name === write.name)
-  if (!setting || setting.restart) return
-  const value = next[write.name]
-  if (value === undefined) restore(write.name)
-  else process.env[write.name] = value
+  state.rows.set(write.name, value)
+  if (setting.hearth && !setting.restart) apply(write.name)
 }
 
-// The variable as Hearth's container gave it.
-function restore(name: string): void {
-  const value = state.started[name]
-  if (value === undefined) delete process.env[name]
-  else process.env[name] = value
-}
+// A value as its row holds it: a secret's encrypted.
+const stored = (setting: KilnSetting, value: string) =>
+  setting.kind === "secret"
+    ? encryptWithKeyring(value, keyring(), purpose)
+    : value
 
-async function load(): Promise<Record<string, string>> {
+async function load(): Promise<Map<string, string | null>> {
   const rows = await Effect.runPromise(
     Effect.tryPromise({
       try: () =>
-        databasePool.query<Array<RowDataPacket & { setting_value: unknown }>>(
-          `SELECT setting_value FROM ${databaseTable("setting")} WHERE id = ?`,
-          [settingId]
-        ),
+        databasePool.query<
+          Array<RowDataPacket & { name: string; value: string | null }>
+        >(`SELECT name, value FROM ${databaseTable("installation_setting")}`),
       catch: (cause) => cause,
     }).pipe(
       Effect.map(([found]) => found),
-      // A new database has no tables until its first migration.
+      // Its migration hasn't run yet, on a new database or the first start
+      // after an update.
       Effect.catchIf(isMissingTable, () => Effect.succeed([]))
     )
   )
-  const row = rows[0]
-  if (!row) return {}
-  const saved = Result.try(() => {
-    const { ciphertext } = rowSchema.parse(row.setting_value)
-    return savedSchema.parse(
-      JSON.parse(decryptWithKeyring(ciphertext, keyring(), purpose).plaintext)
+  const settings = new Map<string, string | null>()
+  for (const row of rows) {
+    // Only Kiln's settings are taken, so nothing else Hearth starts with
+    // can be set from its database.
+    const setting = kilnSettings.find(({ name }) => name === row.name)
+    if (!setting) continue
+    settings.set(
+      row.name,
+      row.value !== null && setting.kind === "secret"
+        ? await opened(row.name, row.value)
+        : row.value
     )
-  })
-  if (Result.isSuccess(saved)) return saved.success
-  console.warn(
-    "Hearth's saved settings can't be read, so it starts without them:",
-    saved.failure instanceof Error ? saved.failure.message : saved.failure
+  }
+  return settings
+}
+
+// A secret's value from its row, or null when the keyring can't open it.
+async function opened(
+  name: string,
+  ciphertext: string
+): Promise<string | null> {
+  const decrypted = Result.try(() =>
+    decryptWithKeyring(ciphertext, keyring(), purpose)
   )
-  return {}
+  if (Result.isFailure(decrypted)) {
+    console.warn(
+      `Hearth's keyring can't open ${name}, so it's left unset:`,
+      decrypted.failure instanceof Error
+        ? decrypted.failure.message
+        : decrypted.failure
+    )
+    return null
+  }
+  const { needsRotation, plaintext } = decrypted.success
+  if (needsRotation) await rotate(name, ciphertext, plaintext)
+  return plaintext
+}
+
+// Encrypts a secret with the keyring's current key, so retiring the old one
+// doesn't take the secret with it. Tried again at the next start if it
+// fails, and left alone if a save replaced the row meanwhile.
+async function rotate(
+  name: string,
+  ciphertext: string,
+  plaintext: string
+): Promise<void> {
+  await Effect.runPromise(
+    Effect.tryPromise(() =>
+      databasePool.execute(
+        `UPDATE ${databaseTable("installation_setting")}
+            SET value = ?, updated_at = ?
+          WHERE name = ? AND value = ?`,
+        [
+          encryptWithKeyring(plaintext, keyring(), purpose),
+          Date.now(),
+          name,
+          ciphertext,
+        ]
+      )
+    ).pipe(Effect.ignore)
+  )
 }
 
 const isMissingTable = (cause: unknown) =>

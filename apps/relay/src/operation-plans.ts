@@ -499,7 +499,6 @@ export function controlRequestLocks(
     case "relay.volumes.read":
     case "relay.docker.storage":
     case "relay.rename":
-    case "relay.settings.read":
     case "relay.audit.list":
     case "tunnel.list":
     case "tunnel.state":

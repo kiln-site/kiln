@@ -7,18 +7,21 @@ import { selectRows } from "@/test/seed"
 
 const keyring = `1:${"x".repeat(32)}`
 
-// Hearth as it starts: a new process with its container's environment, and
-// whatever was saved put over it.
+// Hearth as it starts: a new process with its container's environment, the
+// installation's settings put in it, and then any it has no row for given
+// the container's value.
 const startHearth = (container: Record<string, string | undefined> = {}) =>
   Effect.promise(async () => {
     vi.resetModules()
     delete (globalThis as { kilnSavedSettings?: unknown }).kilnSavedSettings
     const environment = {
       BETTER_AUTH_SECRETS: keyring,
+      KILN_CLI_DEFAULT_ACCESS_DAYS: undefined,
       KILN_ENABLE_SIGNUPS: undefined,
       KILN_RELAY_CRASH_RETRY_LIMIT: undefined,
       KILN_URL: "http://localhost:3000",
       RESEND_API_KEY: undefined,
+      RESEND_FROM_EMAIL: undefined,
       ...container,
     }
     for (const [name, value] of Object.entries(environment)) {
@@ -26,145 +29,178 @@ const startHearth = (container: Record<string, string | undefined> = {}) =>
     }
     const settings = await import("@/lib/saved-settings")
     await settings.applySavedSettings()
+    await settings.seedSettings()
     return settings
   })
 
-const storedRows = selectRows("setting")
+const rows = selectRows("installation_setting")
+const save = (
+  hearth: typeof import("@/lib/saved-settings"),
+  name: string,
+  value: string | null
+) => Effect.promise(() => hearth.saveInstallationSetting({ name, value }))
 
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
 })
 
-describeMysql("Hearth's saved settings", () => {
+describeMysql("Kiln's settings", () => {
   layer(TestDatabase)((it) => {
-    it.effect("apply at once when read on use, and from the next start", () =>
-      Effect.gen(function* () {
-        yield* resetDatabase
-        const hearth = yield* startHearth()
-        yield* Effect.promise(() =>
-          hearth.saveInstallationSetting({
-            name: "KILN_ENABLE_SIGNUPS",
-            value: "true",
-          })
-        )
-        expect(process.env.KILN_ENABLE_SIGNUPS).toBe("true")
+    it.effect(
+      "take their first value from Hearth's container, and their row's from then on",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* startHearth({ KILN_ENABLE_SIGNUPS: "true" })
+          expect(yield* rows).toMatchObject([
+            { name: "KILN_ENABLE_SIGNUPS", value: "true" },
+          ])
 
-        const restarted = yield* startHearth()
-        expect(process.env.KILN_ENABLE_SIGNUPS).toBe("true")
-
-        // Reset goes back to what the container gives.
-        yield* Effect.promise(() =>
-          restarted.saveInstallationSetting({
-            name: "KILN_ENABLE_SIGNUPS",
-            value: null,
+          // The container says otherwise now, and a setting that had no
+          // value is given one there.
+          const hearth = yield* startHearth({
+            KILN_CLI_DEFAULT_ACCESS_DAYS: "7",
+            KILN_ENABLE_SIGNUPS: "false",
           })
-        )
-        expect(process.env.KILN_ENABLE_SIGNUPS).toBeUndefined()
-        yield* startHearth()
-        expect(process.env.KILN_ENABLE_SIGNUPS).toBeUndefined()
-      })
+          expect(process.env.KILN_ENABLE_SIGNUPS).toBe("true")
+          expect(process.env.KILN_CLI_DEFAULT_ACCESS_DAYS).toBe("7")
+
+          // Cleared, it's at its default, whatever the container says.
+          yield* save(hearth, "KILN_ENABLE_SIGNUPS", "")
+          expect(process.env.KILN_ENABLE_SIGNUPS).toBeUndefined()
+          yield* startHearth({ KILN_ENABLE_SIGNUPS: "false" })
+          expect(process.env.KILN_ENABLE_SIGNUPS).toBeUndefined()
+        })
+    )
+
+    it.effect(
+      "apply at once when read on use, and at the next start otherwise",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          const hearth = yield* startHearth()
+          yield* save(hearth, "KILN_CLI_DEFAULT_ACCESS_DAYS", "7")
+          yield* save(hearth, "RESEND_FROM_EMAIL", "kiln@example.com")
+          expect(process.env.KILN_CLI_DEFAULT_ACCESS_DAYS).toBe("7")
+          // Read once, as Hearth starts, so it waits, and saving another
+          // setting doesn't bring it in.
+          yield* save(hearth, "KILN_ENABLE_SIGNUPS", "true")
+          expect(process.env.RESEND_FROM_EMAIL).toBeUndefined()
+          const pending = () =>
+            hearth
+              .installationSettings()
+              .filter((setting) => setting.pending)
+              .map((setting) => setting.name)
+          expect(pending()).toEqual(["RESEND_FROM_EMAIL"])
+
+          const restarted = yield* startHearth()
+          expect(process.env.RESEND_FROM_EMAIL).toBe("kiln@example.com")
+          expect(
+            restarted.installationSettings().some((setting) => setting.pending)
+          ).toBe(false)
+        })
     )
 
     it.effect("keep a secret encrypted, and out of what the page reads", () =>
       Effect.gen(function* () {
         yield* resetDatabase
         const hearth = yield* startHearth()
-        yield* Effect.promise(() =>
-          hearth.saveInstallationSetting({
-            name: "RESEND_API_KEY",
-            value: "re_secret-key",
-          })
-        )
-        // Read as Hearth starts, so the running one keeps what it has, also
-        // when another setting is saved after it.
-        yield* Effect.promise(() =>
-          hearth.saveInstallationSetting({
-            name: "KILN_ENABLE_SIGNUPS",
-            value: "true",
-          })
-        )
-        expect(process.env.RESEND_API_KEY).toBeUndefined()
-        expect(JSON.stringify(yield* storedRows)).not.toContain("re_secret")
+        yield* save(hearth, "RESEND_API_KEY", "re_secret_value")
+        expect(JSON.stringify(yield* rows)).not.toContain("re_secret_value")
         expect(
-          JSON.stringify(hearth.installationSettingValues())
-        ).not.toContain("re_secret")
+          hearth
+            .installationSettings()
+            .find((setting) => setting.name === "RESEND_API_KEY")
+        ).toMatchObject({ set: true, value: null })
 
-        const restarted = yield* startHearth()
-        expect(process.env.RESEND_API_KEY).toBe("re_secret-key")
-        expect(
-          JSON.stringify(restarted.installationSettingValues())
-        ).not.toContain("re_secret")
+        yield* startHearth()
+        expect(process.env.RESEND_API_KEY).toBe("re_secret_value")
       })
     )
 
-    it.effect(
-      "keep what Relays read for them, out of Hearth's environment",
-      () =>
-        Effect.gen(function* () {
-          yield* resetDatabase
-          const hearth = yield* startHearth()
-          expect(
-            hearth.installationSettingsForRelays().KILN_RELAY_CRASH_RETRY_LIMIT
-          ).toBe("2")
-          yield* Effect.promise(() =>
-            hearth.saveInstallationSetting({
-              name: "KILN_RELAY_CRASH_RETRY_LIMIT",
-              value: "7",
-            })
-          )
-
-          const restarted = yield* startHearth()
-          expect(process.env.KILN_RELAY_CRASH_RETRY_LIMIT).toBeUndefined()
-          expect(
-            restarted.installationSettingsForRelays()
-              .KILN_RELAY_CRASH_RETRY_LIMIT
-          ).toBe("7")
-          expect(
-            restarted.installationSettingEffective(
-              "KILN_RELAY_CRASH_RETRY_LIMIT"
-            )
-          ).toBe("7")
-        })
+    it.effect("outlive the key a secret was saved with", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        const hearth = yield* startHearth()
+        yield* save(hearth, "RESEND_API_KEY", "re_secret_value")
+        // A new key is put first, and the old one retired a start later.
+        const next = `2:${"y".repeat(32)}`
+        yield* startHearth({ BETTER_AUTH_SECRETS: `${next},${keyring}` })
+        yield* startHearth({ BETTER_AUTH_SECRETS: next })
+        expect(process.env.RESEND_API_KEY).toBe("re_secret_value")
+      })
     )
 
-    it.effect("refuse what Hearth couldn't start with, saving nothing", () =>
+    it.effect("leave unset a secret the keyring can't open", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        const hearth = yield* startHearth()
+        yield* save(hearth, "RESEND_API_KEY", "re_secret_value")
+        vi.spyOn(console, "warn").mockImplementation(() => undefined)
+        yield* startHearth({ BETTER_AUTH_SECRETS: `1:${"y".repeat(32)}` })
+        expect(process.env.RESEND_API_KEY).toBeUndefined()
+      })
+    )
+
+    it.effect("refuse what Kiln couldn't run with, saving nothing", () =>
       Effect.gen(function* () {
         yield* resetDatabase
         const hearth = yield* startHearth()
         const refused = (name: string, value: string) =>
           Effect.promise(() =>
-            hearth.saveInstallationSetting({ name, value }).then(
-              () => null,
-              (cause: unknown) => String(cause)
-            )
+            expect(
+              hearth.saveInstallationSetting({ name, value })
+            ).rejects.toThrow(name)
           )
-        expect(
-          yield* refused("KILN_CLI_DEFAULT_ACCESS_DAYS", "forever")
-        ).toContain("KILN_CLI_DEFAULT_ACCESS_DAYS")
-        // What isn't one of Kiln's settings: the database Hearth reads them
-        // from, and a variable that isn't Kiln's at all.
-        expect(yield* refused("DB_HOST", "elsewhere")).toContain("DB_HOST")
-        expect(yield* refused("NODE_OPTIONS", "--inspect")).toContain(
-          "NODE_OPTIONS"
-        )
-        expect(yield* storedRows).toEqual([])
+        yield* refused("KILN_CLI_DEFAULT_ACCESS_DAYS", "0")
+        // Read leniently where it's used: anything but a number there means
+        // no limit at all.
+        yield* refused("KILN_RELAY_PASSTHROUGH_BYTES_PER_SECOND", "10MB/s")
+        yield* refused("OTEL_TRACES_SAMPLER_ARG", "50%")
+        yield* refused("KILN_ENABLE_SIGNUPS", "yes")
+        yield* refused("KILN_RELAY_GAME_PORT_RANGE", "40000-30000")
+        // Not settings of Kiln's, though Hearth reads them.
+        yield* refused("DB_HOST", "elsewhere")
+        yield* refused("NODE_OPTIONS", "--require /tmp/evil.js")
+        expect(yield* rows).toEqual([])
       })
     )
 
-    it.effect("start without ones the keyring can't read", () =>
+    it.effect("change one row, whatever else changed under Hearth", () =>
       Effect.gen(function* () {
         yield* resetDatabase
         const hearth = yield* startHearth()
-        yield* Effect.promise(() =>
-          hearth.saveInstallationSetting({
-            name: "KILN_ENABLE_SIGNUPS",
-            value: "true",
-          })
-        )
-        vi.spyOn(console, "warn").mockImplementation(() => undefined)
-        yield* startHearth({ BETTER_AUTH_SECRETS: `1:${"y".repeat(32)}` })
+        // As an import does: rows change under a Hearth that read them.
+        const other = yield* startHearth()
+        yield* save(other, "KILN_ENABLE_SIGNUPS", "true")
+        yield* save(hearth, "KILN_CLI_DEFAULT_ACCESS_DAYS", "7")
+
+        yield* startHearth()
+        expect(process.env.KILN_ENABLE_SIGNUPS).toBe("true")
+        expect(process.env.KILN_CLI_DEFAULT_ACCESS_DAYS).toBe("7")
+        // And Hearth runs with what replaced them once it reads them again.
+        yield* save(other, "KILN_ENABLE_SIGNUPS", "")
+        yield* Effect.promise(() => hearth.refreshSavedSettings())
         expect(process.env.KILN_ENABLE_SIGNUPS).toBeUndefined()
+      })
+    )
+
+    it.effect("give Relays the ones Relays read, and no others", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        const hearth = yield* startHearth()
+        yield* save(hearth, "KILN_RELAY_CRASH_RETRY_LIMIT", "4")
+        yield* save(hearth, "RESEND_API_KEY", "re_secret_value")
+        const sent = hearth.installationSettingsForRelays()
+        expect(sent).toMatchObject({
+          KILN_RELAY_CRASH_RETRY_LIMIT: "4",
+          KILN_RELAY_CRASH_STABILITY_SECONDS: null,
+        })
+        expect(Object.keys(sent)).not.toContain("RESEND_API_KEY")
+        expect(Object.keys(sent)).not.toContain("KILN_ENABLE_SIGNUPS")
+        // A Relay-read setting isn't Hearth's to run with.
+        expect(process.env.KILN_RELAY_CRASH_RETRY_LIMIT).toBeUndefined()
       })
     )
   })

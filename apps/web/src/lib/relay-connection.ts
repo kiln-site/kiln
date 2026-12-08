@@ -2604,6 +2604,24 @@ class RelayConnection {
           )
         )
       )
+      // The Relay keeps the installation's settings for its next start, and
+      // gets them on every connect, so a change it missed arrives. It
+      // answers with the ones its own container sets otherwise.
+      forkAppEffect(
+        "kiln.settings.offerOnConnect",
+        promiseEffect(async () => {
+          const { offerKilnSettings } =
+            await import("@/server/kiln-settings.server")
+          await offerKilnSettings(this.#relay)
+        }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Relay didn't take Kiln's settings", {
+              cause,
+              relayId: this.#relay.id,
+            })
+          )
+        )
+      )
       // The Relay keeps which volumes this Hearth's Apps' configurations
       // name, to refuse deleting them, and counts only those this
       // connection sends; it gets them all on every connect, again with

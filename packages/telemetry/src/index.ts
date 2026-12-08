@@ -8,6 +8,7 @@
  *   signal is exported only when its variable includes `otlp`. Traces and
  *   logs default to `otlp`; metrics default to off. `none` turns one off.
  * - `OTEL_TRACES_SAMPLER_ARG`: share of traces kept (default 0.05)
+ * - `OTEL_SDK_DISABLED=true`, or `DO_NOT_TRACK=1`, turns everything off
  * - `OTEL_RESOURCE_ATTRIBUTES`, e.g. `deployment.environment.name=production`
  *
  * Header values are URI-decoded, so `=` inside a value is written `%3D`.
@@ -83,21 +84,36 @@ export const layer = (
   resource: TelemetryResource,
   defaults: TelemetryDefaults = {}
 ): Layer.Layer<never> =>
-  Layer.effect(Tracer.Tracer, sampledTracer).pipe(
-    Layer.provideMerge(
-      Otlp.layerFromConfig({ resource, loggerMergeWithExisting: true })
-    ),
-    Layer.provide(OtlpSerialization.layerProtobuf),
-    Layer.provide(FetchHttpClient.layer),
-    Layer.provide(configDefaults(defaults)),
-    Layer.catchCause((cause) => {
-      console.error(
-        "Telemetry is disabled because its OTEL_* configuration is invalid",
-        Cause.pretty(cause)
-      )
-      return Layer.empty
-    })
+  Layer.unwrap(
+    Effect.map(doNotTrack, (off) =>
+      off
+        ? Layer.empty
+        : Layer.effect(Tracer.Tracer, sampledTracer).pipe(
+            Layer.provideMerge(
+              Otlp.layerFromConfig({ resource, loggerMergeWithExisting: true })
+            ),
+            Layer.provide(OtlpSerialization.layerProtobuf),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(configDefaults(defaults)),
+            Layer.catchCause((cause) => {
+              console.error(
+                "Telemetry is disabled because its OTEL_* configuration is invalid",
+                Cause.pretty(cause)
+              )
+              return Layer.empty
+            })
+          )
+    )
   )
+
+// `DO_NOT_TRACK=1`, the opt-out many tools share, turns everything off as
+// `OTEL_SDK_DISABLED=true` does.
+const doNotTrack = Effect.gen(function* () {
+  const value = yield* Config.String("DO_NOT_TRACK").pipe(
+    Config.withDefault("")
+  )
+  return /^(?:1|true)$/iu.test(value.trim())
+}).pipe(Effect.orElseSucceed(() => false))
 
 export type TelemetryDefaults = Readonly<Record<string, string | undefined>>
 
@@ -112,9 +128,11 @@ export const otlpTarget = (
 ): Effect.Effect<Option.Option<OtlpTarget>> => {
   const name = signal.toUpperCase()
   return Effect.gen(function* () {
-    const disabled = yield* Config.Boolean("OTEL_SDK_DISABLED").pipe(
-      Config.withDefault(false)
-    )
+    const disabled =
+      (yield* doNotTrack) ||
+      (yield* Config.Boolean("OTEL_SDK_DISABLED").pipe(
+        Config.withDefault(false)
+      ))
     const exporters = yield* Config.Array(
       Schema.String,
       `OTEL_${name}_EXPORTER`

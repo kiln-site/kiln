@@ -106,6 +106,7 @@ const hearthRealtimeQueryScopes = {
   // Which group an instance is in, on the pages of its members.
   "instance-groups": [prefix(queryKeys.instanceGroups.all)],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
+  "kiln-settings": [prefix(queryKeys.kilnSettings.all)],
   notifications: [exact(queryKeys.notifications)],
   preferences: [exact(queryKeys.uiPreferences)],
   "relay-health": [
