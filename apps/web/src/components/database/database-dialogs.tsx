@@ -26,6 +26,8 @@ import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 
 import {
+  DATABASE_DUMP_HEAD_BYTES,
+  databaseDumpRefusal,
   databaseFinalBackupProblem,
   databaseFileRootId,
 } from "@workspace/contracts"
@@ -424,27 +426,16 @@ export function ImportDatabaseDialog({
 // way.
 export const DATABASE_DUMP_ACCEPT = ".sql,.dmp,application/sql,text/plain"
 
-// A text dump, or a PostgreSQL custom-format dump (pg_dump -Fc), which starts
-// with "PGDMP" and goes through pg_restore. Any other binary file isn't a
-// dump we can import. Only the start of the file is read, however large.
+// Only the start of the file is read, however large.
 async function checkDatabaseDump(
   file: File,
   engine: ManagedDatabase["engine"]
 ): Promise<void> {
-  const bytes = new Uint8Array(await file.slice(0, 64 * 1024).arrayBuffer())
-  if (new TextDecoder().decode(bytes.subarray(0, 5)) === "PGDMP") {
-    if (engine !== "postgres") {
-      throw new Error(
-        "This is a PostgreSQL custom-format dump, which only a PostgreSQL database can import"
-      )
-    }
-    return
-  }
-  if (bytes.includes(0)) {
-    throw new Error(
-      "This file isn't a text SQL dump or a PostgreSQL custom-format dump"
-    )
-  }
+  const head = new Uint8Array(
+    await file.slice(0, DATABASE_DUMP_HEAD_BYTES).arrayBuffer()
+  )
+  const refusal = databaseDumpRefusal(head, engine)
+  if (refusal) throw new Error(refusal)
 }
 
 // Deletes every table and row and keeps the database, its login, and its

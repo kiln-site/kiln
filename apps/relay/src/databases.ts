@@ -1294,9 +1294,11 @@ export class DatabaseDriver {
         POSTGRES_CUSTOM_DUMP_MAGIC
       )
       if (custom && database.engine !== "postgres") {
-        throw new Error(
-          "PostgreSQL custom-format dumps can only be imported into PostgreSQL"
-        )
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message:
+            "PostgreSQL custom-format dumps can only be imported into PostgreSQL",
+        })
       }
       const child = await this.#start(
         database,

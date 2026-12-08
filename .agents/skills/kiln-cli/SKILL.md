@@ -247,7 +247,7 @@ is. `kiln servers create`, `kiln apps create` and `kiln databases create`
 make one of each kind. A game server has commands no other kind has:
 `kiln server brick`, `kiln server startup` and `kiln server console`; a
 game server and an App have `ports`; a database has
-`kiln database connections`, `connect` and `disconnect`.
+`kiln database connections`, `connect`, `disconnect` and `import`.
 `kiln domains` takes any instance's ID that has domains: a game server's,
 an App's or a database's.
 
@@ -1367,7 +1367,42 @@ Connecting needs a full-access credential, the database's
 `database.network.write` and the other instance's own:
 `instance.network.write` for a game server, `app.manage` for an App,
 `database.network.write` for a database. The database's credentials and
-connection string, and dump export and import, are Hearth's pages' alone.
+connection string, and dump export, are Hearth's pages' alone.
+
+## Importing a dump
+
+`kiln database import` runs a SQL dump into a database, as the database's
+Settings page imports one: with the database's own login, against its data
+as it is, without clearing it first.
+
+```sh
+kiln database import <database-id> dump.sql
+mysqldump --single-transaction shop | kiln database import <database-id> -
+pg_dump -Fc shop | kiln database import <database-id> -
+```
+
+It takes a text dump from mysqldump, mariadb-dump or pg_dump, or a
+PostgreSQL custom-format dump (`pg_dump -Fc`, restored with pg_restore),
+from a file or from standard input with `-`; a gzipped dump is refused,
+so pipe it through `gunzip -c`. The start of the dump is checked before any
+of it is sent: an empty input, or a binary file that isn't a custom-format
+dump, is refused (`invalid_input`, exit 2), and so is a terminal on
+standard input. The Relay refuses a custom-format dump for any database
+but PostgreSQL. The dump streams through Hearth to the database's Relay,
+up to the Relay's 20 GiB transfer limit, and the command waits for the
+import to finish, up to two hours with the upload. A person sees what it
+is uploading and when the import starts on stderr; `--json` prints only
+the answer: the database's `id`, the `bytes` its Relay received and their
+`sha256`.
+
+It needs a full-access credential and the database's
+`database.dump.import`, checked before anything is sent; an ID of another
+kind is refused (`invalid_request`). A database engine without dumps
+(Redis, Valkey) is refused once the dump is sent. When the database
+client fails on the dump, as on a syntax error, the error says only that
+the Relay couldn't complete the request (`relay_unavailable`, not
+retryable), with the Relay request's ID to find the client's words by in
+Kiln's telemetry. Statements that ran before the failure stay.
 
 ## Groups
 

@@ -1,0 +1,208 @@
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto"
+
+import { assert, layer } from "@effect/vitest"
+import { databaseFileRootId } from "@workspace/contracts"
+import { Effect } from "effect"
+import { afterAll, vi } from "vite-plus/test"
+
+import { InstanceDirectory } from "@/effect/instance-ids"
+import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
+import { disposeAppRuntime } from "@/effect/runtime"
+import type { AccessPermission } from "@/lib/permissions"
+import { encryptPrivateKey } from "@/lib/relay-registry"
+import { askCliApi, insertCliCredential } from "@/test/cli-api"
+import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
+import {
+  insertGrant,
+  insertInstance,
+  insertRelay,
+  insertRows,
+  insertUser,
+} from "@/test/seed"
+
+// Before the imports above load Better Auth, which reads it.
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
+afterAll(() => disposeAppRuntime())
+
+const relayId = "1".repeat(12)
+const databaseId = "d".repeat(12)
+const serverId = "a".repeat(12)
+
+// The Relay is the boundary: the files it was sent, by root and path, as
+// it saves an upload once it has all of it, and the dumps it was asked to
+// import.
+const relay = vi.hoisted(() => ({
+  files: new Map<string, string>(),
+  imported: [] as Array<Record<string, unknown>>,
+}))
+
+vi.mock("@/lib/relay-connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
+  relayBrowserAuthorizationReady: async () => 1,
+  relayConnected: () => true,
+  relayConnectionFailing: () => false,
+  relayConnectionState: () => ({ status: "authenticated" }),
+  relayRpc: async (
+    _relay: unknown,
+    operation: string,
+    payload: Record<string, unknown>
+  ) => {
+    if (operation === "database.dump.import") {
+      relay.imported.push(payload)
+      return { databaseId: payload.databaseId, imported: true }
+    }
+    throw new Error(`Unexpected Relay operation ${operation}`)
+  },
+}))
+vi.mock("@/lib/relay-browser-passthrough.server", () => ({
+  passRelayBrowserRequest: async (
+    _relayId: string,
+    route: string,
+    request: Request
+  ) => {
+    const path = new URL(request.url).searchParams.get("path") ?? ""
+    const text = await request.text()
+    relay.files.set(`${route}/${path}`, text)
+    return Response.json({
+      modifiedAt: "2026-01-01T00:00:00.000Z",
+      path,
+      sha256: createHash("sha256").update(text).digest("hex"),
+      size: Buffer.byteLength(text),
+    })
+  },
+}))
+vi.mock("@/lib/realtime-source.server", () => ({
+  publishRealtimeChange: () => undefined,
+}))
+
+const verified = { emailVerifiedAt: new Date() }
+
+const grant = (
+  userId: string,
+  scope: { id: string; type: "database" | "instance" },
+  permissions: ReadonlyArray<AccessPermission>
+) =>
+  Effect.gen(function* () {
+    const id = randomUUID()
+    yield* insertGrant({
+      id,
+      relayId,
+      resourceId: scope.id,
+      resourceType: scope.type,
+      state: "active",
+      userId,
+    })
+    yield* insertRows(
+      "access_selection",
+      permissions.map((permission) => ({
+        access_id: id,
+        selection_kind: "permission",
+        selection_key: permission,
+      }))
+    )
+  })
+
+// A Relay whose key signs capabilities, a database on it, and someone who
+// may import into it beside someone who may only read it.
+const seed = Effect.gen(function* () {
+  yield* resetDatabase
+  relay.files.clear()
+  relay.imported.length = 0
+  const { privateKey } = generateKeyPairSync("ed25519")
+  yield* insertRelay(relayId, {
+    client_private_key_ciphertext: encryptPrivateKey(
+      privateKey.export({ format: "pem", type: "pkcs8" }).toString()
+    ),
+  })
+  yield* insertUser("owner", verified)
+  yield* createManagedDatabaseRecordEffect({
+    brickId: "mysql",
+    brickSource: "https://bricks.example/mysql.yml",
+    createdBy: "owner",
+    databaseId,
+    databaseName: "shop",
+    engine: "mysql",
+    internalPort: 3306,
+    name: "Shop",
+    password: "db-password-never-shown",
+    relayId,
+    username: "shop",
+  })
+  const directory = yield* InstanceDirectory
+  yield* directory.claim("server", serverId, relayId)
+  yield* insertInstance(relayId, serverId, { display_name: "Survival" })
+  yield* insertUser("importer", verified)
+  yield* grant("importer", { id: databaseId, type: "database" }, [
+    "database.read",
+    "database.dump.import",
+  ])
+  yield* grant("importer", { id: serverId, type: "instance" }, [
+    "instance.read",
+  ])
+  yield* insertUser("reader", verified)
+  yield* grant("reader", { id: databaseId, type: "database" }, [
+    "database.read",
+    "database.dump.export",
+  ])
+  return {
+    importer: (yield* insertCliCredential("importer")).token,
+    reader: (yield* insertCliCredential("reader")).token,
+  }
+})
+
+const importInto = (id: string, token: string, dump: string) =>
+  askCliApi(`/instances/${id}/import`, {
+    bytes: dump,
+    method: "POST",
+    token,
+  })
+
+describeMysql("importing a dump from the CLI", () => {
+  layer(TestDatabase)((it) => {
+    it.effect(
+      "imports the dump it uploaded, for someone who may import, and nothing else",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const dump =
+            "CREATE TABLE cats (id INT);\nINSERT INTO cats VALUES (1);\n"
+
+          const imported = yield* importInto(databaseId, tokens.importer, dump)
+          assert.strictEqual(imported.status, 200, imported.text)
+          assert.deepStrictEqual(imported.body, {
+            id: databaseId,
+            bytes: Buffer.byteLength(dump),
+            sha256: createHash("sha256").update(dump).digest("hex"),
+          })
+          // The upload went to the database's dump folder, and the import
+          // ran that one upload, with the database's own login.
+          const [[uploaded, text]] = [...relay.files] as [[string, string]]
+          assert.strictEqual(text, dump)
+          const [request] = relay.imported as [Record<string, unknown>]
+          assert.strictEqual(
+            uploaded,
+            `files/${databaseFileRootId(databaseId)}/${String(request.fileName)}`
+          )
+          assert.deepStrictEqual(
+            { ...request, fileName: null },
+            {
+              databaseId,
+              fileName: null,
+              password: "db-password-never-shown",
+              username: "shop",
+            }
+          )
+
+          // Someone who may only read and export it sends nothing.
+          const refused = yield* importInto(databaseId, tokens.reader, dump)
+          assert.strictEqual(refused.status, 403, refused.text)
+          // Nor does a game server import a dump.
+          const server = yield* importInto(serverId, tokens.importer, dump)
+          assert.strictEqual(server.status, 400, server.text)
+          assert.strictEqual(server.body?._tag, "CliInvalid")
+          assert.strictEqual(relay.files.size, 1)
+          assert.lengthOf(relay.imported, 1)
+        })
+    )
+  })
+})

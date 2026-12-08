@@ -367,13 +367,13 @@ export const exportManagedDatabase = createServerFn({ method: "POST" })
     })
   )
 
-const importDatabaseInputSchema = databaseInputSchema.extend({
+export const importDatabaseInputSchema = databaseInputSchema.extend({
   fileName: relayDatabaseImportFileSchema,
 })
 
 // An import replaces the database's data, so it holds the whole database.
 // One turned away leaves the uploaded dump in place to try again.
-const importDatabase = resourceOperation({
+export const importDatabase = resourceOperation({
   kind: "database",
   id: (input: z.infer<typeof importDatabaseInputSchema>) => input.databaseId,
   name: "database.dump.import",

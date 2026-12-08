@@ -43,6 +43,7 @@ import {
   CliCreatedDatabase,
   CliCreatedServer,
   CliDatabaseConnections,
+  CliDatabaseImported,
   CliDeleteRequest,
   CliDeleted,
   CliDeployRequest,
@@ -284,9 +285,11 @@ export class CliAppsApi extends HttpApiGroup.make("apps").add(
 ) {}
 
 /**
- * Creating a database, and what it is connected to: a game server, an App
- * or another database on its Relay, by the member's ID. Each change
- * answers with its connections after it.
+ * Creating a database, what it is connected to, and importing a dump into
+ * it. A connection is a game server, an App or another database on its
+ * Relay, by the member's ID; each change answers with its connections after
+ * it. A dump is the request's body, as it is read: a text dump, or a
+ * PostgreSQL custom-format one (pg_dump -Fc).
  */
 export class CliDatabasesApi extends HttpApiGroup.make("databases").add(
   HttpApiEndpoint.post("create", "/databases", {
@@ -304,6 +307,11 @@ export class CliDatabasesApi extends HttpApiGroup.make("databases").add(
   HttpApiEndpoint.delete("disconnect", "/instances/:id/connections/:memberId", {
     params: { ...instance, memberId: InstanceId },
     success: CliDatabaseConnections,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("import", "/instances/:id/import", {
+    params: instance,
+    payload: HttpApiSchema.StreamUint8Array(),
+    success: CliDatabaseImported,
   }).middleware(CliChanges)
 ) {}
 
