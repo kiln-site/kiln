@@ -359,7 +359,22 @@ process memory is shown. Relays that predate memory reporting show
 
 Hearth reads these values from its live Relay connection, so the column adds no
 Relay requests. When OpenTelemetry export is configured, the Relay also reports
-`relay.memory.*` gauges once a minute.
+`relay.memory.*` gauges once a minute:
+
+| Metric                                                                                                                         | Meaning                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory V8 tracks, and the `ArrayBuffer`s and `Buffer`s within it.        |
+| `relay.memory.container.used`, `relay.memory.container.anon`, `relay.memory.container.file`                                    | The container readings above: everything, the anonymous part, and page cache.                                                                                          |
+| `relay.memory.container.limit`                                                                                                 | The container's memory limit. Absent when it has none.                                                                                                                 |
+| `relay.memory.rss.peak`                                                                                                        | The highest resident memory the 2-second snapshots saw since the last report, so a short spike isn't lost.                                                             |
+| `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                        |
+| `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Node binary. Linux only. |
+
+Every gauge but `relay.memory.rss.peak` is sampled around the moment of the
+report (container readings can be a few seconds older), so they can be
+compared with each other. Resident anonymous memory that stays well above
+`heap_physical` plus `external` across several reports points at native
+allocations V8 doesn't track.
 
 ## Capacity metrics
 
