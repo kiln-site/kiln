@@ -1161,6 +1161,11 @@ export async function setPersistedRelayEnabled(
   // until it has the pause or resume, even if it's away now.
   const { setRelayPause } = await import("@/lib/relay-connection")
   await setRelayPause(relay, !enabled)
+  if (enabled) {
+    // It took no settings while paused.
+    const { offerKilnSettings } = await import("@/server/kiln-settings.server")
+    offerKilnSettings(id)
+  }
   publishRelayCollectionChange(id)
   return relay
 }

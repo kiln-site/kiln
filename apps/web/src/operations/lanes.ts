@@ -140,6 +140,12 @@ export const emailKey = (email: string) =>
 export const partKey = (whole: string, part: string) => `${whole}#${part}`
 
 /**
+ * Kiln's settings, held by everything that saves one or sends them to a
+ * Relay, so a Relay that joins during a save is sent what the save left.
+ */
+export const settingsKey = partKey(hearthKey, "settings")
+
+/**
  * How a change holds what it changes (docs/hearth-operations.md):
  * - `"whole"`: replacing or removing it. Everything else on it is turned
  *   away until it ends.

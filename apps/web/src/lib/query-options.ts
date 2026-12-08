@@ -24,6 +24,7 @@ import {
   getUnfinishedRestores,
 } from "@/server/backups"
 import { getBackupStorage } from "@/server/backup-storage"
+import { getKilnInstallationId } from "@/server/kiln-settings"
 import { getKilnPlatform } from "@/server/platform"
 import { getRecoveryCodeStatus } from "@/server/recovery-code"
 import {
@@ -345,6 +346,12 @@ export const queryKeys = {
   tunnels: ["tailscale", "tunnels"] as const,
   kilnPlatform: {
     all: ["kiln-platform"] as const,
+  },
+  // The installation's settings, and where each Relay stands with them.
+  kilnSettings: {
+    all: ["kiln-settings"] as const,
+    installationId: ["kiln-installation-id"] as const,
+    rows: ["kiln-settings", "rows"] as const,
   },
   recoveryCode: ["recovery-code"] as const,
   // The eligibility and latest-release reads sit under the overview, so
@@ -1051,6 +1058,15 @@ export function kilnPlatformQueryOptions() {
     refetchInterval: 10_000,
     retry: false,
     staleTime: 5_000,
+  })
+}
+
+/** This installation's ID, which never changes while Hearth runs. */
+export function kilnInstallationIdQueryOptions() {
+  return queryOptions({
+    queryKey: queryKeys.kilnSettings.installationId,
+    queryFn: () => getKilnInstallationId(),
+    staleTime: Infinity,
   })
 }
 

@@ -17,9 +17,19 @@ import type { Redacted } from "effect"
 export function environmentSettings(
   environment: Readonly<Record<string, string | undefined>>
 ): ConfigProvider.ConfigProvider {
+  return settingsFrom((name) => environment[name])
+}
+
+/**
+ * Reads settings by name from wherever `read` finds them, as it is at each
+ * read. A blank value counts as unset, as in {@link environmentSettings}.
+ */
+export function settingsFrom(
+  read: (name: string) => string | null | undefined
+): ConfigProvider.ConfigProvider {
   return ConfigProvider.make((path) =>
     Effect.sync(() => {
-      const value = environment[path.join("_")]
+      const value = read(path.join("_"))
       return value?.trim() ? ConfigProvider.makeValue(value) : undefined
     })
   )

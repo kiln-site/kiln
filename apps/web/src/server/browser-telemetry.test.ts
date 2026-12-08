@@ -60,6 +60,22 @@ describe("browser telemetry forwarding", () => {
     expect(boundary.forwarded).toEqual([])
   })
 
+  it("forwards nothing once DO_NOT_TRACK opts out of telemetry", async () => {
+    await forwardBrowserTelemetry(
+      telemetryRequest({ resourceLogs: [{ scopeLogs: [] }] }),
+      "logs"
+    )
+    expect(boundary.forwarded).toHaveLength(1)
+
+    vi.stubEnv("DO_NOT_TRACK", "1")
+    const response = await forwardBrowserTelemetry(
+      telemetryRequest({ resourceLogs: [{ scopeLogs: [] }] }),
+      "logs"
+    )
+    expect(response.status).toBe(204)
+    expect(boundary.forwarded).toHaveLength(1)
+  })
+
   it("refuses oversized and malformed payloads without forwarding", async () => {
     const oversized = await forwardBrowserTelemetry(
       telemetryRequest("x".repeat(300 * 1024)),

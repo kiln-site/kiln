@@ -9,6 +9,7 @@ import { getAuthenticatedRealtimeIdentityFromHeaders } from "@/lib/auth-session"
 import { keepBrowserTrace } from "@/lib/browser-trace-sampling"
 import { assertRequestRateLimit } from "@/lib/request-rate-limit"
 import { readLimitedText } from "@/lib/request-body"
+import { startedEnvironment } from "@/lib/settings"
 
 const maximumBodyBytes = 256 * 1024
 const requestsPerMinute = 120
@@ -96,7 +97,9 @@ export async function forwardBrowserTelemetry(
     )
   )
 
-  const target = await Effect.runPromise(otlpTarget(signal, telemetryDefaults))
+  const target = await Effect.runPromise(
+    otlpTarget(signal, telemetryDefaults, startedEnvironment())
+  )
   const installationId = loadedKilnInstallationId()
   const resource = {
     attributes: [

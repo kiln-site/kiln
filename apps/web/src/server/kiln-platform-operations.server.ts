@@ -120,11 +120,13 @@ const importIntoKilnDatabase = operation<{ readonly content: string }>()({
         { runAppEffect },
         { kilnInstallationId },
         { holdingRelayVolumeReferences },
+        { kilnSettingsReplaced },
       ] = await Promise.all([
         import("@/server/kiln-database-dump.server"),
         import("@/effect/runtime"),
         import("@/effect/installation"),
         import("@/lib/volume-reference-hold.server"),
+        import("@/server/kiln-settings.server"),
       ])
       // The App configurations it brings may name volumes these don't, so
       // every Relay stops counting what this Hearth sent before it commits.
@@ -139,6 +141,8 @@ const importIntoKilnDatabase = operation<{ readonly content: string }>()({
           ),
         subject
       )
+      // The settings table is the import's now.
+      await runAppEffect("kilnDatabase.import.settings", kilnSettingsReplaced())
       return { imported: true as const }
     }),
   audit: () => ({ id: "platform", kind: "platform" }),

@@ -2,26 +2,32 @@ import { Config, Option, Redacted, Result, Schema } from "effect"
 
 import {
   isKilnInstallationId,
+  kilnSetting,
   resolveKilnGitRepository,
 } from "@workspace/contracts"
 import {
-  environmentSettings,
   flag,
   integer,
   matching,
   port,
   readSetting,
   secret,
+  settingsFrom,
   text,
 } from "@workspace/contracts/settings"
 
 import { parseSecretKeyring } from "../../keyring.mjs"
 
 /**
- * Every setting Hearth reads from its environment, described with Effect's
- * `Config`. The modules that use one read it with {@link readHearthSetting}
- * when they need it, so tests that change a variable see the change, and
- * startup checks them all at once with {@link checkHearthSettings}.
+ * Every setting Hearth reads, described with Effect's `Config`. The modules
+ * that use one read it with {@link readHearthSetting} when they need it, so
+ * a change is seen at the next read, and startup checks them all at once
+ * with {@link checkHearthSettings}.
+ *
+ * Kiln's settings, the ones on its Settings page, are read from the
+ * installation's settings table once Hearth has loaded it; everything else,
+ * and a setting the table has no row for, from Hearth's environment. See
+ * docs/kiln-settings.md.
  *
  * Secrets are `Redacted` until the code that uses one reads it, so they
  * never reach a log, a trace or an error message.
@@ -224,7 +230,60 @@ export const hearthSettings = {
   ),
 }
 
-const provider = environmentSettings(process.env)
+/** Kiln's settings as the installation's table has them. */
+export interface SavedSettings {
+  /**
+   * The table's rows now, a secret as it's read: null for a setting cleared
+   * back to its default, and nothing for one never saved.
+   */
+  readonly rows: ReadonlyMap<string, string | null>
+  /**
+   * The rows as they were when Hearth started. A setting Hearth takes up
+   * only as it starts is read from these, so it changes all at once at the
+   * next start rather than piece by piece.
+   */
+  readonly started: ReadonlyMap<string, string | null>
+}
+
+// Kept on globalThis because Vite reloads this module in development
+// without restarting Hearth.
+const loaded = globalThis as typeof globalThis & {
+  kilnSavedSettings?: SavedSettings
+}
+
+/** The installation's settings, or null before Hearth has loaded them. */
+export function savedSettings(): SavedSettings | null {
+  return loaded.kilnSavedSettings ?? null
+}
+
+/** Takes the table's rows as the settings Hearth starts with. */
+export function startWithSavedSettings(
+  rows: ReadonlyMap<string, string | null>
+): void {
+  loaded.kilnSavedSettings = { rows, started: rows }
+}
+
+/** Takes the table's rows as they are now, after one changed. */
+export function takeSavedSettings(
+  rows: ReadonlyMap<string, string | null>
+): void {
+  loaded.kilnSavedSettings = {
+    rows,
+    started: loaded.kilnSavedSettings?.started ?? rows,
+  }
+}
+
+type Overrides = ReadonlyMap<string, string | null>
+
+const settingsWith = (overrides?: Overrides) =>
+  settingsFrom((name) => {
+    if (overrides?.has(name)) return overrides.get(name)
+    const saved = loaded.kilnSavedSettings
+    const rows = kilnSetting(name)?.restart ? saved?.started : saved?.rows
+    return rows?.has(name) ? rows.get(name) : process.env[name]
+  })
+
+const provider = settingsWith()
 
 /** Reads one of {@link hearthSettings} now. */
 export function readHearthSetting<A>(config: Config.Config<A>): A {
@@ -234,8 +293,22 @@ export function readHearthSetting<A>(config: Config.Config<A>): A {
 /**
  * Reads every setting, so Hearth stops at startup, naming the variable, when
  * one is set to something it can't use, rather than when a request first
- * needs it.
+ * needs it. With `changes`, checks Hearth could use them, before they're
+ * saved.
  */
-export function checkHearthSettings(): void {
-  readHearthSetting(Config.all(hearthSettings))
+export function checkHearthSettings(changes?: Overrides): void {
+  readSetting(Config.all(hearthSettings), settingsWith(changes))
+}
+
+/**
+ * Hearth's environment with the settings it started with over it, for what
+ * reads variables rather than {@link hearthSettings}, as telemetry does.
+ */
+export function startedEnvironment(): Record<string, string | undefined> {
+  const environment = { ...process.env }
+  for (const [name, value] of loaded.kilnSavedSettings?.started ?? []) {
+    if (value) environment[name] = value
+    else delete environment[name]
+  }
+  return environment
 }

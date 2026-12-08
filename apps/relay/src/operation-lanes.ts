@@ -77,6 +77,8 @@ export const laneKeys = {
   desktop: "relay:desktop",
   /** Downloading the desktop image, which nobody attaching should wait for. */
   desktopImage: "relay:desktop-image",
+  /** The installation's settings as the Relay keeps them. */
+  settings: "relay:settings",
 } as const
 
 /**

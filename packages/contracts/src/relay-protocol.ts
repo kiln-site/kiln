@@ -47,6 +47,7 @@ export const relayControlOperations = [
   "relay.restart",
   "relay.resources.read",
   "relay.rename",
+  "relay.settings.write",
   "relay.audit.list",
   "tunnel.apply",
   "tunnel.dns",
@@ -361,6 +362,7 @@ export function relayControlOperationChanges(
     case "relay.update.apply":
     case "relay.restart":
     case "relay.rename":
+    case "relay.settings.write":
     case "tunnel.apply":
     case "tunnel.dns":
     case "tunnel.remove":

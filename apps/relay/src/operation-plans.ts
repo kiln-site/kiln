@@ -585,6 +585,10 @@ export function controlRequestLocks(
     case "relay.installation.replace":
       return [exclusive(laneKeys.platform)]
 
+    // Keeping the installation's settings, one write of the file at a time.
+    case "relay.settings.write":
+      return [exclusive(laneKeys.settings)]
+
     // The host holds the run itself, and answers that one is going.
     case "relay.host.packages.update":
       return [exclusive(laneKeys.hostPackages)]

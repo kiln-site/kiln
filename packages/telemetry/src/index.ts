@@ -10,6 +10,9 @@
  * - `OTEL_TRACES_SAMPLER_ARG`: share of traces kept (default 0.05)
  * - `OTEL_RESOURCE_ATTRIBUTES`, e.g. `deployment.environment.name=production`
  *
+ * `DO_NOT_TRACK`, the variable many tools share, turns all of it off like
+ * `OTEL_SDK_DISABLED=true`.
+ *
  * Header values are URI-decoded, so `=` inside a value is written `%3D`.
  * Builds can bake defaults for these variables; the environment overrides
  * them. Defaults live in the bundle rather than the image environment because
@@ -81,7 +84,8 @@ const spanStorage = () =>
  */
 export const layer = (
   resource: TelemetryResource,
-  defaults: TelemetryDefaults = {}
+  defaults: TelemetryDefaults = {},
+  environment: TelemetryEnvironment = process.env
 ): Layer.Layer<never> =>
   Layer.effect(Tracer.Tracer, sampledTracer).pipe(
     Layer.provideMerge(
@@ -89,7 +93,7 @@ export const layer = (
     ),
     Layer.provide(OtlpSerialization.layerProtobuf),
     Layer.provide(FetchHttpClient.layer),
-    Layer.provide(configDefaults(defaults)),
+    Layer.provide(configuration(defaults, environment)),
     Layer.catchCause((cause) => {
       console.error(
         "Telemetry is disabled because its OTEL_* configuration is invalid",
@@ -102,13 +106,20 @@ export const layer = (
 export type TelemetryDefaults = Readonly<Record<string, string | undefined>>
 
 /**
+ * Where the OTEL_* variables are read from: the process environment, or that
+ * with the installation's saved settings in it.
+ */
+export type TelemetryEnvironment = Readonly<Record<string, string | undefined>>
+
+/**
  * Where to forward a signal received from elsewhere, such as a browser, using
  * the same OTEL_* configuration as `layer`. None when the signal is disabled
  * or the configuration is invalid.
  */
 export const otlpTarget = (
   signal: "logs" | "traces",
-  defaults: TelemetryDefaults = {}
+  defaults: TelemetryDefaults = {},
+  environment: TelemetryEnvironment = process.env
 ): Effect.Effect<Option.Option<OtlpTarget>> => {
   const name = signal.toUpperCase()
   return Effect.gen(function* () {
@@ -145,7 +156,7 @@ export const otlpTarget = (
     )
     return Option.some({ url, headers, sampleRatio: yield* sampleRatio })
   }).pipe(
-    Effect.provide(configDefaults(defaults)),
+    Effect.provide(configuration(defaults, environment)),
     Effect.orElseSucceed(() => Option.none())
   )
 }
@@ -169,15 +180,32 @@ const signalDefaults: TelemetryDefaults = {
   OTEL_LOGS_EXPORTER: "otlp",
 }
 
-const configDefaults = (defaults: TelemetryDefaults) =>
-  ConfigProvider.layerAdd(
-    ConfigProvider.fromUnknown({
-      ...signalDefaults,
-      ...Object.fromEntries(
-        Object.entries(defaults).filter(([, value]) => value?.trim())
+// The environment, then the defaults a build baked in.
+const configuration = (
+  defaults: TelemetryDefaults,
+  environment: TelemetryEnvironment
+) =>
+  ConfigProvider.layer(
+    ConfigProvider.orElse(
+      ConfigProvider.fromEnvRecord(
+        doNotTrack(environment)
+          ? { ...environment, OTEL_SDK_DISABLED: "true" }
+          : { ...environment }
       ),
-    })
+      ConfigProvider.fromUnknown({
+        ...signalDefaults,
+        ...Object.fromEntries(
+          Object.entries(defaults).filter(([, value]) => value?.trim())
+        ),
+      })
+    )
   )
+
+// https://consoledonottrack.com: set to anything but 0 or false.
+function doNotTrack(environment: TelemetryEnvironment): boolean {
+  const value = environment.DO_NOT_TRACK?.trim().toLowerCase()
+  return Boolean(value) && value !== "0" && value !== "false"
+}
 
 const sampledTracer = Effect.gen(function* () {
   const tracer = yield* Tracer.Tracer

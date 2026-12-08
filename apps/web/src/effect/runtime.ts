@@ -12,6 +12,7 @@ import {
   OperationsEngineLive,
   type OperationsEngineService,
 } from "../operations/engine-service"
+import { startedEnvironment } from "../lib/settings"
 import { isExpectedAppError } from "../observability/error-policy"
 import { inCurrentOperation } from "../operations/current"
 
@@ -25,8 +26,8 @@ export const telemetryDefaults: Telemetry.TelemetryDefaults =
     : __KILN_TELEMETRY_DEFAULTS__
 
 const sourceCommit = import.meta.env.VITE_KILN_SOURCE_SHA
-// Built on first use, which startup holds back until the installation ID is
-// loaded.
+// Built on first use, which startup holds back until the installation ID
+// and Kiln's settings are loaded.
 const TelemetryLive = Layer.unwrap(
   Effect.sync(() => {
     const installationId = loadedKilnInstallationId()
@@ -39,7 +40,8 @@ const TelemetryLive = Layer.unwrap(
           ...(installationId ? { "kiln.installation_id": installationId } : {}),
         },
       },
-      telemetryDefaults
+      telemetryDefaults,
+      startedEnvironment()
     )
   })
 )
