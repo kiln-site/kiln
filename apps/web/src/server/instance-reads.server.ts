@@ -24,12 +24,14 @@ import {
 } from "@/effect/instance-ids"
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { promiseEffect } from "@/effect/promise"
+import type { Asker } from "@/operations/operation"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { getAppDirectoryHandler } from "@/server/app-access"
 import { readAppGitHubSource } from "@/server/app-deployments.server"
 import { readInfraServerDirectory } from "@/server/infra-directory.server"
+import { cliDomain, instanceDomains } from "@/server/instance-domains.server"
 import {
   InstanceInventorySourceLive,
   readInstanceInventory,
@@ -261,19 +263,50 @@ export const locateReadableInstance = Effect.fn("Instances.locate")(function* (
   return target
 })
 
-// How long an App's info waits on its Relay's volumes, well inside the
-// CLI's own wait for the answer.
-const appVolumesWait = "5 seconds"
+// How long info waits on what it asks its Relay for beyond what its kind
+// needs, an App's volumes and an instance's domains, well inside the CLI's
+// own wait for the answer.
+const detailsWait = "5 seconds"
+
+// Its domains, as `domains list` lists them: what it is is known without
+// them, so a Relay that can't say soon leaves them unknown rather than
+// holding up the rest, and so does someone who may not read its network.
+const domainsOf = (
+  asker: Asker,
+  kind: ResourceKind,
+  target: { readonly id: string; readonly relayId: string },
+  details: boolean
+) =>
+  details
+    ? instanceDomains(asker, {
+        id: target.id,
+        kind,
+        relayId: target.relayId,
+      }).pipe(
+        Effect.timeout(detailsWait),
+        Effect.map((domains) => domains.map(cliDomain)),
+        Effect.catch((cause) =>
+          cause instanceof PermissionDeniedError
+            ? Effect.succeed(null)
+            : Effect.logWarning(
+                "An instance's domains couldn't be read",
+                cause
+              ).pipe(Effect.as(null))
+        )
+      )
+    : Effect.succeed(null)
 
 /**
  * One instance a person may read, by its ID alone, as its kind shows it.
- * Without `storage`, an App's volumes, which ask its Relay, are left out.
+ * Without `details`, what asks its Relay for more than its kind needs is
+ * left out: its domains and an App's volumes.
  */
 export const readInstanceInfo = Effect.fn("Instances.info")(function* (
-  user: AuthenticatedUser,
+  asker: Asker,
   id: string,
-  options: { readonly storage: boolean }
+  options: { readonly details: boolean }
 ) {
+  const user = asker.person
   const target = yield* locateReadableInstance(user, id)
   const notFound = new InstanceNotFoundError({ id })
   // The group it is in, as its Info page names it: anyone who may read a
@@ -288,8 +321,12 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
       : null
   switch (target.kind) {
     case "server": {
-      const workspace = yield* promiseEffect(() =>
-        readServerWorkspace(user, id)
+      const [workspace, domains] = yield* Effect.all(
+        [
+          promiseEffect(() => readServerWorkspace(user, id)),
+          domainsOf(asker, "server", target, options.details),
+        ],
+        { concurrency: "unbounded" }
       )
       const server =
         workspace.status === "found" ? workspace.snapshot.instances[0] : null
@@ -327,6 +364,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
               sampledAt: server.resources.sampledAt,
             }
           : null,
+        domains,
       }
     }
     case "app": {
@@ -335,39 +373,44 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
       )).find((row) => row.id === id)
       if (!app) return yield* notFound
       const where = { appId: id, relayId: app.relayId }
-      const [{ detail, relayApp }, source, volumes] = yield* Effect.all(
-        [
-          observeApp(user, { id, relayId: app.relayId }),
-          promiseEffect(() => readAppGitHubSource(user, where)),
-          // What it is is known without them: a Relay that can't say
-          // soon, or doesn't know yet which volumes its Apps name, leaves
-          // them unknown rather than holding up the rest or showing too few.
-          // Given up on, it stops asking, so it holds none of the Relay's
-          // requests.
-          options.storage
-            ? Effect.tryPromise({
-                try: (signal) => appVolumesFor(user, where, signal),
-                catch: (cause) => cause,
-              }).pipe(
-                Effect.timeout(appVolumesWait),
-                Effect.map(({ referencesKnown, volumes }) =>
-                  referencesKnown
-                    ? volumes.map((volume) => ({
-                        id: volume.id,
-                        name: volume.name,
-                        sizeBytes: volume.sizeBytes,
-                      }))
-                    : null
-                ),
-                Effect.tapError((cause) =>
-                  Effect.logWarning("An App's volumes couldn't be read", cause)
-                ),
-                Effect.orElseSucceed(() => null)
-              )
-            : Effect.succeed(null),
-        ],
-        { concurrency: "unbounded" }
-      )
+      const [{ detail, relayApp }, source, domains, volumes] =
+        yield* Effect.all(
+          [
+            observeApp(user, { id, relayId: app.relayId }),
+            promiseEffect(() => readAppGitHubSource(user, where)),
+            domainsOf(asker, "app", target, options.details),
+            // What it is is known without them: a Relay that can't say
+            // soon, or doesn't know yet which volumes its Apps name, leaves
+            // them unknown rather than holding up the rest or showing too few.
+            // Given up on, it stops asking, so it holds none of the Relay's
+            // requests.
+            options.details
+              ? Effect.tryPromise({
+                  try: (signal) => appVolumesFor(user, where, signal),
+                  catch: (cause) => cause,
+                }).pipe(
+                  Effect.timeout(detailsWait),
+                  Effect.map(({ referencesKnown, volumes }) =>
+                    referencesKnown
+                      ? volumes.map((volume) => ({
+                          id: volume.id,
+                          name: volume.name,
+                          sizeBytes: volume.sizeBytes,
+                        }))
+                      : null
+                  ),
+                  Effect.tapError((cause) =>
+                    Effect.logWarning(
+                      "An App's volumes couldn't be read",
+                      cause
+                    )
+                  ),
+                  Effect.orElseSucceed(() => null)
+                )
+              : Effect.succeed(null),
+          ],
+          { concurrency: "unbounded" }
+        )
       return {
         kind: "app" as const,
         id,
@@ -394,19 +437,25 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
             : null,
         source,
         volumes,
+        domains,
       }
     }
     case "database": {
-      const database = (yield* promiseEffect(() =>
-        readManagedDatabaseDirectory(user)
-      )).find((row) => row.id === id)
+      const [directory, detail, domains] = yield* Effect.all(
+        [
+          promiseEffect(() => readManagedDatabaseDirectory(user)),
+          observe(user, [
+            {
+              reference: { kind: "database", relayId: target.relayId, id },
+              view: "detail",
+            },
+          ]).pipe(Effect.map((results) => results.get(`database:${id}`))),
+          domainsOf(asker, "database", target, options.details),
+        ],
+        { concurrency: "unbounded" }
+      )
+      const database = directory.find((row) => row.id === id)
       if (!database) return yield* notFound
-      const detail = (yield* observe(user, [
-        {
-          reference: { kind: "database", relayId: database.relayId, id },
-          view: "detail",
-        },
-      ])).get(`database:${id}`)
       const relayDatabase =
         detail && "value" in detail && detail.value.kind === "database"
           ? detail.value.data
@@ -424,6 +473,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         databaseName: database.databaseName,
         limits: relayDatabase?.limits ?? null,
         diskUsedBytes: relayDatabase?.diskUsedBytes ?? null,
+        domains,
       }
     }
     case "gateway":

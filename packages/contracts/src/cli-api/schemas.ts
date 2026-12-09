@@ -161,6 +161,59 @@ const CliLimits = Schema.Struct({
   diskBytes: Bytes,
 })
 
+// An instance's domains: a game server's join addresses and web routes, an
+// App's web routes and its own address, a database's public names, as
+// `domains list` and `info` answer them.
+
+/** Whether a web route's hostname's www counterpart redirects or serves. */
+export const CliDomainWww = Schema.Literals(WEB_ROUTE_WWW_MODES)
+
+export const CliDomainRedirect = Schema.Struct({
+  to: Schema.String,
+  // 301 rather than 302.
+  permanent: Schema.Boolean,
+  // The request's path and query follow the destination's.
+  preservePath: Schema.Boolean,
+})
+
+// A web route's fields are named as a Kiln file's `routes` name them, so
+// one listed copies into the file under the same names.
+export const CliDomain = Schema.Struct({
+  hostname: Schema.String,
+  // A game server's join address, a web route, a database's public name,
+  // or an App's own generated address that no web route answers on yet.
+  use: Schema.Literals(["join", "web", "database", "unrouted"]),
+  // Its instance's primary address; a database has none.
+  primary: Schema.Boolean,
+  // How its DNS stands; null where Hearth has no DNS record for its name,
+  // as for one under no domain connected to Kiln.
+  status: Schema.NullOr(Schema.String),
+  // The port a web route reaches; null for a redirect.
+  targetPort: Schema.NullOr(Schema.Number),
+  // The port a database's public names are reached at.
+  port: Schema.NullOr(Schema.Number),
+  // The service an App's web route reaches; null for a redirect.
+  service: Schema.NullOr(Schema.String),
+  // The path a web route answers on; null for every path.
+  path: Schema.NullOr(Schema.String),
+  // Why its DNS last failed.
+  error: Schema.NullOr(Schema.String),
+  // Whether its record goes through Cloudflare's proxy (false: DNS only);
+  // null where Kiln keeps no record of its own for it.
+  proxied: Schema.NullOr(Schema.Boolean),
+  // A web route's label, empty when it has none. This and the rest are
+  // null for anything but a web route.
+  name: Schema.NullOr(Schema.String),
+  www: Schema.NullOr(CliDomainWww),
+  // Whether plain HTTP redirects to HTTPS, rather than being served too.
+  httpsRedirect: Schema.NullOr(Schema.Boolean),
+  // Whether its path is taken off before the request reaches the port.
+  stripPrefix: Schema.NullOr(Schema.Boolean),
+  // Where it sends its visitors instead of a port.
+  redirect: Schema.NullOr(CliDomainRedirect),
+})
+export type CliDomain = typeof CliDomain.Type
+
 // The group it is in, or null for none.
 const GroupRef = Schema.NullOr(Schema.Struct({ id: InstanceId, name: Name }))
 
@@ -194,6 +247,10 @@ export const CliInstanceInfo = Schema.Union([
         sampledAt: Timestamp,
       })
     ),
+    // Its domains, as `domains list` lists them; null when they couldn't
+    // be read, as for someone who may not read its network, or when the
+    // request skipped them.
+    domains: Schema.NullOr(Schema.Array(CliDomain)),
   }),
   Schema.Struct({
     kind: Schema.Literal("app"),
@@ -228,6 +285,10 @@ export const CliInstanceInfo = Schema.Union([
         })
       )
     ),
+    // Its domains, as `domains list` lists them; null when they couldn't
+    // be read, as for someone who may not read its network, or when the
+    // request skipped them.
+    domains: Schema.NullOr(Schema.Array(CliDomain)),
   }),
   Schema.Struct({
     kind: Schema.Literal("database"),
@@ -243,6 +304,10 @@ export const CliInstanceInfo = Schema.Union([
     limits: Schema.NullOr(CliLimits),
     // Its data volume's size when its Relay last measured it.
     diskUsedBytes: Bytes,
+    // Its domains, as `domains list` lists them; null when they couldn't
+    // be read, as for someone who may not read its network, or when the
+    // request skipped them.
+    domains: Schema.NullOr(Schema.Array(CliDomain)),
   }),
   Schema.Struct({
     kind: Schema.Literal("tunnel"),
@@ -1443,11 +1508,8 @@ export const CliBackupDeleted = Schema.Struct({
   relayAccepted: Schema.Boolean,
 })
 
-// An instance's domains: a game server's join addresses and web routes, an
-// App's web routes and its own address, a database's public names.
-
-/** Whether a web route's hostname's www counterpart redirects or serves. */
-export const CliDomainWww = Schema.Literals(WEB_ROUTE_WWW_MODES)
+// What a change to an instance's domains takes; the domains themselves are
+// `CliDomain`, above.
 
 /** The label a web route is shown with beside its hostname. */
 export const CliDomainLabel = Schema.String.check(
@@ -1462,51 +1524,6 @@ export const CliDomainRedirectTo = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(WEB_ROUTE_REDIRECT_MAX_LENGTH)
 )
-
-export const CliDomainRedirect = Schema.Struct({
-  to: Schema.String,
-  // 301 rather than 302.
-  permanent: Schema.Boolean,
-  // The request's path and query follow the destination's.
-  preservePath: Schema.Boolean,
-})
-
-// A web route's fields are named as a Kiln file's `routes` name them, so
-// one listed copies into the file under the same names.
-export const CliDomain = Schema.Struct({
-  hostname: Schema.String,
-  // A game server's join address, a web route, a database's public name,
-  // or an App's own generated address that no web route answers on yet.
-  use: Schema.Literals(["join", "web", "database", "unrouted"]),
-  // Its instance's primary address; a database has none.
-  primary: Schema.Boolean,
-  // How its DNS stands; null where Hearth has no DNS record for its name,
-  // as for one under no domain connected to Kiln.
-  status: Schema.NullOr(Schema.String),
-  // The port a web route reaches; null for a redirect.
-  targetPort: Schema.NullOr(Schema.Number),
-  // The port a database's public names are reached at.
-  port: Schema.NullOr(Schema.Number),
-  // The service an App's web route reaches; null for a redirect.
-  service: Schema.NullOr(Schema.String),
-  // The path a web route answers on; null for every path.
-  path: Schema.NullOr(Schema.String),
-  // Why its DNS last failed.
-  error: Schema.NullOr(Schema.String),
-  // Whether its record goes through Cloudflare's proxy (false: DNS only);
-  // null where Kiln keeps no record of its own for it.
-  proxied: Schema.NullOr(Schema.Boolean),
-  // A web route's label, empty when it has none. This and the rest are
-  // null for anything but a web route.
-  name: Schema.NullOr(Schema.String),
-  www: Schema.NullOr(CliDomainWww),
-  // Whether plain HTTP redirects to HTTPS, rather than being served too.
-  httpsRedirect: Schema.NullOr(Schema.Boolean),
-  // Whether its path is taken off before the request reaches the port.
-  stripPrefix: Schema.NullOr(Schema.Boolean),
-  // Where it sends its visitors instead of a port.
-  redirect: Schema.NullOr(CliDomainRedirect),
-})
 
 export const CliDomains = Schema.Struct({ domains: Schema.Array(CliDomain) })
 

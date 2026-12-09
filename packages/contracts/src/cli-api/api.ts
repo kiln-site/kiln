@@ -163,8 +163,9 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
   HttpApiEndpoint.get("info", "/instances/:id", {
     params: instance,
     // `skip` leaves out what asks its Relay for more than its kind needs:
-    // an App's volumes, then null. What a verb checks its kind with.
-    query: { storage: Schema.optionalKey(Schema.Literal("skip")) },
+    // its domains and an App's volumes, then null. What a verb checks its
+    // kind with.
+    query: { details: Schema.optionalKey(Schema.Literal("skip")) },
     success: CliInstanceInfo,
   }),
   HttpApiEndpoint.post("power", "/instances/:id/power", {

@@ -2,6 +2,7 @@ import {
   CPU_LIMIT_MILLIS_PER_CORE,
   CliListKind,
   isInstanceId,
+  type CliDomain,
   type CliInstanceInfo,
   type CliInstanceRow,
 } from "@workspace/contracts"
@@ -125,7 +126,7 @@ export const expectKind = Effect.fn("cli.instances.expectKind")(function* (
   // Only its kind: nothing more of its Relay holds up the verb.
   const found = yield* api.instances.info({
     params: { id },
-    query: { storage: "skip" },
+    query: { details: "skip" },
   })
   if (found.kind !== kind) return yield* wrongKind(found, kind, verb)
 })
@@ -150,6 +151,7 @@ function describe(info: CliInstanceInfo): string {
         `Brick: ${info.brickId ?? info.brickSource ?? "unknown"}`,
         `Connect: ${info.connectAddress}`,
         ...(info.publicAddress ? [`Public: ${info.publicAddress}`] : []),
+        ...domainLines(info.domains),
         ...limitLines(info.limits),
         ...(info.resources
           ? [
@@ -191,6 +193,7 @@ function describe(info: CliInstanceInfo): string {
               `Deploy on push: ${info.source.autoDeploy ? "on" : "off"}`,
             ]
           : []),
+        ...domainLines(info.domains),
         ...volumeLines(info.volumes),
       ])
     case "database":
@@ -203,6 +206,7 @@ function describe(info: CliInstanceInfo): string {
         `Image: ${info.image}`,
         `Database: ${info.databaseName}`,
         `Created: ${info.createdAt}`,
+        ...domainLines(info.domains),
         ...(info.limits ? limitLines(info.limits) : []),
         ...(info.diskUsedBytes === null
           ? []
@@ -241,6 +245,38 @@ function groupLine(
   group: { readonly id: string; readonly name: string } | null
 ): Array<string> {
   return group ? [`Group: ${group.name} (${group.id})`] : []
+}
+
+// Its domains, a line each, with where each goes; the rest of each is
+// `kiln domains list`'s.
+function domainLines(domains: ReadonlyArray<CliDomain> | null): Array<string> {
+  if (domains === null) return ["Domains: unknown, as they couldn't be read"]
+  if (domains.length === 0) return ["Domains: none"]
+  return ["Domains:", ...domains.map((domain) => `  ${domainLine(domain)}`)]
+}
+
+// "ingest.example.com → collector:4318 (primary)".
+function domainLine(domain: CliDomain): string {
+  const at = `${domain.hostname}${domain.path ?? ""}`
+  const where = domain.redirect
+    ? ` → ${domain.redirect.to}`
+    : domain.use === "database" && domain.port !== null
+      ? `:${domain.port}`
+      : domain.targetPort !== null
+        ? ` → ${domain.service ? `${domain.service}:` : "port "}${domain.targetPort}`
+        : ""
+  const notes = [
+    ...(domain.primary ? ["primary"] : []),
+    ...(domain.redirect ? ["redirect"] : []),
+    ...(domain.use === "join" ? ["join"] : []),
+    ...(domain.use === "unrouted" ? ["unrouted"] : []),
+    ...(domain.status === "pending" ||
+    domain.status === "error" ||
+    domain.status === "removing"
+      ? [`DNS ${domain.status}`]
+      : []),
+  ]
+  return `${at}${where}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`
 }
 
 // The volumes an App uses, each with its size; what it mounts, and where,

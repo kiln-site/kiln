@@ -1,5 +1,6 @@
 import {
   instanceNouns,
+  type CliDomain,
   NO_ROUTE_PATH,
   primaryWebRoute,
   relaySubject,
@@ -100,6 +101,31 @@ export interface InstanceDomain {
   /** A web route's options, as the route dialog shows them; null else. */
   readonly route: WebRouteOptions | null
 }
+
+/** A domain as the CLI answers it, a web route's options among its own. */
+export const cliDomain = (domain: InstanceDomain): CliDomain => ({
+  hostname: domain.hostname,
+  use: domain.use,
+  primary: domain.primary,
+  status: domain.status,
+  targetPort: domain.targetPort,
+  port: domain.port,
+  service: domain.service,
+  path: domain.path,
+  error: domain.error,
+  proxied: domain.proxied,
+  name: domain.route?.name ?? null,
+  www: domain.route?.www ?? null,
+  httpsRedirect: domain.route?.httpsRedirect ?? null,
+  stripPrefix: domain.route?.stripPrefix ?? null,
+  redirect: domain.route?.redirect
+    ? {
+        to: domain.route.redirect.to,
+        permanent: domain.route.redirect.permanent,
+        preservePath: domain.route.redirect.preservePath,
+      }
+    : null,
+})
 
 /** What a web route takes beside where it answers and what it reaches. */
 export interface WebRouteOptions {
