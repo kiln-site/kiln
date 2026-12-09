@@ -1433,6 +1433,41 @@ export const CliConsoleRequest = Schema.Struct({
 
 export const CliConsoleSent = Schema.Struct({ command: Schema.String })
 
+/**
+ * What an instance is doing, as a watch of it sends it: its state, and why,
+ * where its kind says. A game server's state is `running` once its Brick
+ * says it is ready, as Minecraft's "Done" line does; `startedAt` is when its
+ * current run started, so a run that began after a restart is told apart
+ * from the one before it. A state of null is one its Relay can't say now.
+ */
+export const CliInstanceStatus = Schema.Struct({
+  kind: Schema.Literals(["server", "app", "database", "gateway"]),
+  id: InstanceId,
+  name: Name,
+  state: State,
+  // What it was asked to be, for a kind that keeps one (a game server).
+  desiredState: State,
+  // Words its Relay wrote for it, such as a failure's cause.
+  reason: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(Timestamp),
+  readyAt: Schema.NullOr(Timestamp),
+  // An App's.
+  deployment: Schema.NullOr(
+    Schema.Struct({
+      state: Schema.String,
+      startedAt: Timestamp,
+      finishedAt: Schema.NullOr(Timestamp),
+    })
+  ),
+  containers: Schema.NullOr(
+    Schema.Struct({ total: Schema.Number, running: Schema.Number })
+  ),
+})
+export type CliInstanceStatus = typeof CliInstanceStatus.Type
+
+// The most one status takes, encoded.
+export const cliInstanceStatusMaxBytes = 64 * 1024
+
 /** A file's text, up to the 2 MiB a Relay edits. */
 export const CliFileWriteRequest = Schema.Struct({
   path: CliFilePath.check(Schema.isMinLength(1)),

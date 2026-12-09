@@ -180,6 +180,7 @@ import {
 } from "@/server/instance-domains.server"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
+import { isWatched, watchInstanceStatus } from "@/server/instance-watch.server"
 import {
   cliLogLine,
   followedLog,
@@ -553,6 +554,19 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
             Effect.succeed({ deleted: false, continuing: true })
           )
         )
+      }).pipe(refusals)
+    )
+    .handle("watch", ({ params }) =>
+      Effect.gen(function* () {
+        const target = yield* located(params.id)
+        if (!isWatched(target)) {
+          return yield* lacks(
+            target,
+            (subject) =>
+              `${subject} has no state of its own; watch one of its gateways`
+          )
+        }
+        return yield* watchInstanceStatus(yield* person, target)
       }).pipe(refusals)
     )
 )
