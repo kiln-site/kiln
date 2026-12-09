@@ -12,7 +12,6 @@ import {
   Mail,
   MailCheck,
   MailX,
-  ShieldAlert,
   ShieldCheck,
   SquareArrowOutUpRight,
   Trash2,
@@ -39,6 +38,11 @@ import {
   DropdownMenuTrigger,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
 import { Skeleton } from "@workspace/ui/components/skeleton"
 import { showToast } from "@workspace/ui/components/sonner"
 import {
@@ -181,7 +185,7 @@ function ProfileSkeleton() {
           <Skeleton className="h-3.5 w-72 max-w-full" />
         </div>
       </div>
-      <div className="border-b px-5 py-3">
+      <div className="flex min-h-12 items-center border-b px-5">
         <Skeleton className="h-4 w-96 max-w-full" />
       </div>
       <Skeleton className="m-5 flex-1" />
@@ -203,7 +207,6 @@ function ProfileContent({
     <>
       <ProfileHeader profile={profile} onAction={setNested} />
       <AccountFacts profile={profile} onAction={setNested} />
-      <AccountNotice profile={profile} />
       <InstancesTable profile={profile} />
       {nested === "access" ? (
         <UserAccessDialog userId={user.id} platform onClose={closeNested} />
@@ -473,8 +476,9 @@ function ActionItem({
 }
 
 /**
- * When they joined and were last online, on one line that ends in signing
- * them out everywhere.
+ * When they joined, when they were last online, and how they sign in, on one
+ * line that always renders, so nothing below it moves. What their account
+ * needs, a claim link or manual verification, sits at its end.
  */
 function AccountFacts({
   profile,
@@ -485,7 +489,7 @@ function AccountFacts({
 }) {
   const { user, actions } = profile
   return (
-    <dl className="flex shrink-0 flex-wrap items-center gap-x-8 gap-y-2 border-b px-5 py-2.5">
+    <dl className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-8 gap-y-2 border-b px-5 py-2">
       <Fact label="Joined">
         <LocalDateTime dateOnly timestamp={user.createdAt} />
       </Fact>
@@ -498,26 +502,239 @@ function AccountFacts({
           "Never"
         )}
       </Fact>
-      {actions.signOut ? (
-        <div className="ml-auto">
-          <SignOutButton
-            allowance={actions.signOut}
-            onSelect={() => onAction("signOut")}
-          />
+      <SignInFact profile={profile} />
+      {actions.issueClaim === true ||
+      actions.verify === true ||
+      actions.signOut ? (
+        <div className="ml-auto flex items-center gap-2">
+          {actions.issueClaim === true ? <ClaimLinkButton user={user} /> : null}
+          {actions.verify === true ? <VerifyButton user={user} /> : null}
+          {actions.signOut ? (
+            <SignOutButton
+              allowance={actions.signOut}
+              onSelect={() => onAction("signOut")}
+            />
+          ) : null}
         </div>
       ) : null}
     </dl>
   )
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function Fact({
+  label,
+  title,
+  tone,
+  children,
+}: {
+  label: string
+  /** The full story, when the value only fits its short form. */
+  title?: string
+  tone?: "warn" | "danger"
+  children: ReactNode
+}) {
   return (
-    <div className="flex min-w-0 items-baseline gap-2">
+    <div className="flex min-w-0 items-baseline gap-2" title={title}>
       <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground">
         {label}
       </dt>
-      <dd className="type-control-sm min-w-0 truncate">{children}</dd>
+      <dd
+        className={cn(
+          "type-control-sm min-w-0 truncate",
+          tone === "warn" && "text-amber-700 dark:text-amber-300",
+          tone === "danger" && "text-destructive"
+        )}
+      >
+        {children}
+      </dd>
     </div>
+  )
+}
+
+/** Whether they can sign in: disabled, not set up, unverified, or how they're verified. */
+function SignInFact({ profile }: { profile: UserProfile }) {
+  const { user } = profile
+  if (user.status === "disabled") {
+    const by = profile.statusChangedByName
+      ? `by ${profile.statusChangedByName}`
+      : null
+    const until = user.statusExpiresAt
+      ? `until ${utcTimestamp(user.statusExpiresAt)}`
+      : null
+    return (
+      <Fact
+        label="Disabled"
+        tone="danger"
+        title={[
+          [
+            "Disabled",
+            by,
+            user.statusChangedAt ? utcTimestamp(user.statusChangedAt) : null,
+          ]
+            .filter(Boolean)
+            .join(" "),
+          until,
+          user.statusReason ? `“${user.statusReason}”` : null,
+        ]
+          .filter(Boolean)
+          .join("\n")}
+      >
+        {user.statusReason
+          ? `“${user.statusReason}”`
+          : [by, until].filter(Boolean).join(", ") || "Yes"}
+      </Fact>
+    )
+  }
+  if (!user.hasCredential)
+    return (
+      <Fact
+        label="Sign-in"
+        tone="warn"
+        title="They haven't set up a password or passkey yet. A claim link lets them, and verifies their account."
+      >
+        Not set up
+      </Fact>
+    )
+  const ways = [
+    user.emailVerifiedAt && "Email",
+    user.manuallyVerifiedAt && "Manually",
+    user.legacyVerificationRecordedAt && "Legacy trust",
+  ].filter(Boolean)
+  if (!ways.length)
+    return (
+      <Fact
+        label="Verified"
+        tone="warn"
+        title="They can't use Kiln until their account is verified."
+      >
+        Not yet
+      </Fact>
+    )
+  return (
+    <Fact
+      label="Verified"
+      title={[
+        user.emailVerifiedAt &&
+          `Email verified ${utcTimestamp(user.emailVerifiedAt)}`,
+        user.manuallyVerifiedAt &&
+          `Manually verified ${utcTimestamp(user.manuallyVerifiedAt)}`,
+        user.legacyVerificationRecordedAt &&
+          `Legacy trust recorded ${utcTimestamp(user.legacyVerificationRecordedAt)}; original method unknown`,
+      ]
+        .filter(Boolean)
+        .join("\n")}
+    >
+      {ways.join(" + ")}
+    </Fact>
+  )
+}
+
+/**
+ * A claim link in a popover, so the page stays put. Issuing one stops any
+ * earlier link from working, so opening the popover never issues one by
+ * itself; the link stays to copy again until it expires or the dialog closes.
+ */
+function ClaimLinkButton({ user }: { user: ManagedUser }) {
+  const client = useQueryClient()
+  // Controlled, so opening it re-renders and checks the link's expiry.
+  const [open, setOpen] = useState(false)
+  const claim = useMutation({
+    mutationFn: () => issueAccountClaim({ data: { userId: user.id } }),
+    onSuccess: () => invalidateUsers(client),
+  })
+  const link =
+    claim.data && Date.parse(claim.data.expiresAt) > Date.now()
+      ? claim.data
+      : undefined
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="outline" size="sm">
+          <Link2 />
+          {link ? "View claim link" : "Issue claim link"}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-96 space-y-3">
+        <div className="space-y-1">
+          <p className="type-card-title">Claim link</p>
+          <p className="type-support text-muted-foreground">
+            Opening it lets {user.name} set a password or passkey, and verifies
+            their account.
+          </p>
+        </div>
+        {link ? (
+          <div className="space-y-1.5">
+            <div className="flex gap-2">
+              <Input
+                readOnly
+                aria-label={`Claim link for ${user.email}`}
+                value={link.claimUrl}
+                onFocus={(event) => event.currentTarget.select()}
+                className="font-mono text-xs"
+              />
+              <Button
+                variant="outline"
+                onClick={() => copyWithToast(link.claimUrl, "Claim link")}
+              >
+                <Copy />
+                Copy
+              </Button>
+            </div>
+            <p className="type-meta text-muted-foreground">
+              Works once. Expires {utcTimestamp(link.expiresAt)}.
+            </p>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            <p className="type-meta min-w-0 flex-1 text-muted-foreground">
+              {claim.data
+                ? "That link expired. A new one stops any earlier link from working."
+                : "Issuing a link stops any earlier one from working."}
+            </p>
+            <Button
+              size="sm"
+              disabled={claim.isPending}
+              onClick={() => claim.mutate()}
+            >
+              {claim.isPending ? "Issuing…" : "Issue link"}
+            </Button>
+          </div>
+        )}
+        {claim.error ? (
+          <p role="alert" className="type-support text-destructive">
+            {claim.error.message}
+          </p>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Trusts their account by hand, without the emailed check. */
+function VerifyButton({ user }: { user: ManagedUser }) {
+  const client = useQueryClient()
+  const verify = useMutation({
+    mutationFn: () => manuallyVerifyUser({ data: { userId: user.id } }),
+    onSuccess: () => {
+      showToast({
+        type: "success",
+        message: `${user.name} verified manually`,
+      })
+      invalidateUsers(client)
+    },
+    onError: (error) => showToast({ type: "error", message: error.message }),
+  })
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      disabled={verify.isPending}
+      title="Trust their account without the emailed check"
+      onClick={() => verify.mutate()}
+    >
+      <UserCheck />
+      Verify manually
+    </Button>
   )
 }
 
@@ -540,160 +757,6 @@ function SignOutButton({
       </TooltipTrigger>
       <TooltipContent side="bottom">{allowance}</TooltipContent>
     </Tooltip>
-  )
-}
-
-/**
- * Why their account is held back, when it is: disabled, or waiting to be
- * verified or claimed, with the fix beside it.
- */
-function AccountNotice({ profile }: { profile: UserProfile }) {
-  const { user, actions } = profile
-  if (user.status === "disabled")
-    return (
-      <Notice icon={Ban} tone="danger">
-        <p className="font-medium">
-          Disabled
-          {profile.statusChangedByName
-            ? ` by ${profile.statusChangedByName}`
-            : ""}
-          {user.statusChangedAt ? ` ${utcTimestamp(user.statusChangedAt)}` : ""}
-          {user.statusExpiresAt
-            ? `, until ${utcTimestamp(user.statusExpiresAt)}`
-            : ""}
-        </p>
-        {user.statusReason ? (
-          <p className="text-muted-foreground">“{user.statusReason}”</p>
-        ) : null}
-      </Notice>
-    )
-  if (actions.verify || actions.issueClaim)
-    return <VerifyNotice user={user} actions={actions} />
-  return null
-}
-
-const noticeTones = {
-  danger: "border-destructive/25 bg-destructive/5 [&>svg]:text-destructive",
-  warn: "border-amber-500/25 bg-amber-500/5 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300",
-} as const
-
-function Notice({
-  icon: Icon,
-  tone,
-  children,
-  aside,
-}: {
-  icon: LucideIcon
-  tone: keyof typeof noticeTones
-  children: ReactNode
-  aside?: ReactNode
-}) {
-  return (
-    <div
-      className={cn(
-        "type-support flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-5 py-2.5",
-        noticeTones[tone]
-      )}
-    >
-      <Icon aria-hidden className="size-4 shrink-0 self-start" />
-      <div className="min-w-0 flex-1 basis-56">{children}</div>
-      {aside ? <div className="flex shrink-0 gap-2">{aside}</div> : null}
-    </div>
-  )
-}
-
-// Verifying by hand and issuing a claim link, for an account that needs them.
-function VerifyNotice({
-  user,
-  actions,
-}: {
-  user: ManagedUser
-  actions: UserProfile["actions"]
-}) {
-  const client = useQueryClient()
-  const [claim, setClaim] = useState<{
-    claimUrl: string
-    expiresAt: string
-  } | null>(null)
-  const mutation = useMutation({
-    mutationFn: async (action: "verify" | "claim") => {
-      if (action === "verify")
-        await manuallyVerifyUser({ data: { userId: user.id } })
-      else setClaim(await issueAccountClaim({ data: { userId: user.id } }))
-      return action
-    },
-    onSuccess: (action) => {
-      showToast({
-        type: "success",
-        message:
-          action === "claim"
-            ? "Claim link created"
-            : `${user.name} verified manually`,
-      })
-      invalidateUsers(client)
-    },
-    onError: (error) => showToast({ type: "error", message: error.message }),
-  })
-  return (
-    <Notice
-      icon={ShieldAlert}
-      tone="warn"
-      aside={
-        <>
-          {actions.verify === true ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={mutation.isPending}
-              onClick={() => mutation.mutate("verify")}
-            >
-              <UserCheck />
-              Verify manually
-            </Button>
-          ) : null}
-          {actions.issueClaim === true ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={mutation.isPending}
-              onClick={() => mutation.mutate("claim")}
-            >
-              <Link2 />
-              Issue claim link
-            </Button>
-          ) : null}
-        </>
-      }
-    >
-      <p>
-        {user.hasCredential
-          ? "They can't use Kiln until their account is verified."
-          : "They haven't set up a password or passkey yet. A claim link lets them, and verifies their account."}
-      </p>
-      {claim ? (
-        <div className="mt-2 space-y-1.5">
-          <div className="flex gap-2">
-            <Input
-              readOnly
-              aria-label={`Claim link for ${user.email}`}
-              value={claim.claimUrl}
-              className="h-8 font-mono text-xs"
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => copyWithToast(claim.claimUrl, "Claim link")}
-            >
-              <Copy />
-              Copy
-            </Button>
-          </div>
-          <p className="type-meta text-muted-foreground">
-            Works once. Expires {utcTimestamp(claim.expiresAt)}.
-          </p>
-        </div>
-      ) : null}
-    </Notice>
   )
 }
 
