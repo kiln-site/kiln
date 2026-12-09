@@ -3,9 +3,9 @@ import { Effect, Metric } from "effect"
 /**
  * How full the Relay's shared capacity is: the control requests Hearth sends
  * and the work they start, folder-size scans, file cursors, direct transfers,
- * terminals, connections and consoles. Every user of a Relay shares these, so they show when one
- * caller is crowding out the rest. Labels stay to the Relay and small fixed
- * sets, never users, paths, or request IDs.
+ * terminals, connections and consoles. Every user of a Relay shares these,
+ * so they show when one caller is crowding out the rest. Labels stay to the
+ * Relay and small fixed sets, never users, paths, or request IDs.
  */
 export interface RelayCapacity {
   readonly control: ControlCapacity
