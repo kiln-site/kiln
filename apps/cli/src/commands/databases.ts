@@ -12,7 +12,13 @@ import * as NodeStream from "@effect/platform-node/NodeStream"
 import { Duration, Effect, Sink, Stdio, Stream } from "effect"
 import { Argument, Command } from "effect/cli"
 
-import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import {
+  AnswersWhenDone,
+  asking,
+  Hearth,
+  longRequest,
+  RequestTimeout,
+} from "../api.js"
 import {
   commandError,
   exitCodes,
@@ -278,6 +284,7 @@ export const importDump = Command.make(
         })
         .pipe(
           Effect.provideService(RequestTimeout, importRequest),
+          Effect.provideService(AnswersWhenDone, true),
           Effect.mapError((cause) => importUnsettled(id, cause))
         )
       return answer(imported, (result) =>
