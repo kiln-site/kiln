@@ -403,6 +403,29 @@ describe("kiln", () => {
   )
 
   it.effect(
+    "never asks to delete, move or change the mode of the files' top folder, or a path out of them",
+    () =>
+      Effect.gen(function* () {
+        const done = { status: 200, body: { paths: [] } }
+        for (const args of [
+          ["delete", ID, ".", "--recursive"],
+          ["delete", ID, "logs", "./", "--recursive"],
+          ["delete", ID, "../outside"],
+          ["delete", ID, "/etc"],
+          ["move", ID, ".", "old"],
+          ["move", ID, "world", "../world"],
+          ["mkdir", ID, "a/../../b"],
+          ["chmod", ID, "755", "."],
+          ["chmod", ID, "4755", "start.sh"],
+        ]) {
+          const refused = yield* kiln(["files", ...args, ...auth], done)
+          assert.strictEqual(refused.exitCode, 2, args.join(" "))
+          assert.lengthOf(refused.requests, 0, args.join(" "))
+        }
+      })
+  )
+
+  it.effect(
     "counts only what a mount mounts as its source, beside its service and access",
     () =>
       Effect.gen(function* () {

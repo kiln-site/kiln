@@ -19,7 +19,11 @@ import { Server, utils, type Connection } from "ssh2"
 import { afterEach, beforeEach } from "vite-plus/test"
 
 import type { KilnSession } from "./config.js"
-import { downloadSftpFileEffect, uploadSftpFileEffect } from "./sftp.js"
+import {
+  chmodSftpEffect,
+  downloadSftpFileEffect,
+  uploadSftpFileEffect,
+} from "./sftp.js"
 
 const root = "/srv/kiln/instances/test/root"
 const session: KilnSession = {
@@ -165,8 +169,17 @@ describe("CLI SFTP transfers", () => {
           session,
         })
       )
+      const chmod = await Effect.runPromiseExit(
+        chmodSftpEffect({
+          connection: relay.connection,
+          mode: 0o755,
+          remotePaths: ["start.sh", remotePath],
+          session,
+        })
+      )
       assert.strictEqual(defectCode(upload), "invalid_arguments", remotePath)
       assert.strictEqual(defectCode(download), "invalid_arguments", remotePath)
+      assert.strictEqual(defectCode(chmod), "invalid_arguments", remotePath)
     }
     assert.strictEqual(relay.clients.length, 0)
   })
