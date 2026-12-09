@@ -68,6 +68,7 @@ export const ResourcePicker = memo(function ResourcePicker({
   onPrevious,
   hasPrevious,
   trigger,
+  align = "end",
 }: {
   resources: Array<Resource>
   selected: AccessScope | null
@@ -82,6 +83,7 @@ export const ResourcePicker = memo(function ResourcePicker({
   onPrevious?: () => void
   hasPrevious?: boolean
   trigger?: ReactNode
+  align?: "start" | "end"
 }) {
   const [open, setOpen] = useState(false)
   const [searchValue, setSearchValue] = useState("")
@@ -96,7 +98,7 @@ export const ResourcePicker = memo(function ResourcePicker({
         )}
       </PopoverTrigger>
       <PopoverContent
-        align="end"
+        align={align}
         className="w-[min(32rem,calc(100vw-2rem))] p-1.5"
       >
         <Command shouldFilter={false}>
