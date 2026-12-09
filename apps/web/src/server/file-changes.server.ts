@@ -3,8 +3,11 @@ import {
   isRelayFileRoot,
   relayControlDeadlineMs,
   relayFileContentSchema,
+  relayFileMutationInputSchema,
+  relayFileMutationResultSchema,
   relayRemoteFileUploadResultSchema,
   relayRemoteFileUploadSchema,
+  type RelayFileMutationInput,
   type RelaySaveFileInput,
 } from "@workspace/contracts"
 import { Effect } from "effect"
@@ -88,7 +91,7 @@ export const fileOperation = <
 /**
  * Saves one file's text, as the editor does: up to the 2 MiB the Relay
  * edits, unless it changed since `expectedModifiedAt`. One that isn't there
- * yet is created, in a folder that must be.
+ * yet is created, with any folders it needs.
  */
 export const saveFile = fileOperation({
   name: "files.save",
@@ -150,6 +153,40 @@ export const uploadFileFromUrl = fileOperation({
       data.instanceId
     )
     return uploaded
+  },
+})
+
+type FileChange = Omit<FileTarget, "path"> & RelayFileMutationInput
+
+/**
+ * Renames, moves, deletes, duplicates, archives or unarchives files, or
+ * makes a folder, as the Files page's actions do. Deleting takes the
+ * permission to delete files; the rest, to change them.
+ */
+export const changeFiles = fileOperation({
+  name: "files.change",
+  doing: "Changing files here",
+  access: (input: FileChange) =>
+    input.operation === "delete" ? "delete" : "write",
+  run: async (_user, data: FileChange, subject) => {
+    const relay = await instanceRelay(data.relayId)
+    const input = relayFileMutationInputSchema.parse(data)
+    const response = await relayFetch(
+      relay,
+      `/v1/instances/${encodeURIComponent(data.instanceId)}/file-mutations`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      undefined,
+      subject
+    )
+    const result = relayFileMutationResultSchema.parse(await response.json())
+    await runAppEffect(
+      "relay.tree.invalidate",
+      invalidateRelayCache(relayCachePolicy.tree(relay.id, data.instanceId))
+    )
+    return result
   },
 })
 

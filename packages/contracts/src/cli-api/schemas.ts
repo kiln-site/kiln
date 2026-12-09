@@ -1499,6 +1499,49 @@ export const CliFileUploaded = Schema.Struct({
   modifiedAt: Timestamp,
 })
 
+// A file or folder to change: inside its files, never their top folder.
+const CliFileTarget = CliFilePath.check(Schema.isMinLength(1))
+
+/**
+ * Files and folders to delete, in the instance's own files or one of its
+ * volumes. A folder that isn't empty is deleted only with `recursive`.
+ */
+export const CliFilesDeleteRequest = Schema.Struct({
+  paths: Schema.Array(CliFileTarget).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(500)
+  ),
+  recursive: Schema.Boolean,
+  volume: Schema.optionalKey(CliVolumeName),
+})
+
+export const CliFilesDeleted = Schema.Struct({
+  paths: Schema.Array(Schema.String),
+})
+
+/** A folder, with any folders above it that aren't there yet. */
+export const CliFolderRequest = Schema.Struct({
+  path: CliFileTarget,
+  volume: Schema.optionalKey(CliVolumeName),
+})
+
+export const CliFolderMade = Schema.Struct({ path: Schema.String })
+
+/**
+ * Moves or renames a file or folder to a path nothing is at, making the
+ * folders it goes in.
+ */
+export const CliFileMoveRequest = Schema.Struct({
+  from: CliFileTarget,
+  to: CliFileTarget,
+  volume: Schema.optionalKey(CliVolumeName),
+})
+
+export const CliFileMoved = Schema.Struct({
+  from: Schema.String,
+  to: Schema.String,
+})
+
 /**
  * Backs up one target, as `GET /backups/targets` names it: a game server's
  * or a database's ID, or a Relay's for its Kiln platform, to a destination
