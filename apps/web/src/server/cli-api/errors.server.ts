@@ -77,6 +77,7 @@ export function cliRefusal(cause: unknown): CliError | null {
     return new CliRelayUnavailable({
       message: "The Relay answered in a way Hearth couldn't read.",
       retryable: false,
+      reason: "relay_failed",
     })
   }
   switch (tagOf(cause)) {
@@ -234,6 +235,7 @@ export function cliRelayFailure(cause: unknown): CliError | null {
   return new CliRelayUnavailable({
     message: "The Relay could not complete the request.",
     retryable: cause.retryable ?? false,
+    reason: "relay_failed",
     ...(cause.requestId ? { detail: `Relay request ${cause.requestId}` } : {}),
   })
 }

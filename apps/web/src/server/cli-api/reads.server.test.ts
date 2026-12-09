@@ -767,6 +767,8 @@ describeMysql("what the CLI API lets a caller read", () => {
             _tag: "CliRelayUnavailable",
             detail: "Relay request relay-request-3",
             message: "The Relay could not complete the request.",
+            // Reached, and failed it: not a Relay that can't be reached.
+            reason: "relay_failed",
           })
           assert.notInclude(broken.text, "/srv/kiln")
           assert.notInclude(broken.text, "EIO")
