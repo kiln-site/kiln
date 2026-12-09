@@ -13,7 +13,10 @@ import { forkAppWorker } from "@/effect/runtime"
  * `relay.container.*`, which is where the database and cache report.
  */
 export interface HearthHeldMemory {
-  /** Realtime and account-status streams subscribed to Hearth's changes. */
+  /**
+   * Listeners subscribed to Hearth's realtime changes: browsers' realtime,
+   * account-status and terminal streams, and Hearth's own workers.
+   */
   readonly realtimeSubscriptions: number
   /** Desktop sockets open between browsers and Relays through Hearth. */
   readonly desktopSockets: number
@@ -29,7 +32,7 @@ const cpuTime = Metric.counter("hearth.cpu.time", {
 
 const realtimeSubscriptions = Metric.gauge("hearth.realtime.subscriptions", {
   description:
-    "Realtime and account-status streams subscribed to Hearth's changes",
+    "Listeners subscribed to Hearth's realtime changes: browser streams and Hearth's own workers",
   attributes: { unit: "{subscription}" },
 })
 const desktopSockets = Metric.gauge("hearth.desktop.connections", {
