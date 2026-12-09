@@ -3,6 +3,10 @@ import { Duration, Predicate, Schema, SchemaIssue } from "effect"
 import { CliError as ParseError } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
+// Read only when an error is told, so the cycle through `kinds.ts`, which
+// makes errors of its own, never reads either before it is defined.
+import { instanceKinds, listKinds } from "./kinds.js"
+
 /**
  * How the CLI exits, a format scripts depend on: keep each code's meaning.
  */
@@ -99,8 +103,10 @@ export function parseErrorMessage(error: ParseError.CliError): string {
         : `This command takes ${error.arguments.length} arguments fewer than it was given.`
     case "UnrecognizedOption":
       return `Unknown flag${flagName(error.option)}${within(error.command)}.${suggesting(error.suggestions)}`
-    case "UnknownSubcommand":
-      return `Unknown command${within(error.parent)}.${suggesting(error.suggestions)}`
+    case "UnknownSubcommand": {
+      const elsewhere = commandElsewhere(error.subcommand, error.parent ?? [])
+      return `Unknown command${within(error.parent)}.${elsewhere ? ` Did you mean \`${elsewhere}\`?` : suggesting(error.suggestions)}`
+    }
     case "MissingOption":
       return `--${error.option} is required.`
     case "MissingArgument":
@@ -128,6 +134,85 @@ const within = (command: ReadonlyArray<string> | undefined) =>
 
 const suggesting = (suggestions: ReadonlyArray<string>) =>
   suggestions.length > 0 ? ` Did you mean ${suggestions.join(" or ")}?` : ""
+
+// Commands people guess for one instance, and the command each is, after
+// `kiln` or a kind noun (`kiln server`). Only a word found here is shown:
+// it is the CLI's own, and quotes nothing else that was typed.
+const instanceGuesses: Record<string, string> = {
+  start: "power <id> start",
+  stop: "power <id> stop",
+  restart: "power <id> restart",
+  reboot: "power <id> restart",
+  kill: "power <id> kill",
+  rm: "delete <id>",
+  remove: "delete <id>",
+  destroy: "delete <id>",
+  status: "info <id>",
+  show: "info <id>",
+  inspect: "info <id>",
+  describe: "info <id>",
+  redeploy: "deploy <id>",
+  rebuild: "deploy <id>",
+  mv: "rename <id> <name>",
+  resize: "limits <id>",
+  tail: "logs <id> --follow",
+  exec: "console <id> <command>",
+  run: "console <id> <command>",
+  send: "console <id> <command>",
+  rcon: "console <id> <command>",
+}
+
+// Commands people guess after `kiln` alone.
+const topLevelGuesses: Record<string, string> = {
+  ls: "list",
+  ps: "list",
+  upload: "files upload <id> <source>",
+  download: "files download <id> <path>",
+  read: "files read <id> <path>",
+  cat: "files read <id> <path>",
+  write: "files write <id> <path>",
+  create: "servers create <relay-id> <brick> --name <name>",
+  new: "servers create <relay-id> <brick> --name <name>",
+}
+
+// What a kind noun (`kiln server`) offers beyond every kind's verbs.
+const kindOnly: Record<string, ReadonlyArray<string>> = {
+  console: ["server"],
+}
+
+/**
+ * The command a word typed where no command is called lives at, as
+ * `restart` is `kiln power <id> restart`: under a kind noun, that noun's
+ * own where it has one, and under a kind's list, the generic one.
+ */
+function commandElsewhere(
+  typed: string,
+  parent: ReadonlyArray<string>
+): string | null {
+  const word = typed.toLowerCase()
+  if (!Object.hasOwn(instanceGuesses, word)) {
+    return parent.length <= 1 && Object.hasOwn(topLevelGuesses, word)
+      ? `kiln ${topLevelGuesses[word]}`
+      : null
+  }
+  const command = instanceGuesses[word]!
+  const [noun] = parent.slice(1)
+  if (parent.length === 2 && noun && isOneOf(instanceKinds, noun)) {
+    // One the noun's kind lacks has nothing to point to.
+    const only = kindOnly[command.split(" ")[0]!]
+    return only === undefined || only.includes(noun)
+      ? `kiln ${noun} ${command}`
+      : null
+  }
+  // Under a kind's list (`kiln servers`), or `kiln` alone.
+  return parent.length <= 1 ||
+    (noun !== undefined && isOneOf(Object.values(listKinds), noun))
+    ? `kiln ${command}`
+    : null
+}
+
+const isOneOf = (words: ReadonlyArray<string>, word: string) =>
+  words.includes(word)
 
 /**
  * Why a request to Hearth gave up: no answer within `timeout`. What it asked
