@@ -60,7 +60,11 @@ import {
   resumeBrowserAccountSession,
   signOutBrowserAccountSession,
 } from "@/server/browser-accounts"
-import { getActiveSessions, revokeActiveSession } from "@/server/sessions"
+import {
+  getActiveSessions,
+  revokeActiveSession,
+  revokeAllSessions,
+} from "@/server/sessions"
 import type { AccountSessionSummary } from "@/effect/account-sessions"
 
 const accountDateFormatter = new Intl.DateTimeFormat(undefined, {
@@ -956,7 +960,9 @@ function PasskeysPanel({ email }: { email: string }) {
     setPending("add")
     const confirmation = await recoverPromise(
       () =>
-        rotateSession(() => authClient.passwordConfirmation.confirm({ password })),
+        rotateSession(() =>
+          authClient.passwordConfirmation.confirm({ password })
+        ),
       (cause) => failedAuthResult(cause, "Could not confirm your password")
     )
     if (confirmation.error) {
@@ -1305,7 +1311,10 @@ function SessionsPanel({ enabled }: { enabled: boolean }) {
   async function logoutEverywhere() {
     setLoggingOut(true)
     const revokeResult = await recoverPromise(
-      () => authClient.revokeSessions(),
+      async () => {
+        await revokeAllSessions({ data: {} })
+        return { error: null }
+      },
       (cause) => failedAuthResult(cause, "Could not log out every session")
     )
     if (revokeResult.error) {

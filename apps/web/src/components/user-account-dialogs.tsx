@@ -19,6 +19,7 @@ import {
   decideResourceInvitation,
   updateResourceAccess,
 } from "@/server/resource-access"
+import { revokeAllSessions } from "@/server/sessions"
 import { getUserAccess, setUserStatus, type ManagedUser } from "@/server/users"
 
 // The confirmations a person's account changes take, from the Users table's
@@ -174,6 +175,66 @@ export function UserStatusDialog({
             onClick={() => update.mutate()}
           >
             {enabled ? "Disable account" : "Enable account"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// The same sign-out as Log out everywhere in a person's own settings.
+export function SignOutSessionsDialog({
+  user,
+  onClose,
+}: {
+  user: ManagedUser
+  onClose: () => void
+}) {
+  const client = useQueryClient()
+  const signOut = useMutation({
+    mutationFn: () => revokeAllSessions({ data: { userId: user.id } }),
+    onSuccess: ({ revoked }) => {
+      invalidateUsers(client)
+      showToast({
+        type: revoked ? "success" : "info",
+        message: revoked
+          ? `${user.name} is signed out everywhere`
+          : `${user.name} had no sessions left`,
+      })
+      onClose()
+    },
+    onError: (error) => showToast({ type: "error", message: error.message }),
+  })
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !signOut.isPending) onClose()
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Sign {user.name} out everywhere?</DialogTitle>
+          <DialogDescription>
+            Every browser they&apos;re signed in on is signed out, and what
+            those sessions opened on Relays closes. They can sign in again right
+            away; disable their account to stop that.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={signOut.isPending}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={signOut.isPending}
+            onClick={() => signOut.mutate()}
+          >
+            {signOut.isPending ? "Signing out…" : "Sign out everywhere"}
           </Button>
         </DialogFooter>
       </DialogContent>

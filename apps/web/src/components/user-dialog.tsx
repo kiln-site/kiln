@@ -8,6 +8,7 @@ import {
   Copy,
   EllipsisVertical,
   KeyRound,
+  LogOut,
   Link2,
   Mail,
   MailCheck,
@@ -63,6 +64,7 @@ import type { IdentityStatusPresentation } from "@/components/identity-name"
 import { instanceKindIcons } from "@/components/instance-kind-icon"
 import { InstanceKindCounts } from "@/components/instance-kind-counts"
 import { ConfirmDialog } from "@/components/network/network-page"
+import { LocalDateTime } from "@/components/local-date-time"
 import { RedactedText } from "@/components/redacted-text"
 import { RelativeTime } from "@/components/relative-time"
 import { StatusIndicator } from "@/components/status-indicator"
@@ -72,6 +74,7 @@ import {
   AcceptInvitationsDialog,
   invalidateUsers,
   RemoveUserDialog,
+  SignOutSessionsDialog,
   UserStatusDialog,
 } from "@/components/user-account-dialogs"
 import {
@@ -96,7 +99,7 @@ import {
   type UserProfileResource,
 } from "@/server/users"
 
-type Nested = "access" | "status" | "remove" | "accept"
+type Nested = "access" | "status" | "remove" | "accept" | "signOut"
 
 /**
  * One person: who they are, what they reach, how they sign in, and quick
@@ -199,7 +202,7 @@ function ProfileContent({
   return (
     <>
       <ProfileHeader profile={profile} onAction={setNested} />
-      <AccountFacts profile={profile} />
+      <AccountFacts profile={profile} onAction={setNested} />
       <AccountNotice profile={profile} />
       <InstancesTable profile={profile} />
       {nested === "access" ? (
@@ -214,6 +217,8 @@ function ProfileContent({
         />
       ) : nested === "accept" ? (
         <AcceptInvitationsDialog user={user} onClose={closeNested} />
+      ) : nested === "signOut" ? (
+        <SignOutSessionsDialog user={user} onClose={closeNested} />
       ) : null}
     </>
   )
@@ -285,24 +290,6 @@ function ProfileHeader({
               value={user.email}
               className="-mx-1 -my-0.5 min-w-0 truncate px-1 py-0.5 font-mono"
             />
-            <span className="hidden shrink-0 items-center gap-1.5 @[19rem]:inline-flex">
-              <WorkspaceMetaSeparator />
-              {user.lastActiveAt ? (
-                <>
-                  <span>Last active</span>
-                  <RelativeTime timestamp={Date.parse(user.lastActiveAt)} />
-                </>
-              ) : (
-                <span>
-                  {user.hasCredential ? "Not signed in" : "Hasn't signed in"}
-                </span>
-              )}
-            </span>
-            <span className="hidden shrink-0 items-center gap-1.5 @[24rem]:inline-flex">
-              <WorkspaceMetaSeparator />
-              <span>Added</span>
-              <RelativeTime timestamp={Date.parse(user.createdAt)} />
-            </span>
           </div>
         </div>
       </div>
@@ -491,9 +478,19 @@ const signInMethodLabels: Record<string, string> = {
   google: "Google",
 }
 
-/** How they sign in and are verified, as one quiet row of facts. */
-function AccountFacts({ profile }: { profile: UserProfile }) {
-  const { security } = profile
+/**
+ * Their account at a glance, in two lines: when they joined, were last
+ * online, and their sessions (with signing them out); then how they sign in
+ * and were verified.
+ */
+function AccountFacts({
+  profile,
+  onAction,
+}: {
+  profile: UserProfile
+  onAction: (action: Nested) => void
+}) {
+  const { user, security, actions } = profile
   const methods = security.signInMethods.map(
     (method) => signInMethodLabels[method] ?? nounLabel(method)
   )
@@ -502,72 +499,127 @@ function AccountFacts({ profile }: { profile: UserProfile }) {
     : null
   const verified = verification(profile)
   return (
-    <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-2 border-b px-5 py-3 sm:flex sm:flex-wrap sm:items-baseline sm:gap-x-8">
-      <Fact
-        label="Sign-in"
-        value={
-          [...methods, ...(passkeys ? [passkeys] : [])].join(", ") ||
-          "Not set up"
-        }
-      />
-      <Fact
-        label="Two-factor"
-        value={security.twoFactorEnabled ? "On" : "Off"}
-        tone={security.twoFactorEnabled ? "good" : undefined}
-      />
+    <dl className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-3 border-b px-5 py-3 sm:grid-cols-3 sm:gap-y-2">
+      <Fact label="Joined">
+        <LocalDateTime dateOnly timestamp={user.createdAt} />
+      </Fact>
+      <Fact label="Last online">
+        {user.lastActiveAt ? (
+          <RelativeTime timestamp={Date.parse(user.lastActiveAt)} />
+        ) : user.hasCredential ? (
+          "Not signed in"
+        ) : (
+          "Never"
+        )}
+      </Fact>
       <Fact
         label="Sessions"
-        value={
-          security.activeSessions ? `${security.activeSessions} active` : "None"
+        aside={
+          actions.signOut ? (
+            <SignOutButton
+              allowance={actions.signOut}
+              onSelect={() => onAction("signOut")}
+            />
+          ) : null
         }
-      />
+      >
+        {security.activeSessions ? `${security.activeSessions} active` : "None"}
+      </Fact>
+      <Fact label="Sign-in">
+        {[...methods, ...(passkeys ? [passkeys] : [])].join(", ") ||
+          "Not set up"}
+      </Fact>
+      <Fact
+        label="Two-factor"
+        tone={security.twoFactorEnabled ? "good" : undefined}
+      >
+        {security.twoFactorEnabled ? "On" : "Off"}
+      </Fact>
       <Fact
         label="Verified"
-        value={verified.value}
         title={verified.detail}
         tone={verified.value === "No" ? "warn" : undefined}
-      />
+      >
+        {verified.value}
+      </Fact>
     </dl>
   )
 }
 
+// Stacked on phones; beside its label, in columns that line up, above.
 function Fact({
   label,
-  value,
+  children,
+  aside,
   title,
   tone,
 }: {
   label: string
-  value: string
+  children: ReactNode
+  aside?: ReactNode
   title?: string | null
   tone?: "good" | "warn"
 }) {
   return (
-    <div className="flex min-w-0 items-baseline gap-2">
-      <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground">
+    <div className="flex min-w-0 flex-col gap-0.5 sm:min-h-6 sm:flex-row sm:items-center sm:gap-2">
+      <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground sm:w-[5.5rem]">
         {label}
       </dt>
       <dd
         className={cn(
-          "type-control-sm min-w-0 truncate",
+          "type-control-sm flex min-w-0 items-center gap-1.5",
           tone === "good" && "text-emerald-700 dark:text-emerald-300",
           tone === "warn" && "text-amber-700 dark:text-amber-300"
         )}
       >
-        {title ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span tabIndex={0} className="cursor-default outline-none">
-                {value}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{title}</TooltipContent>
-          </Tooltip>
-        ) : (
-          value
-        )}
+        <span className={cn("min-w-0 truncate", aside && "shrink-0")}>
+          {title ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={0} className="cursor-default outline-none">
+                  {children}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{title}</TooltipContent>
+            </Tooltip>
+          ) : (
+            children
+          )}
+        </span>
+        {aside}
       </dd>
     </div>
+  )
+}
+
+/** Signs them out everywhere, or greyed out with why it can't. */
+function SignOutButton({
+  allowance,
+  onSelect,
+}: {
+  allowance: UserActionAllowance
+  onSelect: () => void
+}) {
+  if (allowance === true)
+    return (
+      <Button variant="outline" size="xs" onClick={onSelect}>
+        <LogOut />
+        Sign out
+      </Button>
+    )
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {/* A disabled button gets no pointer events, so the tooltip hangs on its wrapper. */}
+        <span className="inline-flex" tabIndex={0}>
+          <Button variant="outline" size="xs" disabled aria-label={allowance}>
+            <LogOut />
+            Sign out
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{allowance}</TooltipContent>
+    </Tooltip>
   )
 }
 

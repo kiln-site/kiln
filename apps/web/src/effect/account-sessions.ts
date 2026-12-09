@@ -4,8 +4,8 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Database } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 import {
-  advanceAuthorizationRevisionEffect,
-  enabledRelayTargetsEffect,
+  advanceSubjectAcrossEnabledRelaysEffect,
+  type AuthorizationRevisionChange,
 } from "@/lib/authorization-revision"
 
 interface AccountSessionRow extends RowDataPacket {
@@ -56,27 +56,65 @@ export const listAccountSessionsEffect = Effect.fn("auth.sessions.list")(
   }
 )
 
-export const revokeAccountSessionEffect = Effect.fn("auth.sessions.revoke")(
-  function* (userId: string, sessionId: string) {
+export interface RevokedSessions extends AuthorizationRevisionChange {
+  sessionIds: Array<string>
+}
+
+/**
+ * Ends one of a person's sessions, or all of them, and advances their
+ * revision so Relays drop what those sessions opened. Null when there was
+ * none to end. Callers wake delivery and announce the ended sessions after
+ * it commits (`announceRevokedSessions`).
+ */
+const revokeSessionsEffect = (
+  span: string,
+  userId: string,
+  sessionId: string | null
+) =>
+  Effect.gen(function* () {
     const database = yield* Database
-    return yield* database.transaction("auth.sessions.revoke", (transaction) =>
+    return yield* database.transaction(span, (transaction) =>
       Effect.gen(function* () {
-        const result = yield* transaction.execute(
-          `DELETE FROM ${databaseTable("session")}
-              WHERE id = ? AND userId = ?`,
-          [sessionId, userId]
+        const match = sessionId === null ? "" : " AND id = ?"
+        const params = sessionId === null ? [userId] : [userId, sessionId]
+        const sessions = yield* transaction.queryRows<ActiveSessionRow>(
+          `SELECT id FROM ${databaseTable("session")}
+            WHERE userId = ?${match} FOR UPDATE`,
+          params
         )
-        if (result.affectedRows === 0) return null
-        const targets = yield* enabledRelayTargetsEffect(transaction, {
-          kind: "login_session",
-          loginSessionId: sessionId,
-        })
-        return yield* advanceAuthorizationRevisionEffect(transaction, {
-          targets,
+        if (!sessions.length) return null
+        yield* transaction.execute(
+          `DELETE FROM ${databaseTable("session")} WHERE userId = ?${match}`,
+          params
+        )
+        const sessionIds = sessions.map((session) => session.id)
+        const change = yield* advanceSubjectAcrossEnabledRelaysEffect(
+          transaction,
           userId,
-        })
+          sessionIds.map((loginSessionId) => ({
+            kind: "login_session" as const,
+            loginSessionId,
+          }))
+        )
+        return { ...change, sessionIds } satisfies RevokedSessions
       })
     )
+  })
+
+export const revokeAccountSessionEffect = Effect.fn("auth.sessions.revoke")(
+  function* (userId: string, sessionId: string) {
+    return yield* revokeSessionsEffect(
+      "auth.sessions.revoke",
+      userId,
+      sessionId
+    )
+  }
+)
+
+/** Signs a person out everywhere. */
+export const revokeAccountSessionsEffect = Effect.fn("auth.sessions.revokeAll")(
+  function* (userId: string) {
+    return yield* revokeSessionsEffect("auth.sessions.revokeAll", userId, null)
   }
 )
 

@@ -507,6 +507,8 @@ export interface UserProfile {
     verify?: UserActionAllowance
     issueClaim?: UserActionAllowance
     acceptInvitations?: UserActionAllowance
+    /** Signing them out of every session, while they have one. */
+    signOut?: UserActionAllowance
     remove?: UserActionAllowance
   }
 }
@@ -621,6 +623,13 @@ export async function getUserProfileHandler(
       ...(isAccountVerified(row) ? {} : { verify: true as const }),
       ...(user.hasCredential ? {} : { issueClaim: true as const }),
       ...(invitations ? { acceptInvitations: true as const } : {}),
+      ...(Number(row.activeSessions)
+        ? {
+            signOut: self
+              ? "Use Log out everywhere in your account settings"
+              : (true as const),
+          }
+        : {}),
       remove: self
         ? "You can't remove yourself"
         : user.access.owned

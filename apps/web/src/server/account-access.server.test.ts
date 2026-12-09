@@ -12,10 +12,11 @@ import type { AuthenticatedUser } from "@/lib/auth-session"
 import { runOperation } from "@/operations/operation"
 import {
   approveCliAuthorizationOperation,
+  revokeAccountSessionsOperation,
   revokeCliCredentialOperation,
 } from "@/server/account-access.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertUser } from "@/test/seed"
+import { insertRows, insertUser, selectRows } from "@/test/seed"
 
 // Before the imports below load Better Auth, which reads it.
 vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
@@ -45,6 +46,23 @@ const seedPeople = (...ids: ReadonlyArray<string>) =>
       yield* insertUser(id, { manuallyVerifiedAt: verifiedAt })
     }
   })
+
+const insertSession = (id: string, userId: string) =>
+  insertRows("session", {
+    id,
+    token: `token-${id}`,
+    userId,
+    expiresAt: new Date(now + 60_000),
+    createdAt: new Date(now - 60_000),
+    updatedAt: new Date(now - 60_000),
+  })
+
+const remainingSessions = selectRows<{ id: string }>("session").pipe(
+  Effect.map((rows) => rows.map((row) => row.id))
+)
+
+const signOutEverywhere = (user: AuthenticatedUser, userId: string) =>
+  runOperation(revokeAccountSessionsOperation, { userId }, { user })
 
 const requestCli = issueCliDeviceCodeEffect({
   baseUrl: new URL("https://hearth.example.test"),
@@ -94,6 +112,40 @@ describeMysql("account access operations", () => {
         )
         assert.isDefined(revoked)
       })
+    )
+
+    it.effect(
+      "only the person or a platform administrator signs them out everywhere",
+      () =>
+        Effect.gen(function* () {
+          yield* seedPeople("alice", "bob", "root")
+          yield* insertSession("alice-laptop", "alice")
+          yield* insertSession("alice-phone", "alice")
+          yield* insertSession("bob-laptop", "bob")
+
+          const refused = yield* signOutEverywhere(person("bob"), "alice").pipe(
+            Effect.flip
+          )
+          assert.include(String(refused), "Platform administrator required")
+          assert.sameMembers(yield* remainingSessions, [
+            "alice-laptop",
+            "alice-phone",
+            "bob-laptop",
+          ])
+
+          const byAdmin = yield* signOutEverywhere(
+            person("root", "admin"),
+            "alice"
+          )
+          assert.sameMembers(byAdmin?.sessionIds ?? [], [
+            "alice-laptop",
+            "alice-phone",
+          ])
+          assert.sameMembers(yield* remainingSessions, ["bob-laptop"])
+
+          yield* signOutEverywhere(person("bob"), "bob")
+          assert.deepStrictEqual(yield* remainingSessions, [])
+        })
     )
   })
 })
