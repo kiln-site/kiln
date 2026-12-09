@@ -279,3 +279,82 @@ describe("kiln power --wait", () => {
     })
   )
 })
+
+describe("kiln console --wait", () => {
+  const logLine = (text: string) => ({
+    timestamp: "2026-12-09T10:00:00.000Z",
+    level: "info",
+    text,
+  })
+
+  // A console that answers the command only to whoever follows it when
+  // the command arrives, as a Relay's does, then stays open.
+  const relayConsole = () => {
+    const followers: Array<ReturnType<typeof streamed>> = []
+    return {
+      answer:
+        (reply: ReadonlyArray<string>) =>
+        (request: HttpClientRequest.HttpClientRequest): Reply => {
+          if (pathOf(request) === `/instances/${ID}/console`) {
+            for (const follower of followers) {
+              follower.send(
+                ...reply.map((text) => ({ type: "line", line: logLine(text) }))
+              )
+            }
+            return { status: 200, body: { command: "plugins" } }
+          }
+          const follower = streamed()
+          follower.send({
+            type: "history",
+            lines: [logLine("before the command")],
+            truncated: true,
+          })
+          followers.push(follower)
+          return { stream: follower.body }
+        },
+    }
+  }
+
+  it.effect("prints what follows the command, up to --until", () =>
+    Effect.gen(function* () {
+      const result = yield* kiln(
+        ["console", ID, "plugins", "--until", "^Plugins \\("],
+        relayConsole().answer([
+          "[Server] Bukkit Plugins:",
+          "Plugins (2): Alpha, Beta",
+          "after the match",
+        ])
+      )
+      assert.strictEqual(result.exitCode, 0, result.stderr)
+      assert.strictEqual(
+        result.stdout,
+        "[Server] Bukkit Plugins:\nPlugins (2): Alpha, Beta\n"
+      )
+    })
+  )
+
+  it.effect("stops once it goes quiet, or times out short of --until", () =>
+    Effect.gen(function* () {
+      const quiet = yield* kilnOverTime(
+        ["console", ID, "plugins", "--wait", "--json"],
+        relayConsole().answer(["Plugins (0):"])
+      )
+      assert.strictEqual(quiet.exitCode, 0, quiet.stderr)
+      assert.deepStrictEqual(JSON.parse(quiet.stdout), {
+        command: "plugins",
+        lines: [logLine("Plugins (0):")],
+        ended: "quiet",
+      })
+
+      const unmatched = yield* kilnOverTime(
+        ["console", ID, "plugins", "--until", "Done", "--json"],
+        relayConsole().answer(["Plugins (0):"])
+      )
+      assert.strictEqual(unmatched.exitCode, 6)
+      assert.deepStrictEqual(JSON.parse(unmatched.stdout).lines, [
+        logLine("Plugins (0):"),
+      ])
+      assert.strictEqual(JSON.parse(unmatched.stderr).error.code, "timeout")
+    })
+  )
+})
