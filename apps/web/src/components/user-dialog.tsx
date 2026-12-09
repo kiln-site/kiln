@@ -59,12 +59,15 @@ import {
   DataTableToolbar,
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
+import type { IdentityStatusPresentation } from "@/components/identity-name"
 import { instanceKindIcons } from "@/components/instance-kind-icon"
 import { InstanceKindCounts } from "@/components/instance-kind-counts"
 import { ConfirmDialog } from "@/components/network/network-page"
 import { RedactedText } from "@/components/redacted-text"
 import { RelativeTime } from "@/components/relative-time"
+import { StatusIndicator } from "@/components/status-indicator"
 import { UserAccessDialog } from "@/components/user-access-dialog"
+import { WorkspaceMetaSeparator } from "@/components/workspace-header"
 import {
   AcceptInvitationsDialog,
   invalidateUsers,
@@ -167,17 +170,18 @@ export const UserDialog = memo(function UserDialog({
 
 function ProfileSkeleton() {
   return (
-    <div className="flex flex-1 flex-col gap-4 p-5" aria-label="Loading user">
-      <div className="flex items-center gap-4">
-        <Skeleton className="size-14 rounded-full" />
+    <div className="flex flex-1 flex-col" aria-label="Loading user">
+      <div className="flex min-h-20 items-center gap-3.5 border-b px-5 py-3">
+        <Skeleton className="size-10 rounded-md" />
         <div className="flex-1 space-y-2">
-          <Skeleton className="h-5 w-40" />
-          <Skeleton className="h-4 w-56" />
+          <Skeleton className="h-5 w-48" />
+          <Skeleton className="h-3.5 w-72 max-w-full" />
         </div>
       </div>
-      <Skeleton className="h-8 w-72" />
-      <Skeleton className="h-14 w-full" />
-      <Skeleton className="w-full flex-1" />
+      <div className="border-b px-5 py-3">
+        <Skeleton className="h-4 w-96 max-w-full" />
+      </div>
+      <Skeleton className="m-5 flex-1" />
     </div>
   )
 }
@@ -215,20 +219,17 @@ function ProfileContent({
   )
 }
 
-const stateTone: Record<ManagedUser["state"], string> = {
-  active:
-    "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  pending:
-    "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  disabled: "border-destructive/30 bg-destructive/10 text-destructive",
+const stateStatus: Record<
+  ManagedUser["state"],
+  IdentityStatusPresentation["tone"]
+> = {
+  active: "success",
+  pending: "warning",
+  disabled: "danger",
 }
 
-const stateDot: Record<ManagedUser["state"], string> = {
-  active: "bg-emerald-400",
-  pending: "bg-amber-400",
-  disabled: "bg-destructive",
-}
-
+// Laid out like an instance's workspace header: name / role, a meta line,
+// and the actions on the right.
 function ProfileHeader({
   profile,
   onAction,
@@ -242,56 +243,67 @@ function ProfileHeader({
   return (
     // On phones the actions drop below the person, and close stays beside
     // their name.
-    <div className="flex shrink-0 flex-wrap items-start gap-x-4 gap-y-3 border-b py-4 pr-3 pl-5 sm:flex-nowrap sm:items-center">
-      <div className="flex min-w-0 flex-1 items-center gap-4">
-        <UserAvatar
-          name={user.name}
-          userId={user.id}
-          size="lg"
-          // The avatar's own size wins over a plain class.
-          className="size-14!"
-          fallbackClassName="text-lg"
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <DialogTitle className="truncate">{user.name}</DialogTitle>
+    <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-b py-3 pr-3 pl-5 sm:min-h-20 sm:flex-nowrap sm:py-2">
+      <div className="flex min-w-0 flex-1 items-center gap-3.5">
+        <UserAvatar name={user.name} userId={user.id} size="lg" />
+        <div className="@container min-w-0 flex-1">
+          <DialogTitle className="flex min-w-0 items-baseline gap-1.5 font-heading tracking-[-0.03em]">
+            <span className="min-w-0 truncate text-lg font-semibold text-foreground sm:text-xl">
+              {user.name}
+            </span>
+            <span className="shrink-0 text-border">/</span>
             <span
               className={cn(
-                "type-label inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2",
-                stateTone[user.state]
+                "shrink-0 text-sm font-medium text-muted-foreground sm:text-base",
+                user.role === "admin" && "text-primary-ink"
               )}
             >
-              <span
-                aria-hidden
-                className={cn("size-1.5 rounded-full", stateDot[user.state])}
-              />
-              {stateLabel(user)}
+              {roleLabel(user.role)}
             </span>
-            <RoleBadge user={user} />
-          </div>
+          </DialogTitle>
           <DialogDescription className="sr-only">
             Their account, what they can reach, and what you can change.
           </DialogDescription>
-          <RedactedText
-            label="email address"
-            value={user.email}
-            className="-mx-1 -my-1 max-w-full self-start truncate px-1 py-1 font-mono text-xs text-muted-foreground"
-          />
-          <p className="type-meta flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground">
-            <span>Added</span>
-            <RelativeTime timestamp={Date.parse(user.createdAt)} />
-            <span aria-hidden>·</span>
-            {user.lastActiveAt ? (
+          <div className="type-meta mt-0.5 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-muted-foreground">
+            <StatusIndicator
+              status={{
+                label: stateLabel(user),
+                tone: stateStatus[user.state],
+              }}
+            />
+            <WorkspaceMetaSeparator />
+            {user.invitedRole && user.role !== "admin" ? (
               <>
-                <span>Active</span>
-                <RelativeTime timestamp={Date.parse(user.lastActiveAt)} />
+                <span className="shrink-0">
+                  Invited as {roleLabel(user.invitedRole)}
+                </span>
+                <WorkspaceMetaSeparator />
               </>
-            ) : (
-              <span>
-                {user.hasCredential ? "Not signed in" : "Hasn't signed in yet"}
-              </span>
-            )}
-          </p>
+            ) : null}
+            <RedactedText
+              label="email address"
+              value={user.email}
+              className="-mx-1 -my-0.5 min-w-0 truncate px-1 py-0.5 font-mono"
+            />
+            <span className="hidden shrink-0 items-center gap-1.5 @[19rem]:inline-flex">
+              <WorkspaceMetaSeparator />
+              {user.lastActiveAt ? (
+                <>
+                  <span>Last active</span>
+                  <RelativeTime timestamp={Date.parse(user.lastActiveAt)} />
+                </>
+              ) : (
+                <span>
+                  {user.hasCredential ? "Not signed in" : "Hasn't signed in"}
+                </span>
+              )}
+            </span>
+            <span className="hidden shrink-0 items-center gap-1.5 @[24rem]:inline-flex">
+              <WorkspaceMetaSeparator />
+              <span>Added</span>
+              <RelativeTime timestamp={Date.parse(user.createdAt)} />
+            </span>
+          </div>
         </div>
       </div>
       <nav
@@ -357,28 +369,6 @@ function ProfileHeader({
         </DialogClose>
       </div>
     </div>
-  )
-}
-
-function RoleBadge({ user }: { user: ManagedUser }) {
-  const admin = user.role === "admin"
-  return (
-    <>
-      <Badge
-        variant="outline"
-        className={cn(
-          "shrink-0",
-          admin && "border-primary/40 text-primary-ink"
-        )}
-      >
-        {roleLabel(user.role)}
-      </Badge>
-      {user.invitedRole && !admin ? (
-        <Badge variant="outline" className="shrink-0 text-muted-foreground">
-          Invited as {roleLabel(user.invitedRole)}
-        </Badge>
-      ) : null}
-    </>
   )
 }
 
@@ -501,7 +491,7 @@ const signInMethodLabels: Record<string, string> = {
   google: "Google",
 }
 
-/** How they sign in and are verified, as one row of facts. */
+/** How they sign in and are verified, as one quiet row of facts. */
 function AccountFacts({ profile }: { profile: UserProfile }) {
   const { security } = profile
   const methods = security.signInMethods.map(
@@ -512,11 +502,13 @@ function AccountFacts({ profile }: { profile: UserProfile }) {
     : null
   const verified = verification(profile)
   return (
-    <dl className="grid shrink-0 grid-cols-2 border-b bg-background/25 sm:grid-cols-4 [&>div]:border-border/70 sm:[&>div:not(:last-child)]:border-r max-sm:[&>div:nth-child(-n+2)]:border-b max-sm:[&>div:nth-child(odd)]:border-r">
+    <dl className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-2 border-b px-5 py-3 sm:flex sm:flex-wrap sm:items-baseline sm:gap-x-8">
       <Fact
-        label="Signs in with"
-        value={methods.length ? methods.join(", ") : (passkeys ?? "Not set up")}
-        detail={methods.length ? passkeys : null}
+        label="Sign-in"
+        value={
+          [...methods, ...(passkeys ? [passkeys] : [])].join(", ") ||
+          "Not set up"
+        }
       />
       <Fact
         label="Two-factor"
@@ -532,7 +524,7 @@ function AccountFacts({ profile }: { profile: UserProfile }) {
       <Fact
         label="Verified"
         value={verified.value}
-        detail={verified.detail}
+        title={verified.detail}
         tone={verified.value === "No" ? "warn" : undefined}
       />
     </dl>
@@ -542,29 +534,39 @@ function AccountFacts({ profile }: { profile: UserProfile }) {
 function Fact({
   label,
   value,
-  detail,
+  title,
   tone,
 }: {
   label: string
   value: string
-  detail?: string | null
+  title?: string | null
   tone?: "good" | "warn"
 }) {
   return (
-    <div className="min-w-0 px-5 py-3">
-      <dt className="type-meta text-muted-foreground">{label}</dt>
+    <div className="flex min-w-0 items-baseline gap-2">
+      <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground">
+        {label}
+      </dt>
       <dd
         className={cn(
-          "mt-0.5 truncate text-sm font-medium",
+          "type-control-sm min-w-0 truncate",
           tone === "good" && "text-emerald-700 dark:text-emerald-300",
           tone === "warn" && "text-amber-700 dark:text-amber-300"
         )}
       >
-        {value}
+        {title ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span tabIndex={0} className="cursor-default outline-none">
+                {value}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{title}</TooltipContent>
+          </Tooltip>
+        ) : (
+          value
+        )}
       </dd>
-      {detail ? (
-        <dd className="type-meta truncate text-muted-foreground">{detail}</dd>
-      ) : null}
     </div>
   )
 }
