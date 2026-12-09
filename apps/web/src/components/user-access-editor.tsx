@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from "react"
+import { memo, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   ArrowLeft,
   Bookmark,
@@ -68,6 +68,8 @@ export interface AccessEditorTarget extends PermissionTarget {
   change?: "new" | "edited" | "revoke"
   /** They hold this access already; otherwise saving sends an invitation. */
   saved: boolean
+  /** Its permissions are still loading. */
+  loading?: boolean
 }
 
 /** Saved access marked for removal; saving revokes it. */
@@ -109,12 +111,12 @@ export const UserAccessEditor = memo(function UserAccessEditor({
   const active =
     targets.find((target) => target.key === activeKey) ?? targets[0]
   // Phones show the list or one resource. Picking or adding a resource opens
-  // it; the back button returns to the list.
+  // it; the back button, or removing it, returns to the list.
   const [listOpen, setListOpen] = useState(true)
   const [seenKey, setSeenKey] = useState(activeKey)
   if (seenKey !== activeKey) {
     setSeenKey(activeKey)
-    if (activeKey) setListOpen(false)
+    setListOpen(!activeKey)
   }
   const granted = targets.filter((target) => !target.locked)
   const owned = targets.filter((target) => target.locked)
@@ -405,6 +407,8 @@ interface Block {
   permissions: ReadonlyArray<PermissionRow>
   /** The block's wildcard, `instance.files.all`, when this scope has one. */
   collection?: PermissionSelection
+  /** The rows a search leaves showing; the switches still act on the whole block. */
+  visible?: ReadonlyArray<PermissionRow>
 }
 
 interface PermissionRow {
@@ -653,7 +657,7 @@ function ResourceDetail({
 }) {
   const grants = useMemo(() => targetGrants(target), [target])
   const scopeType = target.context.scope.resourceType
-  const loading = !target.access && !target.locked
+  const loading = !!target.loading
   const readOnly = disabled || !!target.locked || !!target.notice || loading
   const update = (next: Partial<PermissionAssignment>) =>
     onChange(target.key, {
@@ -770,7 +774,7 @@ function ResourceDetail({
         ) : null}
         {loading ? (
           <DetailSkeleton />
-        ) : target.locked ? null : (
+        ) : target.locked || !target.access ? null : (
           <>
             <RolePicker
               target={target}
@@ -1011,6 +1015,8 @@ function SavedPresetPicker({
   onPick: (role: Role) => void
 }) {
   const [open, setOpen] = useState(false)
+  const commandRef = useRef<HTMLDivElement>(null)
+  const searchable = presets.length > 6
   const current = linked[0]
   const checked = !!current
   return (
@@ -1066,9 +1072,15 @@ function SavedPresetPicker({
       <PopoverContent
         align="start"
         className="w-[var(--radix-popover-trigger-width)] min-w-64 p-1.5"
+        // Without a search field, focus the list so arrow keys pick a preset.
+        onOpenAutoFocus={(event) => {
+          if (searchable) return
+          event.preventDefault()
+          commandRef.current?.focus()
+        }}
       >
-        <Command>
-          {presets.length > 6 ? (
+        <Command ref={commandRef} tabIndex={-1} className="outline-none">
+          {searchable ? (
             <CommandInput
               aria-label="Find a saved preset"
               placeholder="Find a saved preset…"
@@ -1141,7 +1153,7 @@ function PermissionList({
           row.key.includes(text) ||
           row.description.toLowerCase().includes(text)
       )
-      return permissions.length ? [{ ...block, permissions }] : []
+      return permissions.length ? [{ ...block, visible: permissions }] : []
     })
   }, [grants.blocks, text])
   const toggleOpen = (key: string) =>
@@ -1397,7 +1409,7 @@ function BlockGroup({
       </div>
       {open ? (
         <ul id={panelId} className="border-t bg-muted/[0.07]">
-          {block.permissions.map((row) => (
+          {(block.visible ?? block.permissions).map((row) => (
             <PermissionItem
               key={row.key}
               row={row}

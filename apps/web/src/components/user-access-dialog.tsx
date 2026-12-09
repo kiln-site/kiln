@@ -31,6 +31,7 @@ import {
 } from "@/components/access-resource-picker"
 import { UserAvatar } from "@/components/account-avatar"
 import { PermissionDialogContent } from "@/components/permission-dialog"
+import { RedactedText } from "@/components/redacted-text"
 import type { PermissionAssignment } from "@/components/permission-editor"
 import {
   UserAccessEditor,
@@ -289,6 +290,7 @@ function AccessForm({
           key: draft.key,
           context: contextFor(draft.scope),
           access: result?.data,
+          loading: !result || result.isPending,
           notice:
             !result || result.isPending
               ? "Loading permissions…"
@@ -713,7 +715,11 @@ function UserHeader({
             </span>
           </p>
           <p className="type-meta mt-0.5 flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            <span className="truncate font-mono">{user.email}</span>
+            <RedactedText
+              label="email address"
+              value={user.email}
+              className="-mx-1 -my-0.5 min-w-0 truncate px-1 py-0.5 font-mono"
+            />
             <UserBadges user={user} />
           </p>
         </div>
