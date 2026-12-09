@@ -13,6 +13,7 @@ import {
   revokeCliCredentialEffect,
 } from "@/effect/cli-access"
 import { promiseEffect } from "@/effect/promise"
+import { isEligibleAccount } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   findBrowserSignOutTarget,
@@ -149,8 +150,17 @@ export const revokeAccountSessionsOperation = operation<{
 }>()({
   name: "auth.sessions.revokeAll",
   doing: "Signing out every session",
+  // Signing someone else out is account management, which a disabled
+  // administrator, still signed in, no longer may do.
   authorize: ({ input, user }) =>
-    user?.id === input.userId ? signedIn(user) : platformAdministrator(user),
+    user?.id === input.userId
+      ? signedIn(user)
+      : platformAdministrator(user).pipe(
+          Effect.filterOrFail(
+            isEligibleAccount,
+            () => new Error("Your account is disabled")
+          )
+        ),
   locks: ({ input }) => [exclusive(userKey(input.userId))],
   run: ({ input }) =>
     revokeAccountSessionsEffect(input.userId).pipe(
