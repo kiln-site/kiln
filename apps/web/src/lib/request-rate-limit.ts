@@ -7,6 +7,11 @@
 const windows = new Map<string, Array<number>>()
 const maximumTrackedKeys = 10_000
 
+/** Keys the limiter is tracking, for Hearth's metrics. */
+export function requestRateLimitKeys(): number {
+  return windows.size
+}
+
 export function assertRequestRateLimit(
   key: string,
   limit: number,

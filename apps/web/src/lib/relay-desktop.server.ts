@@ -74,6 +74,16 @@ declare global {
 const sessions: Map<string, DesktopSession> =
   (globalThis.kilnDesktopSessions ??= new Map())
 
+/** Desktop sessions open and their sockets, for Hearth's metrics. */
+export function desktopSessionUsage(): {
+  readonly sessions: number
+  readonly sockets: number
+} {
+  let sockets = 0
+  for (const session of sessions.values()) sockets += session.sockets.size
+  return { sessions: sessions.size, sockets }
+}
+
 /** A session for one page, holding the Relay's ticket. Returns its key. */
 export function openDesktopSession(input: {
   authSessionId: string

@@ -605,6 +605,23 @@ export function relayConnectionsCapacity(): ReadonlyArray<RelayConnectionCapacit
   }))
 }
 
+/** What Hearth keeps in memory for its Relays, for its metrics. */
+export function relayConnectionEntries(): {
+  readonly connections: number
+  readonly snapshotInstances: number
+  readonly updates: number
+} {
+  let snapshotInstances = 0
+  for (const connection of connections.values()) {
+    snapshotInstances += connection.heldSnapshotInstances
+  }
+  return {
+    connections: connections.size,
+    snapshotInstances,
+    updates: relayUpdates.size,
+  }
+}
+
 export function relayConnectionInstances(
   relayId: string
 ): ReadonlyArray<RelaySnapshot["instances"][number]> | null {
@@ -1095,6 +1112,14 @@ class RelayConnection {
     return this.#state.status === "authenticated"
       ? (this.#pushedSnapshot?.instances ?? null)
       : null
+  }
+
+  /**
+   * Instances in the snapshot Hearth holds, whether or not the connection is
+   * authenticated now, for Hearth's metrics.
+   */
+  get heldSnapshotInstances(): number {
+    return this.#pushedSnapshot?.instances.length ?? 0
   }
 
   get browserMetadata(): RelayProxyBrowserMetadata | null {

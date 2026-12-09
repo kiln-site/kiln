@@ -409,7 +409,8 @@ The Relay reports its own memory, separate from the host totals, as
 `relay.memory.*` OpenTelemetry gauges once a minute when metrics export is
 configured. Hearth doesn't show it; read it in Grafana. The process and
 container gauges come from `packages/telemetry/src/process-memory.ts`, which
-takes the prefix, so another process can report the same set.
+takes the prefix: Hearth reports the same set for its own process as
+`hearth.memory.*` (see [Hearth's process metrics](#hearths-process-metrics)).
 
 | Reading   | Source                     | Meaning                                                                                                                                 |
 | --------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -526,16 +527,25 @@ the Relay's first sample, so a restart loses at most one interval.
 ## Hearth's process metrics
 
 With the same `OTEL_METRICS_EXPORTER=otlp`, Hearth reports its own process
-every fifteen seconds, from inside it, so these report however Hearth was
-deployed and whether or not a Relay shares its host. Its container's numbers
-are the `hearth` group above, which also counts child processes such as Grype:
-expect that group's CPU to run well above `hearth.cpu.time` while Grype
-updates its database.
+from inside it, so these report however Hearth was deployed and whether or
+not a Relay shares its host. Its container's numbers are the `hearth` group
+above, which also counts child processes such as Grype: expect that group's
+CPU to run well above `hearth.cpu.time` while Grype updates its database.
 
-| Metric                                                                   | Meaning                                                      |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------ |
-| `hearth.memory.rss`, `hearth.memory.heap_used`, `hearth.memory.external` | Resident memory, the JavaScript heap, and native memory.     |
-| `hearth.cpu.time`                                                        | CPU seconds Hearth's process used. Its rate is cores in use. |
+Its memory is the Relay's set of gauges under `hearth.memory.*`, once a
+minute, from the same code: every `relay.memory.*` gauge in
+[Memory reporting](#memory-reporting) but the database browser's and the
+Bun-only ones, with the resident peak sampled every fifteen seconds. The
+container gauges report when Hearth runs in a cgroup v2 container of its own.
+
+| Metric                                                               | Meaning                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hearth.memory.*`                                                    | Hearth's process and container memory, V8 heap spaces, contexts and garbage collections, as above.                                                                                                                                                                                                                                                         |
+| `hearth.cpu.time`                                                    | CPU seconds Hearth's process used. Its rate is cores in use. Sampled every fifteen seconds.                                                                                                                                                                                                                                                                |
+| `hearth.server_function.requests`, `hearth.server_function.duration` | Server function calls and the seconds each took, by `kiln.server_function`, the function's file and name such as `relays.ts:getRelays`, and `server_function.caller`: `browser` for the function a browser's `/_serverFn/` request called, `server` for one a page or another function called. The request's span carries the same `kiln.server_function`. |
+| `hearth.realtime.subscriptions`                                      | Listeners subscribed to every change Hearth publishes: browsers' realtime, account-status and terminal streams, plus Hearth's own workers (at least one with no browser open). Every fifteen seconds.                                                                                                                                                      |
+| `hearth.desktop.connections`                                         | Desktop websockets open between browsers and Relays through Hearth. Every fifteen seconds.                                                                                                                                                                                                                                                                 |
+| `hearth.store.entries`                                               | Entries in Hearth's long-lived in-memory stores, once a minute, by `store`: `relay_connections`, `relay_snapshot_instances` (instances in the snapshots Relays pushed), `relay_updates`, `relay_tunnels_waiting`, `desktop_sessions`, `rate_limit_keys` and `brick_icons`.                                                                                 |
 
 ## Connection drops
 

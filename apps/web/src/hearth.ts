@@ -56,9 +56,15 @@ import {
   initializeRelayFromEnvironment,
   maintainPersistedRelayConnections,
 } from "./lib/relay-registry"
-import { relayConnectionsCapacity } from "./lib/relay-connection"
+import {
+  relayConnectionEntries,
+  relayConnectionsCapacity,
+} from "./lib/relay-connection"
 import { handleRelayControlUpgrade } from "./lib/relay-control-dial.server"
-import { handleDesktopUpgrade } from "./lib/relay-desktop.server"
+import {
+  desktopSessionUsage,
+  handleDesktopUpgrade,
+} from "./lib/relay-desktop.server"
 import {
   startSecurityScans,
   stopSecurityScans,
@@ -66,6 +72,10 @@ import {
 import { startHearthMetrics, stopHearthMetrics } from "./lib/hearth-metrics"
 import { startRelayMetrics, stopRelayMetrics } from "./lib/relay-metrics"
 import { relayPassthroughUsages } from "./lib/relay-passthrough-limits.server"
+import { realtimeSubscriptions } from "./lib/realtime-source.server"
+import { requestRateLimitKeys } from "./lib/request-rate-limit"
+import { brickIconsCached } from "./lib/brick-catalog-source.server"
+import { waitingRelayTunnels } from "./lib/relay-tunnel.server"
 import { stopScheduleDeliveries } from "./server/schedule-deployment.server"
 
 // Hearth itself, loaded by `server.ts` once the database is migrated and
@@ -81,7 +91,23 @@ startInstanceUpdateChecks()
 startIconDetection()
 startSecurityScans()
 startRelayMetrics(relayConnectionsCapacity, relayPassthroughUsages)
-startHearthMetrics()
+startHearthMetrics(() => {
+  const relays = relayConnectionEntries()
+  const desktop = desktopSessionUsage()
+  return {
+    realtimeSubscriptions: realtimeSubscriptions(),
+    desktopSockets: desktop.sockets,
+    stores: {
+      relay_connections: relays.connections,
+      relay_snapshot_instances: relays.snapshotInstances,
+      relay_updates: relays.updates,
+      relay_tunnels_waiting: waitingRelayTunnels(),
+      desktop_sessions: desktop.sessions,
+      rate_limit_keys: requestRateLimitKeys(),
+      brick_icons: brickIconsCached(),
+    },
+  }
+})
 
 const pairRelayFromEnvironment = Effect.tryPromise({
   try: initializeRelayFromEnvironment,
