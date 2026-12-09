@@ -1,56 +1,78 @@
-import { memo, useState, type ReactNode } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+import { memo, useMemo, useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   Activity,
   Ban,
-  ChevronRight,
+  Boxes,
   Copy,
+  EllipsisVertical,
   KeyRound,
   Link2,
   Mail,
   MailCheck,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   UserCheck,
   type LucideIcon,
-} from "lucide-react"
-import { instanceKind, instanceNouns, nounLabel } from "@workspace/contracts"
-import { Badge } from "@workspace/ui/components/badge"
-import { Button } from "@workspace/ui/components/button"
+} from "lucide-react";
+import { instanceKind, instanceNouns, nounLabel } from "@workspace/contracts";
+import { Badge } from "@workspace/ui/components/badge";
+import { Button } from "@workspace/ui/components/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
-} from "@workspace/ui/components/dialog"
-import { Input } from "@workspace/ui/components/input"
-import { Skeleton } from "@workspace/ui/components/skeleton"
-import { showToast } from "@workspace/ui/components/sonner"
+} from "@workspace/ui/components/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu";
+import { Input } from "@workspace/ui/components/input";
+import { Skeleton } from "@workspace/ui/components/skeleton";
+import { showToast } from "@workspace/ui/components/sonner";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
-import { cn } from "@workspace/ui/lib/utils"
+} from "@workspace/ui/components/tooltip";
+import { cn } from "@workspace/ui/lib/utils";
 
-import { UserAvatar } from "@/components/account-avatar"
-import { copyWithToast, utcTimestamp } from "@/components/access-format"
-import { instanceKindIcons } from "@/components/instance-kind-icon"
-import { InstanceKindCounts } from "@/components/instance-kind-counts"
-import { RedactedText } from "@/components/redacted-text"
-import { RelativeTime } from "@/components/relative-time"
-import { UserAccessDialog } from "@/components/user-access-dialog"
+import { UserAvatar } from "@/components/account-avatar";
+import { copyWithToast, utcTimestamp } from "@/components/access-format";
+import { DataTableEmptyState } from "@/components/data-table";
+import { DataTable } from "@/components/data-table-view";
+import {
+  DataTableToolbar,
+  DataTableWorkspace,
+} from "@/components/data-table-workspace";
+import { instanceKindIcons } from "@/components/instance-kind-icon";
+import { InstanceKindCounts } from "@/components/instance-kind-counts";
+import { RedactedText } from "@/components/redacted-text";
+import { RelativeTime } from "@/components/relative-time";
+import { UserAccessDialog } from "@/components/user-access-dialog";
 import {
   AcceptInvitationsDialog,
   invalidateUsers,
   RemoveUserDialog,
   UserStatusDialog,
-} from "@/components/user-account-dialogs"
-import { roleLabel, stateLabel } from "@/lib/managed-user"
-import { canAccessActivity } from "@/lib/navigation-destinations"
-import { notificationResourceHref } from "@/lib/notification-links"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+} from "@/components/user-account-dialogs";
+import {
+  createDataTableColumnHelper,
+  dataTableColumnMeta,
+  defineDataTable,
+} from "@/lib/data-table";
+import { createDataTableSearchStore } from "@/lib/data-table-search";
+import type { DataTableSource } from "@/lib/data-table-source";
+import { roleLabel, stateLabel } from "@/lib/managed-user";
+import { canAccessActivity } from "@/lib/navigation-destinations";
+import { notificationResourceHref } from "@/lib/notification-links";
+import { accessCapabilitiesQueryOptions } from "@/lib/query-options";
 import {
   getUserProfile,
   issueAccountClaim,
@@ -59,12 +81,9 @@ import {
   type UserActionAllowance,
   type UserProfile,
   type UserProfileResource,
-} from "@/server/users"
+} from "@/server/users";
 
-type Nested = "access" | "status" | "remove" | "accept"
-
-/** Resources shown before "Show all", so a large holder opens quickly. */
-const resourcePreview = 8
+type Nested = "access" | "status" | "remove" | "accept";
 
 /**
  * One person: who they are, what they reach, how they sign in, and quick
@@ -75,20 +94,20 @@ export const UserDialog = memo(function UserDialog({
   userId,
   onClose,
 }: {
-  userId: string
-  onClose: () => void
+  userId: string;
+  onClose: () => void;
 }) {
   // Keyed under "users", which the access topic invalidates, so changes made
   // here or elsewhere show without a poll.
   const profile = useQuery({
     queryKey: ["users", "profile", userId],
     queryFn: () => getUserProfile({ data: { userId } }),
-  })
+  });
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose()
+        if (!open) onClose();
       }}
     >
       <DialogContent
@@ -98,7 +117,7 @@ export const UserDialog = memo(function UserDialog({
           document.querySelector<HTMLElement>("[data-user-dialog-focus] > *") ??
           true
         }
-        className="flex max-h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] p-0 sm:max-w-2xl"
+        className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] p-0 sm:max-w-3xl"
       >
         {profile.data ? (
           <ProfileContent profile={profile.data} onClose={onClose} />
@@ -119,12 +138,12 @@ export const UserDialog = memo(function UserDialog({
         )}
       </DialogContent>
     </Dialog>
-  )
-})
+  );
+});
 
 function ProfileSkeleton() {
   return (
-    <div className="space-y-5 p-5" aria-label="Loading user">
+    <div className="flex flex-1 flex-col gap-4 p-5" aria-label="Loading user">
       <div className="flex items-center gap-4">
         <Skeleton className="size-14 rounded-full" />
         <div className="flex-1 space-y-2">
@@ -132,39 +151,31 @@ function ProfileSkeleton() {
           <Skeleton className="h-4 w-56" />
         </div>
       </div>
-      <Skeleton className="h-8 w-full" />
-      <Skeleton className="h-28 w-full" />
-      <Skeleton className="h-36 w-full" />
+      <Skeleton className="h-8 w-72" />
+      <Skeleton className="h-14 w-full" />
+      <Skeleton className="w-full flex-1" />
     </div>
-  )
+  );
 }
 
 function ProfileContent({
   profile,
   onClose,
 }: {
-  profile: UserProfile
-  onClose: () => void
+  profile: UserProfile;
+  onClose: () => void;
 }) {
-  const { user, actions } = profile
-  const [nested, setNested] = useState<Nested | null>(null)
-  const closeNested = () => setNested(null)
+  const { user } = profile;
+  const [nested, setNested] = useState<Nested | null>(null);
+  const closeNested = () => setNested(null);
   return (
     <>
-      <ProfileHeader
-        profile={profile}
-        onManageAccess={() => setNested("access")}
-      />
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <AccessSection profile={profile} />
-        <AccountSection profile={profile} />
+      <ProfileHeader profile={profile} onAction={setNested} />
+      <AccountFacts profile={profile} />
+      <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+        <AccountNotice profile={profile} />
+        <InstancesTable profile={profile} />
       </div>
-      <ProfileFooter
-        user={user}
-        actions={actions}
-        onAction={setNested}
-        onClose={onClose}
-      />
       {nested === "access" ? (
         <UserAccessDialog userId={user.id} platform onClose={closeNested} />
       ) : nested === "status" ? (
@@ -179,7 +190,7 @@ function ProfileContent({
         <AcceptInvitationsDialog user={user} onClose={closeNested} />
       ) : null}
     </>
-  )
+  );
 }
 
 const stateTone: Record<ManagedUser["state"], string> = {
@@ -188,24 +199,24 @@ const stateTone: Record<ManagedUser["state"], string> = {
   pending:
     "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   disabled: "border-destructive/30 bg-destructive/10 text-destructive",
-}
+};
 
 const stateDot: Record<ManagedUser["state"], string> = {
   active: "bg-emerald-400",
   pending: "bg-amber-400",
   disabled: "bg-destructive",
-}
+};
 
 function ProfileHeader({
   profile,
-  onManageAccess,
+  onAction,
 }: {
-  profile: UserProfile
-  onManageAccess: () => void
+  profile: UserProfile;
+  onAction: (action: Nested) => void;
 }) {
-  const { user, actions } = profile
-  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
-  const showActivity = capabilities ? canAccessActivity(capabilities) : false
+  const { user, actions } = profile;
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions());
+  const showActivity = capabilities ? canAccessActivity(capabilities) : false;
   return (
     <div className="shrink-0 border-b px-5 pt-5 pr-14 pb-4">
       <div className="flex min-w-0 items-center gap-4">
@@ -223,7 +234,7 @@ function ProfileHeader({
             <span
               className={cn(
                 "type-label inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2",
-                stateTone[user.state]
+                stateTone[user.state],
               )}
             >
               <span
@@ -262,7 +273,7 @@ function ProfileHeader({
       <nav
         aria-label={`Quick links for ${user.name}`}
         data-user-dialog-focus
-        className="mt-4 flex flex-wrap gap-2"
+        className="mt-4 flex flex-wrap items-center gap-2"
       >
         {showActivity ? (
           user.hasCredential ? (
@@ -273,47 +284,52 @@ function ProfileHeader({
               </Link>
             </Button>
           ) : (
-            <BlockedButton
-              icon={Activity}
-              label="Activity history"
-              reason="They haven't signed in yet, so they have no activity"
-            />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                {/* A disabled button gets no pointer events, so the tooltip hangs on its wrapper. */}
+                <span className="inline-flex" tabIndex={0}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled
+                    aria-label="Activity history: they haven't signed in yet"
+                  >
+                    <Activity />
+                    Activity history
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                They haven&apos;t signed in yet, so they have no activity
+              </TooltipContent>
+            </Tooltip>
           )
         ) : null}
         {actions.manageAccess === true ? (
-          <Button variant="outline" size="sm" onClick={onManageAccess}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onAction("access")}
+          >
             <KeyRound />
             Manage access
           </Button>
         ) : null}
-        <Button asChild variant="outline" size="sm">
-          <a href={`mailto:${user.email}`}>
-            <Mail />
-            Email
-          </a>
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => copyWithToast(user.id, "User ID")}
-        >
-          <Copy />
-          Copy ID
-        </Button>
+        <MoreActions user={user} actions={actions} onAction={onAction} />
       </nav>
     </div>
-  )
+  );
 }
 
 function RoleBadge({ user }: { user: ManagedUser }) {
-  const admin = user.role === "admin"
+  const admin = user.role === "admin";
   return (
     <>
       <Badge
         variant="outline"
         className={cn(
           "shrink-0",
-          admin && "border-primary/40 text-primary-ink"
+          admin && "border-primary/40 text-primary-ink",
         )}
       >
         {roleLabel(user.role)}
@@ -324,266 +340,292 @@ function RoleBadge({ user }: { user: ManagedUser }) {
         </Badge>
       ) : null}
     </>
-  )
+  );
 }
 
-function Section({
-  title,
-  aside,
-  children,
+/**
+ * Everything else the viewer may do to them, in one menu so the dialog stays
+ * about the person. Blocked actions stay listed, with why.
+ */
+function MoreActions({
+  user,
+  actions,
+  onAction,
 }: {
-  title: string
-  aside?: ReactNode
-  children: ReactNode
+  user: ManagedUser;
+  actions: UserProfile["actions"];
+  onAction: (action: Nested) => void;
 }) {
+  const enabled = user.status === "enabled";
+  const invitations = user.access.pending + (user.invitedRole ? 1 : 0);
   return (
-    <section className="space-y-3 border-b px-5 py-4 last:border-b-0">
-      <div className="flex items-center justify-between gap-3">
-        <h3 className="type-card-title">{title}</h3>
-        {aside}
-      </div>
-      {children}
-    </section>
-  )
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label={`More actions for ${user.name}`}
+            >
+              <EllipsisVertical />
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">More actions</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="w-60">
+        {actions.acceptInvitations ? (
+          <ActionItem
+            allowance={actions.acceptInvitations}
+            icon={MailCheck}
+            label={
+              invitations === 1 ? "Accept invitation" : "Accept invitations"
+            }
+            onSelect={() => onAction("accept")}
+          />
+        ) : null}
+        <DropdownMenuItem asChild>
+          <a href={`mailto:${user.email}`}>
+            <Mail /> Send email
+          </a>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => copyWithToast(user.email, "Email")}>
+          <Copy /> Copy email
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => copyWithToast(user.id, "User ID")}>
+          <Copy /> Copy user ID
+        </DropdownMenuItem>
+        {actions.changeStatus || actions.remove ? (
+          <DropdownMenuSeparator />
+        ) : null}
+        {actions.changeStatus ? (
+          <ActionItem
+            allowance={actions.changeStatus}
+            icon={enabled ? Ban : UserCheck}
+            label={enabled ? "Disable account" : "Enable account"}
+            onSelect={() => onAction("status")}
+          />
+        ) : null}
+        {actions.remove ? (
+          <ActionItem
+            allowance={actions.remove}
+            icon={Trash2}
+            label="Remove from Kiln"
+            destructive
+            onSelect={() => onAction("remove")}
+          />
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
-function AccessSection({ profile }: { profile: UserProfile }) {
-  const { user, resources } = profile
-  const [showAll, setShowAll] = useState(false)
-  const admin = user.role === "admin"
-  const shown = showAll ? resources : resources.slice(0, resourcePreview)
-  const pending = user.access.pending + (user.invitedRole ? 1 : 0)
+/** A menu action the server allowed, or greyed out with why it's blocked. */
+function ActionItem({
+  allowance,
+  icon: Icon,
+  label,
+  destructive = false,
+  onSelect,
+}: {
+  allowance: UserActionAllowance;
+  icon: LucideIcon;
+  label: string;
+  destructive?: boolean;
+  onSelect: () => void;
+}) {
+  const blocked = allowance !== true;
   return (
-    <Section
-      title="Instances"
-      aside={
-        <span className="type-meta flex items-center gap-3 text-muted-foreground">
-          <InstanceKindCounts counts={user.access} />
-        </span>
-      }
+    <DropdownMenuItem
+      variant={destructive ? "destructive" : "default"}
+      disabled={blocked}
+      className={blocked ? "items-start" : undefined}
+      onSelect={onSelect}
     >
-      {admin ? (
-        <p className="type-support flex items-start gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-foreground">
-          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-primary-ink" />
-          As a Kiln Admin, they reach every Relay, game server, App, and
-          database.
-          {resources.length ? " These are the ones they own." : ""}
-        </p>
-      ) : null}
-      {user.access.owned || pending ? (
-        <p className="type-meta text-muted-foreground">
-          {[
-            user.access.owned ? `Owns ${user.access.owned}` : null,
-            pending
-              ? `${pending} unanswered invitation${pending === 1 ? "" : "s"}`
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </p>
-      ) : null}
-      {resources.length ? (
-        <ul className="-mx-2 flex flex-col">
-          {shown.map((resource) => (
-            <ResourceRow
-              key={`${resource.scope.resourceType}:${resource.scope.relayId}:${resource.scope.resourceId}`}
-              resource={resource}
-            />
-          ))}
-        </ul>
-      ) : admin ? null : (
-        <p className="type-support text-muted-foreground">
-          No access yet. Manage access to invite them to a Relay, game server,
-          or database.
-        </p>
-      )}
-      {resources.length > resourcePreview ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="-ml-2"
-          onClick={() => setShowAll((value) => !value)}
-        >
-          {showAll ? "Show fewer" : `Show all ${resources.length}`}
-        </Button>
-      ) : null}
-    </Section>
-  )
-}
-
-const holdLabel: Record<UserProfileResource["hold"], string> = {
-  owner: "Owner",
-  access: "Access",
-  invited: "Invited",
-}
-
-const holdTone: Record<UserProfileResource["hold"], string> = {
-  owner: "border-primary/35 text-primary-ink",
-  access: "text-muted-foreground",
-  invited: "border-amber-500/35 text-amber-700 dark:text-amber-300",
-}
-
-const ResourceRow = memo(function ResourceRow({
-  resource,
-}: {
-  resource: UserProfileResource
-}) {
-  const kind = instanceKind(resource.scope.resourceType)
-  const Icon = instanceKindIcons[kind]
-  return (
-    <li>
-      <Link
-        to={notificationResourceHref({
-          type: resource.scope.resourceType,
-          id: resource.scope.resourceId,
-          relayId: resource.scope.relayId,
-          name: resource.name,
-        })}
-        className="group flex min-w-0 items-center gap-3 rounded-md px-2 py-1.5 outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/50"
-      >
-        <Icon className="size-4 shrink-0" aria-hidden />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium">{resource.name}</span>
-          <span className="type-meta truncate text-muted-foreground">
-            {nounLabel(instanceNouns[kind])}
-            {kind === "relay" ? "" : ` on ${resource.relayName}`}
-          </span>
+      <Icon className={blocked ? "mt-0.5" : undefined} />
+      {blocked ? (
+        <span className="flex min-w-0 flex-col">
+          <span>{label}</span>
+          <span className="type-meta text-muted-foreground">{allowance}</span>
         </span>
-        <Badge
-          variant="outline"
-          className={cn("shrink-0", holdTone[resource.hold])}
-        >
-          {holdLabel[resource.hold]}
-        </Badge>
-        <ChevronRight
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground/60 transition-colors group-hover:text-foreground"
-        />
-      </Link>
-    </li>
-  )
-})
+      ) : (
+        label
+      )}
+    </DropdownMenuItem>
+  );
+}
 
 const signInMethodLabels: Record<string, string> = {
   credential: "Password",
   github: "GitHub",
   google: "Google",
+};
+
+/** How they sign in and are verified, as one row of facts. */
+function AccountFacts({ profile }: { profile: UserProfile }) {
+  const { security } = profile;
+  const methods = security.signInMethods.map(
+    (method) => signInMethodLabels[method] ?? nounLabel(method),
+  );
+  const passkeys = security.passkeys
+    ? `${security.passkeys} passkey${security.passkeys === 1 ? "" : "s"}`
+    : null;
+  const verified = verification(profile);
+  return (
+    <dl className="grid shrink-0 grid-cols-2 border-b bg-background/25 sm:grid-cols-4 [&>div]:border-border/70 max-sm:[&>div:nth-child(-n+2)]:border-b max-sm:[&>div:nth-child(odd)]:border-r sm:[&>div:not(:last-child)]:border-r">
+      <Fact
+        label="Signs in with"
+        value={methods.length ? methods.join(", ") : (passkeys ?? "Not set up")}
+        detail={methods.length ? passkeys : null}
+      />
+      <Fact
+        label="Two-factor"
+        value={security.twoFactorEnabled ? "On" : "Off"}
+        tone={security.twoFactorEnabled ? "good" : undefined}
+      />
+      <Fact
+        label="Sessions"
+        value={
+          security.activeSessions ? `${security.activeSessions} active` : "None"
+        }
+      />
+      <Fact
+        label="Verified"
+        value={verified.value}
+        detail={verified.detail}
+        tone={verified.value === "No" ? "warn" : undefined}
+      />
+    </dl>
+  );
 }
 
-function AccountSection({ profile }: { profile: UserProfile }) {
-  const { user, security, actions } = profile
-  const methods = [
-    ...security.signInMethods.map(
-      (method) => signInMethodLabels[method] ?? nounLabel(method)
-    ),
-    ...(security.passkeys
-      ? [`${security.passkeys} passkey${security.passkeys === 1 ? "" : "s"}`]
-      : []),
-  ]
+function Fact({
+  label,
+  value,
+  detail,
+  tone,
+}: {
+  label: string;
+  value: string;
+  detail?: string | null;
+  tone?: "good" | "warn";
+}) {
   return (
-    <Section title="Account">
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-        <Fact label="Status">
-          {user.status === "disabled" ? "Disabled" : stateLabel(user)}
-          {user.statusChangedAt ? (
-            <FactNote>
-              {user.status === "disabled" ? "Disabled" : "Changed"}
-              {profile.statusChangedByName
-                ? ` by ${profile.statusChangedByName}`
-                : ""}{" "}
-              {utcTimestamp(user.statusChangedAt)}
-            </FactNote>
-          ) : null}
-          {user.statusExpiresAt ? (
-            <FactNote>Until {utcTimestamp(user.statusExpiresAt)}</FactNote>
-          ) : null}
-          {user.statusReason ? (
-            <FactNote>“{user.statusReason}”</FactNote>
-          ) : null}
-        </Fact>
-        <Fact label="Verification">
-          {verificationLabel(user)}
-          {user.emailVerifiedAt ? (
-            <FactNote>Email {utcTimestamp(user.emailVerifiedAt)}</FactNote>
-          ) : null}
-          {user.manuallyVerifiedAt ? (
-            <FactNote>
-              Manually
-              {profile.manuallyVerifiedByName
-                ? ` by ${profile.manuallyVerifiedByName}`
-                : ""}{" "}
-              {utcTimestamp(user.manuallyVerifiedAt)}
-            </FactNote>
-          ) : null}
-        </Fact>
-        <Fact label="Signs in with">
-          {methods.length ? methods.join(", ") : "Not set up yet"}
-        </Fact>
-        <Fact label="Two-factor">
-          {security.twoFactorEnabled ? "On" : "Off"}
-        </Fact>
-        <Fact label="Sessions">
-          {security.activeSessions
-            ? `${security.activeSessions} signed in`
-            : "None signed in"}
-        </Fact>
-        <Fact label="User ID">
-          <span className="font-mono text-xs">{user.id}</span>
-        </Fact>
-      </dl>
-      {actions.verify || actions.issueClaim ? (
-        <AccountActions user={user} actions={actions} />
-      ) : null}
-    </Section>
-  )
-}
-
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
+    <div className="min-w-0 px-5 py-3">
       <dt className="type-meta text-muted-foreground">{label}</dt>
-      <dd className="mt-0.5 text-sm break-words">{children}</dd>
+      <dd
+        className={cn(
+          "mt-0.5 truncate text-sm font-medium",
+          tone === "good" && "text-emerald-700 dark:text-emerald-300",
+          tone === "warn" && "text-amber-700 dark:text-amber-300",
+        )}
+      >
+        {value}
+      </dd>
+      {detail ? (
+        <dd className="type-meta truncate text-muted-foreground">{detail}</dd>
+      ) : null}
     </div>
-  )
+  );
 }
 
-function FactNote({ children }: { children: ReactNode }) {
-  return (
-    <span className="type-meta block text-muted-foreground">{children}</span>
-  )
+function verification({ user, manuallyVerifiedByName }: UserProfile): {
+  value: string;
+  detail: string | null;
+} {
+  if (user.emailVerifiedAt)
+    return { value: "By email", detail: utcTimestamp(user.emailVerifiedAt) };
+  if (user.manuallyVerifiedAt)
+    return {
+      value: "Manually",
+      detail: manuallyVerifiedByName
+        ? `By ${manuallyVerifiedByName}`
+        : utcTimestamp(user.manuallyVerifiedAt),
+    };
+  if (user.legacyVerificationRecordedAt)
+    return { value: "Legacy trust", detail: null };
+  return { value: "No", detail: null };
 }
 
-function verificationLabel(user: ManagedUser) {
+/**
+ * Why their account is held back, when it is: disabled, or waiting to be
+ * verified or claimed, with the fix beside it.
+ */
+function AccountNotice({ profile }: { profile: UserProfile }) {
+  const { user, actions } = profile;
+  if (user.status === "disabled")
+    return (
+      <Notice icon={Ban} tone="danger">
+        <p className="font-medium">
+          Disabled
+          {profile.statusChangedByName
+            ? ` by ${profile.statusChangedByName}`
+            : ""}
+          {user.statusChangedAt ? ` ${utcTimestamp(user.statusChangedAt)}` : ""}
+          {user.statusExpiresAt
+            ? `, until ${utcTimestamp(user.statusExpiresAt)}`
+            : ""}
+        </p>
+        {user.statusReason ? (
+          <p className="text-muted-foreground">“{user.statusReason}”</p>
+        ) : null}
+      </Notice>
+    );
+  if (actions.verify || actions.issueClaim)
+    return <VerifyNotice user={user} actions={actions} />;
+  return null;
+}
+
+const noticeTones = {
+  danger: "border-destructive/25 bg-destructive/5 [&>svg]:text-destructive",
+  warn: "border-amber-500/25 bg-amber-500/5 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300",
+} as const;
+
+function Notice({
+  icon: Icon,
+  tone,
+  children,
+  aside,
+}: {
+  icon: LucideIcon;
+  tone: keyof typeof noticeTones;
+  children: ReactNode;
+  aside?: ReactNode;
+}) {
   return (
-    [
-      user.emailVerifiedAt && "Email",
-      user.manuallyVerifiedAt && "Manual",
-      user.legacyVerificationRecordedAt && "Legacy trust",
-    ]
-      .filter(Boolean)
-      .join(" + ") || "Unverified"
-  )
+    <div
+      className={cn(
+        "type-support flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5",
+        noticeTones[tone],
+      )}
+    >
+      <Icon aria-hidden className="size-4 shrink-0 self-start" />
+      <div className="min-w-0 flex-1 basis-56">{children}</div>
+      {aside ? <div className="flex shrink-0 gap-2">{aside}</div> : null}
+    </div>
+  );
 }
 
 // Verifying by hand and issuing a claim link, for an account that needs them.
-function AccountActions({
+function VerifyNotice({
   user,
   actions,
 }: {
-  user: ManagedUser
-  actions: UserProfile["actions"]
+  user: ManagedUser;
+  actions: UserProfile["actions"];
 }) {
-  const client = useQueryClient()
+  const client = useQueryClient();
   const [claim, setClaim] = useState<{
-    claimUrl: string
-    expiresAt: string
-  } | null>(null)
+    claimUrl: string;
+    expiresAt: string;
+  } | null>(null);
   const mutation = useMutation({
     mutationFn: async (action: "verify" | "claim") => {
       if (action === "verify")
-        await manuallyVerifyUser({ data: { userId: user.id } })
-      else setClaim(await issueAccountClaim({ data: { userId: user.id } }))
-      return action
+        await manuallyVerifyUser({ data: { userId: user.id } });
+      else setClaim(await issueAccountClaim({ data: { userId: user.id } }));
+      return action;
     },
     onSuccess: (action) => {
       showToast({
@@ -592,50 +634,62 @@ function AccountActions({
           action === "claim"
             ? "Claim link created"
             : `${user.name} verified manually`,
-      })
-      invalidateUsers(client)
+      });
+      invalidateUsers(client);
     },
     onError: (error) => showToast({ type: "error", message: error.message }),
-  })
+  });
   return (
-    <div className="space-y-3 rounded-lg border border-amber-500/25 bg-amber-500/5 p-3">
-      <p className="type-support text-foreground">
+    <Notice
+      icon={ShieldAlert}
+      tone="warn"
+      aside={
+        <>
+          {actions.verify === true ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={mutation.isPending}
+              onClick={() => mutation.mutate("verify")}
+            >
+              <UserCheck />
+              Verify manually
+            </Button>
+          ) : null}
+          {actions.issueClaim === true ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={mutation.isPending}
+              onClick={() => mutation.mutate("claim")}
+            >
+              <Link2 />
+              Issue claim link
+            </Button>
+          ) : null}
+        </>
+      }
+    >
+      <p>
         {user.hasCredential
           ? "They can't use Kiln until their account is verified."
           : "They haven't set up a password or passkey yet. A claim link lets them, and verifies their account."}
       </p>
-      <div className="flex flex-wrap gap-2">
-        {actions.verify ? (
-          <ActionButton
-            allowance={actions.verify}
-            icon={UserCheck}
-            label="Verify manually"
-            disabled={mutation.isPending}
-            onClick={() => mutation.mutate("verify")}
-          />
-        ) : null}
-        {actions.issueClaim ? (
-          <ActionButton
-            allowance={actions.issueClaim}
-            icon={Link2}
-            label="Issue claim link"
-            disabled={mutation.isPending}
-            onClick={() => mutation.mutate("claim")}
-          />
-        ) : null}
-      </div>
       {claim ? (
-        <div className="space-y-2">
+        <div className="mt-2 space-y-1.5">
           <div className="flex gap-2">
             <Input
               readOnly
               aria-label={`Claim link for ${user.email}`}
               value={claim.claimUrl}
+              className="h-8 font-mono text-xs"
             />
             <Button
               variant="outline"
+              size="sm"
               onClick={() => copyWithToast(claim.claimUrl, "Claim link")}
             >
+              <Copy />
               Copy
             </Button>
           </div>
@@ -644,135 +698,194 @@ function AccountActions({
           </p>
         </div>
       ) : null}
-    </div>
-  )
+    </Notice>
+  );
 }
 
-function ProfileFooter({
-  user,
-  actions,
-  onAction,
-  onClose,
-}: {
-  user: ManagedUser
-  actions: UserProfile["actions"]
-  onAction: (action: Nested) => void
-  onClose: () => void
-}) {
-  const enabled = user.status === "enabled"
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-background/35 px-5 py-3">
-      {actions.remove ? (
-        <ActionButton
-          allowance={actions.remove}
-          icon={Trash2}
-          label="Remove"
-          variant="ghost"
-          className="text-destructive/85 hover:bg-destructive/10 hover:text-destructive"
-          onClick={() => onAction("remove")}
-        />
-      ) : null}
-      {actions.changeStatus ? (
-        <ActionButton
-          allowance={actions.changeStatus}
-          icon={enabled ? Ban : UserCheck}
-          label={enabled ? "Disable account" : "Enable account"}
-          variant="ghost"
-          className={
-            enabled
-              ? "text-amber-700 hover:bg-amber-500/10 hover:text-amber-600 dark:text-amber-300"
-              : "text-emerald-700 hover:bg-emerald-500/10 hover:text-emerald-600 dark:text-emerald-300"
-          }
-          onClick={() => onAction("status")}
-        />
-      ) : null}
-      <div className="ml-auto flex flex-wrap gap-2">
-        {actions.acceptInvitations ? (
-          <ActionButton
-            allowance={actions.acceptInvitations}
-            icon={MailCheck}
-            label="Accept invitations"
-            variant="outline"
-            onClick={() => onAction("accept")}
-          />
-        ) : null}
-        <Button variant="outline" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-    </div>
-  )
-}
+const holdLabel: Record<UserProfileResource["hold"], string> = {
+  owner: "Owner",
+  access: "Access",
+  invited: "Invited",
+};
 
-/** An action the server allowed, or disabled with why it's blocked. */
-function ActionButton({
-  allowance,
-  icon: Icon,
-  label,
-  variant = "outline",
-  className,
-  disabled = false,
-  onClick,
-}: {
-  allowance: UserActionAllowance
-  icon: LucideIcon
-  label: string
-  variant?: "outline" | "ghost"
-  className?: string
-  disabled?: boolean
-  onClick: () => void
-}) {
-  if (allowance !== true)
-    return (
-      <BlockedButton
-        icon={Icon}
-        label={label}
-        reason={allowance}
-        variant={variant}
-      />
-    )
-  return (
-    <Button
-      variant={variant}
-      size="sm"
-      className={className}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <Icon />
-      {label}
-    </Button>
-  )
-}
+// Sorts as text, owners first.
+const holdRank: Record<UserProfileResource["hold"], string> = {
+  owner: "0",
+  access: "1",
+  invited: "2",
+};
 
-function BlockedButton({
-  icon: Icon,
-  label,
-  reason,
-  variant = "outline",
-}: {
-  icon: LucideIcon
-  label: string
-  reason: string
-  variant?: "outline" | "ghost"
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        {/* A disabled button gets no pointer events, so the tooltip hangs on its wrapper. */}
-        <span className="inline-flex" tabIndex={0}>
-          <Button
-            variant={variant}
-            size="sm"
-            disabled
-            aria-label={`${label}: ${reason}`}
-          >
-            <Icon />
-            {label}
-          </Button>
+const holdTone: Record<UserProfileResource["hold"], string> = {
+  owner: "border-primary/35 text-primary-ink",
+  access: "text-muted-foreground",
+  invited: "border-amber-500/35 text-amber-700 dark:text-amber-300",
+};
+
+const kindLabel = (resource: UserProfileResource) =>
+  nounLabel(instanceNouns[instanceKind(resource.scope.resourceType)]);
+
+const resourceKey = (resource: UserProfileResource) =>
+  `${resource.scope.resourceType}:${resource.scope.relayId}:${resource.scope.resourceId}`;
+
+const resourceColumns = createDataTableColumnHelper<UserProfileResource>();
+
+const resourceTable = defineDataTable({
+  ariaLabel: "Instances",
+  columns: resourceColumns.columns([
+    resourceColumns.accessor((row) => row.name, {
+      id: "name",
+      header: "Name",
+      sortFn: "text",
+      cell: ({ row }) => <ResourceName resource={row.original} />,
+    }),
+    resourceColumns.accessor(kindLabel, {
+      id: "kind",
+      header: "Kind",
+      sortFn: "text",
+      cell: ({ getValue }) => (
+        <span className="truncate text-[0.8125rem] text-muted-foreground">
+          {getValue()}
         </span>
-      </TooltipTrigger>
-      <TooltipContent side="top">{reason}</TooltipContent>
-    </Tooltip>
-  )
+      ),
+      meta: dataTableColumnMeta({ hideBelow: "sm", width: "7.5rem" }),
+    }),
+    resourceColumns.accessor(
+      (row) =>
+        instanceKind(row.scope.resourceType) === "relay" ? "" : row.relayName,
+      {
+        id: "relay",
+        header: "Relay",
+        sortFn: "text",
+        cell: ({ getValue }) => (
+          <span className="truncate text-[0.8125rem] text-muted-foreground">
+            {getValue() || "—"}
+          </span>
+        ),
+        meta: dataTableColumnMeta({
+          hideBelow: "md",
+          width: "minmax(7rem,0.7fr)",
+        }),
+      },
+    ),
+    resourceColumns.accessor((row) => holdRank[row.hold], {
+      id: "hold",
+      header: "Access",
+      sortFn: "text",
+      cell: ({ row }) => (
+        <Badge variant="outline" className={holdTone[row.original.hold]}>
+          {holdLabel[row.original.hold]}
+        </Badge>
+      ),
+      meta: dataTableColumnMeta({ width: "6.5rem" }),
+    }),
+  ]),
+  getRowId: resourceKey,
+  search: {
+    fields: [(row) => row.name, (row) => row.relayName, kindLabel],
+  },
+});
+
+/** What they own, reach, or are invited to, each linking to its page. */
+function InstancesTable({ profile }: { profile: UserProfile }) {
+  const { user, resources } = profile;
+  const admin = user.role === "admin";
+  const [searchStore] = useState(() => createDataTableSearchStore());
+  const source = useMemo<DataTableSource<UserProfileResource>>(
+    () => ({ body: { kind: "ready" }, refreshing: false, rows: resources }),
+    [resources],
+  );
+  return (
+    <DataTableWorkspace
+      className="min-h-64"
+      toolbar={
+        <DataTableToolbar
+          search={{
+            ariaLabel: "Search instances",
+            placeholder: "Search instances",
+            store: searchStore,
+            closeMobileWhenEmpty: true,
+          }}
+          controls={
+            <span className="type-meta hidden items-center gap-3 text-muted-foreground sm:flex">
+              <InstanceKindCounts counts={user.access} />
+            </span>
+          }
+          actions={
+            admin ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    tabIndex={0}
+                    className="type-meta inline-flex items-center gap-1.5 rounded-md text-primary-ink outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                  >
+                    <ShieldCheck aria-hidden className="size-3.5" />
+                    Reaches every instance
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-64">
+                  As a Kiln Admin, they reach every Relay, game server, App, and
+                  database. Listed are the ones they own.
+                </TooltipContent>
+              </Tooltip>
+            ) : null
+          }
+        />
+      }
+    >
+      <DataTable
+        definition={resourceTable}
+        searchStore={searchStore}
+        source={source}
+        emptyState={({ searchActive }) => (
+          <DataTableEmptyState
+            icon={<Boxes className="size-6 text-muted-foreground/45" />}
+            title={
+              searchActive
+                ? "No instances match your search"
+                : admin
+                  ? "Owns nothing yet"
+                  : "No access yet"
+            }
+            description={
+              searchActive
+                ? null
+                : admin
+                  ? "As a Kiln Admin, they still reach every instance."
+                  : "Manage access to invite them to a Relay, game server, or database."
+            }
+          />
+        )}
+      />
+    </DataTableWorkspace>
+  );
 }
+
+const ResourceName = memo(function ResourceName({
+  resource,
+}: {
+  resource: UserProfileResource;
+}) {
+  const kind = instanceKind(resource.scope.resourceType);
+  const Icon = instanceKindIcons[kind];
+  return (
+    <Link
+      to={notificationResourceHref({
+        type: resource.scope.resourceType,
+        id: resource.scope.resourceId,
+        relayId: resource.scope.relayId,
+        name: resource.name,
+      })}
+      // Covers the row, so clicking anywhere on it opens the instance.
+      className="flex min-w-0 items-center gap-3 outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+    >
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-sm font-medium">{resource.name}</span>
+        <span className="type-meta truncate text-muted-foreground md:hidden">
+          {nounLabel(instanceNouns[kind])}
+          {kind === "relay" ? "" : ` on ${resource.relayName}`}
+        </span>
+      </span>
+    </Link>
+  );
+});

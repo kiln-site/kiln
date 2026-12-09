@@ -5,13 +5,13 @@ import {
   useMemo,
   useState,
   useSyncExternalStore,
-} from "react"
+} from "react";
 import {
   keepPreviousData,
   useInfiniteQuery,
   useQuery,
-} from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
+} from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   Activity,
   Ban,
@@ -23,61 +23,61 @@ import {
   Trash2,
   UserCheck,
   Users,
-} from "lucide-react"
-import { Button } from "@workspace/ui/components/button"
+} from "lucide-react";
+import { Button } from "@workspace/ui/components/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@workspace/ui/components/dropdown-menu"
+} from "@workspace/ui/components/dropdown-menu";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
-import { cn } from "@workspace/ui/lib/utils"
-import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
-import { DataTable } from "@/components/data-table-view"
+} from "@workspace/ui/components/tooltip";
+import { cn } from "@workspace/ui/lib/utils";
+import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item";
+import { DataTable } from "@/components/data-table-view";
 import {
   DataTableActionGroup,
   DataTableEmptyState,
-} from "@/components/data-table"
+} from "@/components/data-table";
 import {
   DataTableToolbar,
   DataTableWorkspace,
-} from "@/components/data-table-workspace"
-import { InstanceKindCounts } from "@/components/instance-kind-counts"
-import { RelativeTime } from "@/components/relative-time"
-import { UserAccessDialog } from "@/components/user-access-dialog"
+} from "@/components/data-table-workspace";
+import { InstanceKindCounts } from "@/components/instance-kind-counts";
+import { RelativeTime } from "@/components/relative-time";
+import { UserAccessDialog } from "@/components/user-access-dialog";
 import {
   AcceptInvitationsDialog,
   RemoveUserDialog,
   UserStatusDialog,
-} from "@/components/user-account-dialogs"
-import { UserDialog } from "@/components/user-dialog"
+} from "@/components/user-account-dialogs";
+import { UserDialog } from "@/components/user-dialog";
 import {
   UserActionButton,
   UserRowIdentity,
-} from "@/components/user-table-parts"
+} from "@/components/user-table-parts";
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
   defineDataTable,
-} from "@/lib/data-table"
+} from "@/lib/data-table";
 import {
   createDataTableSearchStore,
   type DataTableSearchStore,
-} from "@/lib/data-table-search"
-import { useCursorDataTableSource } from "@/lib/data-table-source"
-import { roleLabel, stateLabel } from "@/lib/managed-user"
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
-import { listUsers, type ManagedUser } from "@/server/users"
+} from "@/lib/data-table-search";
+import { useCursorDataTableSource } from "@/lib/data-table-source";
+import { roleLabel, stateLabel } from "@/lib/managed-user";
+import { accessCapabilitiesQueryOptions } from "@/lib/query-options";
+import { listUsers, type ManagedUser } from "@/server/users";
 
-const pageSize = 50
-const helper = createDataTableColumnHelper<ManagedUser>()
-const userKey = (user: ManagedUser) => user.id
-const initialTableState = { sorting: [{ id: "role", desc: false }] }
+const pageSize = 50;
+const helper = createDataTableColumnHelper<ManagedUser>();
+const userKey = (user: ManagedUser) => user.id;
+const initialTableState = { sorting: [{ id: "role", desc: false }] };
 
 type UserAction =
   | { kind: "open"; userId: string }
@@ -85,7 +85,7 @@ type UserAction =
   | { kind: "add" }
   | { kind: "remove"; user: ManagedUser }
   | { kind: "status"; user: ManagedUser }
-  | { kind: "accept"; user: ManagedUser }
+  | { kind: "accept"; user: ManagedUser };
 
 /**
  * Every person in Kiln, for platform administrators. Clicking one opens their
@@ -96,29 +96,29 @@ export const AdminUsers = memo(function AdminUsers({
   openUserId,
   onOpenUser,
 }: {
-  openUserId?: string
-  onOpenUser?: (userId: string | null) => void
+  openUserId?: string;
+  onOpenUser?: (userId: string | null) => void;
 }) {
-  const [searchStore] = useState(() => createDataTableSearchStore())
-  const [action, setLocalAction] = useState<UserAction | null>(null)
+  const [searchStore] = useState(() => createDataTableSearchStore());
+  const [action, setLocalAction] = useState<UserAction | null>(null);
   const openedId = onOpenUser
     ? openUserId
     : action?.kind === "open"
       ? action.userId
-      : undefined
+      : undefined;
   const setAction = useCallback(
     (next: UserAction | null) => {
-      if (next?.kind === "open" && onOpenUser) onOpenUser(next.userId)
-      else setLocalAction(next)
+      if (next?.kind === "open" && onOpenUser) onOpenUser(next.userId);
+      else setLocalAction(next);
     },
-    [onOpenUser]
-  )
-  const add = useCallback(() => setAction({ kind: "add" }), [setAction])
-  const close = useCallback(() => setLocalAction(null), [])
+    [onOpenUser],
+  );
+  const add = useCallback(() => setAction({ kind: "add" }), [setAction]);
+  const close = useCallback(() => setLocalAction(null), []);
   const closeOpened = useCallback(
     () => (onOpenUser ? onOpenUser(null) : setLocalAction(null)),
-    [onOpenUser]
-  )
+    [onOpenUser],
+  );
   return (
     <DataTableWorkspace
       toolbar={
@@ -154,23 +154,23 @@ export const AdminUsers = memo(function AdminUsers({
         <AcceptInvitationsDialog user={action.user} onClose={close} />
       ) : null}
     </DataTableWorkspace>
-  )
-})
+  );
+});
 
 const UserTable = memo(function UserTable({
   searchStore,
   onAction,
 }: {
-  searchStore: DataTableSearchStore
-  onAction: (action: UserAction) => void
+  searchStore: DataTableSearchStore;
+  onAction: (action: UserAction) => void;
 }) {
   const search = useDeferredValue(
     useSyncExternalStore(
       searchStore.subscribe,
       searchStore.getNormalizedSnapshot,
-      searchStore.getNormalizedServerSnapshot
-    )
-  )
+      searchStore.getNormalizedServerSnapshot,
+    ),
+  );
   const query = useInfiniteQuery({
     queryKey: ["users", "list", search],
     initialPageParam: 0,
@@ -180,14 +180,14 @@ const UserTable = memo(function UserTable({
     // The realtime access topic invalidates the users prefix, so this list
     // stays fresh without a poll.
     placeholderData: keepPreviousData,
-  })
+  });
   const source = useCursorDataTableSource({
     query,
     resetKey: search,
     getRowKey: userKey,
-  })
-  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
-  const selfId = capabilities?.user.id
+  });
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions());
+  const selfId = capabilities?.user.id;
   const definition = useMemo(
     () =>
       defineDataTable({
@@ -202,7 +202,7 @@ const UserTable = memo(function UserTable({
             cell: ({ row }) => <UserState user={row.original} />,
             meta: dataTableColumnMeta(
               { width: { base: "2rem", sm: "7rem" } },
-              { cellClassName: "pr-0", headerClassName: "pr-0" }
+              { cellClassName: "pr-0", headerClassName: "pr-0" },
             ),
           }),
           helper.accessor("name", {
@@ -243,15 +243,9 @@ const UserTable = memo(function UserTable({
             cell: ({ row }) => (
               <UserLastActive user={row.original} onAction={onAction} />
             ),
-            meta: dataTableColumnMeta({ hideBelow: "lg", width: "9.5rem" }),
-          }),
-          helper.accessor("createdAt", {
-            header: "Added",
-            sortFn: "text",
-            cell: ({ row }) => (
-              <UserAdded user={row.original} onAction={onAction} />
-            ),
-            meta: dataTableColumnMeta({ hideBelow: "xl", width: "8rem" }),
+            // Replaces when they were added, which their dialog shows, so the
+            // person keeps room beside it.
+            meta: dataTableColumnMeta({ hideBelow: "xl", width: "9.5rem" }),
           }),
           helper.display({
             id: "actions",
@@ -268,7 +262,7 @@ const UserTable = memo(function UserTable({
             // that misses an action doesn't open the dialog instead.
             meta: dataTableColumnMeta(
               { width: { base: "7.25rem" } },
-              { cellClassName: "relative z-10 px-2" }
+              { cellClassName: "relative z-10 px-2" },
             ),
           }),
         ]),
@@ -277,8 +271,8 @@ const UserTable = memo(function UserTable({
         model: { initialState: initialTableState },
         virtualization: true,
       }),
-    [onAction, selfId]
-  )
+    [onAction, selfId],
+  );
   return (
     <DataTable
       definition={definition}
@@ -297,15 +291,15 @@ const UserTable = memo(function UserTable({
         />
       }
     />
-  )
-})
+  );
+});
 
 const UserCell = memo(function UserCell({
   user,
   onAction,
 }: {
-  user: ManagedUser
-  onAction: (action: UserAction) => void
+  user: ManagedUser;
+  onAction: (action: UserAction) => void;
 }) {
   return (
     <UserRowIdentity
@@ -315,38 +309,17 @@ const UserCell = memo(function UserCell({
       openLabel={`Open ${user.name}`}
       onOpen={() => onAction({ kind: "open", userId: user.id })}
     />
-  )
-})
+  );
+});
 
 // Positioned so its full date shows on hover above the row's open button;
 // a click still opens the user.
-const UserAdded = memo(function UserAdded({
-  user,
-  onAction,
-}: {
-  user: ManagedUser
-  onAction: (action: UserAction) => void
-}) {
-  return (
-    <span
-      className="relative cursor-pointer"
-      onClick={() => onAction({ kind: "open", userId: user.id })}
-    >
-      <RelativeTime
-        className="type-meta text-foreground"
-        timestamp={Date.parse(user.createdAt)}
-      />
-    </span>
-  )
-})
-
-// Like Added, above the row's open button so its date shows on hover.
 const UserLastActive = memo(function UserLastActive({
   user,
   onAction,
 }: {
-  user: ManagedUser
-  onAction: (action: UserAction) => void
+  user: ManagedUser;
+  onAction: (action: UserAction) => void;
 }) {
   return (
     <span
@@ -365,8 +338,8 @@ const UserLastActive = memo(function UserLastActive({
         </span>
       )}
     </span>
-  )
-})
+  );
+});
 
 const UserRole = memo(function UserRole({ user }: { user: ManagedUser }) {
   return (
@@ -376,7 +349,7 @@ const UserRole = memo(function UserRole({ user }: { user: ManagedUser }) {
           "type-meta block truncate",
           user.role === "admin"
             ? "font-medium text-primary-ink"
-            : "text-foreground"
+            : "text-foreground",
         )}
       >
         {roleLabel(user.role)}
@@ -387,14 +360,14 @@ const UserRole = memo(function UserRole({ user }: { user: ManagedUser }) {
         </span>
       ) : null}
     </span>
-  )
-})
+  );
+});
 
 const stateDot: Record<ManagedUser["state"], string> = {
   active: "bg-emerald-400",
   pending: "bg-amber-400",
   disabled: "bg-destructive",
-}
+};
 
 const UserState = memo(function UserState({ user }: { user: ManagedUser }) {
   return (
@@ -407,17 +380,17 @@ const UserState = memo(function UserState({ user }: { user: ManagedUser }) {
         {stateLabel(user)}
       </span>
     </span>
-  )
-})
+  );
+});
 
 const UserHoldings = memo(function UserHoldings({
   user,
   onAction,
 }: {
-  user: ManagedUser
-  onAction: (action: UserAction) => void
+  user: ManagedUser;
+  onAction: (action: UserAction) => void;
 }) {
-  const pending = user.access.pending + (user.invitedRole ? 1 : 0)
+  const pending = user.access.pending + (user.invitedRole ? 1 : 0);
   return (
     <span className="type-meta flex min-w-0 items-center gap-3 text-muted-foreground">
       <InstanceKindCounts counts={user.access} />
@@ -445,25 +418,25 @@ const UserHoldings = memo(function UserHoldings({
         </Tooltip>
       ) : null}
     </span>
-  )
-})
+  );
+});
 
 const UserActions = memo(function UserActions({
   user,
   self,
   onAction,
 }: {
-  user: ManagedUser
-  self: boolean
-  onAction: (action: UserAction) => void
+  user: ManagedUser;
+  self: boolean;
+  onAction: (action: UserAction) => void;
 }) {
-  const enabled = user.status === "enabled"
-  const invitations = user.access.pending + (user.invitedRole ? 1 : 0)
+  const enabled = user.status === "enabled";
+  const invitations = user.access.pending + (user.invitedRole ? 1 : 0);
   const removeBlocked = self
     ? "You can't remove yourself"
     : user.access.owned
       ? "Transfer what they own first"
-      : null
+      : null;
   return (
     <DataTableActionGroup>
       {self ? null : (
@@ -525,5 +498,5 @@ const UserActions = memo(function UserActions({
         </DropdownMenuContent>
       </DropdownMenu>
     </DataTableActionGroup>
-  )
-})
+  );
+});
