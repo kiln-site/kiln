@@ -44,6 +44,7 @@ export const UserRowIdentity = React.memo(function UserRowIdentity({
       <UserIdentity
         className="pointer-events-none relative w-full"
         emailClassName="pointer-events-auto relative"
+        openable={false}
         name={name}
         email={email}
         userId={userId}

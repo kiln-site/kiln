@@ -2,6 +2,7 @@ import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router"
 
 import { AppNotFoundPage } from "@/components/app-error-page"
+import { UserDialogHost } from "@/components/user-dialog-host"
 import {
   accessCapabilitiesQueryOptions,
   appDirectoryQueryOptions,
@@ -68,5 +69,9 @@ export const Route = createFileRoute("/_app")({
 })
 
 function AuthenticatedApp() {
-  return <Outlet />
+  return (
+    <UserDialogHost>
+      <Outlet />
+    </UserDialogHost>
+  )
 }
