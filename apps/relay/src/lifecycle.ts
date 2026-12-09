@@ -2423,6 +2423,15 @@ export class LifecycleDriver {
     const version = Object.hasOwn(resolved.values, "version")
       ? String(resolved.values.version)
       : "custom"
+    const limits = gameServerLimits(input, resolved.memory)
+    // Limits that can't fit are refused here, before Hearth records the
+    // server, rather than by its provisioning once Hearth said it began.
+    await this.#assertAllocationFits({
+      currentDiskLimitBytes: null,
+      currentMemoryLimitBytes: null,
+      id,
+      limits,
+    })
     const placeholder = relayInstanceSchema.parse({
       brickFormat: definition.format,
       brickRevision: brickRevision(definition),
@@ -2444,7 +2453,7 @@ export class LifecycleDriver {
       id,
       implementation: definition.metadata.name,
       javaVersion: resolved.runtimeName,
-      limits: gameServerLimits(input, resolved.memory),
+      limits,
       managedByRelay: true,
       name: input.name ?? `kiln-${id}`,
       observedState: "provisioning",
@@ -3261,19 +3270,7 @@ export class LifecycleDriver {
           locks: [exclusive(laneKeys.allocations)],
         },
         lifecycleOperation(async () => {
-          const [filesystem, others] = await Promise.all([
-            statfs(this.#config.rootDirectory),
-            this.#docker.allocations.others("server", input.id),
-          ])
-          assertResourceLimitsFit({
-            assignableMemoryBytes:
-              this.#docker.allocations.assignableMemoryBytes,
-            currentDiskBytes: input.currentDiskLimitBytes,
-            currentMemoryBytes: input.currentMemoryLimitBytes,
-            limits: input.limits,
-            nodeDiskBytes: filesystem.blocks * filesystem.bsize,
-            others,
-          })
+          await this.#assertAllocationFits(input)
           return this.#docker.allocations.reserve(
             "server",
             input.id,
@@ -3282,6 +3279,29 @@ export class LifecycleDriver {
         })
       )
     )
+  }
+
+  // Whether an instance's limits fit beside every other instance's now.
+  // Under the allocations lane it decides; outside it, it only refuses
+  // early what the lane would refuse anyway.
+  async #assertAllocationFits(
+    input: Pick<
+      AllocationRequest,
+      "currentDiskLimitBytes" | "currentMemoryLimitBytes" | "id" | "limits"
+    >
+  ): Promise<void> {
+    const [filesystem, others] = await Promise.all([
+      statfs(this.#config.rootDirectory),
+      this.#docker.allocations.others("server", input.id),
+    ])
+    assertResourceLimitsFit({
+      assignableMemoryBytes: this.#docker.allocations.assignableMemoryBytes,
+      currentDiskBytes: input.currentDiskLimitBytes,
+      currentMemoryBytes: input.currentMemoryLimitBytes,
+      limits: input.limits,
+      nodeDiskBytes: filesystem.blocks * filesystem.bsize,
+      others,
+    })
   }
 
   /**
