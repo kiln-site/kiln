@@ -44,6 +44,7 @@ import {
   SettingsRow,
 } from "@/components/settings-panel"
 import { ensuringPromise, recoverPromise } from "@/effect/promise"
+import { LogOutEverywhereButton } from "@/components/log-out-everywhere-button"
 import { authClient } from "@/lib/auth-client"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { clearAppearanceCache } from "@/lib/appearance"
@@ -1344,15 +1345,10 @@ function SessionsPanel({ enabled }: { enabled: boolean }) {
       icon={<MonitorSmartphone />}
       title="Active sessions"
       action={
-        <Button
-          type="button"
-          variant="destructive"
-          size="sm"
+        <LogOutEverywhereButton
           onClick={() => setLogoutDialogOpen(true)}
           disabled={!sessions.data?.length}
-        >
-          <LogOut /> Log out everywhere
-        </Button>
+        />
       }
     >
       {!enabled ? (

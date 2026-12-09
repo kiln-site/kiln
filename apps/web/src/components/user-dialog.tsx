@@ -8,7 +8,6 @@ import {
   Copy,
   EllipsisVertical,
   KeyRound,
-  LogOut,
   Link2,
   Mail,
   MailCheck,
@@ -65,6 +64,7 @@ import { instanceKindIcons } from "@/components/instance-kind-icon"
 import { InstanceKindCounts } from "@/components/instance-kind-counts"
 import { ConfirmDialog } from "@/components/network/network-page"
 import { LocalDateTime } from "@/components/local-date-time"
+import { LogOutEverywhereButton } from "@/components/log-out-everywhere-button"
 import { RedactedText } from "@/components/redacted-text"
 import { RelativeTime } from "@/components/relative-time"
 import { StatusIndicator } from "@/components/status-indicator"
@@ -521,7 +521,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-/** Signs them out everywhere, or greyed out with why it can't. */
+/** Logs them out everywhere, or greyed out with why it can't. */
 function SignOutButton({
   allowance,
   onSelect,
@@ -529,22 +529,13 @@ function SignOutButton({
   allowance: UserActionAllowance
   onSelect: () => void
 }) {
-  if (allowance === true)
-    return (
-      <Button variant="outline" size="xs" onClick={onSelect}>
-        <LogOut />
-        Sign out everywhere
-      </Button>
-    )
+  if (allowance === true) return <LogOutEverywhereButton onClick={onSelect} />
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         {/* A disabled button gets no pointer events, so the tooltip hangs on its wrapper. */}
-        <span className="inline-flex" tabIndex={0}>
-          <Button variant="outline" size="xs" disabled aria-label={allowance}>
-            <LogOut />
-            Sign out everywhere
-          </Button>
+        <span className="inline-flex" tabIndex={0} aria-label={allowance}>
+          <LogOutEverywhereButton disabled />
         </span>
       </TooltipTrigger>
       <TooltipContent side="bottom">{allowance}</TooltipContent>

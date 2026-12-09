@@ -182,7 +182,7 @@ export function UserStatusDialog({
   )
 }
 
-// The same sign-out as Log out everywhere in a person's own settings.
+// The same as Log out everywhere in a person's own settings.
 export function SignOutSessionsDialog({
   user,
   onClose,
@@ -198,7 +198,7 @@ export function SignOutSessionsDialog({
       showToast({
         type: revoked ? "success" : "info",
         message: revoked
-          ? `${user.name} is signed out everywhere`
+          ? `${user.name} is logged out everywhere`
           : `${user.name} had no sessions left`,
       })
       onClose()
@@ -214,11 +214,11 @@ export function SignOutSessionsDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Sign {user.name} out everywhere?</DialogTitle>
+          <DialogTitle>Log {user.name} out everywhere?</DialogTitle>
           <DialogDescription>
-            Every browser they&apos;re signed in on is signed out, and what
-            those sessions opened on Relays closes. They can sign in again right
-            away; disable their account to stop that.
+            Every session they have is revoked, and what those sessions opened
+            on Relays closes. They can sign in again right away; disable their
+            account to stop that.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -234,7 +234,7 @@ export function SignOutSessionsDialog({
             disabled={signOut.isPending}
             onClick={() => signOut.mutate()}
           >
-            {signOut.isPending ? "Signing out…" : "Sign out everywhere"}
+            {signOut.isPending ? "Logging out…" : "Log out everywhere"}
           </Button>
         </DialogFooter>
       </DialogContent>
