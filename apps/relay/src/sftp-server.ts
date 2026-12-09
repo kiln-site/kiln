@@ -86,6 +86,8 @@ interface ResolvedPath {
 
 export interface SftpServerHandle {
   close: () => Promise<void>
+  /** SFTP connections open, logged in or not. */
+  connections: () => number
   hostKeyFingerprint: string
   port: number
 }
@@ -294,6 +296,7 @@ export async function attachSftpServer(options: {
           for (const connection of connections) connection.end()
         }).pipe(Effect.andThen(closeSftpServerEffect(server)))
       ),
+    connections: () => connections.size,
     hostKeyFingerprint,
     port,
   }

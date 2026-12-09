@@ -302,7 +302,28 @@ function exchange(
   )
 }
 
+// The workers alive now, for the Relay's memory metrics.
+const liveWorkers = new Set<ChildProcess>()
+
+/** Process IDs of the database browser's workers that are running. */
+export function databaseBrowserWorkerPids(): ReadonlyArray<number> {
+  const pids: Array<number> = []
+  for (const worker of liveWorkers) {
+    // One that failed to start has no process ID and never exits.
+    if (worker.pid === undefined) liveWorkers.delete(worker)
+    else pids.push(worker.pid)
+  }
+  return pids
+}
+
 function spawnWorker() {
+  const worker = startWorker()
+  liveWorkers.add(worker)
+  worker.once("exit", () => liveWorkers.delete(worker))
+  return worker
+}
+
+function startWorker() {
   const options = {
     serialization: "advanced",
     stdio: ["ignore", "inherit", "inherit", "pipe", "ipc"],

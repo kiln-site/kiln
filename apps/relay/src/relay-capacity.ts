@@ -3,9 +3,9 @@ import { Effect, Metric } from "effect"
 /**
  * How full the Relay's shared capacity is: the control requests Hearth sends
  * and the work they start, folder-size scans, file cursors, direct transfers,
- * and terminals. Every user of a Relay shares these, so they show when one
- * caller is crowding out the rest. Labels stay to the Relay and small fixed
- * sets, never users, paths, or request IDs.
+ * terminals, connections and consoles. Every user of a Relay shares these,
+ * so they show when one caller is crowding out the rest. Labels stay to the
+ * Relay and small fixed sets, never users, paths, or request IDs.
  */
 export interface RelayCapacity {
   readonly control: ControlCapacity
@@ -15,6 +15,19 @@ export interface RelayCapacity {
   }>
   readonly transfers: number
   readonly terminals: TerminalCapacity
+  /** Open connections: control and browser websockets, and SFTP. */
+  readonly connections: {
+    readonly control: number
+    readonly browser: number
+    readonly sftp: number
+  }
+  readonly consoles: ConsoleBuffers
+}
+
+/** Consoles browsers follow, each keeping its recent output in memory. */
+export interface ConsoleBuffers {
+  readonly buffers: number
+  readonly characters: number
 }
 
 export interface ControlCapacity {
@@ -103,6 +116,31 @@ const gauges = {
     "Viewers attached to terminal sessions",
     "{viewer}"
   ),
+  controlConnections: gauge(
+    "relay.control.connections",
+    "Control websockets open, authenticated or not",
+    "{connection}"
+  ),
+  browserConnections: gauge(
+    "relay.browser.connections",
+    "Browser websockets open",
+    "{connection}"
+  ),
+  sftpConnections: gauge(
+    "relay.sftp.connections",
+    "SFTP connections open, logged in or not",
+    "{connection}"
+  ),
+  consoleBuffers: gauge(
+    "relay.console.buffers",
+    "Consoles browsers follow, each keeping its recent output",
+    "{console}"
+  ),
+  consoleCharacters: gauge(
+    "relay.console.buffered_characters",
+    "Characters of recent output the followed consoles keep together",
+    "{character}"
+  ),
 }
 
 const refusals = Metric.counter("relay.control.requests.refused", {
@@ -129,7 +167,14 @@ export function sampleRelayCapacity(
 ): Effect.Effect<never> {
   return Effect.suspend(() => {
     const id = relayId()
-    const { control, filesystems, terminals, transfers } = read()
+    const {
+      connections,
+      consoles,
+      control,
+      filesystems,
+      terminals,
+      transfers,
+    } = read()
     const at = (metric: Metric.Gauge<number>, extra = {}) =>
       Metric.withAttributes(metric, { "relay.id": id, ...extra })
     return Effect.all(
@@ -148,6 +193,11 @@ export function sampleRelayCapacity(
         Metric.update(at(gauges.transfers), transfers),
         Metric.update(at(gauges.terminalSessions), terminals.sessions),
         Metric.update(at(gauges.terminalViewers), terminals.viewers),
+        Metric.update(at(gauges.controlConnections), connections.control),
+        Metric.update(at(gauges.browserConnections), connections.browser),
+        Metric.update(at(gauges.sftpConnections), connections.sftp),
+        Metric.update(at(gauges.consoleBuffers), consoles.buffers),
+        Metric.update(at(gauges.consoleCharacters), consoles.characters),
         ...filesystems.flatMap(({ capacity, filesystem }) => [
           Metric.update(
             at(gauges.directorySizeScans, { filesystem }),

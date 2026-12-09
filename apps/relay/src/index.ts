@@ -1826,6 +1826,9 @@ const browserSocket = attachBrowserSocket({
   workloadUsage: (kind, id, history) =>
     workloadResources.usage(kind, id, history),
 })
+// SFTP starts after the capacity metrics, which count no connections until
+// then.
+let sftpConnections = (): number => 0
 // How full the Relay's shared capacity is, for its metrics.
 const capacityMetricsFiber = forkRelayEffect(
   "relay.capacity.metrics",
@@ -1840,6 +1843,12 @@ const capacityMetricsFiber = forkRelayEffect(
       ],
       terminals: terminals.capacity(),
       transfers: browserSocket.activeTransfers(),
+      connections: {
+        control: controlSocket.connections(),
+        browser: browserSocket.connections(),
+        sftp: sftpConnections(),
+      },
+      consoles: browserSocket.consoleBuffers(),
     })
   )
 )
@@ -1892,6 +1901,7 @@ const sftpServer = await Effect.runPromise(
     Effect.tap((sftp) =>
       Effect.sync(() => {
         startingSftpServer = sftp
+        sftpConnections = sftp.connections
       })
     ),
     Effect.tap(() =>

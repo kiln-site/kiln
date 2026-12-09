@@ -53,6 +53,7 @@ export default defineConfig({
         "@workspace/contracts/settings",
         "@workspace/operations",
         "@workspace/telemetry",
+        "@workspace/telemetry/process-memory",
         "effect",
         /^effect\//,
         "@effect/sql-sqlite-node",
