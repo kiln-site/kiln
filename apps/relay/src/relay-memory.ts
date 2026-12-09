@@ -1,127 +1,31 @@
-import { readFile } from "node:fs/promises"
-import { getHeapStatistics } from "node:v8"
+import {
+  processMemoryReporter,
+  readProcessRss,
+} from "@workspace/telemetry/process-memory"
+import { Effect, Metric } from "effect"
 
-import { Effect, Metric, Predicate } from "effect"
-
+import { databaseBrowserWorkerPids } from "./database-browser.js"
 import { forkRelayEffect } from "./effect/runtime.js"
 
-/**
- * The Relay container's cgroup v2 accounting, which also counts page cache
- * the kernel charged to the Relay (for example from walking server
- * directories or reading files for backups).
- */
-interface ContainerMemory {
-  /** `memory.current`: everything charged to the cgroup. */
-  readonly usedBytes: number
-  /** `memory.max`, or null when the cgroup is unlimited. */
-  readonly limitBytes: number | null
-  readonly anonBytes: number | null
-  readonly fileBytes: number | null
-}
+const memory = processMemoryReporter({
+  prefix: "relay.memory",
+  subject: "Relay",
+})
 
-interface MemoryReading {
-  readonly process: NodeJS.MemoryUsage
-  /** Null when the Relay isn't in a cgroup v2 container or can't read it. */
-  readonly container: ContainerMemory | null
-}
-
-// In a cgroup v2 container with its own cgroup namespace (Docker's default),
-// this is the Relay container's own cgroup.
-const cgroupDirectory = "/sys/fs/cgroup"
-const metricsIntervalMs = 60_000
-
-let cgroupUnavailable = false
-let smapsUnavailable = false
-let metricsReportedAt = 0
-// Bun reports no ArrayBuffers, leaves Buffers out of external memory, and
-// its heap statistics aren't V8's estimate of what's resident, so a
-// compiled Relay exports none of those three.
-const v8Memory = process.versions.bun === undefined
-
-// Read together at each report, so they can be compared with each other. A
-// value the reading lacks clears its gauge rather than leaving the last
-// reading exported.
-const memoryReadings: ReadonlyArray<
-  readonly [
-    gauge: ReturnType<typeof memoryGauge>,
-    read: (memory: MemoryReading) => number | null | undefined,
-  ]
-> = [
-  [
-    memoryGauge("relay.memory.rss", "Relay process resident set"),
-    (memory) => memory.process.rss,
-  ],
-  [
-    memoryGauge("relay.memory.heap_used", "Relay JavaScript heap in use"),
-    (memory) => memory.process.heapUsed,
-  ],
-  [
-    memoryGauge(
-      "relay.memory.heap_total",
-      "Relay JavaScript heap committed, in use or not"
-    ),
-    (memory) => memory.process.heapTotal,
-  ],
-  [
-    memoryGauge(
-      "relay.memory.external",
-      "Relay native memory tracked by V8, including ArrayBuffers and Buffers"
-    ),
-    (memory) => (v8Memory ? memory.process.external : null),
-  ],
-  [
-    memoryGauge(
-      "relay.memory.array_buffers",
-      "Relay ArrayBuffer and Buffer memory, part of external"
-    ),
-    (memory) => (v8Memory ? memory.process.arrayBuffers : null),
-  ],
-  [
-    memoryGauge(
-      "relay.memory.container.used",
-      "Relay container memory, including page cache"
-    ),
-    (memory) => memory.container?.usedBytes,
-  ],
-  [
-    memoryGauge(
-      "relay.memory.container.anon",
-      "Relay container anonymous memory"
-    ),
-    (memory) => memory.container?.anonBytes,
-  ],
-  [
-    memoryGauge("relay.memory.container.file", "Relay container page cache"),
-    (memory) => memory.container?.fileBytes,
-  ],
-  [
-    memoryGauge("relay.memory.container.limit", "Relay container memory limit"),
-    (memory) => memory.container?.limitBytes,
-  ],
-]
-
-const rssPeakGauge = memoryGauge(
-  "relay.memory.rss.peak",
-  "Relay process resident set, highest of the snapshots since the last report"
+// The database browser's SQLite workers are processes of their own, so their
+// memory counts in the container but not in the Relay's resident set.
+const databaseBrowserWorkers = Metric.gauge(
+  "relay.memory.database_browser.workers",
+  {
+    description: "Database browser worker processes running",
+    attributes: { unit: "{process}" },
+  }
 )
-// The highest resident set the snapshots sampled since the last report.
-let rssPeak = 0
-
-const heapPhysicalGauge = memoryGauge(
-  "relay.memory.heap_physical",
-  "Relay V8 heap resident in memory, V8's own estimate"
-)
-
-const rssGauges = {
-  anon: memoryGauge(
-    "relay.memory.rss.anon",
-    "Relay process resident anonymous memory: heaps, stacks and malloc arenas"
-  ),
-  file: memoryGauge(
-    "relay.memory.rss.file",
-    "Relay process resident file-backed memory, mostly its executable and libraries"
-  ),
-}
+const databaseBrowserRss = Metric.gauge("relay.memory.database_browser.rss", {
+  description:
+    "Resident set of the database browser's worker processes together, in bytes",
+  attributes: { unit: "By" },
+})
 
 /**
  * Called on each 2-second node snapshot: samples the resident set, which is
@@ -129,151 +33,22 @@ const rssGauges = {
  * minute.
  */
 export function reportRelayMemoryMetrics(): void {
-  const rss = process.memoryUsage.rss()
-  if (rss > rssPeak) rssPeak = rss
-  const now = Date.now()
-  if (now - metricsReportedAt < metricsIntervalMs) return
-  metricsReportedAt = now
-  const peak = rssPeak
-  rssPeak = 0
+  const report = memory.sample()
+  if (report === undefined) return
   forkRelayEffect(
     "relay.memory.metrics",
-    Effect.gen(function* () {
-      const memory: MemoryReading = {
-        process: process.memoryUsage(),
-        container: yield* readContainerMemory(),
-      }
-      for (const [gauge, read] of memoryReadings) {
-        const value = read(memory)
-        yield* value == null
-          ? Metric.remove(gauge)
-          : Metric.update(gauge, value)
-      }
-      yield* Metric.update(rssPeakGauge, Math.max(peak, memory.process.rss))
-      if (v8Memory) {
-        yield* Metric.update(
-          heapPhysicalGauge,
-          getHeapStatistics().total_physical_size
-        )
-      }
-      yield* reportRssSplit()
-    })
+    report.pipe(Effect.andThen(reportDatabaseBrowserWorkers))
   )
 }
 
-function memoryGauge(name: string, description: string) {
-  return Metric.gauge(name, {
-    description: `${description}, in bytes`,
-    attributes: { unit: "By" },
+const reportDatabaseBrowserWorkers = Effect.gen(function* () {
+  const pids = databaseBrowserWorkerPids()
+  const resident = yield* Effect.forEach(pids, readProcessRss, {
+    concurrency: "unbounded",
   })
-}
-
-// smaps_rollup sums the process's mappings page by page. `Anonymous` is the
-// resident anonymous memory; the rest of `Rss` is file-backed (shared memory,
-// which the Relay doesn't map, would count there too). Rss rather than
-// Pss_File keeps the two adding up to resident memory and works on kernels
-// before 5.9. It walks every mapping, so it's read only when reporting.
-const reportRssSplit = Effect.fnUntraced(function* () {
-  const clear = Effect.andThen(
-    Metric.remove(rssGauges.anon),
-    Metric.remove(rssGauges.file)
+  yield* Metric.update(databaseBrowserWorkers, pids.length)
+  yield* Metric.update(
+    databaseBrowserRss,
+    resident.reduce<number>((total, rss) => total + (rss ?? 0), 0)
   )
-  if (smapsUnavailable) return
-  const rollup = yield* Effect.tryPromise({
-    try: () => readFile("/proc/self/smaps_rollup", "utf8"),
-    catch: (cause) => cause,
-  }).pipe(
-    Effect.catchIf(isMissingFile, () =>
-      // Not Linux, or a kernel before 4.14; neither changes while the Relay
-      // runs.
-      Effect.sync(() => {
-        smapsUnavailable = true
-        return null
-      })
-    ),
-    // Other failures skip this report.
-    Effect.orElseSucceed(() => null)
-  )
-  if (rollup === null) return yield* clear
-  const rss = kibibytes(rssLine.exec(rollup))
-  const anon = kibibytes(anonymousLine.exec(rollup))
-  if (rss === null || anon === null) return yield* clear
-  yield* Metric.update(rssGauges.anon, anon * 1024)
-  yield* Metric.update(rssGauges.file, Math.max(0, rss - anon) * 1024)
 })
-
-const rssLine = /^Rss:\s+(\d+) kB$/m
-const anonymousLine = /^Anonymous:\s+(\d+) kB$/m
-
-function kibibytes(match: RegExpExecArray | null): number | null {
-  return match ? byteCount(match[1]!) : null
-}
-
-const readContainerMemory = Effect.fnUntraced(function* () {
-  if (cgroupUnavailable) return null
-  const [current, max, stat] = yield* Effect.all(
-    [
-      readCgroupFile("memory.current").pipe(
-        Effect.catchIf(isMissingFile, () =>
-          // No memory.current means cgroup v1, a host process, or a host
-          // cgroup namespace (the root cgroup has no memory.current); none of
-          // these change while the Relay runs.
-          Effect.sync(() => {
-            cgroupUnavailable = true
-            return null
-          })
-        ),
-        // Other failures, such as EMFILE during heavy file activity, are
-        // retried at the next report.
-        Effect.orElseSucceed(() => null)
-      ),
-      readCgroupFile("memory.max").pipe(Effect.orElseSucceed(() => null)),
-      readCgroupFile("memory.stat").pipe(Effect.orElseSucceed(() => null)),
-    ],
-    { concurrency: "unbounded" }
-  )
-  const usedBytes = current === null ? null : byteCount(current)
-  if (usedBytes === null) return null
-  const values = stat === null ? null : memoryStatValues(stat)
-  return {
-    usedBytes,
-    limitBytes: max === null ? null : byteCount(max),
-    anonBytes: values?.anon ?? null,
-    fileBytes: values?.file ?? null,
-  } satisfies ContainerMemory
-})
-
-const memoryStatKeys = new Set(["anon", "file"])
-
-function memoryStatValues(stat: string): Partial<Record<string, number>> {
-  const values: Partial<Record<string, number>> = {}
-  for (const line of stat.split("\n")) {
-    const separator = line.indexOf(" ")
-    if (separator <= 0) continue
-    const key = line.slice(0, separator)
-    if (!memoryStatKeys.has(key)) continue
-    const value = byteCount(line.slice(separator + 1))
-    if (value !== null) values[key] = value
-  }
-  return values
-}
-
-/** `memory.max` reads `max` when unlimited, which maps to null. */
-function byteCount(value: string): number | null {
-  const parsed = Number(value.trim())
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null
-}
-
-function isMissingFile(cause: unknown): boolean {
-  return (
-    Predicate.hasProperty(cause, "code") &&
-    (cause.code === "ENOENT" || cause.code === "ENOTDIR")
-  )
-}
-
-function readCgroupFile(name: string): Effect.Effect<string, unknown> {
-  return Effect.tryPromise({
-    try: () => readFile(`${cgroupDirectory}/${name}`, "utf8"),
-    catch: (cause) => cause,
-  })
-}

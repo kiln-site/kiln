@@ -186,6 +186,8 @@ export interface ControlSocketServer {
   /** How full the control sessions are, across every Hearth session. */
   readonly capacity: () => ControlCapacity
   readonly close: () => Promise<void>
+  /** Control websockets open, authenticated or not. */
+  readonly connections: () => number
   readonly requestClients: (
     operation: RelayControlOperation,
     payload: unknown,
@@ -336,6 +338,7 @@ export function attachControlSocket(
         reversePending,
       }
     },
+    connections: () => sockets.size,
     close: () =>
       Effect.runPromise(
         Effect.gen(function* () {

@@ -73,6 +73,7 @@ import {
   validateCapability,
 } from "./browser-capability.js"
 import { browserFileTransfers } from "./transfers/browser-files.js"
+import type { ConsoleBuffers } from "./relay-capacity.js"
 import { TransferGate } from "./transfers/gate.js"
 import type { Server } from "node:http"
 import type { IncomingMessage, ServerResponse } from "node:http"
@@ -190,6 +191,10 @@ export interface BrowserSocketOptions {
 export interface BrowserSocketServer {
   /** Direct file transfers running, across every Hearth. */
   readonly activeTransfers: () => number
+  /** Browser websockets open. */
+  readonly connections: () => number
+  /** Consoles browsers follow and the recent output they keep. */
+  readonly consoleBuffers: () => ConsoleBuffers
   readonly close: () => Promise<void>
   readonly handleRequest: (
     request: IncomingMessage,
@@ -326,6 +331,8 @@ export function attachBrowserSocket(
 
   return {
     activeTransfers: () => gate.active("browser"),
+    connections: () => sockets.size,
+    consoleBuffers: () => hubs.buffers(),
     close: async () => {
       heartbeatFiber.interruptUnsafe()
       registry.close()
@@ -1067,6 +1074,12 @@ class ConsoleHubRegistry {
     this.#hubs.get(key)?.remove(socket)
   }
 
+  buffers(): ConsoleBuffers {
+    let characters = 0
+    for (const hub of this.#hubs.values()) characters += hub.bufferedCharacters
+    return { buffers: this.#hubs.size, characters }
+  }
+
   close(): void {
     for (const pending of this.#pendingHubs.values()) {
       pending.interruptUnsafe()
@@ -1369,6 +1382,10 @@ class ConsoleHub {
 
   get subscriberCount(): number {
     return this.#subscribers.size
+  }
+
+  get bufferedCharacters(): number {
+    return this.#recentCharacters
   }
 
   add(socket: WebSocket, onSession?: (sent: boolean) => void): void {

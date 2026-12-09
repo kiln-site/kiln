@@ -21,6 +21,11 @@
       "types": "./dist/index.d.mts",
       "development": "./src/index.ts",
       "default": "./dist/index.mjs"
+    },
+    "./process-memory": {
+      "types": "./dist/process-memory.d.mts",
+      "development": "./src/process-memory.ts",
+      "default": "./dist/process-memory.mjs"
     }
   }
 }

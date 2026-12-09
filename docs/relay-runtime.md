@@ -60,10 +60,12 @@ How it differs from the Node image:
   (`--disallow-code-generation-from-strings`), so zod runs jitless.
 - The database browser's worker is the executable started again in its
   role, not a script Node forks.
-- `relay.memory.external`, `relay.memory.array_buffers` and
-  `relay.memory.heap_physical` aren't exported: Bun doesn't measure them as
-  V8 does. Telemetry's `process.runtime.name` (`bun` or `nodejs`) and
-  `process.runtime.version` tell the two apart.
+- `relay.memory.external`, `relay.memory.array_buffers`,
+  `relay.memory.heap_physical`, the V8 heap spaces, contexts and garbage
+  collections aren't exported: Bun doesn't measure them as V8 does. It
+  exports JavaScriptCore's heap instead, as `relay.memory.jsc.*`. Telemetry's
+  `process.runtime.name` (`bun` or `nodejs`) and `process.runtime.version`
+  tell the two apart.
 
 The Relay AOT image workflow (`.github/workflows/relay-aot.yml`) builds it on
 both architectures and runs `scripts/relay-aot`: the Relay boots against a
@@ -405,7 +407,9 @@ The development stack builds the gate into the tools volume with its
 
 The Relay reports its own memory, separate from the host totals, as
 `relay.memory.*` OpenTelemetry gauges once a minute when metrics export is
-configured. Hearth doesn't show it; read it in Grafana.
+configured. Hearth doesn't show it; read it in Grafana. The process and
+container gauges come from `packages/telemetry/src/process-memory.ts`, which
+takes the prefix, so another process can report the same set.
 
 | Reading   | Source                     | Meaning                                                                                                                                 |
 | --------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -421,19 +425,29 @@ Container readings need cgroup v2 and Docker's default private cgroup
 namespace. Outside a container, on cgroup v1, or with `--cgroupns=host`, only
 the process gauges are exported.
 
-| Metric                                                                                                                         | Meaning                                                                                                                                                                       |
-| ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory V8 tracks, and the `ArrayBuffer`s and `Buffer`s within it.               |
-| `relay.memory.container.used`, `relay.memory.container.anon`, `relay.memory.container.file`                                    | The container readings above: everything, the anonymous part, and page cache.                                                                                                 |
-| `relay.memory.container.limit`                                                                                                 | The container's memory limit. Absent when it has none.                                                                                                                        |
-| `relay.memory.rss.peak`                                                                                                        | The highest resident memory the 2-second snapshots saw since the last report, so a short spike isn't lost.                                                                    |
-| `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate.                                                                                                               |
-| `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Relay's executable. Linux only. |
+| Metric                                                                                                                         | Meaning                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `relay.memory.rss`, `relay.memory.heap_used`, `relay.memory.heap_total`, `relay.memory.external`, `relay.memory.array_buffers` | The process readings above: resident memory, the JavaScript heap in use and committed, native memory V8 tracks, and the `ArrayBuffer`s and `Buffer`s within it.                    |
+| `relay.memory.container.used`, `relay.memory.container.anon`, `relay.memory.container.file`                                    | The container readings above: everything, the anonymous part, and page cache.                                                                                                      |
+| `relay.memory.container.kernel`, `relay.memory.container.sock`, `relay.memory.container.shmem`                                 | From `memory.stat`: kernel memory charged to the container (page tables, slab, stacks), network socket buffers, and shared memory and tmpfs, which is part of page cache.          |
+| `relay.memory.container.limit`                                                                                                 | The container's memory limit. Absent when it has none.                                                                                                                             |
+| `relay.memory.rss.peak`                                                                                                        | The highest resident memory the 2-second snapshots saw since the last report, so a short spike isn't lost.                                                                         |
+| `relay.memory.heap_physical`                                                                                                   | How much of the JavaScript heap is resident, V8's own estimate. Node only.                                                                                                         |
+| `relay.memory.rss.anon`, `relay.memory.rss.file`                                                                               | Resident memory split, from `/proc/self/smaps_rollup`, into anonymous memory (heaps, stacks, malloc arenas) and file-backed pages, mostly the Relay's executable. Linux only.      |
+| `relay.memory.heap.space.used`, `relay.memory.heap.space.committed`                                                            | The V8 heap in use and committed, by `space` (`old`, `new`, `code`, `large_object`, ...). Node only.                                                                               |
+| `relay.memory.v8.native_contexts`, `relay.memory.v8.detached_contexts`                                                         | V8 contexts, and those detached but not yet collected. Detached contexts that stay above zero are a leak. Node only.                                                               |
+| `relay.memory.gc.count`, `relay.memory.gc.pause_time`                                                                          | Garbage collections and the seconds paused for them, by `gc.kind` (`minor`, `major`, `incremental`, `weakcb`). Node only.                                                          |
+| `relay.memory.jsc.heap_size`, `relay.memory.jsc.heap_capacity`, `relay.memory.jsc.extra_memory`                                | Under Bun, from `bun:jsc`: JavaScriptCore's heap in use and its capacity, and native memory its objects report holding, such as `ArrayBuffer`s and strings.                        |
+| `relay.memory.jsc.objects`, `relay.memory.jsc.protected_objects`                                                               | Under Bun: objects on the heap, and those native code protects from collection.                                                                                                    |
+| `relay.memory.jsc.objects.by_type`                                                                                             | Under Bun: objects of the ten most numerous types, by `type`. For diagnosis only: which types are reported can change from one report to the next.                                 |
+| `relay.memory.database_browser.workers`, `relay.memory.database_browser.rss`                                                   | The database browser's SQLite worker processes and their resident memory together. They're processes of their own, so container memory counts them and `relay.memory.rss` doesn't. |
 
 Every gauge but `relay.memory.rss.peak` is read at the moment of the report,
 so they can be compared with each other. Resident anonymous memory that stays
 well above `heap_physical` plus `external` across several reports points at
-native allocations V8 doesn't track.
+native allocations V8 doesn't track; under Bun, compare it with
+`jsc.heap_capacity` plus `jsc.extra_memory`. Garbage collections are counted
+as they happen and added at each report.
 
 ## Capacity metrics
 
@@ -444,21 +458,23 @@ Gauges are sampled every ten seconds. Every metric is labelled with
 `relay.id`; other labels are small fixed sets, never users, paths, or request
 IDs.
 
-| Metric                                                                   | From   | Meaning                                                                                                                                                                               |
-| ------------------------------------------------------------------------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hearth.relay.requests.pending`                                          | Hearth | Requests Hearth has sent the Relay and is waiting on; it sends at most 32.                                                                                                            |
-| `hearth.relay.requests.oldest_age`                                       | Hearth | How long the oldest of those has waited.                                                                                                                                              |
-| `hearth.relay.changes.unsettled`                                         | Hearth | Changes whose connection dropped before they answered, whose outcome Hearth is still asking for.                                                                                      |
-| `hearth.relay.requests.refused`                                          | Hearth | Requests turned away for lack of room, by `reason`: `hearth_limit` (Hearth's 32) or `relay_limit` (the Relay refused).                                                                |
-| `hearth.relay.request.duration`                                          | Hearth | Time from sending a request to it settling, by `relay.operation` and `outcome` (`ok`, `error`, `timeout`, `cancelled`, `refused`).                                                    |
-| `relay.control.requests.in_flight`, `relay.control.requests.oldest_age`  | Relay  | Control requests the Relay is running, summed across Hearth sessions (each may run 32), and how long the oldest has run.                                                              |
-| `relay.control.work.orphaned`, `relay.control.work.oldest_orphaned_age`  | Relay  | Work still running after its request ended, such as a read Hearth cancelled that the Relay can't stop, or a change finishing after its Hearth disconnected. It holds no request slot. |
-| `relay.control.requests.refused`                                         | Relay  | Requests the Relay refused, by `reason`: `in_flight_limit` (a session's 32) or `lanes_full` (too many changes waiting in the operation lanes).                                        |
-| `relay.control.reverse_requests.pending`                                 | Relay  | Requests the Relay sent Hearth that are waiting for an answer.                                                                                                                        |
-| `relay.files.directory_size.scans`, `relay.files.directory_size.pending` | Relay  | Folder-size scans running and folders waiting for one, by `filesystem` (`instances`, `apps`, `host`).                                                                                 |
-| `relay.files.cursors`                                                    | Relay  | Open directory listing and search cursors, by `filesystem` and `kind`.                                                                                                                |
-| `relay.browser.transfers.active`                                         | Relay  | Direct file transfers between browsers and the Relay.                                                                                                                                 |
-| `relay.terminals.sessions`, `relay.terminals.viewers`                    | Relay  | Terminal sessions open and the viewers attached to them.                                                                                                                              |
+| Metric                                                                             | From   | Meaning                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hearth.relay.requests.pending`                                                    | Hearth | Requests Hearth has sent the Relay and is waiting on; it sends at most 32.                                                                                                            |
+| `hearth.relay.requests.oldest_age`                                                 | Hearth | How long the oldest of those has waited.                                                                                                                                              |
+| `hearth.relay.changes.unsettled`                                                   | Hearth | Changes whose connection dropped before they answered, whose outcome Hearth is still asking for.                                                                                      |
+| `hearth.relay.requests.refused`                                                    | Hearth | Requests turned away for lack of room, by `reason`: `hearth_limit` (Hearth's 32) or `relay_limit` (the Relay refused).                                                                |
+| `hearth.relay.request.duration`                                                    | Hearth | Time from sending a request to it settling, by `relay.operation` and `outcome` (`ok`, `error`, `timeout`, `cancelled`, `refused`).                                                    |
+| `relay.control.requests.in_flight`, `relay.control.requests.oldest_age`            | Relay  | Control requests the Relay is running, summed across Hearth sessions (each may run 32), and how long the oldest has run.                                                              |
+| `relay.control.work.orphaned`, `relay.control.work.oldest_orphaned_age`            | Relay  | Work still running after its request ended, such as a read Hearth cancelled that the Relay can't stop, or a change finishing after its Hearth disconnected. It holds no request slot. |
+| `relay.control.requests.refused`                                                   | Relay  | Requests the Relay refused, by `reason`: `in_flight_limit` (a session's 32) or `lanes_full` (too many changes waiting in the operation lanes).                                        |
+| `relay.control.reverse_requests.pending`                                           | Relay  | Requests the Relay sent Hearth that are waiting for an answer.                                                                                                                        |
+| `relay.files.directory_size.scans`, `relay.files.directory_size.pending`           | Relay  | Folder-size scans running and folders waiting for one, by `filesystem` (`instances`, `apps`, `host`).                                                                                 |
+| `relay.files.cursors`                                                              | Relay  | Open directory listing and search cursors, by `filesystem` and `kind`.                                                                                                                |
+| `relay.browser.transfers.active`                                                   | Relay  | Direct file transfers between browsers and the Relay.                                                                                                                                 |
+| `relay.terminals.sessions`, `relay.terminals.viewers`                              | Relay  | Terminal sessions open and the viewers attached to them.                                                                                                                              |
+| `relay.control.connections`, `relay.browser.connections`, `relay.sftp.connections` | Relay  | Control websockets (Hearth sessions, authenticated or not), browser websockets, and SFTP connections open. Each holds buffers while open.                                             |
+| `relay.console.buffers`, `relay.console.buffered_characters`                       | Relay  | Consoles that browsers follow, each keeping its recent output in memory, and the characters of output they keep together.                                                             |
 
 A frozen Relay can't report, so during an outage Hearth's metrics are the ones
 that move. Ten-second samples can miss a spike shorter than that; the refusal
