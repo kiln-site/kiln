@@ -276,6 +276,13 @@ services, schedule Kiln's backups, and use the remaining platform permissions
 in `apps/web/src/lib/permissions.ts`: backup storage and limits, the default
 appearance, and overriding the public-port range.
 
+Accounts are managed from Kiln → Info → Users, which lists everyone. Opening
+a person shows their account, sign-in methods, what they own or can reach,
+and links to their activity. The server decides which account actions the
+dialog offers (`getUserProfile`): it blocks, with the reason, what the
+account operations would refuse, such as removing yourself or someone who
+still owns something, or disabling the last enabled, verified Kiln Admin.
+
 ## Enforcement
 
 Checks run on the server, in Hearth's server functions and the CLI API, and

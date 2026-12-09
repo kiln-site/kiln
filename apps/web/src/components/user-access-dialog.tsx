@@ -509,11 +509,7 @@ function AccessForm({
   })
 
   const header = user ? (
-    <UserHeader
-      user={user}
-      tab={tab}
-      onTab={platform ? setTab : undefined}
-    />
+    <UserHeader user={user} tab={tab} onTab={platform ? setTab : undefined} />
   ) : (
     <div className="space-y-3">
       <div>
@@ -651,6 +647,7 @@ function UserHeader({
         userId={user.id}
         avatarClassName="size-10"
         nameClassName="text-base"
+        openable={false}
         accessory={<UserBadges user={user} />}
       />
       {onTab ? (

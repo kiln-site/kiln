@@ -25,10 +25,17 @@ import {
 } from "@/server/auth"
 import {
   getUserAccessHandler,
+  getUserProfileHandler,
   listManagedUsersHandler,
 } from "@/server/users.server"
 
-export type { ManagedUser, UserAccess } from "@/server/users.server"
+export type {
+  ManagedUser,
+  UserAccess,
+  UserActionAllowance,
+  UserProfile,
+  UserProfileResource,
+} from "@/server/users.server"
 interface UserRow extends RowDataPacket {
   id: string
   name: string
@@ -75,6 +82,13 @@ export const getUserAccess = createServerFn({ method: "GET" })
   .validator(subjectSchema)
   .handler(async ({ data }) =>
     getUserAccessHandler(await requireEligibleResourceUser(), data.userId)
+  )
+
+// One person as their dialog on Kiln's Users page shows them.
+export const getUserProfile = createServerFn({ method: "GET" })
+  .validator(subjectSchema)
+  .handler(async ({ data }) =>
+    getUserProfileHandler(await requireEligibleResourceUser(), data.userId)
   )
 
 const userStatusSchema = subjectSchema.extend({

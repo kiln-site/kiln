@@ -1580,6 +1580,8 @@ const ActivityUser = React.memo(function ActivityUser({
       avatarClassName="size-8"
       email={actor.email}
       name={actor.name}
+      // The Kiln system acts without an account to open.
+      openable={actor.id !== systemActorId}
       userId={actor.id}
     />
   )

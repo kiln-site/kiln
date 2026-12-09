@@ -1,9 +1,8 @@
 import type { RowDataPacket } from "mysql2/promise"
 import type { PermissionSelection } from "@workspace/contracts"
 
-
 import { isPlatformAdmin } from "@/lib/access-control"
-import { isAccountEnabled } from "@/lib/account-policy"
+import { isAccountEnabled, isAccountVerified } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { databasePool } from "@/lib/database"
@@ -37,6 +36,8 @@ export interface ManagedUser {
   createdAt: string
   updatedAt: string
   hasCredential: boolean
+  /** Their sessions' latest refresh, which Better Auth moves once a day. */
+  lastActiveAt: string | null
   /** The platform role an unanswered invitation offers. */
   invitedRole: "platform_admin" | "relay_creator" | null
   /** Resources they own or were granted, and invitations they haven't answered. */
@@ -71,6 +72,7 @@ interface UserRow extends RowDataPacket {
   createdAt: Date
   updatedAt: Date
   hasCredential: number
+  lastActiveAt: Date | null
   invitedRole: "platform_admin" | "relay_creator" | null
 }
 
@@ -92,6 +94,7 @@ const openInvitation = (alias: string) =>
   `${alias}.accepted_at IS NULL AND ${alias}.revoked_at IS NULL AND ${alias}.declined_at IS NULL AND ${alias}.cancelled_at IS NULL AND ${alias}.expires_at > ?`
 const hasCredential = `(EXISTS (SELECT 1 FROM ${databaseTable("account")} a WHERE a.userId = u.id)
   OR EXISTS (SELECT 1 FROM ${databaseTable("passkey")} p WHERE p.userId = u.id))`
+const lastActiveAt = `(SELECT MAX(se.updatedAt) FROM ${databaseTable("session")} se WHERE se.userId = u.id)`
 // A row someone was invited with and has nothing left: no sign-in, no role,
 // no open invitation, no access, and nothing they own. Removing a pending
 // person leaves only this, so it isn't listed.
@@ -118,7 +121,7 @@ export async function listManagedUsersHandler(
     values.push(search, search)
   }
   const [rows] = await databasePool.query<Array<UserRow>>(
-    `SELECT u.*, ${hasCredential} AS hasCredential,
+    `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt,
        (SELECT i.access_type FROM ${databaseTable("invitation")} i
          WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
          ORDER BY i.created_at DESC LIMIT 1) AS invitedRole
@@ -247,6 +250,9 @@ function serializeUser(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     hasCredential: Boolean(row.hasCredential),
+    lastActiveAt: row.lastActiveAt
+      ? new Date(row.lastActiveAt).toISOString()
+      : null,
     invitedRole: row.invitedRole,
     access: {
       ...(row.role === "admin" && totals
@@ -320,7 +326,7 @@ export async function getUserAccessHandler(
   requirePlatformAdmin(actor)
   const now = Date.now()
   const [users] = await databasePool.query<Array<UserRow>>(
-    `SELECT u.*, ${hasCredential} AS hasCredential,
+    `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt,
        (SELECT i.access_type FROM ${databaseTable("invitation")} i
          WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
          ORDER BY i.created_at DESC LIMIT 1) AS invitedRole
@@ -462,3 +468,190 @@ export async function getUserAccessHandler(
   }
 }
 
+/**
+ * What the viewer may do to a person from their dialog: `true` when they
+ * may, why not when they can't. An action that doesn't apply is left out.
+ */
+export type UserActionAllowance = true | string
+
+export interface UserProfileResource {
+  scope: ResourceScope
+  name: string
+  relayName: string
+  /** Their strongest hold: owning it, a grant, or an unanswered invitation. */
+  hold: "owner" | "access" | "invited"
+  /** The grant behind access or an invitation, to revoke it by. */
+  grant: { id: string; revision: number } | null
+}
+
+export interface UserProfile {
+  user: ManagedUser
+  /** Whoever last changed their status. */
+  statusChangedByName: string | null
+  /**
+   * What they reach on enabled Relays, owned first. A Kiln Admin reaches
+   * everything, so theirs lists only what they own.
+   */
+  resources: Array<UserProfileResource>
+  actions: {
+    manageAccess?: UserActionAllowance
+    changeStatus?: UserActionAllowance
+    verify?: UserActionAllowance
+    issueClaim?: UserActionAllowance
+    acceptInvitations?: UserActionAllowance
+    /** Signing them out of every session, while they have one. */
+    signOut?: UserActionAllowance
+    remove?: UserActionAllowance
+  }
+}
+
+interface ProfileRow extends UserRow {
+  statusChangedByName: string | null
+  activeSessions: number
+  otherEligibleAdmins: number
+}
+
+interface ProfileResourceRow extends RowDataPacket {
+  relay_id: string
+  resource_type: ResourceScope["resourceType"]
+  resource_id: string
+  name: string
+  relay_name: string
+  hold: UserProfileResource["hold"]
+  grant_id: string | null
+  grant_revision: number | null
+}
+
+/** One person as their dialog shows them, with what the viewer may do. */
+export async function getUserProfileHandler(
+  actor: AuthenticatedUser,
+  userId: string
+): Promise<UserProfile> {
+  requirePlatformAdmin(actor)
+  const now = Date.now()
+  const userTable = databaseTable("user")
+  const [[users], [resourceRows], holdings] = await Promise.all([
+    databasePool.query<Array<ProfileRow>>(
+      `SELECT u.*, ${hasCredential} AS hasCredential, ${lastActiveAt} AS lastActiveAt,
+         (SELECT i.access_type FROM ${databaseTable("invitation")} i
+           WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
+           ORDER BY i.created_at DESC LIMIT 1) AS invitedRole,
+         (SELECT c.name FROM ${userTable} c WHERE c.id = u.statusChangedBy) AS statusChangedByName,
+         (SELECT COUNT(*) FROM ${databaseTable("session")} s WHERE s.userId = u.id AND s.expiresAt > ?) AS activeSessions,
+         -- Kiln keeps one enabled, verified administrator, so the last one
+         -- can't be disabled.
+         (SELECT COUNT(*) FROM ${userTable} o WHERE o.role = 'admin' AND o.id <> u.id
+           AND (o.status <> 'disabled' OR o.statusExpiresAt <= ?)
+           AND (o.emailVerifiedAt IS NOT NULL OR o.manuallyVerifiedAt IS NOT NULL OR o.legacyVerificationRecordedAt IS NOT NULL)) AS otherEligibleAdmins
+         FROM ${userTable} u WHERE u.id = ?`,
+      [now, new Date(now), new Date(now), userId]
+    ),
+    // What they own and what they were granted on enabled Relays. A pending
+    // grant counts only while its invitation can still be accepted.
+    databasePool.query<Array<ProfileResourceRow>>(
+      `SELECT r.id AS relay_id, 'relay' AS resource_type, r.id AS resource_id, r.name, r.name AS relay_name, 'owner' AS hold, NULL AS grant_id, NULL AS grant_revision
+         FROM ${databaseTable("relay")} r WHERE r.enabled = TRUE AND r.created_by = ?
+       UNION ALL
+       SELECT s.relay_id, 'instance', s.instance_id, COALESCE(s.display_name, s.source_name, s.instance_id), r.name, 'owner', NULL, NULL
+         FROM ${databaseTable("instance")} s JOIN ${databaseTable("relay")} r ON r.id = s.relay_id AND r.enabled = TRUE
+        WHERE s.owner_id = ?
+       UNION ALL
+       SELECT d.relay_id, 'database', d.database_id, d.name, r.name, 'owner', NULL, NULL
+         FROM ${databaseTable("database")} d JOIN ${databaseTable("relay")} r ON r.id = d.relay_id AND r.enabled = TRUE
+        WHERE d.owner_id = ?
+       UNION ALL
+       SELECT a.relay_id, 'app', a.app_id, a.name, r.name, 'owner', NULL, NULL
+         FROM ${databaseTable("app")} a JOIN ${databaseTable("relay")} r ON r.id = a.relay_id AND r.enabled = TRUE
+        WHERE a.owner_id = ?
+       UNION ALL
+       SELECT g.relay_id, g.resource_type, g.resource_id, COALESCE(
+           CASE g.resource_type
+             WHEN 'relay' THEN r.name
+             WHEN 'instance' THEN (SELECT COALESCE(s.display_name, s.source_name, s.instance_id) FROM ${databaseTable("instance")} s WHERE s.relay_id = g.relay_id AND s.instance_id = g.resource_id)
+             ELSE (SELECT d.name FROM ${databaseTable("database")} d WHERE d.relay_id = g.relay_id AND d.database_id = g.resource_id)
+           END, g.resource_id),
+         r.name, IF(g.state = 'active', 'access', 'invited'), g.id, g.revision
+         FROM ${databaseTable("access_grant")} g
+         JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
+        WHERE g.user_id = ? AND (g.state = 'active' OR (g.state = 'pending'
+          AND EXISTS (SELECT 1 FROM ${databaseTable("invitation")} i WHERE i.access_id = g.id AND ${openInvitation("i")})))`,
+      [userId, userId, userId, userId, userId, now]
+    ),
+    userHoldings([userId]),
+  ])
+  const row = users[0]
+  if (!row) throw new Error("User not found")
+  const totals = row.role === "admin" ? await platformTotals() : undefined
+  const user = serializeUser(row, holdings.get(userId), totals)
+  const self = actor.id === user.id
+  const invitations = user.access.pending + (user.invitedRole ? 1 : 0)
+  return {
+    user,
+    statusChangedByName: row.statusChangedByName,
+    resources: profileResources(resourceRows),
+    actions: {
+      manageAccess: true,
+      changeStatus: self
+        ? "You can't disable your own account"
+        : user.status === "enabled" &&
+            user.role === "admin" &&
+            !Number(row.otherEligibleAdmins)
+          ? "Kiln needs at least one enabled, verified Kiln Admin"
+          : true,
+      ...(isAccountVerified(row) ? {} : { verify: true as const }),
+      ...(user.hasCredential ? {} : { issueClaim: true as const }),
+      ...(invitations ? { acceptInvitations: true as const } : {}),
+      ...(Number(row.activeSessions)
+        ? {
+            signOut: self
+              ? "Use Log out everywhere in your account settings"
+              : (true as const),
+          }
+        : {}),
+      remove: self
+        ? "You can't remove yourself"
+        : user.access.owned
+          ? "Transfer what they own first"
+          : true,
+    },
+  }
+}
+
+const holdStrength = { invited: 0, access: 1, owner: 2 } as const
+const kindOrder = { relay: 0, instance: 1, app: 2, database: 3 } as const
+
+// One entry per resource, its strongest hold; owned first, then by Relay
+// and kind.
+function profileResources(
+  rows: ReadonlyArray<ProfileResourceRow>
+): Array<UserProfileResource> {
+  const strongest = new Map<string, ProfileResourceRow>()
+  for (const row of rows) {
+    const key = `${row.resource_type}|${row.relay_id}|${row.resource_id}`
+    const current = strongest.get(key)
+    if (!current || holdStrength[row.hold] > holdStrength[current.hold])
+      strongest.set(key, row)
+  }
+  return [...strongest.values()]
+    .sort(
+      (a, b) =>
+        holdStrength[b.hold] - holdStrength[a.hold] ||
+        a.relay_name.localeCompare(b.relay_name) ||
+        kindOrder[a.resource_type] - kindOrder[b.resource_type] ||
+        a.name.localeCompare(b.name)
+    )
+    .map((row) => ({
+      scope: {
+        relayId: row.relay_id,
+        resourceType: row.resource_type,
+        resourceId: row.resource_id,
+      },
+      name: row.name,
+      relayName: row.relay_name,
+      hold: row.hold,
+      grant:
+        row.grant_id && row.grant_revision !== null
+          ? { id: row.grant_id, revision: Number(row.grant_revision) }
+          : null,
+    }))
+}

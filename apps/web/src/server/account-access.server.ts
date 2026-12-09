@@ -1,7 +1,11 @@
 import type { CliAccessDuration, CliAccessMode } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, type Exit } from "effect"
 
-import { revokeAccountSessionEffect } from "@/effect/account-sessions"
+import {
+  revokeAccountSessionEffect,
+  revokeAccountSessionsEffect,
+  type RevokedSessions,
+} from "@/effect/account-sessions"
 import {
   approveCliAuthorizationEffect,
   cliDeviceRequestIdEffect,
@@ -9,6 +13,7 @@ import {
   revokeCliCredentialEffect,
 } from "@/effect/cli-access"
 import { promiseEffect } from "@/effect/promise"
+import { isEligibleAccount } from "@/lib/account-policy"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   findBrowserSignOutTarget,
@@ -17,7 +22,11 @@ import {
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { currentActingUser } from "@/operations/acting-user"
 import { exclusive, partKey, shared, userKey } from "@/operations/lanes"
-import { operation, signedIn } from "@/operations/operation"
+import {
+  operation,
+  platformAdministrator,
+  signedIn,
+} from "@/operations/operation"
 
 /**
  * How people manage their own sign-ins, as operations
@@ -124,32 +133,66 @@ export const revokeAccountSessionOperation = operation<{
     exclusive(signInKey(person.id, "session", input.sessionId)),
   ],
   run: ({ context: person, input }) =>
-    Effect.gen(function* () {
-      const change = yield* revokeAccountSessionEffect(
-        person.id,
-        input.sessionId
-      )
-      if (!change) return { revoked: false }
-      yield* promiseEffect(async () => {
+    revokeAccountSessionEffect(person.id, input.sessionId).pipe(
+      Effect.tap(wakeRevokedSessionsDelivery)
+    ),
+  audit: ({ context: person }) => ({ id: person.id, kind: "user" }),
+  // Only a session it ended: another's is none of this person's business.
+  publish: ({ exit }) => announceRevokedSessions(exit),
+})
+
+/**
+ * Signs a person out of every session: themselves from their account
+ * settings, or anyone, by a platform administrator from Kiln's Users page.
+ */
+export const revokeAccountSessionsOperation = operation<{
+  userId: string
+}>()({
+  name: "auth.sessions.revokeAll",
+  doing: "Signing out every session",
+  // Signing someone else out is account management, which a disabled
+  // administrator, still signed in, no longer may do.
+  authorize: ({ input, user }) =>
+    user?.id === input.userId
+      ? signedIn(user)
+      : platformAdministrator(user).pipe(
+          Effect.filterOrFail(
+            isEligibleAccount,
+            () => new Error("Your account is disabled")
+          )
+        ),
+  locks: ({ input }) => [exclusive(userKey(input.userId))],
+  run: ({ input }) =>
+    revokeAccountSessionsEffect(input.userId).pipe(
+      Effect.tap(wakeRevokedSessionsDelivery)
+    ),
+  audit: ({ input }) => ({ id: input.userId, kind: "user" }),
+  publish: ({ exit }) => announceRevokedSessions(exit),
+})
+
+// After the sessions' rows are gone: Relays drop what they opened...
+const wakeRevokedSessionsDelivery = (change: RevokedSessions | null) =>
+  change
+    ? promiseEffect(async () => {
         const { wakeAuthorizationDelivery } =
           await import("@/lib/authorization-delivery")
         for (const relayId of change.relayIds) {
           wakeAuthorizationDelivery(relayId)
         }
       })
-      return { revoked: true }
-    }),
-  audit: ({ context: person }) => ({ id: person.id, kind: "user" }),
-  // Only a session it ended: another's is none of this person's business.
-  publish: ({ exit, input }) => {
-    if (exit._tag === "Success" && exit.value.revoked) {
-      publishRealtimeChange({
-        sessionIds: [input.sessionId],
-        type: "session.revoked",
-      })
-    }
-  },
-})
+    : Effect.void
+
+// ...and their pages sign out.
+function announceRevokedSessions(
+  exit: Exit.Exit<RevokedSessions | null, unknown>
+) {
+  if (exit._tag === "Success" && exit.value) {
+    publishRealtimeChange({
+      sessionIds: exit.value.sessionIds,
+      type: "session.revoked",
+    })
+  }
+}
 
 /**
  * Signs one account out of this browser, which may be another person's
