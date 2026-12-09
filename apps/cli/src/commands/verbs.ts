@@ -1,5 +1,9 @@
-import { CliPowerAction, type CliInstanceChange } from "@workspace/contracts"
-import { Effect, Option, Stdio } from "effect"
+import {
+  CliPowerAction,
+  type CliInstanceChange,
+  type CliInstanceStatus,
+} from "@workspace/contracts"
+import { Effect, Option, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
@@ -11,6 +15,13 @@ import { answer, formatBytes, line, lines } from "../output.js"
 import { instanceId } from "../params.js"
 import { promptPasswordEffect } from "../password.js"
 import { expectKind } from "./instances.js"
+import {
+  awaitState,
+  DEFAULT_WAIT,
+  instanceStatuses,
+  waitedLines,
+  waitTimeoutFlag,
+} from "./watch.js"
 
 // The changes every kind of instance takes by its ID alone: power, deploy,
 // rename, limits and delete. Each is written once; a kind noun's is the same
@@ -96,7 +107,7 @@ function limitLines(change: CliInstanceChange): Array<string> {
   ]
 }
 
-/** `kiln power <id> <action>`, and `kiln <kind> power`. */
+/** `kiln power <id> <action> [--wait]`, and `kiln <kind> power`. */
 export const power = (kind?: InstanceKind) =>
   Command.make(
     "power",
@@ -105,28 +116,73 @@ export const power = (kind?: InstanceKind) =>
       action: Argument.Literals("action", CliPowerAction.literals).pipe(
         Argument.withDescription("start, stop, restart or kill")
       ),
+      wait: Flag.Boolean("wait").pipe(
+        Flag.withDescription(
+          "Wait until it is running (a game server: ready) or stopped; exits 1 if it fails, 6 on timeout"
+        ),
+        Flag.withoutNegation,
+        Flag.withDefault(false)
+      ),
+      timeout: waitTimeoutFlag,
     },
-    asking(({ action, id }) =>
+    asking(({ action, id, timeout, wait }) =>
       Effect.gen(function* () {
+        if (Option.isSome(timeout) && !wait) {
+          return yield* usageError("--timeout goes with --wait.")
+        }
         yield* expectKind(id, kind, "power")
+        // What it was doing before, so that what it does after can be
+        // told from what Hearth last heard before the change.
+        const before = wait
+          ? Option.getOrNull(yield* Stream.runHead(instanceStatuses(id)))
+          : null
         const { api } = yield* Hearth
         const change = yield* api.instances
           .power({ params: { id }, payload: { action } })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
+        const requested = (changed: CliInstanceChange) =>
+          lines([
+            `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
+            ...gatewayLines(changed),
+          ])
+        if (!wait) {
+          return answer(change, requested, gatewayFailure(change))
+        }
+        const target =
+          action === "start" || action === "restart" ? "running" : "stopped"
+        const waited = yield* awaitState(
+          id,
+          target,
+          Option.getOrElse(timeout, () => DEFAULT_WAIT),
+          afterPower(action, before)
+        )
         return answer(
-          change,
-          (changed) =>
-            lines([
-              `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
-              ...gatewayLines(changed),
-            ]),
-          gatewayFailure(change)
+          { ...change, status: waited.status },
+          () => `${requested(change)}${waitedLines(target, waited)}`,
+          waited.failure
         )
       })
     )
   ).pipe(
     described(kind, (instance) => `Start, stop, restart or kill ${instance}`)
   )
+
+/**
+ * Whether a status is one a power change led to. Hearth holds a game
+ * server's state as its Relay last pushed it, which can still be the run
+ * before a start or a restart: only a run that started since counts, unless
+ * a start found it running already. Every other kind is read from its Relay
+ * as it is when asked.
+ */
+const afterPower =
+  (action: typeof CliPowerAction.Type, before: CliInstanceStatus | null) =>
+  (status: CliInstanceStatus) =>
+    before === null ||
+    before.startedAt === null ||
+    action === "stop" ||
+    action === "kill" ||
+    (action === "start" && before.state === "running") ||
+    status.startedAt !== before.startedAt
 
 /** `kiln deploy <id>`, and `kiln <kind> deploy`. */
 export const deploy = (kind?: InstanceKind) =>
