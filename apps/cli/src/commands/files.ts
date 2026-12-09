@@ -16,7 +16,7 @@ import {
   refuseToReplace,
   saveFileStreamEffect,
 } from "../downloads.js"
-import { commandError, usageError } from "../errors.js"
+import { commandError, toCommandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
 import { answer, formatBytes, line, lines, table, tableOr } from "../output.js"
 import {
@@ -435,7 +435,21 @@ const deleteFiles = Command.make(
           params: { id },
           payload: { paths, recursive, ...inVolume(volume) },
         })
-        .pipe(Effect.provideService(RequestTimeout, longRequest))
+        .pipe(
+          Effect.provideService(RequestTimeout, longRequest),
+          // The Relay's refusal of a folder that isn't empty can't name the
+          // CLI's flag for it, so the CLI does.
+          Effect.catchTag("CliConflict", (refusal) =>
+            Effect.fail(
+              recursive || refusal.retryable
+                ? toCommandError(refusal)
+                : commandError({
+                    ...toCommandError(refusal),
+                    hint: "To delete a folder with everything in it, add --recursive (-r).",
+                  })
+            )
+          )
+        )
       return answer(deleted, (done) =>
         done.paths.length === 1
           ? line(`Deleted ${done.paths[0]}.`)
