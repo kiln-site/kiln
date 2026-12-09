@@ -7,6 +7,7 @@ import { requireRelayPermissionEffect } from "@/lib/access-control"
 import { relayConnectionSnapshot, relayRpc } from "@/lib/relay-connection"
 import { activeRelay } from "@/lib/relay-registry"
 import type { Asker } from "@/operations/operation"
+import { refuseFailedCreation } from "@/server/failed-creation.server"
 
 // What only a game server has to read: its console's history and how to
 // reach its files over SFTP. Each asks as whoever asked (`Asker`), so the
@@ -72,6 +73,7 @@ export const readSftpConnection = Effect.fn("Servers.sftp")(function* (
       retryable: true,
     })
   }
+  yield* refuseFailedCreation({ ...server, kind: "server" })
   const sftp = snapshot.relay?.sftp
   if (!sftp || !snapshot.instances.some(({ id }) => id === server.id)) {
     return yield* new SftpUnavailableError({

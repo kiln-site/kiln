@@ -185,6 +185,11 @@ export function toCommandError(error: unknown): CliCommandError {
   if (isApiRefusal(error)) {
     return commandError({
       ...refusals[error._tag],
+      // An instance its Relay failed to create, told apart from a Relay
+      // that can't be reached or a state that may pass.
+      ...(error._tag === "CliConflict" && error.reason === "creation_failed"
+        ? { code: "creation_failed" }
+        : {}),
       message: error.message,
       retryable: error.retryable,
       ...(error.requestId === undefined ? {} : { requestId: error.requestId }),

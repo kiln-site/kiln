@@ -191,6 +191,7 @@ import {
   type RelayLogEvent,
 } from "@/server/cli-api/followed-log.server"
 import { logFilter } from "@/server/cli-api/log-filter.server"
+import { refuseFailedCreation } from "@/server/failed-creation.server"
 import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 import {
   appVolumesFor,
@@ -381,6 +382,11 @@ const verbTarget = (id: string) =>
     relayId: target.relayId,
   }))
 
+// A verb's instance, refused when its Relay failed to create it: only
+// deleting it can change it then.
+const changeTarget = (id: string) =>
+  Effect.tap(verbTarget(id), refuseFailedCreation)
+
 // A gateway's failure as the API's errors type theirs.
 const gatewayFailureCodes = {
   busy: "CliConflict",
@@ -492,7 +498,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
     )
     .handle("power", ({ params, payload }) =>
       Effect.gen(function* () {
-        const target = yield* verbTarget(params.id)
+        const target = yield* changeTarget(params.id)
         const answer = yield* operationFor(instancePower, {
           ...target,
           action: payload.action,
@@ -502,7 +508,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
     )
     .handle("deploy", ({ params, payload }) =>
       Effect.gen(function* () {
-        const target = yield* verbTarget(params.id)
+        const target = yield* changeTarget(params.id)
         const answer = yield* operationFor(instanceDeploy, {
           ...target,
           ...(payload.noCache ? { noCache: true } : {}),
@@ -512,7 +518,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
     )
     .handle("rename", ({ params, payload }) =>
       Effect.gen(function* () {
-        const target = yield* verbTarget(params.id)
+        const target = yield* changeTarget(params.id)
         const answer = yield* operationFor(instanceRename, {
           ...target,
           name: payload.name,
@@ -528,7 +534,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
     // service's, which its operation asks to be named when it has several.
     .handle("limits", ({ params, payload }) =>
       Effect.gen(function* () {
-        const target = yield* verbTarget(params.id)
+        const target = yield* changeTarget(params.id)
         const { service, ...limits } = payload
         const answer = yield* operationFor(instanceLimits, {
           ...target,
@@ -1537,6 +1543,7 @@ const filesOf = (id: string) =>
           `${subject} has no files to browse; its data is reached through its backups`
       )
     }
+    yield* refuseFailedCreation(target)
     const root = fileRoot(target)
     if (!root || target.relayId === null) {
       return yield* lacks(

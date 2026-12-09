@@ -38,10 +38,16 @@ export class CliNotFound extends Schema.TaggedError<CliNotFound>()(
   { httpApiStatus: 404 }
 ) {}
 
-/** Its state doesn't allow it now; `retryable` when it is only busy. */
+/**
+ * Its state doesn't allow it now; `retryable` when it is only busy.
+ * `reason` is `creation_failed` for a game server its Relay failed to create.
+ */
 export class CliConflict extends Schema.TaggedError<CliConflict>()(
   "CliConflict",
-  fields,
+  {
+    ...fields,
+    reason: Schema.optionalKey(Schema.Literal("creation_failed")),
+  },
   { httpApiStatus: 409 }
 ) {}
 
