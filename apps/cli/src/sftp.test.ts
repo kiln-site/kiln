@@ -200,8 +200,29 @@ describe("CLI SFTP transfers", () => {
       })
     )
 
-    assert.strictEqual(defectCode(exit), "sftp_failed")
+    assert.strictEqual(defectCode(exit), "sftp_host_key_mismatch")
     assert.deepStrictEqual(relay.passwords, [])
+  })
+
+  it("says a refused connection was refused, rather than only its system code", async () => {
+    relay = await startRelaySftp()
+    const { connection } = relay
+    // Nothing listens there any more, so the connection is refused.
+    relay.close()
+    relay = undefined
+    const source = join(directory, "source.jar")
+    await writeFile(source, "contents")
+
+    const exit = await Effect.runPromiseExit(
+      uploadSftpFileEffect({
+        connection,
+        localPath: source,
+        remotePath: "plugins/source.jar",
+        session,
+      })
+    )
+
+    assert.strictEqual(defectCode(exit), "sftp_connection_refused")
   })
 
   it("replaces a file only when the download is whole, and with --force", async () => {
