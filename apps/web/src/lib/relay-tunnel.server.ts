@@ -35,16 +35,16 @@ declare global {
 const waiting: Map<string, WaitingTunnel> = (globalThis.kilnRelayTunnels ??=
   new Map())
 
-/**
- * Whether Hearth reaches this Relay's listener through tunnels: while the
- * Relay holds the control connection it opened, Hearth may not be able to
- * reach it at all.
- */
 /** Tunnels waiting for their Relay to open them, for Hearth's metrics. */
 export function waitingRelayTunnels(): number {
   return waiting.size
 }
 
+/**
+ * Whether Hearth reaches this Relay's listener through tunnels: while the
+ * Relay holds the control connection it opened, Hearth may not be able to
+ * reach it at all.
+ */
 export function relayReachedThroughTunnel(relayId: string): boolean {
   return relayConnectionOpener(relayId) === "relay"
 }

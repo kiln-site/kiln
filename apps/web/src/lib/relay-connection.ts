@@ -463,7 +463,8 @@ function noteRelayUpdatesAbsent(relayId: string): void {
   if (
     !reported ||
     reported.expiry ||
-    (!isRelayUpdating(relayId) && !reported.updates.some(isRunningHearthUpdate))
+    (!isRelayUpdating(relayId) &&
+      !reported.updates.some(isRunningHearthUpdate))
   ) {
     return
   }

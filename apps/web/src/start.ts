@@ -114,7 +114,9 @@ function reportRequestError(cause: unknown, operation: string): void {
 
 function isConnectionReset(cause: unknown): boolean {
   return (
-    cause instanceof Error && "code" in cause && cause.code === "ECONNRESET"
+    cause instanceof Error &&
+    "code" in cause &&
+    cause.code === "ECONNRESET"
   )
 }
 
