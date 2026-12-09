@@ -44,7 +44,7 @@ import {
   type InstanceLocation,
 } from "@/effect/instance-ids"
 import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
-import { PermissionDeniedError } from "@/effect/errors"
+import { PermissionDeniedError, RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { InstancePort } from "@/lib/instance-verbs/kind.server"
@@ -1253,24 +1253,50 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
               ? Effect.void
               : Effect.tryPromise(() => readable.cancel()).pipe(Effect.ignore)
         )
-        const uploaded = yield* promiseEffect(() =>
-          uploadFileForCli({
-            body,
-            credentialId: principal.credentialId,
-            path: input.fileName,
-            relayId: input.relayId,
-            rootId: databaseFileRootId(input.databaseId),
-            signal: lifecycle.signal,
-            user: principal.user,
-          })
+        // Nothing is imported until the import is asked for, so a Relay
+        // that couldn't take the dump, offline or busy, is only busy:
+        // the CLI tells that apart from an import that may have run.
+        const uploaded = yield* Effect.gen(function* () {
+          const answer = yield* promiseEffect(() =>
+            uploadFileForCli({
+              body,
+              credentialId: principal.credentialId,
+              path: input.fileName,
+              relayId: input.relayId,
+              rootId: databaseFileRootId(input.databaseId),
+              signal: lifecycle.signal,
+              user: principal.user,
+            })
+          )
+          if (!answer.ok) return yield* transferRefused(answer)
+          return answer
+        }).pipe(
+          // Not ready for the transfer, such as while it reconnects.
+          Effect.catchIf(
+            (cause): cause is RelayUnavailableError =>
+              cause instanceof RelayUnavailableError &&
+              cliRefusal(cause) === null,
+            (cause) =>
+              Effect.fail(
+                new CliRelayUnavailable({
+                  message: "Hearth could not reach the Relay.",
+                  retryable: cause.retryable ?? true,
+                })
+              )
+          ),
+          refusals,
+          Effect.mapError((refusal) =>
+            refusal instanceof CliRelayUnavailable
+              ? new CliConflict({
+                  message: refusal.message,
+                  retryable: refusal.retryable,
+                  ...(refusal.detail === undefined
+                    ? {}
+                    : { detail: refusal.detail }),
+                })
+              : refusal
+          )
         )
-        if (!uploaded.ok) {
-          // Nothing was imported: a busy or unreachable Relay is only
-          // busy, which the CLI tells apart from an import that may have run.
-          return yield* uploaded.status === 429 || uploaded.status === 503
-            ? new CliConflict({ message: uploaded.message, retryable: true })
-            : transferRefused(uploaded)
-        }
         yield* operationFor(importDatabase, input)
         return {
           id: database.id,

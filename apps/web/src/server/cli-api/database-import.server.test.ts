@@ -33,13 +33,22 @@ const serverId = "a".repeat(12)
 // import.
 const relay = vi.hoisted(() => ({
   busy: false,
+  offline: false,
   files: new Map<string, string>(),
   imported: [] as Array<Record<string, unknown>>,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
-  relayBrowserAuthorizationReady: async () => 1,
+  relayBrowserAuthorizationReady: async () => {
+    if (!relay.offline) return 1
+    const { RelayUnavailableError } = await import("@/effect/errors")
+    throw RelayUnavailableError.make({
+      code: "browser_authorization_not_connected",
+      message: "Relay browser authorization is not connected",
+      retryable: true,
+    })
+  },
   relayConnected: () => true,
   relayConnectionFailing: () => false,
   relayConnectionState: () => ({ status: "authenticated" }),
@@ -111,6 +120,7 @@ const grant = (
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   relay.busy = false
+  relay.offline = false
   relay.files.clear()
   relay.imported.length = 0
   const { privateKey } = generateKeyPairSync("ed25519")
@@ -211,20 +221,22 @@ describeMysql("importing a dump from the CLI", () => {
     )
 
     it.effect(
-      "says a Relay too busy to take the dump imported nothing, to try again",
+      "says a Relay too busy or offline to take the dump imported nothing, to try again",
       () =>
         Effect.gen(function* () {
           const tokens = yield* seed
-          relay.busy = true
-
-          const busy = yield* importInto(
-            databaseId,
-            tokens.importer,
-            "INSERT INTO cats VALUES (1);\n"
-          )
-          assert.strictEqual(busy.status, 409, busy.text)
-          assert.strictEqual(busy.body?._tag, "CliConflict")
-          assert.strictEqual(busy.body?.retryable, true)
+          for (const state of ["busy", "offline"] as const) {
+            relay[state] = true
+            const refused = yield* importInto(
+              databaseId,
+              tokens.importer,
+              "INSERT INTO cats VALUES (1);\n"
+            )
+            assert.strictEqual(refused.status, 409, `${state}: ${refused.text}`)
+            assert.strictEqual(refused.body?._tag, "CliConflict")
+            assert.strictEqual(refused.body?.retryable, true)
+            relay[state] = false
+          }
           assert.lengthOf(relay.imported, 0)
         })
     )

@@ -43,6 +43,14 @@ export const RequestTimeout = Context.Reference<Duration.Duration>(
   { defaultValue: () => Duration.seconds(30) }
 )
 
+// Bun's fetch gives up on a connection idle for five minutes, as one is
+// while Hearth works on a long request, such as an import, before it
+// answers. A request allowed longer waits on its own deadline instead.
+const bunIdleLimit = Duration.minutes(5)
+interface BunRequestInit extends RequestInit {
+  readonly timeout?: false
+}
+
 // Every request the CLI sends Hearth: who is asking, how long it waits, and
 // that it goes to Hearth alone. A redirect is never followed: fetch would
 // send the body again to wherever it points, and a deletion's carries the
@@ -57,7 +65,10 @@ const hearthClient = (client: HttpClient.HttpClient) =>
         response.pipe(
           Effect.provideService(FetchHttpClient.RequestInit, {
             redirect: "manual",
-          }),
+            ...(Duration.isGreaterThan(timeout, bunIdleLimit)
+              ? { timeout: false }
+              : {}),
+          } satisfies BunRequestInit),
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () =>
