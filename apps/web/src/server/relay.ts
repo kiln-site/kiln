@@ -209,7 +209,7 @@ export const getRelaySnapshot = createServerFn({ method: "GET" }).handler(
   }
 )
 
-/** Live node usage for the Relays table and the Relay Info page. */
+/** Live node usage for the overview map and the Relay Info page. */
 export const getRelayNodeReadings = createServerFn({
   method: "GET",
 }).handler(async () =>

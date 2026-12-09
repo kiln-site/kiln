@@ -1,23 +1,35 @@
 import { readFile } from "node:fs/promises"
 import { getHeapStatistics } from "node:v8"
 
-import type { RelayProcessMemory } from "@workspace/contracts"
 import { Effect, Metric, Predicate } from "effect"
 
 import { forkRelayEffect } from "./effect/runtime.js"
 
-type ContainerMemory = NonNullable<RelayProcessMemory["container"]>
+/**
+ * The Relay container's cgroup v2 accounting, which also counts page cache
+ * the kernel charged to the Relay (for example from walking server
+ * directories or reading files for backups).
+ */
+interface ContainerMemory {
+  /** `memory.current`: everything charged to the cgroup. */
+  readonly usedBytes: number
+  /** `memory.max`, or null when the cgroup is unlimited. */
+  readonly limitBytes: number | null
+  readonly anonBytes: number | null
+  readonly fileBytes: number | null
+}
+
+interface MemoryReading {
+  readonly process: NodeJS.MemoryUsage
+  /** Null when the Relay isn't in a cgroup v2 container or can't read it. */
+  readonly container: ContainerMemory | null
+}
 
 // In a cgroup v2 container with its own cgroup namespace (Docker's default),
 // this is the Relay container's own cgroup.
 const cgroupDirectory = "/sys/fs/cgroup"
-const containerSampleTtlMs = 5_000
 const metricsIntervalMs = 60_000
 
-let containerSample: {
-  readonly sampledAt: number
-  readonly value: Promise<ContainerMemory | null>
-} | null = null
 let cgroupUnavailable = false
 let smapsUnavailable = false
 let metricsReportedAt = 0
@@ -26,43 +38,43 @@ let metricsReportedAt = 0
 // compiled Relay exports none of those three.
 const v8Memory = process.versions.bun === undefined
 
-// Read from one snapshot at each report, so they can be compared with each
-// other. A value the snapshot lacks clears its gauge rather than leaving the
-// last reading exported.
-const snapshotReadings: ReadonlyArray<
+// Read together at each report, so they can be compared with each other. A
+// value the reading lacks clears its gauge rather than leaving the last
+// reading exported.
+const memoryReadings: ReadonlyArray<
   readonly [
     gauge: ReturnType<typeof memoryGauge>,
-    read: (memory: RelayProcessMemory) => number | null | undefined,
+    read: (memory: MemoryReading) => number | null | undefined,
   ]
 > = [
   [
     memoryGauge("relay.memory.rss", "Relay process resident set"),
-    (memory) => memory.process.rssBytes,
+    (memory) => memory.process.rss,
   ],
   [
     memoryGauge("relay.memory.heap_used", "Relay JavaScript heap in use"),
-    (memory) => memory.process.heapUsedBytes,
+    (memory) => memory.process.heapUsed,
   ],
   [
     memoryGauge(
       "relay.memory.heap_total",
       "Relay JavaScript heap committed, in use or not"
     ),
-    (memory) => memory.process.heapTotalBytes,
+    (memory) => memory.process.heapTotal,
   ],
   [
     memoryGauge(
       "relay.memory.external",
       "Relay native memory tracked by V8, including ArrayBuffers and Buffers"
     ),
-    (memory) => (v8Memory ? memory.process.externalBytes : null),
+    (memory) => (v8Memory ? memory.process.external : null),
   ],
   [
     memoryGauge(
       "relay.memory.array_buffers",
       "Relay ArrayBuffer and Buffer memory, part of external"
     ),
-    (memory) => (v8Memory ? memory.process.arrayBuffersBytes : null),
+    (memory) => (v8Memory ? memory.process.arrayBuffers : null),
   ],
   [
     memoryGauge(
@@ -92,8 +104,8 @@ const rssPeakGauge = memoryGauge(
   "relay.memory.rss.peak",
   "Relay process resident set, highest of the snapshots since the last report"
 )
-// -1 until a snapshot reports it.
-let rssPeak = -1
+// The highest resident set the snapshots sampled since the last report.
+let rssPeak = 0
 
 const heapPhysicalGauge = memoryGauge(
   "relay.memory.heap_physical",
@@ -112,50 +124,32 @@ const rssGauges = {
 }
 
 /**
- * Samples the Relay's own memory for the 2-second node snapshot. Process
- * numbers are free to read; the cgroup files are cached for a few seconds and
- * skipped for good once `memory.current` is known not to exist.
+ * Called on each 2-second node snapshot: samples the resident set, which is
+ * free to read, to track its peak, and records the gauges at most once a
+ * minute.
  */
-export async function relayProcessMemory(): Promise<RelayProcessMemory> {
-  const usage = process.memoryUsage()
-  return {
-    process: {
-      rssBytes: usage.rss,
-      heapUsedBytes: usage.heapUsed,
-      heapTotalBytes: usage.heapTotal,
-      externalBytes: usage.external,
-      arrayBuffersBytes: usage.arrayBuffers,
-    },
-    container: await containerMemory(),
-  }
-}
-
-/**
- * Tracks the highest resident set across snapshots and records the gauges at
- * most once a minute.
- */
-export function reportRelayMemoryMetrics(
-  memory: RelayProcessMemory | undefined
-): void {
-  if (!memory) return
-  if (memory.process.rssBytes > rssPeak) rssPeak = memory.process.rssBytes
+export function reportRelayMemoryMetrics(): void {
+  const rss = process.memoryUsage.rss()
+  if (rss > rssPeak) rssPeak = rss
   const now = Date.now()
   if (now - metricsReportedAt < metricsIntervalMs) return
   metricsReportedAt = now
   const peak = rssPeak
-  rssPeak = -1
-  const readings = snapshotReadings.map(
-    ([gauge, read]) => [gauge, read(memory)] as const
-  )
+  rssPeak = 0
   forkRelayEffect(
     "relay.memory.metrics",
     Effect.gen(function* () {
-      for (const [gauge, value] of readings) {
+      const memory: MemoryReading = {
+        process: process.memoryUsage(),
+        container: yield* readContainerMemory(),
+      }
+      for (const [gauge, read] of memoryReadings) {
+        const value = read(memory)
         yield* value == null
           ? Metric.remove(gauge)
           : Metric.update(gauge, value)
       }
-      if (peak >= 0) yield* Metric.update(rssPeakGauge, peak)
+      yield* Metric.update(rssPeakGauge, Math.max(peak, memory.process.rss))
       if (v8Memory) {
         yield* Metric.update(
           heapPhysicalGauge,
@@ -215,21 +209,8 @@ function kibibytes(match: RegExpExecArray | null): number | null {
   return match ? byteCount(match[1]!) : null
 }
 
-function containerMemory(): Promise<ContainerMemory | null> {
-  if (cgroupUnavailable) return Promise.resolve(null)
-  const now = Date.now()
-  if (
-    containerSample &&
-    now - containerSample.sampledAt < containerSampleTtlMs
-  ) {
-    return containerSample.value
-  }
-  const value = Effect.runPromise(readContainerMemory())
-  containerSample = { sampledAt: now, value }
-  return value
-}
-
 const readContainerMemory = Effect.fnUntraced(function* () {
+  if (cgroupUnavailable) return null
   const [current, max, stat] = yield* Effect.all(
     [
       readCgroupFile("memory.current").pipe(
@@ -243,7 +224,7 @@ const readContainerMemory = Effect.fnUntraced(function* () {
           })
         ),
         // Other failures, such as EMFILE during heavy file activity, are
-        // retried once the cached sample expires.
+        // retried at the next report.
         Effect.orElseSucceed(() => null)
       ),
       readCgroupFile("memory.max").pipe(Effect.orElseSucceed(() => null)),
@@ -259,19 +240,10 @@ const readContainerMemory = Effect.fnUntraced(function* () {
     limitBytes: max === null ? null : byteCount(max),
     anonBytes: values?.anon ?? null,
     fileBytes: values?.file ?? null,
-    activeFileBytes: values?.active_file ?? null,
-    inactiveFileBytes: values?.inactive_file ?? null,
-    kernelBytes: values?.kernel ?? null,
   } satisfies ContainerMemory
 })
 
-const memoryStatKeys = new Set([
-  "anon",
-  "file",
-  "active_file",
-  "inactive_file",
-  "kernel",
-])
+const memoryStatKeys = new Set(["anon", "file"])
 
 function memoryStatValues(stat: string): Partial<Record<string, number>> {
   const values: Partial<Record<string, number>> = {}

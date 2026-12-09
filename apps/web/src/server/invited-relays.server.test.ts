@@ -87,7 +87,6 @@ describeMysql("Invited Relays", () => {
               createdBy: "owner",
               hostname: "r-invited.relay.test",
               id: "r-invited",
-              memory: undefined,
               ownerEmail: "owner.private@example.test",
               ownerName: "Notch",
               port: 8443,

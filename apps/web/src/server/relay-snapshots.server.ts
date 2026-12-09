@@ -369,10 +369,9 @@ export async function readRelayOverviews(
 }
 
 /**
- * Live node usage for the Relays table and the Relay Info page, from each
+ * Live node usage for the overview map and the Relay Info page, from each
  * Relay's overview. A Relay shows no reading while this process has no
- * connection to it. `relayMemory` is null for Relays that predate memory
- * reporting.
+ * connection to it.
  */
 export async function readRelayNodeReadings(user: AuthenticatedUser) {
   return (await readRelayOverviews(user)).flatMap(({ node, relay }) =>
@@ -382,7 +381,6 @@ export async function readRelayNodeReadings(user: AuthenticatedUser) {
             cpu: node.cpu,
             memory: node.memory,
             relayId: relay.id,
-            relayMemory: node.relayMemory ?? null,
             storage: node.storage,
           },
         ]
