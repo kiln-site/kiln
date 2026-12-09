@@ -457,9 +457,13 @@ function AccessForm({
   const updates = drafts.filter(
     (draft) => draft.grant && hasEntries(draft) && changed(draft)
   )
-  // A saved entry its resource no longer supports must go before saving.
+  // A saved entry its resource no longer supports must go before that grant
+  // saves. Grants left as they are aren't sent, so they don't hold up the
+  // rest, such as a role change.
+  const written = new Set([...updates, ...invites].map((draft) => draft.key))
   const blocked = targets.some(
     (target) =>
+      written.has(target.key) &&
       target.access &&
       target.selections.some(
         (selection) =>
@@ -478,6 +482,16 @@ function AccessForm({
     onSettled: () => onBusyChange(false),
     mutationFn: async () => {
       const recipient = user?.email ?? email.trim()
+      const changeRole = () =>
+        role === "none"
+          ? removePlatformAccess({ data: { userId: user!.id } })
+          : grantOrInviteAccess({
+              data: { userId: user?.id, email: recipient, accessType: role },
+            })
+      // An existing user's role goes first: it's what the server is likeliest
+      // to refuse (the last Kiln Admin), and refusing it then leaves nothing
+      // half saved. A new user's goes out with their invitations.
+      if (user && roleChanged) await changeRole()
       for (const grant of revokes)
         await updateResourceAccess({
           data: {
@@ -516,14 +530,7 @@ function AccessForm({
             },
           })
         : null
-      if (roleChanged) {
-        if (role === "none")
-          await removePlatformAccess({ data: { userId: user!.id } })
-        else
-          await grantOrInviteAccess({
-            data: { userId: user?.id, email: recipient, accessType: role },
-          })
-      }
+      if (!user && roleChanged) await changeRole()
       const results = invited?.invitations ?? []
       return {
         sent: results.filter((invitation) => !invitation.existing).length,

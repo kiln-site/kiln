@@ -630,25 +630,28 @@ function SignInFact({ profile }: { profile: UserProfile }) {
 }
 
 /**
- * Issues a claim link and shows it in a popover, so the page stays put. The
- * link stays there to copy again until the dialog closes.
+ * A claim link in a popover, so the page stays put. Issuing one stops any
+ * earlier link from working, so opening the popover never issues one by
+ * itself; the link stays to copy again until it expires or the dialog closes.
  */
 function ClaimLinkButton({ user }: { user: ManagedUser }) {
   const client = useQueryClient()
+  // Controlled, so opening it re-renders and checks the link's expiry.
+  const [open, setOpen] = useState(false)
   const claim = useMutation({
     mutationFn: () => issueAccountClaim({ data: { userId: user.id } }),
     onSuccess: () => invalidateUsers(client),
   })
+  const link =
+    claim.data && Date.parse(claim.data.expiresAt) > Date.now()
+      ? claim.data
+      : undefined
   return (
-    <Popover
-      onOpenChange={(open) => {
-        if (open && !claim.data && !claim.isPending) claim.mutate()
-      }}
-    >
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="outline" size="sm">
           <Link2 />
-          Claim link
+          {link ? "View claim link" : "Issue claim link"}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-96 space-y-3">
@@ -659,42 +662,49 @@ function ClaimLinkButton({ user }: { user: ManagedUser }) {
             their account.
           </p>
         </div>
-        {claim.error ? (
-          <p role="alert" className="type-support text-destructive">
-            {claim.error.message}
-          </p>
-        ) : (
+        {link ? (
           <div className="space-y-1.5">
             <div className="flex gap-2">
-              {claim.data ? (
-                <Input
-                  readOnly
-                  aria-label={`Claim link for ${user.email}`}
-                  value={claim.data.claimUrl}
-                  onFocus={(event) => event.currentTarget.select()}
-                  className="font-mono text-xs"
-                />
-              ) : (
-                <Skeleton className="h-8 flex-1" />
-              )}
+              <Input
+                readOnly
+                aria-label={`Claim link for ${user.email}`}
+                value={link.claimUrl}
+                onFocus={(event) => event.currentTarget.select()}
+                className="font-mono text-xs"
+              />
               <Button
                 variant="outline"
-                disabled={!claim.data}
-                onClick={() =>
-                  claim.data && copyWithToast(claim.data.claimUrl, "Claim link")
-                }
+                onClick={() => copyWithToast(link.claimUrl, "Claim link")}
               >
                 <Copy />
                 Copy
               </Button>
             </div>
             <p className="type-meta text-muted-foreground">
-              {claim.data
-                ? `Works once. Expires ${utcTimestamp(claim.data.expiresAt)}.`
-                : "Creating a link…"}
+              Works once. Expires {utcTimestamp(link.expiresAt)}.
             </p>
           </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            <p className="type-meta min-w-0 flex-1 text-muted-foreground">
+              {claim.data
+                ? "That link expired. A new one stops any earlier link from working."
+                : "Issuing a link stops any earlier one from working."}
+            </p>
+            <Button
+              size="sm"
+              disabled={claim.isPending}
+              onClick={() => claim.mutate()}
+            >
+              {claim.isPending ? "Issuing…" : "Issue link"}
+            </Button>
+          </div>
         )}
+        {claim.error ? (
+          <p role="alert" className="type-support text-destructive">
+            {claim.error.message}
+          </p>
+        ) : null}
       </PopoverContent>
     </Popover>
   )

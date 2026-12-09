@@ -360,7 +360,7 @@ const ResourceItem = memo(function ResourceItem({
             )}
           >
             {unavailable
-              ? `Remove ${unavailable} unavailable permission${unavailable === 1 ? "" : "s"} to save`
+              ? `Remove ${unavailable} unavailable permission${unavailable === 1 ? "" : "s"}`
               : summary}
           </span>
         </span>
