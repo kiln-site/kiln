@@ -1,4 +1,11 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react"
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import {
   useMutation,
   useQueries,
@@ -228,8 +235,11 @@ function AccessForm({
   const user = access?.user
   const [email, setEmail] = useState("")
   // The platform role saves with everything else; an invitation carries it.
+  // Until it's picked, the role follows what the server last said, so a
+  // refetch after someone else changes it can't turn it into a change here.
   const initialRole = platformRoleOf(user)
-  const [role, setRole] = useState<PlatformRole>(initialRole)
+  const [pickedRole, setRole] = useState<PlatformRole | null>(null)
+  const role = pickedRole ?? initialRole
   const roleChanged = role !== initialRole
   const [drafts, setDrafts] = useState<Array<Draft>>(() => [
     ...(initialScope &&
@@ -477,6 +487,66 @@ function AccessForm({
   const changeCount =
     invites.length + revokes.length + updates.length + (roleChanged ? 1 : 0)
 
+  // Revokes, updates and invitations, then a new user's role with their
+  // invitations.
+  const saveResources = async (
+    recipient: string,
+    changeRole: () => Promise<unknown>
+  ) => {
+    for (const grant of revokes)
+      await updateResourceAccess({
+        data: {
+          ...grant.scope,
+          id: grant.id,
+          revision: grant.revision,
+          revoke: true,
+          selections: [],
+          presetIds: [],
+          builtinKeys: [],
+        },
+      })
+    for (const draft of updates)
+      await updateResourceAccess({
+        data: {
+          ...draft.grant!.scope,
+          id: draft.grant!.id,
+          revision: draft.grant!.revision,
+          selections: draft.selections,
+          presetIds: draft.presetIds,
+          builtinKeys: draft.builtinKeys,
+        },
+      })
+    const invited = invites.length
+      ? await inviteResourceAccess({
+          data: {
+            email: recipient,
+            targets: invites.map((draft) => ({
+              relayId: draft.scope.relayId,
+              resourceType: draft.scope.resourceType,
+              resourceId: draft.scope.resourceId,
+              selections: draft.selections,
+              presetIds: draft.presetIds,
+              builtinKeys: draft.builtinKeys,
+            })),
+          },
+        })
+      : null
+    if (!user && roleChanged) await changeRole()
+    const results = invited?.invitations ?? []
+    return {
+      sent: results.filter((invitation) => !invitation.existing).length,
+      // Resources they already have access to, or own, are skipped by the
+      // server and keep their current permissions.
+      skipped: results.flatMap((invitation) =>
+        invitation.existing ? [invitation.resourceName] : []
+      ),
+      roleChanged,
+    }
+  }
+
+  // Whether this save's role change went through, so a later failure says so
+  // rather than reading as if nothing saved.
+  const roleSaved = useRef(false)
   const save = useMutation({
     onMutate: () => onBusyChange(true),
     onSettled: () => onBusyChange(false),
@@ -491,56 +561,12 @@ function AccessForm({
       // An existing user's role goes first: it's what the server is likeliest
       // to refuse (the last Kiln Admin), and refusing it then leaves nothing
       // half saved. A new user's goes out with their invitations.
-      if (user && roleChanged) await changeRole()
-      for (const grant of revokes)
-        await updateResourceAccess({
-          data: {
-            ...grant.scope,
-            id: grant.id,
-            revision: grant.revision,
-            revoke: true,
-            selections: [],
-            presetIds: [],
-            builtinKeys: [],
-          },
-        })
-      for (const draft of updates)
-        await updateResourceAccess({
-          data: {
-            ...draft.grant!.scope,
-            id: draft.grant!.id,
-            revision: draft.grant!.revision,
-            selections: draft.selections,
-            presetIds: draft.presetIds,
-            builtinKeys: draft.builtinKeys,
-          },
-        })
-      const invited = invites.length
-        ? await inviteResourceAccess({
-            data: {
-              email: recipient,
-              targets: invites.map((draft) => ({
-                relayId: draft.scope.relayId,
-                resourceType: draft.scope.resourceType,
-                resourceId: draft.scope.resourceId,
-                selections: draft.selections,
-                presetIds: draft.presetIds,
-                builtinKeys: draft.builtinKeys,
-              })),
-            },
-          })
-        : null
-      if (!user && roleChanged) await changeRole()
-      const results = invited?.invitations ?? []
-      return {
-        sent: results.filter((invitation) => !invitation.existing).length,
-        // Resources they already have access to, or own, are skipped by the
-        // server and keep their current permissions.
-        skipped: results.flatMap((invitation) =>
-          invitation.existing ? [invitation.resourceName] : []
-        ),
-        roleChanged,
+      roleSaved.current = false
+      if (user && roleChanged) {
+        await changeRole()
+        roleSaved.current = true
       }
+      return saveResources(recipient, changeRole)
     },
     onSuccess: ({ sent, skipped, roleChanged }) => {
       invalidateAccess(client)
@@ -577,7 +603,12 @@ function AccessForm({
     },
     onError: (error) => {
       invalidateAccess(client)
-      showToast({ type: "error", message: error.message })
+      showToast({
+        type: "error",
+        message: roleSaved.current
+          ? `Platform role updated, but the rest didn't save. ${error.message}`
+          : error.message,
+      })
     },
   })
 
