@@ -606,7 +606,7 @@ function AccessForm({
       showToast({
         type: "error",
         message: roleSaved.current
-          ? `Platform role updated, but the rest didn't save. ${error.message}`
+          ? `Platform role updated. Some access changes failed: ${error.message}`
           : error.message,
       })
     },
