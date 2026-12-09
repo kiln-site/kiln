@@ -437,7 +437,7 @@ the process gauges are exported.
 | `relay.memory.heap.space.used`, `relay.memory.heap.space.committed`                                                            | The V8 heap in use and committed, by `space` (`old`, `new`, `code`, `large_object`, ...). Node only.                                                                               |
 | `relay.memory.v8.native_contexts`, `relay.memory.v8.detached_contexts`                                                         | V8 contexts, and those detached but not yet collected. Detached contexts that stay above zero are a leak. Node only.                                                               |
 | `relay.memory.gc.count`, `relay.memory.gc.pause_time`                                                                          | Garbage collections and the seconds paused for them, by `gc.kind` (`minor`, `major`, `incremental`, `weakcb`). Node only.                                                          |
-| `relay.memory.jsc.heap_size`, `relay.memory.jsc.heap_capacity`, `relay.memory.jsc.extra_memory`                                | Under Bun, from `bun:jsc`: JavaScriptCore's heap in use and its capacity, and native memory its objects report holding, such as `ArrayBuffer`s and strings.                        |
+| `relay.memory.jsc.heap_size`, `relay.memory.jsc.heap_capacity`, `relay.memory.jsc.extra_memory`                                | Under Bun, from `bun:jsc`: JavaScriptCore's heap in use and its capacity, and the native memory its objects report holding (`ArrayBuffer`s, strings), which both include.          |
 | `relay.memory.jsc.objects`, `relay.memory.jsc.protected_objects`                                                               | Under Bun: objects on the heap, and those native code protects from collection.                                                                                                    |
 | `relay.memory.jsc.objects.by_type`                                                                                             | Under Bun: objects of the ten most numerous types, by `type`. For diagnosis only: which types are reported can change from one report to the next.                                 |
 | `relay.memory.database_browser.workers`, `relay.memory.database_browser.rss`                                                   | The database browser's SQLite worker processes and their resident memory together. They're processes of their own, so container memory counts them and `relay.memory.rss` doesn't. |
@@ -446,8 +446,8 @@ Every gauge but `relay.memory.rss.peak` is read at the moment of the report,
 so they can be compared with each other. Resident anonymous memory that stays
 well above `heap_physical` plus `external` across several reports points at
 native allocations V8 doesn't track; under Bun, compare it with
-`jsc.heap_capacity` plus `jsc.extra_memory`. Garbage collections are counted
-as they happen and added at each report.
+`jsc.heap_capacity`, which already includes `jsc.extra_memory`. Garbage
+collections are counted as they happen and added at each report.
 
 ## Capacity metrics
 

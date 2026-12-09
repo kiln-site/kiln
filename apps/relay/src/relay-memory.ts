@@ -47,8 +47,12 @@ const reportDatabaseBrowserWorkers = Effect.gen(function* () {
     concurrency: "unbounded",
   })
   yield* Metric.update(databaseBrowserWorkers, pids.length)
-  yield* Metric.update(
-    databaseBrowserRss,
-    resident.reduce<number>((total, rss) => total + (rss ?? 0), 0)
-  )
+  // A worker whose memory couldn't be read would make the sum a partial
+  // total, so the gauge is cleared until every worker reads.
+  yield* resident.some((rss) => rss === null)
+    ? Metric.remove(databaseBrowserRss)
+    : Metric.update(
+        databaseBrowserRss,
+        resident.reduce<number>((total, rss) => total + (rss ?? 0), 0)
+      )
 })

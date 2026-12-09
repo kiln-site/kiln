@@ -371,14 +371,17 @@ function jscReporter(
   const count = (name: string, description: string) =>
     gauge(`${prefix}.${name}`, description, "{object}")
   const gauges = {
-    heapSize: bytes("jsc.heap_size", `${subject} JavaScriptCore heap in use`),
+    heapSize: bytes(
+      "jsc.heap_size",
+      `${subject} JavaScriptCore heap in use, including its extra memory`
+    ),
     heapCapacity: bytes(
       "jsc.heap_capacity",
-      `${subject} JavaScriptCore heap capacity, in use or not`
+      `${subject} JavaScriptCore heap capacity, in use or not, including its extra memory`
     ),
     extraMemory: bytes(
       "jsc.extra_memory",
-      `${subject} native memory JavaScriptCore objects report holding, such as ArrayBuffers and strings`
+      `${subject} native memory JavaScriptCore objects report holding, such as ArrayBuffers and strings; part of the heap size and capacity`
     ),
     objects: count("jsc.objects", `${subject} JavaScriptCore heap objects`),
     protectedObjects: count(
@@ -395,6 +398,8 @@ function jscReporter(
 
   return {
     report: Effect.fnUntraced(function* () {
+      // Walks the whole heap, blocking: about 30 ms for 2.3 million objects
+      // on an M-series Mac, so a few tens of milliseconds once a minute.
       const stats = jsc.heapStats()
       yield* Metric.update(gauges.heapSize, stats.heapSize)
       yield* Metric.update(gauges.heapCapacity, stats.heapCapacity)
