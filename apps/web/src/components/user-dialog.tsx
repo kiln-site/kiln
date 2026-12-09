@@ -498,6 +498,12 @@ function AccountFacts({
           "Never"
         )}
       </Fact>
+      {/* Before they sign in, the notice below says what's missing. */}
+      {user.hasCredential ? (
+        <Fact label="Verified">
+          <span title={verifiedDetail(user)}>{verifiedLabel(user)}</span>
+        </Fact>
+      ) : null}
       {actions.signOut ? (
         <div className="ml-auto">
           <SignOutButton
@@ -507,6 +513,31 @@ function AccountFacts({
         </div>
       ) : null}
     </dl>
+  )
+}
+
+function verifiedLabel(user: ManagedUser) {
+  const ways = [
+    user.emailVerifiedAt && "Email",
+    user.manuallyVerifiedAt && "Manually",
+    user.legacyVerificationRecordedAt && "Legacy trust",
+  ].filter(Boolean)
+  return ways.length ? ways.join(" + ") : "Not yet"
+}
+
+/** When each verification was recorded, for the fact's tooltip. */
+function verifiedDetail(user: ManagedUser) {
+  return (
+    [
+      user.emailVerifiedAt &&
+        `Email verified ${utcTimestamp(user.emailVerifiedAt)}`,
+      user.manuallyVerifiedAt &&
+        `Manually verified ${utcTimestamp(user.manuallyVerifiedAt)}`,
+      user.legacyVerificationRecordedAt &&
+        `Legacy trust recorded ${utcTimestamp(user.legacyVerificationRecordedAt)}; original method unknown`,
+    ]
+      .filter(Boolean)
+      .join("\n") || undefined
   )
 }
 
