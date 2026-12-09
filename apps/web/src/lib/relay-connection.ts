@@ -463,8 +463,7 @@ function noteRelayUpdatesAbsent(relayId: string): void {
   if (
     !reported ||
     reported.expiry ||
-    (!isRelayUpdating(relayId) &&
-      !reported.updates.some(isRunningHearthUpdate))
+    (!isRelayUpdating(relayId) && !reported.updates.some(isRunningHearthUpdate))
   ) {
     return
   }
@@ -603,6 +602,23 @@ export function relayConnectionsCapacity(): ReadonlyArray<RelayConnectionCapacit
     relayId,
     ...connection.capacity(),
   }))
+}
+
+/** What Hearth keeps in memory for its Relays, for its metrics. */
+export function relayConnectionEntries(): {
+  readonly connections: number
+  readonly snapshotInstances: number
+  readonly updates: number
+} {
+  let snapshotInstances = 0
+  for (const connection of connections.values()) {
+    snapshotInstances += connection.pushedInstances?.length ?? 0
+  }
+  return {
+    connections: connections.size,
+    snapshotInstances,
+    updates: relayUpdates.size,
+  }
 }
 
 export function relayConnectionInstances(

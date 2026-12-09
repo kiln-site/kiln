@@ -52,6 +52,11 @@ interface BrickIconCacheEntry {
 
 const brickIconCache = new Map<string, BrickIconCacheEntry>()
 
+/** Brick icons cached, for Hearth's metrics. */
+export function brickIconsCached(): number {
+  return brickIconCache.size
+}
+
 function brickIconRetryDelay(failures: number): number {
   return ICON_RETRY_DELAYS_MS[
     Math.min(Math.max(0, failures), ICON_RETRY_DELAYS_MS.length - 1)

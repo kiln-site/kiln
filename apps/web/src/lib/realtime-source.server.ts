@@ -103,6 +103,11 @@ export function subscribeRealtimeChanges(
   return () => state.listeners.delete(bound)
 }
 
+/** Realtime and account-status streams subscribed, for Hearth's metrics. */
+export function realtimeSubscriptions(): number {
+  return state.listeners.size
+}
+
 export function allocateRealtimeCursor(): {
   epoch: string
   sequence: number

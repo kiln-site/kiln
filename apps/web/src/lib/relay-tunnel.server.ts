@@ -40,6 +40,11 @@ const waiting: Map<string, WaitingTunnel> = (globalThis.kilnRelayTunnels ??=
  * Relay holds the control connection it opened, Hearth may not be able to
  * reach it at all.
  */
+/** Tunnels waiting for their Relay to open them, for Hearth's metrics. */
+export function waitingRelayTunnels(): number {
+  return waiting.size
+}
+
 export function relayReachedThroughTunnel(relayId: string): boolean {
   return relayConnectionOpener(relayId) === "relay"
 }

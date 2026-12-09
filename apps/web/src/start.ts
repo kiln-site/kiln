@@ -18,6 +18,10 @@ import {
 import { fetchServerFunction } from "./lib/server-function-fetch"
 import { reportAppError, traceAppPromise } from "./effect/runtime"
 import { requestSpanName } from "./observability/request-span"
+import {
+  measureServerFunction,
+  serveServerFunctionRequest,
+} from "./observability/server-functions"
 
 const csrfMiddleware = createCsrfMiddleware({
   filter: (context) => context.handlerType === "serverFn",
@@ -27,13 +31,16 @@ const csrfMiddleware = createCsrfMiddleware({
 // Server function failures are reported by errorMiddleware, because TanStack
 // serializes them into the response before they reach this middleware.
 const tracingMiddleware = createMiddleware().server(
-  ({ request, pathname, serverFnMeta, next }) => {
+  ({ request, pathname, serverFnMeta, handlerType, next }) => {
     const name = requestSpanName(request.method, pathname, serverFnMeta)
     return traceAppPromise(
       name,
       async (span) => {
         const result = await tapPromiseError(
-          async () => next(),
+          async () =>
+            handlerType === "serverFn"
+              ? serveServerFunctionRequest(span, async () => next())
+              : next(),
           (cause) => {
             // The browser hung up, as when it leaves a page mid-stream:
             // Node ends the request with a connection reset.
@@ -48,6 +55,12 @@ const tracingMiddleware = createMiddleware().server(
     )
   }
 )
+
+// Counts and times each server function by name, and names the request span
+// of one a browser called.
+const serverFunctionMetricsMiddleware = createMiddleware({
+  type: "function",
+}).server(({ serverFnMeta, next }) => measureServerFunction(serverFnMeta, next))
 
 const errorMiddleware = createMiddleware({ type: "function" }).server(
   ({ method, serverFnMeta, next }) =>
@@ -101,9 +114,7 @@ function reportRequestError(cause: unknown, operation: string): void {
 
 function isConnectionReset(cause: unknown): boolean {
   return (
-    cause instanceof Error &&
-    "code" in cause &&
-    cause.code === "ECONNRESET"
+    cause instanceof Error && "code" in cause && cause.code === "ECONNRESET"
   )
 }
 
@@ -112,6 +123,7 @@ export const startInstance = createStart(() => ({
   functionMiddleware: [
     sessionRotationMiddleware,
     renderedAccountMiddleware,
+    serverFunctionMetricsMiddleware,
     errorMiddleware,
   ],
   serverFns: { fetch: fetchServerFunction },
