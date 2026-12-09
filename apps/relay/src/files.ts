@@ -1051,18 +1051,93 @@ export class FilesystemDriver {
         )
       }
 
+      if (input.operation === "mkdir") {
+        yield* requireLinuxDescriptorAnchoring()
+        const requested = input.path.replace(/\/+$/u, "")
+        yield* validateRelativePath(requested)
+        const segments = requested
+          .split("/")
+          .filter((segment) => segment && segment !== ".")
+        const name = segments.at(-1)
+        if (!name) {
+          return yield* filesystemFailure(
+            "invalid_path",
+            "mutation",
+            "Invalid relative path"
+          )
+        }
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const parent = yield* openParentPath(
+              root,
+              segments.slice(0, -1),
+              "mutation"
+            )
+            const existing = yield* optionalFileMetadata(
+              resolve(fileDescriptorPath(parent), name)
+            )
+            if (existing && !existing.isDirectory()) {
+              return yield* filesystemFailure(
+                "target_exists",
+                "mutation",
+                "Something other than a folder is at this path"
+              )
+            }
+            // Its folders are made, or opened, as an upload's are.
+            yield* openParentPath(root, segments, "mutation")
+          })
+        )
+      }
+
       if (input.operation === "delete") {
         const paths = distinctMutationPaths(input.paths)
-        yield* Effect.forEach(
+        // Every path is found before any is deleted, so one that's missing,
+        // or a folder that isn't empty, deletes nothing.
+        const entries = yield* Effect.forEach(
           paths,
-          (path) =>
-            existingMutationEntry(root, path).pipe(
-              Effect.flatMap((entry) =>
-                filesystemOperation("mutation.delete", () =>
+          (path) => existingMutationEntry(root, path),
+          { concurrency: 4 }
+        )
+        const whole = input.recursive ?? true
+        if (!whole) {
+          yield* Effect.forEach(
+            entries.filter((entry) => entry.kind === "directory"),
+            (entry) =>
+              Effect.acquireUseRelease(
+                filesystemOperation("mutation.inspect", () =>
+                  opendir(entry.absolute)
+                ),
+                (folder) =>
+                  filesystemOperation("mutation.inspect", () =>
+                    folder.read()
+                  ).pipe(
+                    Effect.flatMap((first) =>
+                      first === null
+                        ? Effect.void
+                        : Effect.fail(folderNotEmpty())
+                    )
+                  ),
+                (folder) => closeDirectoryEffect(folder).pipe(Effect.ignore)
+              ),
+            { concurrency: 4, discard: true }
+          )
+        }
+        yield* Effect.forEach(
+          entries,
+          (entry) =>
+            whole || entry.kind === "file"
+              ? filesystemOperation("mutation.delete", () =>
                   rm(entry.absolute, { recursive: true })
                 )
-              )
-            ),
+              : // Still only while it's empty, whatever was put in it since.
+                filesystemOperation("mutation.delete", () =>
+                  rmdir(entry.absolute)
+                ).pipe(
+                  Effect.catchIf(
+                    (error) => isFolderNotEmpty(error.cause),
+                    () => Effect.fail(folderNotEmpty())
+                  )
+                ),
           { concurrency: 4, discard: true }
         )
       }
@@ -1299,30 +1374,14 @@ export class FilesystemDriver {
     )
   }
 
-  // A new file, in a folder that must already be there, put in place as an
-  // upload is, and only if nothing took its name meanwhile.
+  // A new file, put in place as an upload is, folders it needs and all, and
+  // only if nothing took its name meanwhile.
   #createFile(
     instance: FileRoot,
     requestedPath: string,
     input: RelaySaveFileInput
   ) {
     return Effect.gen({ self: this }, function* () {
-      const root = yield* this.#instanceRoot(instance)
-      const folder = dirname(requestedPath)
-      const parent = yield* filesystemOperation("write.resolveParent", () =>
-        realpath(resolve(root, folder))
-      ).pipe(
-        Effect.catchIf(
-          (error) => error.code === "not_found",
-          () =>
-            filesystemFailure(
-              "not_found",
-              "write",
-              `There is no folder ${folder}; create it first`
-            )
-        )
-      )
-      yield* ensureContained(root, parent)
       const encoded = yield* prepareFileWrite(
         requestedPath.toLowerCase(),
         Buffer.alloc(0),
@@ -3062,6 +3121,23 @@ function isAlreadyExists(cause: unknown): boolean {
     typeof cause === "object" &&
     "code" in cause &&
     cause.code === "EEXIST"
+  )
+}
+
+function isFolderNotEmpty(cause: unknown): boolean {
+  return Boolean(
+    cause &&
+    typeof cause === "object" &&
+    "code" in cause &&
+    (cause.code === "ENOTEMPTY" || cause.code === "EEXIST")
+  )
+}
+
+function folderNotEmpty() {
+  return makeFilesystemError(
+    "directory_not_empty",
+    "mutation.delete",
+    "A folder to delete isn't empty: delete it recursively to delete what's in it too"
   )
 }
 
