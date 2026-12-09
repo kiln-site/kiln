@@ -13,7 +13,13 @@ import { Duration, Effect, Sink, Stdio, Stream } from "effect"
 import { Argument, Command } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { commandError, exitCodes, usageError } from "../errors.js"
+import {
+  commandError,
+  exitCodes,
+  refusedBeforeChanging,
+  toCommandError,
+  usageError,
+} from "../errors.js"
 import { Json } from "../globals.js"
 import { noun } from "../kinds.js"
 import {
@@ -235,6 +241,22 @@ const checkedDump = Effect.fn("cli.database.dumpCheck")(function* (
 const importRequest = Duration.hours(2)
 
 /** `kiln database import <id> <dump>`. */
+// An import Hearth didn't refuse may have run, in part: a dump stops at its
+// first failing statement, keeping those before it, and an answer lost on
+// the way back says nothing of the import. Say so, so nobody runs it again
+// believing nothing changed.
+const importUnsettled = (id: string, cause: unknown) => {
+  if (refusedBeforeChanging(cause)) return cause
+  const error = toCommandError(cause)
+  return commandError({
+    code: error.code,
+    exitCode: error.exitCode,
+    message: error.message,
+    ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+    detail: `${error.detail ? `${error.detail} ` : ""}Some of the dump may have been imported into ${id}; check its data before importing again.`,
+  })
+}
+
 export const importDump = Command.make(
   "import",
   { id: instanceId, dump: dumpSource },
@@ -254,7 +276,10 @@ export const importDump = Command.make(
           params: { id },
           payload: bytes.pipe(Stream.onEnd(say(`Importing into ${id}...\n`))),
         })
-        .pipe(Effect.provideService(RequestTimeout, importRequest))
+        .pipe(
+          Effect.provideService(RequestTimeout, importRequest),
+          Effect.mapError((cause) => importUnsettled(id, cause))
+        )
       return answer(imported, (result) =>
         line(
           `Imported ${source.name} into ${result.id} (${formatBytes(result.bytes)}).`

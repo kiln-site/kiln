@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto"
 
 import type { CliInstanceChange } from "@workspace/contracts"
-import { Effect, Option, Predicate } from "effect"
+import { Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { commandError, toCommandError, usageError } from "../errors.js"
+import {
+  commandError,
+  refusedBeforeChanging,
+  toCommandError,
+  usageError,
+} from "../errors.js"
 import {
   limitFlags,
   limitsPatch,
@@ -153,26 +158,13 @@ const changeStartup = (
     )
   }).pipe(Effect.provideService(RequestTimeout, longRequest))
 
-// Refusals Hearth answers before changing anything.
-const refusedUnchanged = new Set<string>([
-  "CliUnauthenticated",
-  "CliForbidden",
-  "CliNotFound",
-  "CliConflict",
-  "CliInvalid",
-  "CliRateLimited",
-])
-
 // The second request failed after the first changed something: say so, so
 // nobody retries the whole command believing nothing changed. A refusal
 // changed nothing; a request that got no answer, or one Hearth failed,
 // may have changed the startup settings anyway.
 const limitsOnly = (id: string, cause: unknown) => {
   const error = toCommandError(cause)
-  const refused =
-    Predicate.hasProperty(cause, "_tag") &&
-    Predicate.isString(cause._tag) &&
-    refusedUnchanged.has(cause._tag)
+  const refused = refusedBeforeChanging(cause)
   return commandError({
     code: error.code,
     exitCode: error.exitCode,

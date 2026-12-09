@@ -1318,4 +1318,29 @@ describe("kiln database import", () => {
       assert.strictEqual(requests.length, 0)
     })
   )
+
+  it.effect(
+    "never offers to retry an import that may have run, only one Hearth refused",
+    () =>
+      Effect.gen(function* () {
+        const local = join(directory, "retry.sql")
+        yield* Effect.promise(() => writeFile(local, "SELECT 1;\n"))
+        const errorOf = (answer: { status: number; body: unknown }) =>
+          kiln(["database", "import", ID, local, "--json", ...auth], answer).pipe(
+            Effect.map((result) => JSON.parse(result.stderr).error)
+          )
+
+        // A proxy's 503 may come after the import ran.
+        const lost = yield* errorOf({ status: 503, body: "Bad gateway" })
+        assert.strictEqual(lost.retryable, false)
+        assert.include(lost.detail, ID)
+
+        // A busy database refused it before anything ran.
+        const busy = yield* errorOf({
+          status: 409,
+          body: { _tag: "CliConflict", message: "Busy", retryable: true },
+        })
+        assert.strictEqual(busy.retryable, true)
+      })
+  )
 })
