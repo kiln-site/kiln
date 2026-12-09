@@ -178,13 +178,7 @@ function describe(info: CliInstanceInfo): string {
               `Containers: ${info.containers.running} of ${info.containers.total} running`,
             ]
           : []),
-        ...(info.source
-          ? [
-              `Source: ${info.source.repository}, branch ${info.source.branch}`,
-              `Builds: ${info.source.build === "compose" ? "Compose file" : "Dockerfile"} ${info.source.path}`,
-              `Deploy on push: ${info.source.autoDeploy ? "on" : "off"}`,
-            ]
-          : []),
+        ...(info.source ? sourceLines(info.source) : []),
         ...domainLines(info.domains),
         ...serviceLimitLines(info.serviceLimits),
         ...volumeLines(info.volumes),
@@ -262,6 +256,17 @@ function deploymentLines({
     ...(pendingDeployment === "waiting"
       ? [reported ? "Next deployment: queued" : "Deployment: queued"]
       : []),
+  ]
+}
+
+/** The repository an App deploys from, and what it builds there. */
+export function sourceLines(
+  source: NonNullable<AppInfo["source"]>
+): Array<string> {
+  return [
+    `Source: ${source.repository}, branch ${source.branch}`,
+    `Builds: ${source.build === "compose" ? "Compose file" : "Dockerfile"} at ${source.path}`,
+    `Deploy on push: ${source.autoDeploy ? "on" : "off"}`,
   ]
 }
 

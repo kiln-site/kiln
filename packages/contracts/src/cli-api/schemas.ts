@@ -1070,6 +1070,9 @@ export const CliAppPort = Schema.Struct({
  */
 export const CliAppConfig = Schema.Struct({
   sourceType: Schema.Literals(["image", "dockerfile", "compose", "github"]),
+  // The repository it deploys from, with what it builds there; null unless
+  // it runs a repository.
+  source: Schema.NullOr(CliAppSource),
   image: Schema.String,
   // Empty for the image's own.
   command: Schema.String,

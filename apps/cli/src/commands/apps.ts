@@ -20,6 +20,7 @@ import { usageError } from "../errors.js"
 import { readText } from "../inputs.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
+import { sourceLines } from "./instances.js"
 
 // What only an App has: its environment, what it runs and how, the
 // repository it deploys from, and the Kiln file it may follow. Each change
@@ -323,6 +324,7 @@ function kilnFileLine(kilnFile: NonNullable<CliAppConfig["kilnFile"]>): string {
 
 const configLines = (config: CliAppConfig) => [
   `Runs: ${sourceTypes[config.sourceType]}`,
+  ...(config.source ? sourceLines(config.source) : []),
   `Image: ${config.image || "-"}`,
   `Start command: ${config.command || "the image's own"}`,
   `Health check: ${config.healthCheck ?? "the image's own, if any"}`,

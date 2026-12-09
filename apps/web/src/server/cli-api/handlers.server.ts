@@ -775,8 +775,9 @@ const appConfigOf = (app: { appId: string; relayId: string }) =>
 
 type AppConfigRead = Awaited<ReturnType<typeof getAppConfigHandler>>
 
-// And whether it runs a Compose file, its own or its repository's, which
-// says its services' commands, checks and ports itself.
+// And the repository it deploys from, and whether it runs a Compose file,
+// its own or its repository's, which says its services' commands, checks
+// and ports itself.
 const appConfigShown = (app: { appId: string; relayId: string }) =>
   Effect.flatMap(person, (user) =>
     promiseEffect(async () => {
@@ -787,6 +788,7 @@ const appConfigShown = (app: { appId: string; relayId: string }) =>
           : null
       return {
         ...read,
+        source,
         runsCompose:
           read.config.sourceType === "compose" || source?.build === "compose",
       }
@@ -800,8 +802,13 @@ const appConfigAnswer = ({
   config,
   kilnFile,
   runsCompose,
-}: AppConfigRead & { runsCompose: boolean }): CliAppConfig => ({
+  source,
+}: AppConfigRead & {
+  runsCompose: boolean
+  source: CliAppConfig["source"]
+}): CliAppConfig => ({
   sourceType: config.sourceType,
+  source,
   image: config.image,
   command: config.command,
   healthCheck: config.healthcheck?.command ?? null,
