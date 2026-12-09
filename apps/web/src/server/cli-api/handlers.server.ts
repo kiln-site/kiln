@@ -113,10 +113,10 @@ import {
 import { connectDatabase } from "@/server/database-connections.server"
 import { createDatabaseFor } from "@/server/database-create.server"
 import {
-  createDatabaseInputSchema,
   importDatabase,
   importDatabaseInputSchema,
-} from "@/server/databases"
+} from "@/server/database-dumps.server"
+import { createDatabaseInputSchema } from "@/server/databases"
 import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
 import {
