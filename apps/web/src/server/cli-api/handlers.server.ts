@@ -1245,7 +1245,14 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
           Effect.sync(() => new AbortController()),
           (controller) => Effect.sync(() => controller.abort())
         )
-        const body = yield* Stream.toReadableStreamEffect(payload)
+        // A refusal before the Relay reads it lets the request go.
+        const body = yield* Effect.acquireRelease(
+          Stream.toReadableStreamEffect(payload),
+          (readable) =>
+            readable.locked
+              ? Effect.void
+              : Effect.tryPromise(() => readable.cancel()).pipe(Effect.ignore)
+        )
         const uploaded = yield* promiseEffect(() =>
           uploadFileForCli({
             body,
@@ -1257,7 +1264,13 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
             user: principal.user,
           })
         )
-        if (!uploaded.ok) return yield* transferRefused(uploaded)
+        if (!uploaded.ok) {
+          // Nothing was imported: a busy or unreachable Relay is only
+          // busy, which the CLI tells apart from an import that may have run.
+          return yield* uploaded.status === 429 || uploaded.status === 503
+            ? new CliConflict({ message: uploaded.message, retryable: true })
+            : transferRefused(uploaded)
+        }
         yield* operationFor(importDatabase, input)
         return {
           id: database.id,

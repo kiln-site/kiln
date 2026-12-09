@@ -32,6 +32,7 @@ const serverId = "a".repeat(12)
 // it saves an upload once it has all of it, and the dumps it was asked to
 // import.
 const relay = vi.hoisted(() => ({
+  busy: false,
   files: new Map<string, string>(),
   imported: [] as Array<Record<string, unknown>>,
 }))
@@ -60,6 +61,9 @@ vi.mock("@/lib/relay-browser-passthrough.server", () => ({
     route: string,
     request: Request
   ) => {
+    if (relay.busy) {
+      return Response.json({ error: "Too many transfers" }, { status: 429 })
+    }
     const path = new URL(request.url).searchParams.get("path") ?? ""
     const text = await request.text()
     relay.files.set(`${route}/${path}`, text)
@@ -106,6 +110,7 @@ const grant = (
 // may import into it beside someone who may only read it.
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  relay.busy = false
   relay.files.clear()
   relay.imported.length = 0
   const { privateKey } = generateKeyPairSync("ed25519")
@@ -202,6 +207,25 @@ describeMysql("importing a dump from the CLI", () => {
           assert.strictEqual(server.body?._tag, "CliInvalid")
           assert.strictEqual(relay.files.size, 1)
           assert.lengthOf(relay.imported, 1)
+        })
+    )
+
+    it.effect(
+      "says a Relay too busy to take the dump imported nothing, to try again",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          relay.busy = true
+
+          const busy = yield* importInto(
+            databaseId,
+            tokens.importer,
+            "INSERT INTO cats VALUES (1);\n"
+          )
+          assert.strictEqual(busy.status, 409, busy.text)
+          assert.strictEqual(busy.body?._tag, "CliConflict")
+          assert.strictEqual(busy.body?.retryable, true)
+          assert.lengthOf(relay.imported, 0)
         })
     )
   })

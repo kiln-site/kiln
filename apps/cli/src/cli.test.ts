@@ -1326,9 +1326,10 @@ describe("kiln database import", () => {
         const local = join(directory, "retry.sql")
         yield* Effect.promise(() => writeFile(local, "SELECT 1;\n"))
         const errorOf = (answer: { status: number; body: unknown }) =>
-          kiln(["database", "import", ID, local, "--json", ...auth], answer).pipe(
-            Effect.map((result) => JSON.parse(result.stderr).error)
-          )
+          kiln(
+            ["database", "import", ID, local, "--json", ...auth],
+            answer
+          ).pipe(Effect.map((result) => JSON.parse(result.stderr).error))
 
         // A proxy's 503 may come after the import ran.
         const lost = yield* errorOf({ status: 503, body: "Bad gateway" })

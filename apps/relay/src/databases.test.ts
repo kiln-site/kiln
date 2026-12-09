@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { readdir, readFile, stat } from "node:fs/promises"
+import { readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
   relayCreateDatabaseSchema,
@@ -480,5 +480,28 @@ describe("managed database credentials and dumps", () => {
     expect(await readdir(join(harness.databases.dumpDirectory, id))).toEqual([
       exported.path,
     ])
+  })
+
+  it("clears an upload no import ran, keeping the last export and what's in use", async () => {
+    const harness = await relayHarness()
+    const id = "8".repeat(12)
+    await createDatabase(harness, id)
+    const exported = await harness.databases.exportDump({
+      ...credentials,
+      databaseId: id,
+    })
+    const folder = join(harness.databases.dumpDirectory, id)
+    const hoursAgo = new Date(Date.now() - 3 * 60 * 60_000)
+    for (const name of ["import-abandoned", "import-arriving"]) {
+      await writeFile(join(folder, name), "INSERT INTO cats VALUES (1);\n")
+    }
+    await utimes(join(folder, "import-abandoned"), hoursAgo, hoursAgo)
+    await utimes(join(folder, exported.path), hoursAgo, hoursAgo)
+
+    await harness.databases.dumpFileRoot(id)
+
+    expect((await readdir(folder)).sort()).toEqual(
+      [exported.path, "import-arriving"].sort()
+    )
   })
 })
