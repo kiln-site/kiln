@@ -306,6 +306,22 @@ const ResourceItem = memo(function ResourceItem({
   onSelect: (key: string) => void
 }) {
   const summary = useMemo(() => accessSummary(target), [target])
+  // Saved permissions this resource no longer supports block saving; say so
+  // here, so the resource holding them is easy to find.
+  const unavailable = useMemo(
+    () =>
+      target.access
+        ? target.selections.filter(
+            (selection) =>
+              !tryExpandSelections(
+                [selection],
+                target.context.scope.resourceType,
+                target.access?.supportedCapabilities
+              )
+          ).length
+        : 0,
+    [target]
+  )
   const change = target.change ? changeCopy[target.change] : null
   return (
     <li>
@@ -340,10 +356,12 @@ const ResourceItem = memo(function ResourceItem({
           <span
             className={cn(
               "type-meta block truncate text-muted-foreground",
-              target.change === "revoke" && "text-destructive"
+              (target.change === "revoke" || unavailable) && "text-destructive"
             )}
           >
-            {summary}
+            {unavailable
+              ? `Remove ${unavailable} unavailable permission${unavailable === 1 ? "" : "s"} to save`
+              : summary}
           </span>
         </span>
         {target.status?.tone === "warning" ? (
