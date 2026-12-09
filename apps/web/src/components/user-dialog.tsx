@@ -479,9 +479,9 @@ const signInMethodLabels: Record<string, string> = {
 }
 
 /**
- * Their account at a glance, in two lines: when they joined, were last
- * online, and their sessions (with signing them out); then how they sign in
- * and were verified.
+ * Their account at a glance, in two lines on aligned columns: the account
+ * itself (joined, verified, how they sign in), then its activity (last
+ * online, sessions), which ends in signing them out everywhere.
  */
 function AccountFacts({
   profile,
@@ -499,31 +499,16 @@ function AccountFacts({
     : null
   const verified = verification(profile)
   return (
-    <dl className="grid shrink-0 grid-cols-2 gap-x-5 gap-y-3 border-b px-5 py-3 sm:grid-cols-3 sm:gap-y-2">
+    <dl className="grid shrink-0 grid-cols-2 items-center gap-x-6 gap-y-3 border-b px-5 py-3.5 sm:grid-cols-4">
       <Fact label="Joined">
         <LocalDateTime dateOnly timestamp={user.createdAt} />
       </Fact>
-      <Fact label="Last online">
-        {user.lastActiveAt ? (
-          <RelativeTime timestamp={Date.parse(user.lastActiveAt)} />
-        ) : user.hasCredential ? (
-          "Not signed in"
-        ) : (
-          "Never"
-        )}
-      </Fact>
       <Fact
-        label="Sessions"
-        aside={
-          actions.signOut ? (
-            <SignOutButton
-              allowance={actions.signOut}
-              onSelect={() => onAction("signOut")}
-            />
-          ) : null
-        }
+        label="Verified"
+        title={verified.detail}
+        tone={verified.value === "No" ? "warn" : undefined}
       >
-        {security.activeSessions ? `${security.activeSessions} active` : "None"}
+        {verified.value}
       </Fact>
       <Fact label="Sign-in">
         {[...methods, ...(passkeys ? [passkeys] : [])].join(", ") ||
@@ -535,58 +520,66 @@ function AccountFacts({
       >
         {security.twoFactorEnabled ? "On" : "Off"}
       </Fact>
-      <Fact
-        label="Verified"
-        title={verified.detail}
-        tone={verified.value === "No" ? "warn" : undefined}
-      >
-        {verified.value}
+      <Fact label="Last online">
+        {user.lastActiveAt ? (
+          <RelativeTime timestamp={Date.parse(user.lastActiveAt)} />
+        ) : user.hasCredential ? (
+          "Not signed in"
+        ) : (
+          "Never"
+        )}
       </Fact>
+      <Fact label="Sessions">
+        {security.activeSessions ? `${security.activeSessions} active` : "None"}
+      </Fact>
+      {actions.signOut ? (
+        <div className="col-span-2 flex sm:justify-end">
+          <SignOutButton
+            allowance={actions.signOut}
+            onSelect={() => onAction("signOut")}
+          />
+        </div>
+      ) : null}
     </dl>
   )
 }
 
-// Stacked on phones; beside its label, in columns that line up, above.
+// A label over its value.
 function Fact({
   label,
   children,
-  aside,
   title,
   tone,
 }: {
   label: string
   children: ReactNode
-  aside?: ReactNode
   title?: string | null
   tone?: "good" | "warn"
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5 sm:min-h-6 sm:flex-row sm:items-center sm:gap-2">
-      <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground sm:w-[5.5rem]">
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="type-technical-label truncate text-[0.6875rem] text-muted-foreground">
         {label}
       </dt>
       <dd
         className={cn(
-          "type-control-sm flex min-w-0 items-center gap-1.5",
+          "type-control-sm min-w-0 truncate",
           tone === "good" && "text-emerald-700 dark:text-emerald-300",
           tone === "warn" && "text-amber-700 dark:text-amber-300"
         )}
       >
-        <span className={cn("min-w-0 truncate", aside && "shrink-0")}>
-          {title ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span tabIndex={0} className="cursor-default outline-none">
-                  {children}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{title}</TooltipContent>
-            </Tooltip>
-          ) : (
-            children
-          )}
-        </span>
-        {aside}
+        {title ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span tabIndex={0} className="cursor-default outline-none">
+                {children}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{title}</TooltipContent>
+          </Tooltip>
+        ) : (
+          children
+        )}
       </dd>
     </div>
   )
@@ -604,7 +597,7 @@ function SignOutButton({
     return (
       <Button variant="outline" size="xs" onClick={onSelect}>
         <LogOut />
-        Sign out
+        Sign out everywhere
       </Button>
     )
   return (
@@ -614,7 +607,7 @@ function SignOutButton({
         <span className="inline-flex" tabIndex={0}>
           <Button variant="outline" size="xs" disabled aria-label={allowance}>
             <LogOut />
-            Sign out
+            Sign out everywhere
           </Button>
         </span>
       </TooltipTrigger>
