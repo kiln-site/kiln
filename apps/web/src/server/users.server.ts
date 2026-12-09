@@ -480,6 +480,8 @@ export interface UserProfileResource {
   relayName: string
   /** Their strongest hold: owning it, a grant, or an unanswered invitation. */
   hold: "owner" | "access" | "invited"
+  /** The grant behind access or an invitation, to revoke it by. */
+  grant: { id: string; revision: number } | null
 }
 
 export interface UserProfile {
@@ -526,6 +528,8 @@ interface ProfileResourceRow extends RowDataPacket {
   name: string
   relay_name: string
   hold: UserProfileResource["hold"]
+  grant_id: string | null
+  grant_revision: number | null
 }
 
 /** One person as their dialog shows them, with what the viewer may do. */
@@ -558,18 +562,18 @@ export async function getUserProfileHandler(
     // What they own and what they were granted on enabled Relays. A pending
     // grant counts only while its invitation can still be accepted.
     databasePool.query<Array<ProfileResourceRow>>(
-      `SELECT r.id AS relay_id, 'relay' AS resource_type, r.id AS resource_id, r.name, r.name AS relay_name, 'owner' AS hold
+      `SELECT r.id AS relay_id, 'relay' AS resource_type, r.id AS resource_id, r.name, r.name AS relay_name, 'owner' AS hold, NULL AS grant_id, NULL AS grant_revision
          FROM ${databaseTable("relay")} r WHERE r.enabled = TRUE AND r.created_by = ?
        UNION ALL
-       SELECT s.relay_id, 'instance', s.instance_id, COALESCE(s.display_name, s.source_name, s.instance_id), r.name, 'owner'
+       SELECT s.relay_id, 'instance', s.instance_id, COALESCE(s.display_name, s.source_name, s.instance_id), r.name, 'owner', NULL, NULL
          FROM ${databaseTable("instance")} s JOIN ${databaseTable("relay")} r ON r.id = s.relay_id AND r.enabled = TRUE
         WHERE s.owner_id = ?
        UNION ALL
-       SELECT d.relay_id, 'database', d.database_id, d.name, r.name, 'owner'
+       SELECT d.relay_id, 'database', d.database_id, d.name, r.name, 'owner', NULL, NULL
          FROM ${databaseTable("database")} d JOIN ${databaseTable("relay")} r ON r.id = d.relay_id AND r.enabled = TRUE
         WHERE d.owner_id = ?
        UNION ALL
-       SELECT a.relay_id, 'app', a.app_id, a.name, r.name, 'owner'
+       SELECT a.relay_id, 'app', a.app_id, a.name, r.name, 'owner', NULL, NULL
          FROM ${databaseTable("app")} a JOIN ${databaseTable("relay")} r ON r.id = a.relay_id AND r.enabled = TRUE
         WHERE a.owner_id = ?
        UNION ALL
@@ -579,7 +583,7 @@ export async function getUserProfileHandler(
              WHEN 'instance' THEN (SELECT COALESCE(s.display_name, s.source_name, s.instance_id) FROM ${databaseTable("instance")} s WHERE s.relay_id = g.relay_id AND s.instance_id = g.resource_id)
              ELSE (SELECT d.name FROM ${databaseTable("database")} d WHERE d.relay_id = g.relay_id AND d.database_id = g.resource_id)
            END, g.resource_id),
-         r.name, IF(g.state = 'active', 'access', 'invited')
+         r.name, IF(g.state = 'active', 'access', 'invited'), g.id, g.revision
          FROM ${databaseTable("access_grant")} g
          JOIN ${databaseTable("relay")} r ON r.id = g.relay_id AND r.enabled = TRUE
         WHERE g.user_id = ? AND (g.state = 'active' OR (g.state = 'pending'
@@ -658,5 +662,9 @@ function profileResources(
       name: row.name,
       relayName: row.relay_name,
       hold: row.hold,
+      grant:
+        row.grant_id && row.grant_revision !== null
+          ? { id: row.grant_id, revision: Number(row.grant_revision) }
+          : null,
     }))
 }

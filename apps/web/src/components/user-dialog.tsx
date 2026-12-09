@@ -1,6 +1,6 @@
-import { memo, useMemo, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { memo, useMemo, useState, type ReactNode } from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { Link } from "@tanstack/react-router"
 import {
   Activity,
   Ban,
@@ -11,68 +11,78 @@ import {
   Link2,
   Mail,
   MailCheck,
+  MailX,
   ShieldAlert,
   ShieldCheck,
+  SquareArrowOutUpRight,
   Trash2,
   UserCheck,
+  UserMinus,
+  X,
   type LucideIcon,
-} from "lucide-react";
-import { instanceKind, instanceNouns, nounLabel } from "@workspace/contracts";
-import { Badge } from "@workspace/ui/components/badge";
-import { Button } from "@workspace/ui/components/button";
+} from "lucide-react"
+import { instanceKind, instanceNouns, nounLabel } from "@workspace/contracts"
+import { Badge } from "@workspace/ui/components/badge"
+import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogTitle,
-} from "@workspace/ui/components/dialog";
+} from "@workspace/ui/components/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@workspace/ui/components/dropdown-menu";
-import { Input } from "@workspace/ui/components/input";
-import { Skeleton } from "@workspace/ui/components/skeleton";
-import { showToast } from "@workspace/ui/components/sonner";
+} from "@workspace/ui/components/dropdown-menu"
+import { Input } from "@workspace/ui/components/input"
+import { Skeleton } from "@workspace/ui/components/skeleton"
+import { showToast } from "@workspace/ui/components/sonner"
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@workspace/ui/components/tooltip";
-import { cn } from "@workspace/ui/lib/utils";
+} from "@workspace/ui/components/tooltip"
+import { cn } from "@workspace/ui/lib/utils"
 
-import { UserAvatar } from "@/components/account-avatar";
-import { copyWithToast, utcTimestamp } from "@/components/access-format";
-import { DataTableEmptyState } from "@/components/data-table";
-import { DataTable } from "@/components/data-table-view";
+import { UserAvatar } from "@/components/account-avatar"
+import { copyWithToast, utcTimestamp } from "@/components/access-format"
+import {
+  DataTableEmptyState,
+  dataTableRowMenuTriggerClassName,
+} from "@/components/data-table"
+import { DataTable } from "@/components/data-table-view"
 import {
   DataTableToolbar,
   DataTableWorkspace,
-} from "@/components/data-table-workspace";
-import { instanceKindIcons } from "@/components/instance-kind-icon";
-import { InstanceKindCounts } from "@/components/instance-kind-counts";
-import { RedactedText } from "@/components/redacted-text";
-import { RelativeTime } from "@/components/relative-time";
-import { UserAccessDialog } from "@/components/user-access-dialog";
+} from "@/components/data-table-workspace"
+import { instanceKindIcons } from "@/components/instance-kind-icon"
+import { InstanceKindCounts } from "@/components/instance-kind-counts"
+import { ConfirmDialog } from "@/components/network/network-page"
+import { RedactedText } from "@/components/redacted-text"
+import { RelativeTime } from "@/components/relative-time"
+import { UserAccessDialog } from "@/components/user-access-dialog"
 import {
   AcceptInvitationsDialog,
   invalidateUsers,
   RemoveUserDialog,
   UserStatusDialog,
-} from "@/components/user-account-dialogs";
+} from "@/components/user-account-dialogs"
 import {
   createDataTableColumnHelper,
   dataTableColumnMeta,
   defineDataTable,
-} from "@/lib/data-table";
-import { createDataTableSearchStore } from "@/lib/data-table-search";
-import type { DataTableSource } from "@/lib/data-table-source";
-import { roleLabel, stateLabel } from "@/lib/managed-user";
-import { canAccessActivity } from "@/lib/navigation-destinations";
-import { notificationResourceHref } from "@/lib/notification-links";
-import { accessCapabilitiesQueryOptions } from "@/lib/query-options";
+} from "@/lib/data-table"
+import { createDataTableSearchStore } from "@/lib/data-table-search"
+import type { DataTableSource } from "@/lib/data-table-source"
+import { roleLabel, stateLabel } from "@/lib/managed-user"
+import { canAccessActivity } from "@/lib/navigation-destinations"
+import { notificationResourceHref } from "@/lib/notification-links"
+import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
+import { updateResourceAccess } from "@/server/resource-access"
 import {
   getUserProfile,
   issueAccountClaim,
@@ -81,9 +91,9 @@ import {
   type UserActionAllowance,
   type UserProfile,
   type UserProfileResource,
-} from "@/server/users";
+} from "@/server/users"
 
-type Nested = "access" | "status" | "remove" | "accept";
+type Nested = "access" | "status" | "remove" | "accept"
 
 /**
  * One person: who they are, what they reach, how they sign in, and quick
@@ -94,23 +104,25 @@ export const UserDialog = memo(function UserDialog({
   userId,
   onClose,
 }: {
-  userId: string;
-  onClose: () => void;
+  userId: string
+  onClose: () => void
 }) {
   // Keyed under "users", which the access topic invalidates, so changes made
   // here or elsewhere show without a poll.
   const profile = useQuery({
     queryKey: ["users", "profile", userId],
     queryFn: () => getUserProfile({ data: { userId } }),
-  });
+  })
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) onClose()
       }}
     >
       <DialogContent
+        // The header holds the close button, beside the person's actions.
+        showCloseButton={false}
         // The first focusable is the email, which reveals itself on focus, so
         // opening focuses the first quick link instead.
         initialFocus={() =>
@@ -127,6 +139,18 @@ export const UserDialog = memo(function UserDialog({
             <DialogDescription className="sr-only">
               Loading this person.
             </DialogDescription>
+            <DialogClose
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="absolute top-3 right-3 text-muted-foreground hover:text-foreground"
+                />
+              }
+            >
+              <X />
+              <span className="sr-only">Close</span>
+            </DialogClose>
             {profile.error ? (
               <p role="alert" className="type-support p-5 text-destructive">
                 {profile.error.message}
@@ -138,8 +162,8 @@ export const UserDialog = memo(function UserDialog({
         )}
       </DialogContent>
     </Dialog>
-  );
-});
+  )
+})
 
 function ProfileSkeleton() {
   return (
@@ -155,27 +179,25 @@ function ProfileSkeleton() {
       <Skeleton className="h-14 w-full" />
       <Skeleton className="w-full flex-1" />
     </div>
-  );
+  )
 }
 
 function ProfileContent({
   profile,
   onClose,
 }: {
-  profile: UserProfile;
-  onClose: () => void;
+  profile: UserProfile
+  onClose: () => void
 }) {
-  const { user } = profile;
-  const [nested, setNested] = useState<Nested | null>(null);
-  const closeNested = () => setNested(null);
+  const { user } = profile
+  const [nested, setNested] = useState<Nested | null>(null)
+  const closeNested = () => setNested(null)
   return (
     <>
       <ProfileHeader profile={profile} onAction={setNested} />
       <AccountFacts profile={profile} />
-      <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
-        <AccountNotice profile={profile} />
-        <InstancesTable profile={profile} />
-      </div>
+      <AccountNotice profile={profile} />
+      <InstancesTable profile={profile} />
       {nested === "access" ? (
         <UserAccessDialog userId={user.id} platform onClose={closeNested} />
       ) : nested === "status" ? (
@@ -190,7 +212,7 @@ function ProfileContent({
         <AcceptInvitationsDialog user={user} onClose={closeNested} />
       ) : null}
     </>
-  );
+  )
 }
 
 const stateTone: Record<ManagedUser["state"], string> = {
@@ -199,27 +221,29 @@ const stateTone: Record<ManagedUser["state"], string> = {
   pending:
     "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   disabled: "border-destructive/30 bg-destructive/10 text-destructive",
-};
+}
 
 const stateDot: Record<ManagedUser["state"], string> = {
   active: "bg-emerald-400",
   pending: "bg-amber-400",
   disabled: "bg-destructive",
-};
+}
 
 function ProfileHeader({
   profile,
   onAction,
 }: {
-  profile: UserProfile;
-  onAction: (action: Nested) => void;
+  profile: UserProfile
+  onAction: (action: Nested) => void
 }) {
-  const { user, actions } = profile;
-  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions());
-  const showActivity = capabilities ? canAccessActivity(capabilities) : false;
+  const { user, actions } = profile
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+  const showActivity = capabilities ? canAccessActivity(capabilities) : false
   return (
-    <div className="shrink-0 border-b px-5 pt-5 pr-14 pb-4">
-      <div className="flex min-w-0 items-center gap-4">
+    // On phones the actions drop below the person, and close stays beside
+    // their name.
+    <div className="flex shrink-0 flex-wrap items-start gap-x-4 gap-y-3 border-b py-4 pr-3 pl-5 sm:flex-nowrap sm:items-center">
+      <div className="flex min-w-0 flex-1 items-center gap-4">
         <UserAvatar
           name={user.name}
           userId={user.id}
@@ -234,7 +258,7 @@ function ProfileHeader({
             <span
               className={cn(
                 "type-label inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2",
-                stateTone[user.state],
+                stateTone[user.state]
               )}
             >
               <span
@@ -273,14 +297,14 @@ function ProfileHeader({
       <nav
         aria-label={`Quick links for ${user.name}`}
         data-user-dialog-focus
-        className="mt-4 flex flex-wrap items-center gap-2"
+        className="order-last flex w-full flex-wrap items-center gap-2 sm:order-none sm:w-auto sm:shrink-0 sm:flex-nowrap"
       >
         {showActivity ? (
           user.hasCredential ? (
             <Button asChild variant="outline" size="sm">
               <Link to="/activity" search={{ user: user.id }}>
                 <Activity />
-                Activity history
+                Activity
               </Link>
             </Button>
           ) : (
@@ -292,10 +316,10 @@ function ProfileHeader({
                     variant="outline"
                     size="sm"
                     disabled
-                    aria-label="Activity history: they haven't signed in yet"
+                    aria-label="Activity: they haven't signed in yet"
                   >
                     <Activity />
-                    Activity history
+                    Activity
                   </Button>
                 </span>
               </TooltipTrigger>
@@ -317,19 +341,34 @@ function ProfileHeader({
         ) : null}
         <MoreActions user={user} actions={actions} onAction={onAction} />
       </nav>
+      <div className="flex shrink-0 items-center gap-2 sm:self-center">
+        <span aria-hidden className="hidden h-5 w-px bg-border sm:block" />
+        <DialogClose
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
+            />
+          }
+        >
+          <X />
+          <span className="sr-only">Close</span>
+        </DialogClose>
+      </div>
     </div>
-  );
+  )
 }
 
 function RoleBadge({ user }: { user: ManagedUser }) {
-  const admin = user.role === "admin";
+  const admin = user.role === "admin"
   return (
     <>
       <Badge
         variant="outline"
         className={cn(
           "shrink-0",
-          admin && "border-primary/40 text-primary-ink",
+          admin && "border-primary/40 text-primary-ink"
         )}
       >
         {roleLabel(user.role)}
@@ -340,7 +379,7 @@ function RoleBadge({ user }: { user: ManagedUser }) {
         </Badge>
       ) : null}
     </>
-  );
+  )
 }
 
 /**
@@ -352,12 +391,12 @@ function MoreActions({
   actions,
   onAction,
 }: {
-  user: ManagedUser;
-  actions: UserProfile["actions"];
-  onAction: (action: Nested) => void;
+  user: ManagedUser
+  actions: UserProfile["actions"]
+  onAction: (action: Nested) => void
 }) {
-  const enabled = user.status === "enabled";
-  const invitations = user.access.pending + (user.invitedRole ? 1 : 0);
+  const enabled = user.status === "enabled"
+  const invitations = user.access.pending + (user.invitedRole ? 1 : 0)
   return (
     <DropdownMenu>
       <Tooltip>
@@ -374,7 +413,7 @@ function MoreActions({
         </TooltipTrigger>
         <TooltipContent side="bottom">More actions</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="start" className="w-60">
+      <DropdownMenuContent align="end" className="w-60">
         {actions.acceptInvitations ? (
           <ActionItem
             allowance={actions.acceptInvitations}
@@ -418,7 +457,7 @@ function MoreActions({
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
-  );
+  )
 }
 
 /** A menu action the server allowed, or greyed out with why it's blocked. */
@@ -429,13 +468,13 @@ function ActionItem({
   destructive = false,
   onSelect,
 }: {
-  allowance: UserActionAllowance;
-  icon: LucideIcon;
-  label: string;
-  destructive?: boolean;
-  onSelect: () => void;
+  allowance: UserActionAllowance
+  icon: LucideIcon
+  label: string
+  destructive?: boolean
+  onSelect: () => void
 }) {
-  const blocked = allowance !== true;
+  const blocked = allowance !== true
   return (
     <DropdownMenuItem
       variant={destructive ? "destructive" : "default"}
@@ -453,27 +492,27 @@ function ActionItem({
         label
       )}
     </DropdownMenuItem>
-  );
+  )
 }
 
 const signInMethodLabels: Record<string, string> = {
   credential: "Password",
   github: "GitHub",
   google: "Google",
-};
+}
 
 /** How they sign in and are verified, as one row of facts. */
 function AccountFacts({ profile }: { profile: UserProfile }) {
-  const { security } = profile;
+  const { security } = profile
   const methods = security.signInMethods.map(
-    (method) => signInMethodLabels[method] ?? nounLabel(method),
-  );
+    (method) => signInMethodLabels[method] ?? nounLabel(method)
+  )
   const passkeys = security.passkeys
     ? `${security.passkeys} passkey${security.passkeys === 1 ? "" : "s"}`
-    : null;
-  const verified = verification(profile);
+    : null
+  const verified = verification(profile)
   return (
-    <dl className="grid shrink-0 grid-cols-2 border-b bg-background/25 sm:grid-cols-4 [&>div]:border-border/70 max-sm:[&>div:nth-child(-n+2)]:border-b max-sm:[&>div:nth-child(odd)]:border-r sm:[&>div:not(:last-child)]:border-r">
+    <dl className="grid shrink-0 grid-cols-2 border-b bg-background/25 sm:grid-cols-4 [&>div]:border-border/70 sm:[&>div:not(:last-child)]:border-r max-sm:[&>div:nth-child(-n+2)]:border-b max-sm:[&>div:nth-child(odd)]:border-r">
       <Fact
         label="Signs in with"
         value={methods.length ? methods.join(", ") : (passkeys ?? "Not set up")}
@@ -497,7 +536,7 @@ function AccountFacts({ profile }: { profile: UserProfile }) {
         tone={verified.value === "No" ? "warn" : undefined}
       />
     </dl>
-  );
+  )
 }
 
 function Fact({
@@ -506,10 +545,10 @@ function Fact({
   detail,
   tone,
 }: {
-  label: string;
-  value: string;
-  detail?: string | null;
-  tone?: "good" | "warn";
+  label: string
+  value: string
+  detail?: string | null
+  tone?: "good" | "warn"
 }) {
   return (
     <div className="min-w-0 px-5 py-3">
@@ -518,7 +557,7 @@ function Fact({
         className={cn(
           "mt-0.5 truncate text-sm font-medium",
           tone === "good" && "text-emerald-700 dark:text-emerald-300",
-          tone === "warn" && "text-amber-700 dark:text-amber-300",
+          tone === "warn" && "text-amber-700 dark:text-amber-300"
         )}
       >
         {value}
@@ -527,25 +566,25 @@ function Fact({
         <dd className="type-meta truncate text-muted-foreground">{detail}</dd>
       ) : null}
     </div>
-  );
+  )
 }
 
 function verification({ user, manuallyVerifiedByName }: UserProfile): {
-  value: string;
-  detail: string | null;
+  value: string
+  detail: string | null
 } {
   if (user.emailVerifiedAt)
-    return { value: "By email", detail: utcTimestamp(user.emailVerifiedAt) };
+    return { value: "By email", detail: utcTimestamp(user.emailVerifiedAt) }
   if (user.manuallyVerifiedAt)
     return {
       value: "Manually",
       detail: manuallyVerifiedByName
         ? `By ${manuallyVerifiedByName}`
         : utcTimestamp(user.manuallyVerifiedAt),
-    };
+    }
   if (user.legacyVerificationRecordedAt)
-    return { value: "Legacy trust", detail: null };
-  return { value: "No", detail: null };
+    return { value: "Legacy trust", detail: null }
+  return { value: "No", detail: null }
 }
 
 /**
@@ -553,7 +592,7 @@ function verification({ user, manuallyVerifiedByName }: UserProfile): {
  * verified or claimed, with the fix beside it.
  */
 function AccountNotice({ profile }: { profile: UserProfile }) {
-  const { user, actions } = profile;
+  const { user, actions } = profile
   if (user.status === "disabled")
     return (
       <Notice icon={Ban} tone="danger">
@@ -571,16 +610,16 @@ function AccountNotice({ profile }: { profile: UserProfile }) {
           <p className="text-muted-foreground">“{user.statusReason}”</p>
         ) : null}
       </Notice>
-    );
+    )
   if (actions.verify || actions.issueClaim)
-    return <VerifyNotice user={user} actions={actions} />;
-  return null;
+    return <VerifyNotice user={user} actions={actions} />
+  return null
 }
 
 const noticeTones = {
   danger: "border-destructive/25 bg-destructive/5 [&>svg]:text-destructive",
   warn: "border-amber-500/25 bg-amber-500/5 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300",
-} as const;
+} as const
 
 function Notice({
   icon: Icon,
@@ -588,23 +627,23 @@ function Notice({
   children,
   aside,
 }: {
-  icon: LucideIcon;
-  tone: keyof typeof noticeTones;
-  children: ReactNode;
-  aside?: ReactNode;
+  icon: LucideIcon
+  tone: keyof typeof noticeTones
+  children: ReactNode
+  aside?: ReactNode
 }) {
   return (
     <div
       className={cn(
-        "type-support flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5",
-        noticeTones[tone],
+        "type-support flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-5 py-2.5",
+        noticeTones[tone]
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0 self-start" />
       <div className="min-w-0 flex-1 basis-56">{children}</div>
       {aside ? <div className="flex shrink-0 gap-2">{aside}</div> : null}
     </div>
-  );
+  )
 }
 
 // Verifying by hand and issuing a claim link, for an account that needs them.
@@ -612,20 +651,20 @@ function VerifyNotice({
   user,
   actions,
 }: {
-  user: ManagedUser;
-  actions: UserProfile["actions"];
+  user: ManagedUser
+  actions: UserProfile["actions"]
 }) {
-  const client = useQueryClient();
+  const client = useQueryClient()
   const [claim, setClaim] = useState<{
-    claimUrl: string;
-    expiresAt: string;
-  } | null>(null);
+    claimUrl: string
+    expiresAt: string
+  } | null>(null)
   const mutation = useMutation({
     mutationFn: async (action: "verify" | "claim") => {
       if (action === "verify")
-        await manuallyVerifyUser({ data: { userId: user.id } });
-      else setClaim(await issueAccountClaim({ data: { userId: user.id } }));
-      return action;
+        await manuallyVerifyUser({ data: { userId: user.id } })
+      else setClaim(await issueAccountClaim({ data: { userId: user.id } }))
+      return action
     },
     onSuccess: (action) => {
       showToast({
@@ -634,11 +673,11 @@ function VerifyNotice({
           action === "claim"
             ? "Claim link created"
             : `${user.name} verified manually`,
-      });
-      invalidateUsers(client);
+      })
+      invalidateUsers(client)
     },
     onError: (error) => showToast({ type: "error", message: error.message }),
-  });
+  })
   return (
     <Notice
       icon={ShieldAlert}
@@ -699,182 +738,331 @@ function VerifyNotice({
         </div>
       ) : null}
     </Notice>
-  );
+  )
 }
 
 const holdLabel: Record<UserProfileResource["hold"], string> = {
   owner: "Owner",
   access: "Access",
   invited: "Invited",
-};
+}
 
 // Sorts as text, owners first.
 const holdRank: Record<UserProfileResource["hold"], string> = {
   owner: "0",
   access: "1",
   invited: "2",
-};
+}
 
 const holdTone: Record<UserProfileResource["hold"], string> = {
   owner: "border-primary/35 text-primary-ink",
   access: "text-muted-foreground",
   invited: "border-amber-500/35 text-amber-700 dark:text-amber-300",
-};
+}
 
 const kindLabel = (resource: UserProfileResource) =>
-  nounLabel(instanceNouns[instanceKind(resource.scope.resourceType)]);
+  nounLabel(instanceNouns[instanceKind(resource.scope.resourceType)])
 
 const resourceKey = (resource: UserProfileResource) =>
-  `${resource.scope.resourceType}:${resource.scope.relayId}:${resource.scope.resourceId}`;
+  `${resource.scope.resourceType}:${resource.scope.relayId}:${resource.scope.resourceId}`
 
-const resourceColumns = createDataTableColumnHelper<UserProfileResource>();
+const resourceColumns = createDataTableColumnHelper<UserProfileResource>()
 
-const resourceTable = defineDataTable({
-  ariaLabel: "Instances",
-  columns: resourceColumns.columns([
-    resourceColumns.accessor((row) => row.name, {
-      id: "name",
-      header: "Name",
-      sortFn: "text",
-      cell: ({ row }) => <ResourceName resource={row.original} />,
-    }),
-    resourceColumns.accessor(kindLabel, {
-      id: "kind",
-      header: "Kind",
-      sortFn: "text",
-      cell: ({ getValue }) => (
-        <span className="truncate text-[0.8125rem] text-muted-foreground">
-          {getValue()}
-        </span>
-      ),
-      meta: dataTableColumnMeta({ hideBelow: "sm", width: "7.5rem" }),
-    }),
-    resourceColumns.accessor(
-      (row) =>
-        instanceKind(row.scope.resourceType) === "relay" ? "" : row.relayName,
-      {
-        id: "relay",
-        header: "Relay",
+function resourceTable(onRevoke: (resource: UserProfileResource) => void) {
+  return defineDataTable({
+    ariaLabel: "Instances",
+    columns: resourceColumns.columns([
+      resourceColumns.accessor((row) => row.name, {
+        id: "name",
+        header: "Name",
+        sortFn: "text",
+        cell: ({ row }) => <ResourceName resource={row.original} />,
+        meta: dataTableColumnMeta(
+          { width: "minmax(0,1fr)" },
+          { cellClassName: "pl-5", headerClassName: "pl-5" }
+        ),
+      }),
+      resourceColumns.accessor(kindLabel, {
+        id: "kind",
+        header: "Kind",
         sortFn: "text",
         cell: ({ getValue }) => (
           <span className="truncate text-[0.8125rem] text-muted-foreground">
-            {getValue() || "—"}
+            {getValue()}
           </span>
         ),
-        meta: dataTableColumnMeta({
-          hideBelow: "md",
-          width: "minmax(7rem,0.7fr)",
-        }),
-      },
-    ),
-    resourceColumns.accessor((row) => holdRank[row.hold], {
-      id: "hold",
-      header: "Access",
-      sortFn: "text",
-      cell: ({ row }) => (
-        <Badge variant="outline" className={holdTone[row.original.hold]}>
-          {holdLabel[row.original.hold]}
-        </Badge>
+        meta: dataTableColumnMeta({ hideBelow: "sm", width: "7.5rem" }),
+      }),
+      resourceColumns.accessor(
+        (row) =>
+          instanceKind(row.scope.resourceType) === "relay" ? "" : row.relayName,
+        {
+          id: "relay",
+          header: "Relay",
+          sortFn: "text",
+          cell: ({ getValue }) => (
+            <span className="truncate text-[0.8125rem] text-muted-foreground">
+              {getValue() || "—"}
+            </span>
+          ),
+          meta: dataTableColumnMeta({
+            hideBelow: "md",
+            width: "minmax(7rem,0.7fr)",
+          }),
+        }
       ),
-      meta: dataTableColumnMeta({ width: "6.5rem" }),
-    }),
-  ]),
-  getRowId: resourceKey,
-  search: {
-    fields: [(row) => row.name, (row) => row.relayName, kindLabel],
-  },
-});
+      resourceColumns.accessor((row) => holdRank[row.hold], {
+        id: "hold",
+        header: "Access",
+        sortFn: "text",
+        cell: ({ row }) => (
+          <Badge variant="outline" className={holdTone[row.original.hold]}>
+            {holdLabel[row.original.hold]}
+          </Badge>
+        ),
+        meta: dataTableColumnMeta({ width: "6.5rem" }),
+      }),
+      resourceColumns.display({
+        id: "actions",
+        header: () => <span className="sr-only">Actions</span>,
+        enableSorting: false,
+        cell: ({ row }) => (
+          <ResourceActions resource={row.original} onRevoke={onRevoke} />
+        ),
+        // Above the row's link, so opening the menu doesn't open the instance.
+        meta: dataTableColumnMeta(
+          { width: "3.25rem" },
+          { cellClassName: "relative z-10 justify-end pr-3 pl-0" }
+        ),
+      }),
+    ]),
+    getRowId: resourceKey,
+    search: {
+      fields: [(row) => row.name, (row) => row.relayName, kindLabel],
+    },
+  })
+}
 
 /** What they own, reach, or are invited to, each linking to its page. */
 function InstancesTable({ profile }: { profile: UserProfile }) {
-  const { user, resources } = profile;
-  const admin = user.role === "admin";
-  const [searchStore] = useState(() => createDataTableSearchStore());
+  const { user, resources } = profile
+  const admin = user.role === "admin"
+  const [searchStore] = useState(() => createDataTableSearchStore())
+  const [revoking, setRevoking] = useState<UserProfileResource | null>(null)
+  const definition = useMemo(() => resourceTable(setRevoking), [])
   const source = useMemo<DataTableSource<UserProfileResource>>(
     () => ({ body: { kind: "ready" }, refreshing: false, rows: resources }),
-    [resources],
-  );
+    [resources]
+  )
   return (
-    <DataTableWorkspace
-      className="min-h-64"
-      toolbar={
-        <DataTableToolbar
-          search={{
-            ariaLabel: "Search instances",
-            placeholder: "Search instances",
-            store: searchStore,
-            closeMobileWhenEmpty: true,
-          }}
-          controls={
-            <span className="type-meta hidden items-center gap-3 text-muted-foreground sm:flex">
-              <InstanceKindCounts counts={user.access} />
-            </span>
-          }
-          actions={
-            admin ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span
-                    tabIndex={0}
-                    className="type-meta inline-flex items-center gap-1.5 rounded-md text-primary-ink outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  >
-                    <ShieldCheck aria-hidden className="size-3.5" />
-                    Reaches every instance
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-64">
-                  As a Kiln Admin, they reach every Relay, game server, App, and
-                  database. Listed are the ones they own.
-                </TooltipContent>
-              </Tooltip>
-            ) : null
-          }
-        />
-      }
-    >
-      <DataTable
-        definition={resourceTable}
-        searchStore={searchStore}
-        source={source}
-        emptyState={({ searchActive }) => (
-          <DataTableEmptyState
-            icon={<Boxes className="size-6 text-muted-foreground/45" />}
-            title={
-              searchActive
-                ? "No instances match your search"
-                : admin
-                  ? "Owns nothing yet"
-                  : "No access yet"
+    <>
+      <DataTableWorkspace
+        // The toolbar lines up with the rows and the facts above.
+        className="min-h-64 rounded-none border-0 bg-transparent [&_[data-slot=data-table-toolbar]]:px-5"
+        toolbar={
+          <DataTableToolbar
+            search={{
+              ariaLabel: "Search instances",
+              placeholder: "Search instances",
+              store: searchStore,
+              closeMobileWhenEmpty: true,
+            }}
+            controls={
+              <span className="type-meta hidden items-center gap-3 text-muted-foreground sm:flex">
+                <InstanceKindCounts counts={user.access} />
+              </span>
             }
-            description={
-              searchActive
-                ? null
-                : admin
-                  ? "As a Kiln Admin, they still reach every instance."
-                  : "Manage access to invite them to a Relay, game server, or database."
+            actions={
+              admin ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      tabIndex={0}
+                      className="type-meta inline-flex items-center gap-1.5 rounded-md text-primary-ink outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      <ShieldCheck aria-hidden className="size-3.5" />
+                      Reaches every instance
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" className="max-w-64">
+                    As a Kiln Admin, they reach every Relay, game server, App,
+                    and database. Listed are the ones they own.
+                  </TooltipContent>
+                </Tooltip>
+              ) : null
             }
           />
-        )}
-      />
-    </DataTableWorkspace>
-  );
+        }
+      >
+        <DataTable
+          definition={definition}
+          searchStore={searchStore}
+          source={source}
+          emptyState={({ searchActive }) => (
+            <DataTableEmptyState
+              icon={<Boxes className="size-6 text-muted-foreground/45" />}
+              title={
+                searchActive
+                  ? "No instances match your search"
+                  : admin
+                    ? "Owns nothing yet"
+                    : "No access yet"
+              }
+              description={
+                searchActive
+                  ? null
+                  : admin
+                    ? "As a Kiln Admin, they still reach every instance."
+                    : "Manage access to invite them to a Relay, game server, or database."
+              }
+            />
+          )}
+        />
+      </DataTableWorkspace>
+      {revoking ? (
+        <RevokeAccessDialog
+          user={user}
+          resource={revoking}
+          onClose={() => setRevoking(null)}
+        />
+      ) : null}
+    </>
+  )
 }
+
+const ResourceActions = memo(function ResourceActions({
+  resource,
+  onRevoke,
+}: {
+  resource: UserProfileResource
+  onRevoke: (resource: UserProfileResource) => void
+}) {
+  // As copy writes it mid-sentence: "game server", "Relay".
+  const noun = instanceNouns[instanceKind(resource.scope.resourceType)]
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Actions for ${resource.name}`}
+          className={dataTableRowMenuTriggerClassName}
+        >
+          <EllipsisVertical />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-48">
+        <DropdownMenuItem asChild>
+          <Link to={resourceHref(resource)}>
+            <SquareArrowOutUpRight /> Open {noun}
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() =>
+            copyWithToast(resource.scope.resourceId, `${nounLabel(noun)} ID`)
+          }
+        >
+          <Copy /> Copy {noun} ID
+        </DropdownMenuItem>
+        {resource.grant ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => onRevoke(resource)}
+            >
+              {resource.hold === "invited" ? <MailX /> : <UserMinus />}
+              {resource.hold === "invited"
+                ? "Cancel invitation"
+                : "Revoke access"}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+})
+
+/** Takes away their grant on one resource, or its unanswered invitation. */
+function RevokeAccessDialog({
+  user,
+  resource,
+  onClose,
+}: {
+  user: ManagedUser
+  resource: UserProfileResource
+  onClose: () => void
+}) {
+  const client = useQueryClient()
+  const invited = resource.hold === "invited"
+  const revoke = useMutation({
+    mutationFn: () => {
+      const { scope, grant } = resource
+      // Apps share access through their own grants, so only these kinds
+      // carry one here.
+      if (!grant || scope.resourceType === "app")
+        throw new Error("There's no access to revoke")
+      return updateResourceAccess({
+        data: {
+          relayId: scope.relayId,
+          resourceType: scope.resourceType,
+          resourceId: scope.resourceId,
+          id: grant.id,
+          revision: grant.revision,
+          revoke: true,
+          selections: [],
+          presetIds: [],
+          builtinKeys: [],
+        },
+      })
+    },
+    onSuccess: () => {
+      showToast({
+        type: "success",
+        message: invited
+          ? `Invitation to ${resource.name} cancelled`
+          : `${user.name} can no longer reach ${resource.name}`,
+      })
+      invalidateUsers(client)
+      onClose()
+    },
+  })
+  return (
+    <ConfirmDialog
+      title={invited ? "Cancel invitation?" : "Revoke access?"}
+      action={invited ? "Cancel invitation" : "Revoke access"}
+      pending={revoke.isPending}
+      error={revoke.error?.message ?? null}
+      onConfirm={() => revoke.mutate()}
+      onOpenChange={(open) => {
+        if (!open && !revoke.isPending) onClose()
+      }}
+    >
+      {invited
+        ? `${user.name} won't be able to accept their invitation to ${resource.name}.`
+        : `${user.name} loses every permission they have on ${resource.name}. You can invite them again later.`}
+    </ConfirmDialog>
+  )
+}
+
+const resourceHref = (resource: UserProfileResource) =>
+  notificationResourceHref({
+    type: resource.scope.resourceType,
+    id: resource.scope.resourceId,
+    relayId: resource.scope.relayId,
+    name: resource.name,
+  })
 
 const ResourceName = memo(function ResourceName({
   resource,
 }: {
-  resource: UserProfileResource;
+  resource: UserProfileResource
 }) {
-  const kind = instanceKind(resource.scope.resourceType);
-  const Icon = instanceKindIcons[kind];
+  const kind = instanceKind(resource.scope.resourceType)
+  const Icon = instanceKindIcons[kind]
   return (
     <Link
-      to={notificationResourceHref({
-        type: resource.scope.resourceType,
-        id: resource.scope.resourceId,
-        relayId: resource.scope.relayId,
-        name: resource.name,
-      })}
+      to={resourceHref(resource)}
       // Covers the row, so clicking anywhere on it opens the instance.
       className="flex min-w-0 items-center gap-3 outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
     >
@@ -887,5 +1075,5 @@ const ResourceName = memo(function ResourceName({
         </span>
       </span>
     </Link>
-  );
-});
+  )
+})
