@@ -540,7 +540,7 @@ container gauges report when Hearth runs in a cgroup v2 container of its own.
 
 Hearth's image starts it with `--max-semi-space-size=16`, which caps V8's
 `new` space: uncapped, it committed 128 MiB while using at most about
-47 MiB. Minor collections run more often at similar pauses, so
+47 MiB. Minor collections are expected to run more often at similar pauses, so
 `hearth.memory.heap.space.committed{space="new"}` should stay at or below
 about 32 MiB, with garbage collection still well under 1% of the time.
 

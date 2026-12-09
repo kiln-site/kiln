@@ -9,7 +9,8 @@ parseSecretKeyring(process.env.BETTER_AUTH_SECRETS)
 
 // Cap V8's young generation at 16 MiB per semi-space. Uncapped, its new space
 // commits 128 MiB while using at most about 47 MiB; capped, minor collections
-// run a few times more often at similar pauses, so GC stays cheap.
+// are expected to run a few times more often at similar pauses, so GC stays
+// cheap.
 const server = spawn(
   process.execPath,
   ["--max-semi-space-size=16", resolve("scripts/serve.mjs")],
