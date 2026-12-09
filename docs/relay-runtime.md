@@ -538,6 +538,12 @@ minute, from the same code: every `relay.memory.*` gauge in
 Bun-only ones, with the resident peak sampled every fifteen seconds. The
 container gauges report when Hearth runs in a cgroup v2 container of its own.
 
+Hearth's image starts it with `--max-semi-space-size=16`, which caps V8's
+`new` space: uncapped, it committed 128 MiB while using at most about
+47 MiB. Minor collections run more often at similar pauses, so
+`hearth.memory.heap.space.committed{space="new"}` should stay at or below
+about 32 MiB with garbage collection still well under 0.1% of the time.
+
 | Metric                                                               | Meaning                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hearth.memory.*`                                                    | Hearth's process and container memory, V8 heap spaces, contexts and garbage collections, as above.                                                                                                                                                                                                                                                         |
