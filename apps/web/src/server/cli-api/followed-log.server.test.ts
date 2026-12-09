@@ -4,10 +4,11 @@ import {
   type CliLogEvent,
   type RelayConsoleLine,
 } from "@workspace/contracts"
-import { Effect, Fiber, Queue, Stream } from "effect"
+import { DateTime, Effect, Fiber, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 
 import { followedLog, type RelayLogEvent } from "./followed-log.server"
+import { logFilter, type LogFilter } from "./log-filter.server"
 
 // A Relay console as Hearth reads it: a log's newest lines in a `reset`,
 // its older ones after that as `history`, newest first, and new lines as
@@ -61,11 +62,11 @@ const steps = (from: number, to: number) =>
  * Follows a Relay console fed by the test; `next` waits for what the CLI is
  * sent next.
  */
-const following = (limit: number) =>
+const following = (limit: number, filter?: LogFilter) =>
   Effect.gen(function* () {
     const relay = yield* Queue.unbounded<RelayLogEvent>()
     const sent = yield* Queue.unbounded<CliLogEvent>()
-    yield* followedLog(Stream.fromQueue(relay), limit).pipe(
+    yield* followedLog(Stream.fromQueue(relay), limit, filter).pipe(
       Stream.runForEach((event) => Queue.offer(sent, event)),
       Effect.forkScoped
     )
@@ -246,6 +247,41 @@ describe("followedLog", () => {
           cliLogEventMaxBytes
         )
       }
+    }).pipe(Effect.scoped)
+  )
+
+  // `--grep`: `limit` counts the lines kept, so their latest are found
+  // however far back they are, and new lines that don't match are dropped.
+  it.effect("gathers the latest lines a filter keeps, however far back", () =>
+    Effect.gen(function* () {
+      const { next, send } = yield* following(3, logFilter({ grep: "step 1" }))
+      yield* send(
+        reset(range(41, 60), true),
+        history(range(21, 40), true),
+        history(range(1, 20), false),
+        newLine(61),
+        { type: "line", line: { ...line(62), text: "step 100" } }
+      )
+      const first = yield* next
+      assert.deepStrictEqual(first.shown, ["history", ...steps(17, 19)])
+      assert.isTrue(first.truncated)
+      assert.deepStrictEqual((yield* next).shown, ["line", "step 100"])
+    }).pipe(Effect.scoped)
+  )
+
+  // `--since`: once a line from before then has come, older ones would be
+  // dropped too, so none are waited for.
+  it.effect("doesn't wait for lines older than `since` keeps", () =>
+    Effect.gen(function* () {
+      const { next, send } = yield* following(
+        2_000,
+        logFilter({ since: DateTime.makeUnsafe(line(50).timestamp!) })
+      )
+      yield* send(reset(range(41, 60), true), newLine(61))
+      const first = yield* next
+      assert.deepStrictEqual(first.shown, ["history", ...steps(50, 60)])
+      assert.isFalse(first.truncated)
+      assert.deepStrictEqual((yield* next).shown, ["line", "step 61"])
     }).pipe(Effect.scoped)
   )
 })
