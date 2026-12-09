@@ -5,10 +5,10 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
-import { Plus } from "lucide-react"
+import { Plus, UserPlus, X } from "lucide-react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
-import { Dialog } from "@workspace/ui/components/dialog"
+import { Dialog, DialogClose } from "@workspace/ui/components/dialog"
 import { Input } from "@workspace/ui/components/input"
 import {
   Select,
@@ -29,13 +29,15 @@ import {
   type AccessScope,
   type Resource,
 } from "@/components/access-resource-picker"
+import { UserAvatar } from "@/components/account-avatar"
 import { PermissionDialogContent } from "@/components/permission-dialog"
+import { RedactedText } from "@/components/redacted-text"
+import type { PermissionAssignment } from "@/components/permission-editor"
 import {
-  PermissionEditor,
-  type PermissionAssignment,
-  type PermissionTarget,
-} from "@/components/permission-editor"
-import { UserIdentity } from "@/components/user-identity"
+  UserAccessEditor,
+  type AccessEditorTarget,
+  type RemovedTarget,
+} from "@/components/user-access-editor"
 import { roleLabel, stateLabel } from "@/lib/managed-user"
 import { tryExpandSelections } from "@/lib/permission-nodes"
 import { grantOrInviteAccess, removePlatformAccess } from "@/server/access"
@@ -253,7 +255,7 @@ function AccessForm({
     })),
     combine: combineAccess,
   })
-  const ownedTargets = useMemo<Array<PermissionTarget>>(
+  const ownedTargets = useMemo<Array<AccessEditorTarget>>(
     () =>
       (access?.owned ?? []).map((resource) => ({
         key: `owned:${scopeKey(resource.scope)}`,
@@ -263,6 +265,7 @@ function AccessForm({
           relayName: resource.relayName,
         }),
         status: { label: "Owner", tone: "neutral" },
+        saved: true,
         locked:
           resource.scope.resourceType === "app"
             ? "An app's owner can see it and its logs, delete it, and transfer it. Configuring it takes app permissions on its Relay. Transfer ownership to change this."
@@ -279,14 +282,15 @@ function AccessForm({
       })),
     [access?.owned]
   )
-  const targets = useMemo<Array<PermissionTarget>>(
+  const targets = useMemo<Array<AccessEditorTarget>>(
     () => [
-      ...drafts.map((draft, index): PermissionTarget => {
+      ...drafts.map((draft, index): AccessEditorTarget => {
         const result = grantable[index]
         return {
           key: draft.key,
           context: contextFor(draft.scope),
           access: result?.data,
+          loading: !result || result.isPending,
           notice:
             !result || result.isPending
               ? "Loading permissions…"
@@ -297,11 +301,20 @@ function AccessForm({
                   : draft.grant && !result.data?.canManage
                     ? "You can't change access on this resource."
                     : undefined,
-          status: !draft.grant
-            ? { label: "New · sends an invitation", tone: "info" }
-            : draft.grant.state === "pending"
+          status:
+            draft.grant?.state === "pending"
               ? { label: "Invitation pending", tone: "warning" }
               : undefined,
+          saved: !!draft.grant,
+          change: !draft.grant
+            ? hasEntries(draft)
+              ? "new"
+              : undefined
+            : !hasEntries(draft)
+              ? "revoke"
+              : changed(draft)
+                ? "edited"
+                : undefined,
           selections: draft.selections,
           presetIds: draft.presetIds,
           builtinKeys: draft.builtinKeys,
@@ -321,15 +334,45 @@ function AccessForm({
       ),
     []
   )
-  const removeTarget = useCallback((key: string) => {
-    setDrafts((current) => {
-      const draft = current.find((entry) => entry.key === key)
-      if (draft?.grant)
-        setRemoved((list) => [...list, draft.grant as UserAccessGrant])
-      return current.filter((entry) => entry.key !== key)
-    })
-    setActiveKey((current) => (current === key ? undefined : current))
-  }, [])
+  // Undoing a removal brings back the saved access as it was.
+  const restoreTarget = useCallback(
+    (key: string) => {
+      const grant = removed.find((entry) => scopeKey(entry.scope) === key)
+      if (!grant) return
+      setRemoved((list) => list.filter((entry) => entry !== grant))
+      setDrafts((current) =>
+        current.some((draft) => draft.key === key)
+          ? current
+          : [...current, grantDraft(grant)]
+      )
+      setActiveKey(key)
+    },
+    [removed]
+  )
+  const removedTargets = useMemo<Array<RemovedTarget>>(
+    () =>
+      removed.map((grant) => ({
+        key: scopeKey(grant.scope),
+        context: contextFor({
+          ...grant.scope,
+          name: grant.resourceName,
+          relayName: grant.relayName,
+        }),
+      })),
+    [removed]
+  )
+  // Saved access moves to the removal list, revoked on save; an unsaved
+  // resource is just dropped. Updaters stay pure: StrictMode runs them twice.
+  const removeTarget = useCallback(
+    (key: string) => {
+      const grant = drafts.find((entry) => entry.key === key)?.grant
+      if (grant)
+        setRemoved((list) => (list.includes(grant) ? list : [...list, grant]))
+      setDrafts((current) => current.filter((entry) => entry.key !== key))
+      setActiveKey((current) => (current === key ? undefined : current))
+    },
+    [drafts]
+  )
   // New contexts go on top, where they're visible. Picking one that was
   // removed brings its saved access back; unused new ones are dropped.
   const pickContext = useCallback(
@@ -379,10 +422,11 @@ function AccessForm({
       onPrevious={previousResources}
       hasMore={resources.data?.hasMore}
       onMore={nextResources}
+      align="start"
       trigger={
         <Button type="button" variant="outline" size="sm" className="shrink-0">
           <Plus />
-          Add resource
+          Add
         </Button>
       }
     />
@@ -511,21 +555,25 @@ function AccessForm({
   const header = user ? (
     <UserHeader user={user} tab={tab} onTab={platform ? setTab : undefined} />
   ) : (
-    <div className="space-y-3">
-      <div>
-        <h2 className="type-dialog-title">Add user</h2>
-        <p className="type-support mt-1 text-muted-foreground">
-          They verify their account, then accept each resource&apos;s
-          invitation.
-        </p>
-      </div>
-      <div className="flex flex-col gap-2 sm:flex-row">
+    // One row like the user dialog's header: who, then the close button. On
+    // phones the fields drop below.
+    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-3 sm:min-h-16 sm:flex-nowrap">
+      <span className="flex size-10 shrink-0 items-center justify-center border bg-muted/30">
+        <UserPlus
+          aria-hidden
+          className="size-[1.125rem] text-muted-foreground"
+        />
+      </span>
+      <p className="min-w-0 flex-1 truncate font-heading text-lg font-semibold tracking-[-0.03em] sm:flex-none sm:text-xl">
+        Add user
+      </p>
+      <div className="order-last flex w-full gap-2 sm:order-none sm:w-auto sm:flex-1">
         <Input
           type="email"
           data-dialog-focus
           aria-label="Email address"
           placeholder="person@example.com"
-          className="sm:max-w-sm"
+          className="min-w-0 flex-1"
           value={email}
           disabled={save.isPending}
           onChange={(event) => setEmail(event.target.value)}
@@ -536,7 +584,10 @@ function AccessForm({
             onValueChange={(value) => setRole(value as typeof role)}
             disabled={save.isPending}
           >
-            <SelectTrigger aria-label="Platform role" className="sm:w-56">
+            <SelectTrigger
+              aria-label="Platform role"
+              className="w-36 shrink-0 sm:w-44"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -547,11 +598,14 @@ function AccessForm({
           </Select>
         ) : null}
       </div>
+      <HeaderClose />
     </div>
   )
 
   return (
     <PermissionDialogContent
+      className="sm:max-w-5xl"
+      showCloseButton={false}
       title={user ? `Manage ${user.name}` : "Add user"}
       description={
         user
@@ -604,17 +658,22 @@ function AccessForm({
           onBusyChange={onBusyChange}
         />
       ) : (
-        <PermissionEditor
+        <UserAccessEditor
           targets={targets}
+          removed={removedTargets}
+          activeKey={activeKey}
+          onActiveChange={setActiveKey}
           onChange={change}
-          activeTarget={activeKey}
-          onActiveTargetChange={setActiveKey}
-          onRemoveTarget={removeTarget}
-          contextPicker={contextPicker}
-          grouped
-          presets
+          onRemove={removeTarget}
+          onRestore={restoreTarget}
+          addButton={contextPicker}
           disabled={save.isPending}
-          emptyMessage={user ? "No access yet." : "No resources yet."}
+          emptyTitle={user ? "No access yet" : "Choose what they can reach"}
+          emptyMessage={
+            user
+              ? `Add a Relay, game server, or database, then pick a role for ${user.name} there.`
+              : "Add a Relay, game server, or database, then pick a role. Each one is sent as its own invitation."
+          }
         />
       )}
     </PermissionDialogContent>
@@ -640,21 +699,36 @@ function UserHeader({
   onTab?: (tab: "permissions" | "account") => void
 }) {
   return (
-    <div className="space-y-3">
-      <UserIdentity
-        name={user.name}
-        email={user.email}
-        userId={user.id}
-        avatarClassName="size-10"
-        nameClassName="text-base"
-        openable={false}
-        accessory={<UserBadges user={user} />}
-      />
+    // Laid out like the user dialog's header, with the tabs beside the close
+    // button; on phones they drop below.
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3 sm:min-h-16 sm:flex-nowrap">
+      <div className="flex min-w-0 flex-1 items-center gap-3.5">
+        <UserAvatar name={user.name} userId={user.id} size="lg" />
+        <div className="min-w-0 flex-1">
+          <p className="flex min-w-0 items-baseline gap-1.5 font-heading tracking-[-0.03em]">
+            <span className="min-w-0 truncate text-lg font-semibold sm:text-xl">
+              {user.name}
+            </span>
+            <span className="shrink-0 text-border">/</span>
+            <span className="shrink-0 text-sm font-medium text-muted-foreground sm:text-base">
+              Access
+            </span>
+          </p>
+          <p className="type-meta mt-0.5 flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <RedactedText
+              label="email address"
+              value={user.email}
+              className="-mx-1 -my-0.5 min-w-0 truncate px-1 py-0.5 font-mono"
+            />
+            <UserBadges user={user} />
+          </p>
+        </div>
+      </div>
       {onTab ? (
         <div
           role="tablist"
           aria-label="Manage user"
-          className="-mb-3 flex gap-1"
+          className="order-last flex w-full border p-0.5 sm:order-none sm:w-auto"
         >
           {(["permissions", "account"] as const).map((value) => (
             <button
@@ -664,9 +738,9 @@ function UserHeader({
               aria-selected={tab === value}
               onClick={() => onTab(value)}
               className={cn(
-                "relative h-9 px-3 text-sm font-medium after:absolute after:inset-x-2 after:bottom-0 after:h-0.5",
+                "h-7 flex-1 px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 sm:flex-none",
                 tab === value
-                  ? "text-foreground after:bg-primary"
+                  ? "bg-muted text-foreground"
                   : "text-muted-foreground hover:text-foreground"
               )}
             >
@@ -675,6 +749,28 @@ function UserHeader({
           ))}
         </div>
       ) : null}
+      <HeaderClose />
+    </div>
+  )
+}
+
+/** The dialog's close button, in line with its header like the user dialog's. */
+function HeaderClose() {
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <span aria-hidden className="hidden h-5 w-px bg-border sm:block" />
+      <DialogClose
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="text-muted-foreground hover:text-foreground"
+          />
+        }
+      >
+        <X />
+        <span className="sr-only">Close</span>
+      </DialogClose>
     </div>
   )
 }
