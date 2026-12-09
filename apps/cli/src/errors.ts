@@ -363,12 +363,14 @@ function httpError(error: HttpClientError.HttpClientError): CliCommandError {
         })
       }
       const code = systemCode(reason.cause)
+      const hint = code ? unreachableHearth(code) : null
       return commandError({
         code: "network_error",
         exitCode: exitCodes.network,
         message: `Could not reach ${origin(reason.request.url)}.`,
         retryable: true,
         ...(code ? { detail: code } : {}),
+        ...(hint ? { hint } : {}),
       })
     }
     case "StatusCodeError":
@@ -383,6 +385,29 @@ function httpError(error: HttpClientError.HttpClientError): CliCommandError {
             code: "invalid_response",
             message: "Hearth returned a response the CLI does not understand.",
           })
+  }
+}
+
+// What to try when Hearth can't be reached, by the system error's code.
+function unreachableHearth(code: string): string | null {
+  switch (code) {
+    case "ECONNREFUSED":
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+    case "ETIMEDOUT":
+      return "Check that Hearth is running at that address and this network can reach it; `--url` or `kiln login` sets the address."
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+      return "Its name doesn't resolve from here; check the address with `kiln profile list`, or set it with `--url` or `kiln login`."
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+    case "SELF_SIGNED_CERT_IN_CHAIN":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "UNABLE_TO_GET_ISSUER_CERT_LOCALLY":
+    case "CERT_HAS_EXPIRED":
+    case "ERR_TLS_CERT_ALTNAME_INVALID":
+      return "Hearth's TLS certificate isn't one this machine trusts for that address. Give Hearth a trusted certificate, or trust its CA with NODE_EXTRA_CA_CERTS."
+    default:
+      return null
   }
 }
 
