@@ -613,7 +613,7 @@ export function relayConnectionEntries(): {
 } {
   let snapshotInstances = 0
   for (const connection of connections.values()) {
-    snapshotInstances += connection.pushedInstances?.length ?? 0
+    snapshotInstances += connection.heldSnapshotInstances
   }
   return {
     connections: connections.size,
@@ -1112,6 +1112,14 @@ class RelayConnection {
     return this.#state.status === "authenticated"
       ? (this.#pushedSnapshot?.instances ?? null)
       : null
+  }
+
+  /**
+   * Instances in the snapshot Hearth holds, whether or not the connection is
+   * authenticated now, for Hearth's metrics.
+   */
+  get heldSnapshotInstances(): number {
+    return this.#pushedSnapshot?.instances.length ?? 0
   }
 
   get browserMetadata(): RelayProxyBrowserMetadata | null {
