@@ -5,6 +5,7 @@ import {
   CliVolumeName,
   type CliDirectory,
   type CliInvalid,
+  type CliVolume,
 } from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -17,7 +18,7 @@ import {
 } from "../downloads.js"
 import { commandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
-import { answer, formatBytes, line, lines, tableOr } from "../output.js"
+import { answer, formatBytes, line, lines, table, tableOr } from "../output.js"
 import {
   destinationPath,
   directoryPath,
@@ -68,6 +69,55 @@ const compareNames = (left: string, right: string) => {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+// The volumes an App uses, as `kiln volumes list` names them; none for
+// any other kind, or when they can't be read, as the listing stands alone.
+const volumesOfApp = (id: string) =>
+  Effect.gen(function* () {
+    const { api } = yield* Hearth
+    const { volumes } = yield* api.volumes
+      .list({ params: { id } })
+      .pipe(Effect.provideService(RequestTimeout, longRequest))
+    return volumes.flatMap((each) =>
+      each.id === null
+        ? []
+        : [
+            {
+              id: each.id,
+              name: each.name,
+              sizeBytes: each.sizeBytes,
+              mountedAt: [...new Set(each.mounts.map((m) => m.destination))],
+            },
+          ]
+    )
+  }).pipe(Effect.orElseSucceed(() => []))
+
+type AppVolume = {
+  readonly id: string
+  readonly name: string
+  readonly sizeBytes: CliVolume["sizeBytes"]
+  readonly mountedAt: ReadonlyArray<string>
+}
+
+function appVolumesHint(id: string, volumes: ReadonlyArray<AppVolume>) {
+  // A name two of them share is no use to --volume: those go by their ID.
+  const named = (each: AppVolume) =>
+    volumes.filter((other) => other.name === each.name).length === 1
+      ? each.name
+      : each.id
+  return [
+    line("No files in this App's own folder. It keeps its data in volumes:"),
+    table(
+      ["VOLUME", "SIZE", "MOUNTED AT", "LIST ITS FILES"],
+      volumes.map((each) => [
+        each.name,
+        each.sizeBytes === null ? "-" : formatBytes(each.sizeBytes),
+        each.mountedAt.join(", ") || "-",
+        `kiln files list ${id} --volume ${shellQuoted(named(each))}`,
+      ])
+    ),
+  ].join("")
+}
+
 const list = Command.make(
   "list",
   { id: instanceId, path: directoryPath, volume: volumeFlag },
@@ -87,11 +137,21 @@ const list = Command.make(
         directory = page.path
         cursor = page.cursor
       } while (cursor !== null)
-      return answer({ path: directory, entries, cursor: null }, (listed) =>
+      // An App's own folder is often empty: what it keeps is in its
+      // volumes, which are named rather than left to look lost.
+      const volumes =
+        entries.length === 0 && directory === "" && Option.isNone(volume)
+          ? yield* volumesOfApp(id)
+          : []
+      const listed = { path: directory, entries, cursor: null }
+      if (volumes.length > 0) {
+        return answer({ ...listed, volumes }, () => appVolumesHint(id, volumes))
+      }
+      return answer(listed, (shown) =>
         tableOr(
           "No files found.",
           ["PATH", "SIZE"],
-          sortedForPeople(listed.entries).map((entry) => [
+          sortedForPeople(shown.entries).map((entry) => [
             // A directory's path ends in / as Hearth answers it.
             entry.kind === "directory" && !entry.path.endsWith("/")
               ? `${entry.path}/`
@@ -105,7 +165,7 @@ const list = Command.make(
 ).pipe(
   Command.withShortDescription("List a directory of an instance's files"),
   Command.withDescription(
-    "List a directory of an instance's files, or with --volume one of an App's or a Relay's volumes"
+    "List a directory of an instance's files, or with --volume one of an App's or a Relay's volumes. An App's empty folder names the volumes its data is in."
   )
 )
 
