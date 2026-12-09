@@ -216,6 +216,7 @@ kiln databases create <relay-id> postgres --name app-db --variable version=16
 kiln database connections <database-id>
 kiln database connect <database-id> <app-id>
 kiln database disconnect <database-id> <server-id>
+kiln database import <database-id> dump.sql
 kiln groups list
 kiln group info <group-id>
 kiln group create "Survival" <server-id> <database-id>
@@ -314,6 +315,13 @@ each has joined its network; it takes the database's network permission.
 the same Relay, as the database's Network page does: its containers join at
 once, and one without them yet joins when it next deploys or starts, as the
 command says.
+
+`kiln database import <id> <dump>` runs a SQL dump into a database as its
+Settings page does, from a file or from standard input with `-`: a text
+dump from mysqldump, mariadb-dump or pg_dump, or a PostgreSQL custom-format
+dump (`pg_dump -Fc`). It streams the dump through Hearth to the database's
+Relay and waits for the import to finish; it takes the database's import
+permission.
 
 `kiln groups list` and `kiln group info <group-id>` show groups of game
 servers, Apps and databases, with the members you may see. `kiln group

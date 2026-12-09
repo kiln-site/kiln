@@ -1,15 +1,47 @@
-import { isInstanceId, type CliDatabaseConnections } from "@workspace/contracts"
-import { Effect } from "effect"
+import { createReadStream } from "node:fs"
+import { stat } from "node:fs/promises"
+import { basename } from "node:path"
+
+import {
+  DATABASE_DUMP_HEAD_BYTES,
+  databaseDumpRefusal,
+  isInstanceId,
+  type CliDatabaseConnections,
+} from "@workspace/contracts"
+import * as NodeStream from "@effect/platform-node/NodeStream"
+import { Duration, Effect, Sink, Stdio, Stream } from "effect"
 import { Argument, Command } from "effect/cli"
 
-import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import {
+  AnswersWhenDone,
+  asking,
+  Hearth,
+  longRequest,
+  RequestTimeout,
+} from "../api.js"
+import {
+  commandError,
+  exitCodes,
+  refusedBeforeChanging,
+  toCommandError,
+  usageError,
+} from "../errors.js"
+import { Json } from "../globals.js"
 import { noun } from "../kinds.js"
-import { answer, line, lines, tableOr } from "../output.js"
+import {
+  answer,
+  formatBytes,
+  line,
+  lines,
+  tableOr,
+  writeErr,
+} from "../output.js"
 import { instanceId } from "../params.js"
 
 // What only a database has: the game servers, Apps and other databases on
 // its Relay that it is connected to, changed from the database's side as
-// its Network page changes them.
+// its Network page changes them, and a dump imported into it as its
+// Settings page imports one.
 
 type Connections = typeof CliDatabaseConnections.Type
 type Connection = Connections["connections"][number]
@@ -120,4 +152,162 @@ export const disconnect = change("disconnect").pipe(
   Command.withDescription(
     "Disconnect a game server, an App or another database from a database, at once and without asking. It leaves the database's private network."
   )
+)
+
+// A dump: a local file, or standard input for `-`.
+const dumpSource = Argument.String("dump").pipe(
+  Argument.withDescription("A .sql or .dmp dump file, or - for standard input")
+)
+
+const localFailure = (cause: unknown, path: string) =>
+  commandError({
+    cause,
+    code: "local_file_unavailable",
+    exitCode: exitCodes.usage,
+    message: `Could not read ${path}.`,
+  })
+
+// The dump's bytes as they are read, what to call it, and its size where a
+// file says it.
+const dumpOf = Effect.fn("cli.database.dump")(function* (source: string) {
+  if (source === "-") {
+    const stdio = yield* Stdio.Stdio
+    // A terminal would wait for an end of input nobody knows to give.
+    if (yield* stdio.stdinIsTerminal) {
+      return yield* usageError(
+        "Name the dump's file, or pipe it into standard input."
+      )
+    }
+    return {
+      name: "standard input",
+      size: null,
+      bytes: stdio.stdin.pipe(
+        Stream.mapError((cause) =>
+          commandError({
+            cause,
+            code: "stdin_failed",
+            exitCode: exitCodes.usage,
+            message: "Could not read standard input.",
+          })
+        )
+      ),
+    }
+  }
+  const details = yield* Effect.tryPromise({
+    try: () => stat(source),
+    catch: (cause) => localFailure(cause, source),
+  })
+  if (!details.isFile()) {
+    return yield* usageError(`${source} is not a regular file.`)
+  }
+  return {
+    name: basename(source),
+    size: details.size,
+    bytes: NodeStream.fromReadable<Uint8Array, ReturnType<typeof localFailure>>(
+      {
+        evaluate: () => createReadStream(source),
+        onError: (cause) => localFailure(cause, source),
+      }
+    ),
+  }
+})
+
+// The dump, once its start is read and found to be one, as Hearth's import
+// dialog checks it: so a file that isn't is refused before it's sent.
+const checkedDump = Effect.fn("cli.database.dumpCheck")(function* (
+  bytes: Stream.Stream<Uint8Array, ReturnType<typeof localFailure>>
+) {
+  const [head, rest] = yield* Stream.peel(
+    bytes,
+    Sink.fold(
+      () => ({ chunks: [] as Array<Uint8Array>, size: 0 }),
+      (read) => read.size < DATABASE_DUMP_HEAD_BYTES,
+      (read, chunk: Uint8Array) =>
+        Effect.succeed({
+          chunks: [...read.chunks, chunk],
+          size: read.size + chunk.byteLength,
+        })
+    )
+  )
+  const refusal = databaseDumpRefusal(
+    Buffer.concat(head.chunks).subarray(0, DATABASE_DUMP_HEAD_BYTES)
+  )
+  if (refusal) {
+    return yield* commandError({
+      code: "invalid_input",
+      exitCode: exitCodes.usage,
+      message: `${refusal}.`,
+    })
+  }
+  return Stream.concat(Stream.fromIterable(head.chunks), rest)
+})
+
+// The upload, and the import Hearth waits for after it, which may take an
+// hour on the Relay.
+const importRequest = Duration.hours(2)
+
+/** `kiln database import <id> <dump>`. */
+// An import Hearth didn't refuse may have run, in part: a dump stops at its
+// first failing statement, keeping those before it, and an answer lost on
+// the way back says nothing of the import. Say so, so nobody runs it again
+// believing nothing changed.
+const importUnsettled = (id: string, cause: unknown) => {
+  if (refusedBeforeChanging(cause)) return cause
+  const error = toCommandError(cause)
+  return commandError({
+    code: error.code,
+    exitCode: error.exitCode,
+    message: error.message,
+    ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+    detail: `${error.detail ? `${error.detail} ` : ""}Some of the dump may have been imported into ${id}; check its data before importing again.`,
+  })
+}
+
+export const importDump = Command.make(
+  "import",
+  { id: instanceId, dump: dumpSource },
+  asking(({ dump, id }) =>
+    Effect.gen(function* () {
+      const json = yield* Json
+      const source = yield* dumpOf(dump)
+      const bytes = yield* checkedDump(source.bytes)
+      const { api } = yield* Hearth
+      // Where it's got to, for a person: what's sent, then what's waited on.
+      const say = (text: string) => (json ? Effect.void : writeErr(text))
+      yield* say(
+        `Uploading ${source.name}${source.size === null ? "" : ` (${formatBytes(source.size)})`}...\n`
+      )
+      const imported = yield* api.databases
+        .import({
+          params: { id },
+          payload: bytes.pipe(Stream.onEnd(say(`Importing into ${id}...\n`))),
+        })
+        .pipe(
+          Effect.provideService(RequestTimeout, importRequest),
+          Effect.provideService(AnswersWhenDone, true),
+          Effect.mapError((cause) => importUnsettled(id, cause))
+        )
+      return answer(imported, (result) =>
+        line(
+          `Imported ${source.name} into ${result.id} (${formatBytes(result.bytes)}).`
+        )
+      )
+    }).pipe(Effect.scoped)
+  )
+).pipe(
+  Command.withShortDescription("Import a SQL dump into a database"),
+  Command.withDescription(
+    "Import a dump into a database as its own login, as its Settings page does: a text dump from mysqldump, mariadb-dump or pg_dump, or a PostgreSQL custom-format dump (pg_dump -Fc). It runs against the database's data as it is, without clearing it first. The dump is read from a file, or from standard input with -, and sent to the database's Relay through Hearth. It takes the database's import permission."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln database import <database-id> dump.sql",
+      description: "Import a dump file",
+    },
+    {
+      command:
+        "mysqldump --single-transaction shop | kiln database import <database-id> -",
+      description: "Copy a database into Kiln without saving a file",
+    },
+  ])
 )

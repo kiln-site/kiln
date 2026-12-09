@@ -8,7 +8,12 @@ import { autoDeploy, config, env, kilnFile, source } from "./commands/apps.js"
 import { backup, backups } from "./commands/backups.js"
 import { bricks, sources } from "./commands/bricks.js"
 import { createApp, createDatabase } from "./commands/create.js"
-import { connect, connections, disconnect } from "./commands/databases.js"
+import {
+  connect,
+  connections,
+  disconnect,
+  importDump,
+} from "./commands/databases.js"
 import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
 import { group, groups } from "./commands/groups.js"
@@ -58,7 +63,9 @@ const verbs = (kind: InstanceKind) => [
   ...(kind === "app"
     ? [ports(kind), mounts(true), env, config, source, autoDeploy, kilnFile]
     : []),
-  ...(kind === "database" ? [connections, connect, disconnect] : []),
+  ...(kind === "database"
+    ? [connections, connect, disconnect, importDump]
+    : []),
 ]
 
 const kindNouns = instanceKinds.map((kind) =>

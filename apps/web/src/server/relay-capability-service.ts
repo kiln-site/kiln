@@ -218,12 +218,13 @@ export function prepareConsoleCapabilityForUser(input: {
 }
 
 /**
- * A capability to download one file of a file root for a CLI credential:
- * the same authorization a browser's download takes, with the credential
- * as its session, so revoking either cuts it off.
+ * A capability to download or upload one file of a file root for a CLI
+ * credential: the same authorization a browser's transfer takes, with the
+ * credential as its session, so revoking either cuts it off.
  */
-export function prepareFileDownloadCapabilityForUser(input: {
+export function prepareFileTransferCapabilityForUser(input: {
   credentialId: string
+  direction: "download" | "upload"
   path: string
   publicKeyJwk: BrowserPublicKey
   relayId: string
@@ -233,7 +234,7 @@ export function prepareFileDownloadCapabilityForUser(input: {
   return runAppEffect(
     "file.capability.prepareCli",
     prepareBrowserCapabilityEffect({
-      actions: [fileTransferAction(input.rootId, "download")],
+      actions: [fileTransferAction(input.rootId, input.direction)],
       authorizationSession: {
         id: input.credentialId,
         kind: "cli_credential",

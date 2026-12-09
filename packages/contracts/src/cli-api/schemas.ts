@@ -1281,6 +1281,17 @@ export const CliDatabaseConnections = Schema.Struct({
 export type CliDatabaseConnections = typeof CliDatabaseConnections.Type
 
 /**
+ * A dump imported into a database: how many bytes its Relay received and
+ * their SHA-256, which the dump sent can be checked against.
+ */
+export const CliDatabaseImported = Schema.Struct({
+  id: InstanceId,
+  bytes: Schema.Number,
+  sha256: Schema.String,
+})
+export type CliDatabaseImported = typeof CliDatabaseImported.Type
+
+/**
  * A game server's startup: another Brick, which starts from its defaults
  * plus the variables given, or variables merged into the ones it has.
  * Limits are changed on their own (`PATCH /instances/:id/limits`).

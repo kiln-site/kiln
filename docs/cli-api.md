@@ -124,7 +124,7 @@ Writing stays with an instance's own files.
 
 A download (`/instances/:id/files/download`, also with `?volume=`) streams
 one file's bytes, with their count in `x-kiln-size`. Hearth fetches it as a
-browser's download is fetched (`server/cli-file-download.server.ts`): under
+browser's download is fetched (`server/cli-file-transfer.server.ts`): under
 a file capability issued for the CLI's credential, signed with a key made
 for that one request, through the pass-through that reaches any Relay
 Hearth can. So it takes the permission a browser's download takes, ends
@@ -151,7 +151,7 @@ files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
 `backup.delete` for backups; `database.network.update` for a database's
-connections; `volume.create`, `volume.rename` and `volume.delete` for a
+connections and `database.dump.import` for a dump imported into it; `volume.create`, `volume.rename` and `volume.delete` for a
 Relay's volumes; `relay.hostFiles.mount` to mount a Relay's host files, as
 its Files page does, answering whether it is restarting with them or
 already had them; and `cli.credentials.revoke` for the credential that
@@ -260,7 +260,23 @@ Every member left is listed, named from its own record on the Relay, or
 by its ID when it has no name there; naming never fails an answer. A game
 server's page disconnects a database through `instance.database.disconnect`
 too; the CLI has the database's side alone. A database's credentials,
-connection string, and dump export and import are the pages' alone.
+connection string, and dump export are the pages' alone.
+
+A dump is imported into a database (`POST /instances/:id/import`) as its
+Settings page imports one: the request's body, streamed as it is read, is
+uploaded to the database's dump folder on its Relay under a name of its
+own, as a CLI download is fetched, under a file capability issued for the
+CLI's credential (`database.dump.import`, checked before anything is
+sent) through the pass-through; then `database.dump.import` runs that
+upload, and the Relay removes it. The answer is the database's ID and the
+bytes the Relay received, with their SHA-256. Another kind's ID is refused
+by name. The CLI checks the start of the dump before sending it, with the
+check Hearth's dialog runs (`databaseDumpRefusal` in
+`@workspace/contracts`), and the Relay refuses a PostgreSQL custom-format
+dump for any other engine in its own words. A failure of the database's
+client is the Relay's own, answered without its text. An import refused
+before it runs, as while something else holds the database, leaves its
+upload in the dump folder, as a page's does.
 
 A hostname and a path, in a request to add one or naming one to change,
 remove or star, are taken as a web route's are saved: both trimmed, the hostname

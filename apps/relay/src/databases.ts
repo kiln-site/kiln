@@ -1,6 +1,14 @@
 import { createHash, randomBytes } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
-import { mkdir, open, rename, rm, stat, statfs } from "node:fs/promises"
+import {
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+  statfs,
+} from "node:fs/promises"
 import { join } from "node:path"
 import { pipeline } from "node:stream/promises"
 
@@ -50,7 +58,7 @@ import { Effect, Option, Result } from "effect"
 
 import { resolveDatabaseBrick, type ResolvedDatabaseBrick } from "./bricks.js"
 import { RelayRefusalError } from "./effect/errors.js"
-import { ensuringPromise } from "./effect/promise.js"
+import { ensuringPromise, recoverPromise } from "./effect/promise.js"
 import { traceRelayEffect, traceRelayPromise } from "./effect/runtime.js"
 import { collectProcessErrors } from "./database-backups.js"
 import type { FileRoot } from "./files.js"
@@ -1210,7 +1218,7 @@ export class DatabaseDriver {
   /** A database's dump folder, relative to `dumpDirectory`. */
   async dumpFileRoot(databaseId: string): Promise<FileRoot> {
     await this.#dumpable(databaseId)
-    await this.#dumpFolder(databaseId)
+    await removeAbandonedDumps(await this.#dumpFolder(databaseId))
     return {
       directory: physicalKey(databaseId),
       id: databaseFileRootId(databaseId),
@@ -1294,9 +1302,11 @@ export class DatabaseDriver {
         POSTGRES_CUSTOM_DUMP_MAGIC
       )
       if (custom && database.engine !== "postgres") {
-        throw new Error(
-          "PostgreSQL custom-format dumps can only be imported into PostgreSQL"
-        )
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message:
+            "PostgreSQL custom-format dumps can only be imported into PostgreSQL",
+        })
       }
       const child = await this.#start(
         database,
@@ -2370,6 +2380,28 @@ async function readDumpHead(path: string): Promise<Buffer> {
 }
 
 // Runs `run`, then removes `path` however it went.
+// An upload no import ran, such as one Hearth refused to import as busy
+// after it arrived, would keep a copy of the database's data. Nothing writes
+// or waits on a dump for hours: an import runs just after its upload, and a
+// client gets an hour. So whatever but the last export sat that long is
+// left over, and the database's next transfer clears it.
+const ABANDONED_DUMP_MS = 2 * 60 * 60_000
+
+async function removeAbandonedDumps(folder: string): Promise<void> {
+  const before = Date.now() - ABANDONED_DUMP_MS
+  for (const name of await readdir(folder)) {
+    if (name === relayDatabaseDumpExportFile) continue
+    const file = join(folder, name)
+    const found = await recoverPromise(
+      () => stat(file),
+      () => null
+    )
+    if (found?.isFile() && found.mtimeMs < before) {
+      await rm(file, { force: true })
+    }
+  }
+}
+
 function removingAfter<A>(path: string, run: () => Promise<A>): Promise<A> {
   return Effect.runPromise(
     Effect.tryPromise({ try: run, catch: (cause) => cause }).pipe(

@@ -43,6 +43,22 @@ export const RequestTimeout = Context.Reference<Duration.Duration>(
   { defaultValue: () => Duration.seconds(30) }
 )
 
+// Bun's own fetch option: false keeps a connection however long it idles.
+interface BunRequestInit extends RequestInit {
+  readonly timeout?: false
+}
+
+/**
+ * Whether Hearth answers the request only once its work is done, as an
+ * import does, which can outlast the five minutes Bun's fetch keeps an idle
+ * connection: its `RequestTimeout` alone bounds the wait. Never for a
+ * download, whose stalled body that limit ends.
+ */
+export const AnswersWhenDone = Context.Reference<boolean>(
+  "kiln-cli/api/AnswersWhenDone",
+  { defaultValue: () => false }
+)
+
 // Every request the CLI sends Hearth: who is asking, how long it waits, and
 // that it goes to Hearth alone. A redirect is never followed: fetch would
 // send the body again to wherever it points, and a deletion's carries the
@@ -55,9 +71,15 @@ const hearthClient = (client: HttpClient.HttpClient) =>
     HttpClient.transform((response, request) =>
       RequestTimeout.use((timeout) =>
         response.pipe(
-          Effect.provideService(FetchHttpClient.RequestInit, {
-            redirect: "manual",
-          }),
+          Effect.provideServiceEffect(
+            FetchHttpClient.RequestInit,
+            AnswersWhenDone.use((whenDone) =>
+              Effect.succeed<BunRequestInit>({
+                redirect: "manual",
+                ...(whenDone ? { timeout: false } : {}),
+              })
+            )
+          ),
           Effect.timeoutOrElse({
             duration: timeout,
             orElse: () =>

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import {
   CliApi,
   CliBrickId,
@@ -10,6 +12,7 @@ import {
   appEnvironmentVariables,
   appFileRootId,
   appVolumeFileRootId,
+  databaseFileRootId,
   relayFileRootId,
   relaySubject,
   aNoun,
@@ -41,7 +44,7 @@ import {
   type InstanceLocation,
 } from "@/effect/instance-ids"
 import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
-import { PermissionDeniedError } from "@/effect/errors"
+import { PermissionDeniedError, RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { InstancePort } from "@/lib/instance-verbs/kind.server"
@@ -73,7 +76,10 @@ import {
 } from "@/server/app-access"
 import { createAppInputSchema } from "@/server/apps"
 import { containerPath } from "@/server/app-mounts.server"
-import { downloadFileForCli } from "@/server/cli-file-download.server"
+import {
+  downloadFileForCli,
+  uploadFileForCli,
+} from "@/server/cli-file-transfer.server"
 import { readAppStorage } from "@/server/app-storage.server"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AppStorageMount } from "@/lib/app-storage"
@@ -106,6 +112,10 @@ import {
 } from "@/server/game-server-changes.server"
 import { connectDatabase } from "@/server/database-connections.server"
 import { createDatabaseFor } from "@/server/database-create.server"
+import {
+  importDatabase,
+  importDatabaseInputSchema,
+} from "@/server/database-dumps.server"
 import { createDatabaseInputSchema } from "@/server/databases"
 import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
@@ -1148,17 +1158,13 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
 )
 
 // A database, by its ID: its connections are its own, and anything else is
-// connected from a database's side.
-const databaseOf = (id: string) =>
+// connected from a database's side. Another kind is refused saying `why`.
+const databaseOf = (id: string, why = "connect it from the database's side") =>
   Effect.flatMap(located(id), (target) =>
     target.kind === "database"
       ? Effect.succeed({ id: target.id, relayId: target.relayId })
       : Effect.fail(
-          lacks(
-            target,
-            (subject) =>
-              `${subject} isn't a database; connect it from the database's side`
-          )
+          lacks(target, (subject) => `${subject} isn't a database; ${why}`)
         )
   )
 
@@ -1218,6 +1224,87 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
     )
     .handle("connect", ({ params }) => connection(params, true))
     .handle("disconnect", ({ params }) => connection(params, false))
+    // Uploaded as the page's import dialog uploads it, to the database's
+    // dump folder under a name of its own, then run from there by the same
+    // operation. The Relay removes it once it has run.
+    .handle("import", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const database = yield* databaseOf(
+          params.id,
+          "only a database imports a dump"
+        )
+        const principal = yield* cliPrincipal
+        const input = yield* validated(importDatabaseInputSchema, {
+          databaseId: database.id,
+          fileName: `import-${randomUUID()}`,
+          relayId: database.relayId,
+        })
+        // The upload belongs to the request: its scope ends it however
+        // the request ends, the CLI hanging up included.
+        const lifecycle = yield* Effect.acquireRelease(
+          Effect.sync(() => new AbortController()),
+          (controller) => Effect.sync(() => controller.abort())
+        )
+        // A refusal before the Relay reads it lets the request go.
+        const body = yield* Effect.acquireRelease(
+          Stream.toReadableStreamEffect(payload),
+          (readable) =>
+            readable.locked
+              ? Effect.void
+              : Effect.tryPromise(() => readable.cancel()).pipe(Effect.ignore)
+        )
+        // Nothing is imported until the import is asked for, so a Relay
+        // that couldn't take the dump, offline or busy, is only busy:
+        // the CLI tells that apart from an import that may have run.
+        const uploaded = yield* Effect.gen(function* () {
+          const answer = yield* promiseEffect(() =>
+            uploadFileForCli({
+              body,
+              credentialId: principal.credentialId,
+              path: input.fileName,
+              relayId: input.relayId,
+              rootId: databaseFileRootId(input.databaseId),
+              signal: lifecycle.signal,
+              user: principal.user,
+            })
+          )
+          if (!answer.ok) return yield* transferRefused(answer)
+          return answer
+        }).pipe(
+          // Not ready for the transfer, such as while it reconnects.
+          Effect.catchIf(
+            (cause): cause is RelayUnavailableError =>
+              cause instanceof RelayUnavailableError &&
+              cliRefusal(cause) === null,
+            (cause) =>
+              Effect.fail(
+                new CliRelayUnavailable({
+                  message: "Hearth could not reach the Relay.",
+                  retryable: cause.retryable ?? true,
+                })
+              )
+          ),
+          refusals,
+          Effect.mapError((refusal) =>
+            refusal instanceof CliRelayUnavailable
+              ? new CliConflict({
+                  message: refusal.message,
+                  retryable: refusal.retryable,
+                  ...(refusal.detail === undefined
+                    ? {}
+                    : { detail: refusal.detail }),
+                })
+              : refusal
+          )
+        )
+        yield* operationFor(importDatabase, input)
+        return {
+          id: database.id,
+          bytes: uploaded.size,
+          sha256: uploaded.sha256,
+        }
+      }).pipe(refusals)
+    )
     .handle("create", ({ payload }) =>
       Effect.gen(function* () {
         const brick = yield* brickSource(
@@ -1410,8 +1497,8 @@ const outside = (within: string, path: string) => {
       : relative
 }
 
-// Why the Relay didn't send a file, as the CLI's refusals say it.
-const downloadRefused = (refusal: { status: number; message: string }) => {
+// Why the Relay didn't send or take a file, as the CLI's refusals say it.
+const transferRefused = (refusal: { status: number; message: string }) => {
   const fields = { message: refusal.message, retryable: false }
   switch (refusal.status) {
     case 400:
@@ -1510,7 +1597,7 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
             user: principal.user,
           })
         )
-        if (!answer.ok) return yield* downloadRefused(answer)
+        if (!answer.ok) return yield* transferRefused(answer)
         return HttpApiSchema.withHeaders({
           body: Stream.fromReadableStream({
             evaluate: () => answer.body,

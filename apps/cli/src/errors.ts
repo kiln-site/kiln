@@ -157,6 +157,26 @@ const refusals: Record<CliError["_tag"], { code: string; exitCode: number }> = {
 const isApiRefusal = (error: unknown): error is CliError =>
   cliErrors.some((refusal) => error instanceof refusal)
 
+// Refusals Hearth answers before changing anything.
+const refusedUnchanged = new Set<string>([
+  "CliUnauthenticated",
+  "CliForbidden",
+  "CliNotFound",
+  "CliConflict",
+  "CliInvalid",
+  "CliRateLimited",
+])
+
+/**
+ * Whether Hearth refused a request before changing anything. Any other
+ * failure, a request that got no answer or one Hearth failed, may have
+ * changed something anyway.
+ */
+export const refusedBeforeChanging = (cause: unknown): boolean =>
+  Predicate.hasProperty(cause, "_tag") &&
+  Predicate.isString(cause._tag) &&
+  refusedUnchanged.has(cause._tag)
+
 /** Whatever a command failed with, as the one error the CLI reports. */
 export function toCommandError(error: unknown): CliCommandError {
   if (error instanceof CliCommandError) return error

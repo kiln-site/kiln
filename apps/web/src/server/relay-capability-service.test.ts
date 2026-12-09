@@ -2,7 +2,11 @@ import { generateKeyPairSync } from "node:crypto"
 
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { Effect } from "effect"
-import { appVolumeFileRootId, relayFileRootId } from "@workspace/contracts"
+import {
+  appVolumeFileRootId,
+  databaseFileRootId,
+  relayFileRootId,
+} from "@workspace/contracts"
 
 const fakes = vi.hoisted(() => ({
   decryptCredentials: vi.fn(),
@@ -50,7 +54,7 @@ import type {
 import {
   issueBrowserCapabilitiesForRequest,
   issueFileCapabilityForRequest,
-  prepareFileDownloadCapabilityForUser,
+  prepareFileTransferCapabilityForUser,
 } from "@/server/relay-capability-service"
 
 const user = {
@@ -204,8 +208,9 @@ describe("Relay capability issuance orchestration", () => {
       )
     })
     const issue = (rootId = root) =>
-      prepareFileDownloadCapabilityForUser({
+      prepareFileTransferCapabilityForUser({
         credentialId: "credential-one",
+        direction: "download",
         path: "uploads/photo.jpg",
         publicKeyJwk,
         relayId: relay.id,
@@ -228,6 +233,47 @@ describe("Relay capability issuance orchestration", () => {
         issue(appVolumeFileRootId("b".repeat(12), "f".repeat(40)))
       ).rejects.toThrow()
       granted = ["app.read"]
+      await expect(issue()).rejects.toThrow()
+    })
+  })
+
+  describe("a CLI's dump upload", () => {
+    const databaseId = "d".repeat(12)
+    let granted: string[]
+    beforeEach(() => {
+      granted = ["database.dump.import"]
+      fakes.requirePermissions.mockImplementation(
+        (input: { databaseId?: string; permissions: string[] }) =>
+          input.databaseId === databaseId &&
+          input.permissions.every((permission) => granted.includes(permission))
+            ? Effect.void
+            : Effect.fail(new Error("Permission denied"))
+      )
+    })
+    const issue = (id = databaseId) =>
+      prepareFileTransferCapabilityForUser({
+        credentialId: "credential-one",
+        direction: "upload",
+        path: "import-0f6c1b2e-7d3a-4c4b-9a51-2f8e6d1c3b7a",
+        publicKeyJwk,
+        relayId: relay.id,
+        rootId: databaseFileRootId(id),
+        user,
+      })
+
+    it("uploads one dump to the database's dump folder, for its importers alone", async () => {
+      expect(decodeCapabilityPayload((await issue()).capability)).toMatchObject(
+        {
+          actions: ["database.dump.import"],
+          instanceId: databaseFileRootId(databaseId),
+          path: "import-0f6c1b2e-7d3a-4c4b-9a51-2f8e6d1c3b7a",
+          resourceKind: "database",
+          operation: "file",
+        }
+      )
+      await expect(issue("e".repeat(12))).rejects.toThrow()
+      // Exporting its dumps doesn't let one in.
+      granted = ["database.dump.export", "database.read"]
       await expect(issue()).rejects.toThrow()
     })
   })

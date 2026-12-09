@@ -1204,3 +1204,144 @@ describe("kiln downloads", () => {
     })
   )
 })
+
+describe("kiln database import", () => {
+  const imported = { id: ID, bytes: 0, sha256: "a".repeat(64) }
+
+  // Hearth, reading the dump as it arrives and answering how much came.
+  const hearth = (received: Array<HttpClientRequest.HttpClientRequest>) =>
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.gen(function* () {
+          received.push(request)
+          const body =
+            request.body._tag === "Stream"
+              ? Buffer.concat(
+                  yield* Stream.runCollect(request.body.stream).pipe(
+                    Effect.orDie
+                  )
+                )
+              : Buffer.alloc(0)
+          bodies.set(request, body)
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ ...imported, bytes: body.byteLength })
+          )
+        })
+      )
+    )
+  const bodies = new WeakMap<HttpClientRequest.HttpClientRequest, Buffer>()
+
+  it.effect(
+    "sends a dump whole, from a file or standard input, to the database's import",
+    () =>
+      Effect.gen(function* () {
+        // Larger than the start it checks, and than one read of the file.
+        const dump = Array.from(
+          { length: 6_000 },
+          (_, row) => `INSERT INTO cats VALUES (${row}, 'cat ${row}');\n`
+        ).join("")
+        const local = join(directory, "shop.sql")
+        yield* Effect.promise(() => writeFile(local, dump))
+
+        const requests: Array<HttpClientRequest.HttpClientRequest> = []
+        const fromFile = yield* run(
+          ["database", "import", ID, local, ...auth],
+          hearth(requests)
+        )
+        assert.strictEqual(fromFile.exitCode, 0, fromFile.stderr)
+        assert.match(
+          fromFile.stdout,
+          new RegExp(
+            `^Imported shop\\.sql into ${ID} \\(\\d+ KiB\\)\\.\n$`,
+            "u"
+          )
+        )
+        assert.include(fromFile.stderr, "Uploading shop.sql")
+
+        const fromStdin = yield* run(
+          ["database", "import", ID, "-", "--json", ...auth],
+          hearth(requests),
+          dump
+        )
+        assert.strictEqual(fromStdin.exitCode, 0, fromStdin.stderr)
+        // Only the answer: --json prints nothing else.
+        assert.deepStrictEqual(JSON.parse(fromStdin.stdout), {
+          ...imported,
+          bytes: Buffer.byteLength(dump),
+        })
+        assert.strictEqual(fromStdin.stderr, "")
+
+        assert.strictEqual(requests.length, 2)
+        for (const request of requests) {
+          assert.strictEqual(request.method, "POST")
+          assert.strictEqual(
+            request.url,
+            `${HEARTH}/api/cli/v2/instances/${ID}/import`
+          )
+          assert.strictEqual(bodies.get(request)?.toString(), dump)
+        }
+      })
+  )
+
+  it.effect("refuses what isn't a dump before sending any of it", () =>
+    Effect.gen(function* () {
+      const binary = join(directory, "photo.dmp")
+      yield* Effect.promise(() =>
+        writeFile(binary, Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x10]))
+      )
+      const gzipped = join(directory, "shop.sql.gz")
+      yield* Effect.promise(() =>
+        writeFile(gzipped, Buffer.from([0x1f, 0x8b, 0x08, 0x00]))
+      )
+      const requests: Array<HttpClientRequest.HttpClientRequest> = []
+      for (const [source, stdin, terminal, code] of [
+        [binary, "", false, "invalid_input"],
+        [gzipped, "", false, "invalid_input"],
+        [join(directory, "missing.sql"), "", false, "local_file_unavailable"],
+        // Nothing to import.
+        ["-", "", false, "invalid_input"],
+        // A terminal is never read as a dump.
+        ["-", "", true, "invalid_arguments"],
+      ] as const) {
+        const result = yield* run(
+          ["database", "import", ID, source, "--json", ...auth],
+          hearth(requests),
+          stdin,
+          terminal
+        )
+        assert.strictEqual(result.exitCode, 2, result.stderr)
+        assert.strictEqual(result.stdout, "")
+        assert.strictEqual(JSON.parse(result.stderr).error.code, code)
+      }
+      assert.strictEqual(requests.length, 0)
+    })
+  )
+
+  it.effect(
+    "never offers to retry an import that may have run, only one Hearth refused",
+    () =>
+      Effect.gen(function* () {
+        const local = join(directory, "retry.sql")
+        yield* Effect.promise(() => writeFile(local, "SELECT 1;\n"))
+        const errorOf = (answer: { status: number; body: unknown }) =>
+          kiln(
+            ["database", "import", ID, local, "--json", ...auth],
+            answer
+          ).pipe(Effect.map((result) => JSON.parse(result.stderr).error))
+
+        // A proxy's 503 may come after the import ran.
+        const lost = yield* errorOf({ status: 503, body: "Bad gateway" })
+        assert.strictEqual(lost.retryable, false)
+        assert.include(lost.detail, ID)
+
+        // A busy database refused it before anything ran.
+        const busy = yield* errorOf({
+          status: 409,
+          body: { _tag: "CliConflict", message: "Busy", retryable: true },
+        })
+        assert.strictEqual(busy.retryable, true)
+      })
+  )
+})

@@ -40,6 +40,8 @@ export const askCliApi = (
     readonly method?: string
     // Sent as JSON.
     readonly body?: unknown
+    // Sent as they are, as a stream the CLI uploads is.
+    readonly bytes?: string
   } = {}
 ) =>
   Effect.promise(async () => {
@@ -50,13 +52,17 @@ export const askCliApi = (
           ...(options.token
             ? { authorization: `Bearer ${options.token}` }
             : {}),
-          ...(options.body === undefined
-            ? {}
-            : { "content-type": "application/json" }),
+          ...(options.bytes !== undefined
+            ? { "content-type": "application/octet-stream" }
+            : options.body === undefined
+              ? {}
+              : { "content-type": "application/json" }),
         },
-        ...(options.body === undefined
-          ? {}
-          : { body: JSON.stringify(options.body) }),
+        ...(options.bytes !== undefined
+          ? { body: options.bytes }
+          : options.body === undefined
+            ? {}
+            : { body: JSON.stringify(options.body) }),
       })
     )
     const text = await response.text()
