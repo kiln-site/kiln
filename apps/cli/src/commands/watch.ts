@@ -74,6 +74,9 @@ export const instanceStatuses = (
   )
 }
 
+// A reason the Relay wrote often ends a sentence of its own.
+const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`)
+
 /** "starting (desired running): Waiting for readiness". */
 export function describeStatus(status: CliInstanceStatus): string {
   const state = status.state ?? "unknown"
@@ -163,7 +166,7 @@ export const awaitState = (
             exitCode: exitCodes.timeout,
             message: `${seen?.name ?? id} wasn't ${target} within ${Duration.format(timeout)}.`,
             detail: seen
-              ? `It is ${describeStatus(seen)}.`
+              ? sentence(`It is ${describeStatus(seen)}`)
               : "Hearth said nothing of it.",
           }),
         })
@@ -190,13 +193,14 @@ export const awaitState = (
     )
   )
 
-/** What a person reads of a wait's end. */
+/**
+ * What a person reads of a wait's end: what it reached. A failure says
+ * nothing here, since its error already says what it is.
+ */
 export const waitedLines = (target: AwaitedState, waited: Waited): string =>
-  waited.status === null
+  waited.status === null || waited.failure
     ? ""
-    : waited.failure
-      ? line(`${waited.status.name} is ${describeStatus(waited.status)}.`)
-      : line(`${waited.status.name} is ${target}.`)
+    : line(`${waited.status.name} is ${target}.`)
 
 /** How long a wait lasts unless `--timeout` says. */
 export const DEFAULT_WAIT = Duration.minutes(10)
