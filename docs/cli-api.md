@@ -72,6 +72,10 @@ Three middlewares wrap every endpoint:
   into one of eight typed errors (`CliUnauthenticated`, `CliForbidden`,
   `CliNotFound`, `CliConflict`, `CliInvalid`, `CliRateLimited`,
   `CliRelayUnavailable`, `CliUnexpected`), each carrying the request's ID,
+  and where its cause matters to what the CLI says, a `reason`:
+  `CliConflict`'s `creation_failed` for a game server its Relay failed to
+  create, which can only be deleted, and `CliRelayUnavailable`'s
+  `relay_failed` for a Relay that was reached but failed the request,
   which is drawn for each request and is on its span as
   `kiln.cli.request_id`. Anything that isn't a refusal is reported as an
   error and answered without its own text.
@@ -109,8 +113,37 @@ newest first; Hearth gathers them into the one batch the CLI is sent first
 (`history`, up to `?limit=` lines), drops older lines that come later, and
 sends a `reset` only when a new log replaces it, such as a new deployment's
 (`followedLog`, `server/cli-api/followed-log.server.ts`). A history
-(`/instances/:id/logs`) is a game server's alone, since only its Relay keeps
-one; another kind's log is followed instead.
+(`/instances/:id/logs`) is a game server's console history read as it is;
+any other log's is that same first batch, taken from a subscription opened
+for it and closed. An App's log is its latest deployment's
+(`?source=deployment`) or a service's (`?service=`), the streams its Logs
+page opens; with neither, Hearth picks as that page does, and refuses,
+naming its services, an App with several and none running alone.
+`?since=` and `?grep=` (a plain substring, never a pattern a request could
+make Hearth run) narrow the lines as `followedLog` gathers them
+(`server/cli-api/log-filter.server.ts`), so `?limit=` counts the lines kept.
+
+An instance's info (`/instances/:id`) reads its parts at once, and a part
+its Relay can't give in time, as an App's volumes or any instance's
+domains, is null rather than holding up or failing the rest. Its domains
+are `instanceDomains`, the read `/instances/:id/domains` answers with, so
+one the caller may not read the network of is null. `?details=skip`
+leaves those parts out, for a caller that only needs its kind.
+
+A watch (`/instances/:id/watch`) streams an instance's status as NDJSON:
+what it is now, then each change, and the same again at least every 20
+seconds so a stalled stream can be told from a quiet one. A game server's
+is read again when Hearth hears news of it or its Relay; an App's, a
+database's and a gateway's every 2 seconds, as their pages poll. It ends
+when the instance is deleted or the caller may no longer read it, and
+after 5 minutes at most, so the CLI opens it again and its credential is
+checked again. `kiln wait` and `kiln watch` read it.
+
+A Relay's info (`/relays/:id`) adds its `capacity` when it is connected and
+the caller has `relay.read`, from one Relay request (`relay.capacity.read`)
+built on the count the Relay refuses limits by, so the two can't disagree;
+the instances it counts are named only where the caller may read them.
+A Relay that can't answer in time leaves `capacity` null.
 
 Files (`/instances/:id/files`) are a game server's and an App's. A
 database has none to browse, and is refused by name: its data is reached
@@ -120,7 +153,9 @@ it, through the file roots its pages open: an App's as that App's volume
 root, for the App's file permissions, and a Relay's at its mountpoint in
 the Relay's own files (`relay:<id>`), for `relay.files.read`, with paths
 answered relative to the volume. Its Relay must have host files mounted.
-Writing stays with an instance's own files.
+Deleting, moving and making folders take `?volume=` too; writing a file
+stays with an instance's own files. The files' top folder, which in a
+volume is the volume itself, is refused to every change.
 
 A download (`/instances/:id/files/download`, also with `?volume=`) streams
 one file's bytes, with their count in `x-kiln-size`. Hearth fetches it as a
@@ -146,8 +181,9 @@ a game server's; `app.create` and `database.create`, with what creating an
 App runs after it (see below); `app.config.update`, `app.mounts.change`,
 `app.source.save`,
 `app.source.autoDeploy`, `app.kilnFile.follow` and `app.kilnFile.unfollow`
-for an App's settings; `files.save` and `files.upload-url` for the
-files of a game server or an App; `backup.run.create`, `backup.sync`, the
+for an App's settings; `files.save`, `files.upload-url` and
+`files.change` (delete, move, make a folder, as the Files page does) for
+the files of a game server or an App; `backup.run.create`, `backup.sync`, the
 restore of the backup's kind (`backup.instance.restore`,
 `backup.database.restore`, `backup.resource.restore`), `backup.download` and
 `backup.delete` for backups; `database.network.update` for a database's

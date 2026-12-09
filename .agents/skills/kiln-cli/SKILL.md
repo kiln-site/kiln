@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands, read logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays (domains, limits, and what a Relay can still assign), mount a Relay's host files, wait for or watch an instance, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands and read their answers, read and filter logs (an App's service or deployment) and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files (list, read, write, upload, download, delete, move, make folders, chmod) including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -151,8 +151,9 @@ The exit code says how a command ended: 0 ok, 1 failed (Hearth refused, as
 `not_found` or `conflict`), 2 a usage error (refused before any request, such
 as a malformed ID or path, or a value the CLI API's request doesn't take,
 which the message names by its field: `source.branch` for `--branch`), 3
-not authenticated, 4 forbidden, 5 Hearth unreachable or not answering in
-time, 130 interrupted. A request that timed
+not authenticated, 4 forbidden, 5 Hearth (or a Relay's SFTP) unreachable or
+not answering in time, 6 timed out (a command that waits, such as
+`kiln wait`, gave up first), 130 interrupted. A request that timed
 out may still be taking effect: read the instance before retrying a change.
 An answer that isn't Hearth's, such as a proxy's error page, is
 `http_<status>`, retryable for 502, 503 and 504. Hearth's CLI API itself never
@@ -266,10 +267,33 @@ Inspect safe Relay/node metadata and resource capacity with:
 
 ```sh
 kiln relay info <relay-id>
+kiln relay info <relay-id> --instances
 ```
 
 The account must have Relay-level read access. An instance-only grant does not
 grant access to node metadata.
+
+Besides live usage, it shows what the Relay can still assign, counted exactly
+as the Relay counts when it refuses a limit:
+
+- **Assignable memory and disk**: what a new instance or a raised limit can
+  still get, out of a pool that is the node's total less what it holds back
+  (memory: `reservedMemoryBytes`, or 1 GiB, 2 GiB where Hearth runs on the
+  node, at most half; disk: 10 GiB).
+- **Allocated memory and disk**: the sum of instance limits, split into
+  running and stopped. Stopped instances keep their room so they can always
+  start again; an instance with no limit holds none. A stopped game server
+  with lowered limits saved for its next start holds only those.
+- **CPU limits**: not reserved; one instance's CPU limit only has to fit in
+  the node's cores.
+
+`--instances` adds a table of what holds the allocation (kind, name, state,
+memory, CPU, disk, ID), largest memory first; an instance the account can't
+read still counts, shown unnamed. `--json` answers `capacity`
+(`{ memory, disk, cpu, instances }`, with `instances` always included), or
+null when the Relay isn't connected, the account lacks `relay.read`, or the
+Relay couldn't count it in time. Before creating or raising a limit, read
+`Assignable memory` rather than guessing from usage.
 
 Reading a Relay's volumes' files needs its host's filesystem mounted. Mount
 it as the Relay Files page's Mount host files button does:
@@ -385,11 +409,26 @@ kiln server info <id>
 ```
 
 `kiln info` shows any kind: a game server (its limits and its CPU, memory
-and disk usage), an App (its deployment and containers, the volumes it uses
-with their sizes, and for one that deploys from a repository, the
-repository, its branch and whether each push deploys), a database (its
-engine, limits and its data volume's size once its Relay has measured it),
-a tunnel (its domains and gateways), or a gateway. A game server, an
+and disk usage), an App (its deployment and containers, a queued deployment
+not started yet, each service's saved limits, the volumes it uses with their
+sizes, and for one that deploys from a repository, the repository, its
+branch, the file it builds, as `Builds: Compose file at deploy/compose.yaml`,
+and whether each push deploys), a database (its engine, limits and its data
+volume's size once its Relay has measured it), a tunnel (its domains and
+gateways), or a gateway.
+
+A game server, an App or a database also lists its domains, one line each:
+`ingest.qdev.gg → collector:4318 (primary)`, `old.example.com →
+https://new.example.com (redirect)`, `play.example.com (primary, join)`,
+`db.example.com:5432`, `ember-ridge.kiln.site (unrouted)`. `kiln domains
+list` has each one's proxy, options and DNS status. `--json` answers
+`domains` in `domains list`'s shape, or null when they couldn't be read or
+the account can't read the instance's network (a game server's needs
+`instance.network.read`, a database's `database.network.read`; an App
+reader always sees its App's). An App's `--json` adds `serviceLimits`
+(`{ <service>: { memoryBytes, cpuMillis } }`, saved limits only; a service
+without an entry has none) and `pendingDeployment` (`waiting`, `running` or
+null). A game server, an
 App or a database in a group shows `Group: <name> (<group-id>)`, and
 `--json` answers it as `group` (`{ id, name }`, or null for none). An App's volumes are
 `unknown` when its Relay can't say; `kiln mounts list <app-id>` shows where
@@ -418,6 +457,13 @@ kiln limits <id> --memory 6GiB --cpu 2
 kiln limits <id> --disk none
 kiln limits <app-id> --service web --memory 1GiB
 ```
+
+`kiln power <id> <action> --wait [--timeout 10m]` waits until it took
+effect: `start` and `restart` until a run that started after the request is
+running, `stop` and `kill` until stopped. It exits as `kiln wait` does
+(below), and `--json` adds the reached `status` to the answer. Prefer it to
+`power` followed by `wait`, which can return at once on the state from
+before the request.
 
 Treat `kill` as destructive and reserve it for an explicit request or an
 instance that cannot stop normally. Each prints the instance's name and its
@@ -475,6 +521,34 @@ the CLI says so and exits 0, and the instance's page in Hearth shows how it
 ends. One that stops, such as when the final backup fails, deletes nothing
 and shows on that page, to try again or keep it.
 
+## Wait for or watch an instance
+
+```sh
+kiln wait <id>                          # until it is running
+kiln wait <id> --state stopped --timeout 2m
+kiln server wait <id>
+kiln watch <id>                         # one line per change, until interrupted
+```
+
+`wait` blocks until the instance reaches `--state` (`running`, the
+default, or `stopped`) and prints `Survival is running.` (or its status
+with `--json`). A game server is `running` only once its Brick's ready line
+(such as Paper's `Done (`) appeared or its health check passed; until then
+it is `starting`, so waiting for `running` is waiting until it's ready.
+`--timeout` defaults to 10m. It exits 1 (`instance_failed`) with the reason
+when the instance fails instead (for a game server, only while it is meant
+to run, so a crash from before doesn't end a wait for a start), and 6
+(`timeout`) giving the last state seen; in both, stdout still has the last
+status with `--json`. It reconnects on its own when the stream drops, and
+stops on a real refusal such as `not_found`.
+
+`watch` prints a line for each change of state, deployment or containers,
+such as `10:42:07  starting: Waiting for readiness`, and `--json` prints each
+status as one JSON line. A status is `{ kind, id, name, state, reason,
+desiredState?, startedAt?, readyAt?, deployment?, containers? }`; `state` is
+null while its Relay can't say. Both work for every kind but a tunnel
+(follow a gateway).
+
 ## Create a game server
 
 Create a game server on a provisioning-enabled Relay with a Brick ID from the
@@ -501,6 +575,15 @@ at most 32 characters. `--no-start` leaves the new server stopped.
 `--variable`, `--game-version` and `--java-version` work as in
 `server startup` below. Each command sends Hearth one key for the server it
 creates, so a request that is retried can't create two.
+
+Limits more than the Relay can assign are refused up front
+(`invalid_request`, exit 1), with what it has available; check
+`kiln relay info <relay-id>` first. Provisioning goes on after `create`
+answers: `kiln wait <id>` tells whether it came up, exiting 1 with the
+reason if it failed. A game server whose creation failed can only be
+deleted: every other change answers `creation_failed`, naming the
+`kiln delete <id> --confirm <name> --no-backup` command, which asks for the
+account password.
 
 ## Find a Brick
 
@@ -709,7 +792,8 @@ kiln app config <app-id> --no-command --no-health-check
 ```
 
 With no flags it shows what the App runs (an image, a Compose file, a
-Dockerfile or a repository), its image, start command, health check and
+Dockerfile or a repository, with the repository's branch, the file it builds
+and whether each push deploys; `--json` answers that as `source`), its image, start command, health check and
 published ports, how many characters its saved Compose file and Dockerfile
 hold (never their text), and the Brick or Kiln file it follows. Never its
 environment or the files it mounts.
@@ -1001,7 +1085,8 @@ database has no files to browse; every `files` command refuses it
 (`invalid_request`), and its data is reached through its backups.
 Uploads of local files go over SFTP, which only a game server's files are
 served by; downloads go over SFTP for a game server's own files and through
-Hearth for anything else.
+Hearth for anything else. Deleting, moving and making folders go through
+Hearth for any of them; `chmod` goes over SFTP, so only a game server's.
 
 List a directory before acting when the requested path is uncertain:
 
@@ -1011,7 +1096,10 @@ kiln files list <id> plugins
 ```
 
 The table lists folders first, then files, each by name whatever its case;
-`--json` keeps the order Hearth answered in.
+`--json` keeps the order Hearth answered in. An App's own folder is usually
+empty, since its data is on its volumes: when it lists empty, the CLI names
+those volumes, where each is mounted and the `--volume` command to list it
+(`--json` adds `volumes`).
 
 `list`, `read` and `download` take `--volume <volume-id-or-name>` to read one volume
 rather than the instance's own files: with an App's ID, one of the volumes
@@ -1046,8 +1134,8 @@ kiln files write <id> whitelist.json -
 
 Text writes go through the CLI API and take at most 2 MiB; larger input is
 refused before anything is sent. Send a larger file with `files upload`.
-A file that isn't there yet is created; its folder must already exist, and
-Hearth says so when it doesn't.
+A file that isn't there yet is created, along with any folder it goes in
+that isn't there yet.
 
 Download one remote file: a game server's own files over SFTP, straight
 from its Relay; an App's, or a volume's with `--volume`, through Hearth,
@@ -1072,7 +1160,8 @@ kiln files upload <id> ./example.jar plugins/example.jar
 ```
 
 If the remote destination is omitted, the CLI uses the local basename in the
-root. The remote parent directory must already exist. Uploads and downloads
+root. Folders it goes in that aren't there yet are made first, so a game
+server needn't have started once to have `mods/`. Uploads and downloads
 verify the Relay's advertised SSH host-key fingerprint.
 
 Ask the Relay to download a file directly from an HTTPS URL, into any
@@ -1091,6 +1180,34 @@ the destination atomically. They require full CLI access,
 `instance.files.write` in Hearth, and `instance.files.upload-url` in the Relay
 client policy.
 
+Delete, move, make folders and change modes:
+
+```sh
+kiln files delete <id> mods/old.jar logs/latest.log
+kiln files delete <id> world_nether --recursive
+kiln files mkdir <id> mods/fabric
+kiln files move <id> fabric-api.jar mods/        # into mods/, keeping its name
+kiln files move <id> config.yml config.old.yml   # renames
+kiln files chmod <id> 755 start.sh
+```
+
+- `delete` takes one or more paths and refuses a folder that isn't empty
+  without `--recursive` (`-r`). Every path is checked first, so one missing
+  path or non-empty folder deletes nothing. The files' top folder (`.`) is
+  always refused. It needs `instance.files.delete`, and the others
+  `instance.files.write` (`relay.files.write` for a Relay's volume).
+- `mkdir` makes the folders above it too, and an existing folder is fine.
+- `move` also renames. `<to>` must not exist yet; one ending in `/` moves
+  the file into that folder under its own name. Folders it goes in are made.
+- `chmod` takes an octal mode (`755`, `0644`) for one or more paths, not
+  recursively, and only for a game server (over SFTP).
+- `delete`, `mkdir` and `move` take `--volume` as `list` does, and paths
+  stay relative to the volume. Each answers with what it did, and `--json`
+  with the paths (`{ paths }`, `{ path }`, `{ from, to }`, `{ mode, paths }`).
+
+Folders and files the Relay makes are owned by root; a game server that runs
+as another user may not be able to write in a folder `mkdir` made.
+
 After a mutation, verify with the least expensive read operation, such as
 `files list` or `files read`. Do not print binary content for verification.
 
@@ -1099,29 +1216,78 @@ After a mutation, verify with the least expensive read operation, such as
 Read recent logs or follow the stream:
 
 ```sh
-kiln server logs <id> --limit 200
-kiln server logs <id> --limit 200 --follow
+kiln logs <id> --limit 200
 kiln logs <id> --follow
+kiln logs <app-id> --service web --since 10m
+kiln logs <app-id> --deployment -f
+kiln logs <id> --since 2h --grep ERROR -t
 ```
 
-Only a game server keeps a console history; another kind's `logs` without
-`--follow` is refused with a message saying to follow it. Any instance's log
-can be followed with `--follow` (`-f`), which prints what the log holds so
-far, up to `--limit` lines (with `--json` too, as a `history` event), then
-each new line until interrupted. Each line prints once. When a new log
+`kiln logs` reads the last `--limit` lines (default 2,000, at most 5,000) of
+any instance's log but a tunnel's (read a gateway's): a game server's
+console, an App's, a database's or a gateway's. With `--follow` (`-f`) it
+prints those lines, then each new line until interrupted. When a new log
 replaces it, such as a new deployment's or a container's that started
 again, the CLI prints a `--- New log: ... ---` marker and the new log's
-latest `--limit` lines; `--json` passes that on as a `reset` event.
+latest lines; `--json` passes that on as a `reset` event, and prints the
+first batch as a `history` event. Reading another kind's history opens the
+log briefly, so it can take a few seconds.
+
+An App has two logs:
+
+- `--service <name>`: a service's container output.
+- `--deployment`: its latest deployment's build and deploy log.
+
+With neither, it reads the deployment's while one is running or no service
+has a container yet, so `kiln deploy` then `kiln logs -f` shows the build;
+otherwise its only service, or its only running one. An App with several
+services and none named is refused, listing them. Passing both is a usage
+error, and another kind refuses `--service`.
+
+- `--since <when>`: only lines from then on, a while ago (`30s`, `10m`,
+  `2h`, `1d`) or an ISO date and time (`2026-12-09T14:30:00Z`; local time
+  without a zone). Lines without a time are kept.
+- `--grep <text>`: only lines containing the text exactly as written
+  (case-sensitive, not a pattern). `--limit` counts matching lines.
+- `--timestamps` (`-t`): prefixes each line with its time. `--json` lines
+  always carry `timestamp`.
+
+All three work with `--follow`.
 
 Send a one-line console command to a game server:
 
 ```sh
 kiln console <id> "say deploy complete"
 kiln server console <id> "say deploy complete"
+kiln console <id> plugins --wait
+kiln console <id> "save-all" --until "Saved the game" --timeout 1m
 ```
 
 If the command argument is omitted, the CLI reads it from standard input. It
-is one line of at most 512 characters.
+is one line of at most 512 characters. Without waiting it answers only
+`Command sent.`
+
+`--wait` prints the console lines that follow the command, listening before
+it sends so none are missed (lines printed just before can appear too):
+
+- `--quiet-for <duration>`: stop once no line has come for this long
+  (default 2s).
+- `--until <regex>`: stop at the first matching line, which is printed. With
+  it, quiet doesn't end the wait unless `--quiet-for` is given too.
+- `--timeout <duration>`: stop regardless (default 30s).
+
+Any of these turns waiting on. Durations are `500ms`, `30s`, `5m`, `1h`, or
+seconds alone, up to 24h. `--json` answers once at the end, `{ command,
+lines: [{ timestamp, level, text }], ended }`, where `ended` is `match`,
+`quiet`, `timeout` or `closed`. An `--until` that never matched exits 6
+(`timeout`) after printing what came.
+
+A console command sent while a server is still starting can be lost, or on
+Paper crash its console reader, so wait first:
+
+```sh
+kiln wait <id> && kiln console <id> "plugins" --wait
+```
 
 ## Domains
 
@@ -1478,13 +1644,22 @@ Interpret the result narrowly:
 
 - If a transfer is refused because the Relay's SFTP port is not published,
   Docker inspection proved that no host mapping exists. Publish the reported TCP port and retry.
+- SFTP connection failures name the `host:port` tried and say what to try:
+  `sftp_connection_refused`, `sftp_host_unreachable` (exit 5, not retryable:
+  the address can't be reached from this network, often a Relay's public IP
+  from behind the same router), `sftp_timeout`, `sftp_host_not_found` and
+  `sftp_connection_closed` (exit 5, retryable), `sftp_authentication_failed`
+  (exit 3, sign in again) and `sftp_host_key_mismatch` (exit 1: something
+  other than the Relay may be answering there). Without SFTP, the Relay can
+  download a file itself (`kiln files upload <id> <https-url>`), and
+  `kiln files read` reads text through Hearth.
 - A loopback-only publication can work when the CLI runs on the Relay host. If
   the CLI runs elsewhere and the handshake times out, publish the port on a
   reachable host address; do not describe the loopback binding as universally
   unavailable or as proof of a firewall problem.
-- A transfer whose remote file, or the folder an upload goes in, isn't there
-  fails with `not_found`; retrying won't help. `sftp_failed` is retryable only
-  when the connection was lost or not made in time.
+- A download whose remote file isn't there fails with `not_found`; retrying
+  won't help. `sftp_failed` is what's left: a transfer that failed after
+  connecting, or a handshake that couldn't be set up securely.
 - If list and read work but upload and download fail, focus on the SFTP
   bootstrap response, Relay SFTP reachability, authentication, or host-key
   verification. General file reads do not use the same transfer path.
@@ -1504,7 +1679,13 @@ Interpret the result narrowly:
   wrong confirmation or password), `not_found`, `conflict` (its state doesn't
   allow it; retryable when it is only busy), `invalid_request` (a value it
   doesn't take, or a verb the instance's kind doesn't have),
-  `rate_limited`, `relay_unavailable`, and `unexpected_error`.
+  `rate_limited`, `relay_unavailable` (its Relay can't be reached),
+  `relay_failed` (its Relay was reached but failed the request, exit 1),
+  `creation_failed` (a game server whose creation failed, which can only be
+  deleted, exit 1), and `unexpected_error`. Commands that wait add
+  `instance_failed` (exit 1) and `timeout` (exit 6).
+- A guessed command such as `kiln restart <id>` is answered with where it
+  lives: `Did you mean kiln power <id> restart?`.
 - If a console write reports `relay_unavailable`, use its request ID to
   correlate Relay logs; no activity entry means the Relay did not accept the
   command. A bare `http_502` or `http_504` has no Kiln error details: a
