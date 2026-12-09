@@ -472,16 +472,9 @@ function ActionItem({
   )
 }
 
-const signInMethodLabels: Record<string, string> = {
-  credential: "Password",
-  github: "GitHub",
-  google: "Google",
-}
-
 /**
- * Their account at a glance, in two lines on aligned columns: the account
- * itself (joined, verified, how they sign in), then its activity (last
- * online, sessions), which ends in signing them out everywhere.
+ * When they joined and were last online, on one line that ends in signing
+ * them out everywhere.
  */
 function AccountFacts({
   profile,
@@ -490,35 +483,11 @@ function AccountFacts({
   profile: UserProfile
   onAction: (action: Nested) => void
 }) {
-  const { user, security, actions } = profile
-  const methods = security.signInMethods.map(
-    (method) => signInMethodLabels[method] ?? nounLabel(method)
-  )
-  const passkeys = security.passkeys
-    ? `${security.passkeys} passkey${security.passkeys === 1 ? "" : "s"}`
-    : null
-  const verified = verification(profile)
+  const { user, actions } = profile
   return (
-    <dl className="grid shrink-0 grid-cols-2 items-center gap-x-6 gap-y-3 border-b px-5 py-3.5 sm:grid-cols-4">
+    <dl className="flex shrink-0 flex-wrap items-center gap-x-8 gap-y-2 border-b px-5 py-2.5">
       <Fact label="Joined">
         <LocalDateTime dateOnly timestamp={user.createdAt} />
-      </Fact>
-      <Fact
-        label="Verified"
-        title={verified.detail}
-        tone={verified.value === "No" ? "warn" : undefined}
-      >
-        {verified.value}
-      </Fact>
-      <Fact label="Sign-in">
-        {[...methods, ...(passkeys ? [passkeys] : [])].join(", ") ||
-          "Not set up"}
-      </Fact>
-      <Fact
-        label="Two-factor"
-        tone={security.twoFactorEnabled ? "good" : undefined}
-      >
-        {security.twoFactorEnabled ? "On" : "Off"}
       </Fact>
       <Fact label="Last online">
         {user.lastActiveAt ? (
@@ -529,11 +498,8 @@ function AccountFacts({
           "Never"
         )}
       </Fact>
-      <Fact label="Sessions">
-        {security.activeSessions ? `${security.activeSessions} active` : "None"}
-      </Fact>
       {actions.signOut ? (
-        <div className="col-span-2 flex sm:justify-end">
+        <div className="ml-auto">
           <SignOutButton
             allowance={actions.signOut}
             onSelect={() => onAction("signOut")}
@@ -544,43 +510,13 @@ function AccountFacts({
   )
 }
 
-// A label over its value.
-function Fact({
-  label,
-  children,
-  title,
-  tone,
-}: {
-  label: string
-  children: ReactNode
-  title?: string | null
-  tone?: "good" | "warn"
-}) {
+function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="type-technical-label truncate text-[0.6875rem] text-muted-foreground">
+    <div className="flex min-h-6 min-w-0 items-center gap-2">
+      <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground">
         {label}
       </dt>
-      <dd
-        className={cn(
-          "type-control-sm min-w-0 truncate",
-          tone === "good" && "text-emerald-700 dark:text-emerald-300",
-          tone === "warn" && "text-amber-700 dark:text-amber-300"
-        )}
-      >
-        {title ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span tabIndex={0} className="cursor-default outline-none">
-                {children}
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{title}</TooltipContent>
-          </Tooltip>
-        ) : (
-          children
-        )}
-      </dd>
+      <dd className="type-control-sm min-w-0 truncate">{children}</dd>
     </div>
   )
 }
@@ -614,24 +550,6 @@ function SignOutButton({
       <TooltipContent side="bottom">{allowance}</TooltipContent>
     </Tooltip>
   )
-}
-
-function verification({ user, manuallyVerifiedByName }: UserProfile): {
-  value: string
-  detail: string | null
-} {
-  if (user.emailVerifiedAt)
-    return { value: "By email", detail: utcTimestamp(user.emailVerifiedAt) }
-  if (user.manuallyVerifiedAt)
-    return {
-      value: "Manually",
-      detail: manuallyVerifiedByName
-        ? `By ${manuallyVerifiedByName}`
-        : utcTimestamp(user.manuallyVerifiedAt),
-    }
-  if (user.legacyVerificationRecordedAt)
-    return { value: "Legacy trust", detail: null }
-  return { value: "No", detail: null }
 }
 
 /**

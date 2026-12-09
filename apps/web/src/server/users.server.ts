@@ -486,21 +486,13 @@ export interface UserProfileResource {
 
 export interface UserProfile {
   user: ManagedUser
-  /** Whoever last changed their status, and verified them by hand. */
+  /** Whoever last changed their status. */
   statusChangedByName: string | null
-  manuallyVerifiedByName: string | null
   /**
    * What they reach on enabled Relays, owned first. A Kiln Admin reaches
    * everything, so theirs lists only what they own.
    */
   resources: Array<UserProfileResource>
-  security: {
-    twoFactorEnabled: boolean
-    passkeys: number
-    /** Better Auth providers they sign in with; `credential` is a password. */
-    signInMethods: Array<string>
-    activeSessions: number
-  }
   actions: {
     manageAccess?: UserActionAllowance
     changeStatus?: UserActionAllowance
@@ -514,12 +506,8 @@ export interface UserProfile {
 }
 
 interface ProfileRow extends UserRow {
-  twoFactorEnabled: number | null
   statusChangedByName: string | null
-  manuallyVerifiedByName: string | null
-  passkeys: number
   activeSessions: number
-  signInMethods: string | null
   otherEligibleAdmins: number
 }
 
@@ -549,10 +537,7 @@ export async function getUserProfileHandler(
            WHERE i.user_id = u.id AND i.access_type <> 'scoped' AND ${openInvitation("i")}
            ORDER BY i.created_at DESC LIMIT 1) AS invitedRole,
          (SELECT c.name FROM ${userTable} c WHERE c.id = u.statusChangedBy) AS statusChangedByName,
-         (SELECT v.name FROM ${userTable} v WHERE v.id = u.manuallyVerifiedBy) AS manuallyVerifiedByName,
-         (SELECT COUNT(*) FROM ${databaseTable("passkey")} p WHERE p.userId = u.id) AS passkeys,
          (SELECT COUNT(*) FROM ${databaseTable("session")} s WHERE s.userId = u.id AND s.expiresAt > ?) AS activeSessions,
-         (SELECT GROUP_CONCAT(DISTINCT a.providerId ORDER BY a.providerId) FROM ${databaseTable("account")} a WHERE a.userId = u.id) AS signInMethods,
          -- Kiln keeps one enabled, verified administrator, so the last one
          -- can't be disabled.
          (SELECT COUNT(*) FROM ${userTable} o WHERE o.role = 'admin' AND o.id <> u.id
@@ -603,14 +588,7 @@ export async function getUserProfileHandler(
   return {
     user,
     statusChangedByName: row.statusChangedByName,
-    manuallyVerifiedByName: row.manuallyVerifiedByName,
     resources: profileResources(resourceRows),
-    security: {
-      twoFactorEnabled: Boolean(row.twoFactorEnabled),
-      passkeys: Number(row.passkeys),
-      signInMethods: row.signInMethods ? row.signInMethods.split(",") : [],
-      activeSessions: Number(row.activeSessions),
-    },
     actions: {
       manageAccess: true,
       changeStatus: self
