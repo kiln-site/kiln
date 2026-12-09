@@ -977,7 +977,7 @@ function RevokeAccessDialog({
         type: "success",
         message: invited
           ? `Invitation to ${resource.name} cancelled`
-          : `${user.name}'s access to ${resource.name} is revoked`,
+          : `Revoked ${user.name}'s grant on ${resource.name}`,
       })
       invalidateUsers(client)
       onClose()
@@ -996,7 +996,7 @@ function RevokeAccessDialog({
     >
       {invited
         ? `${user.name} won't be able to accept their invitation to ${resource.name}.`
-        : `${user.name} loses the permissions granted to them on ${resource.name}. What a grant on its Relay gives them stays. You can invite them again later.`}
+        : `${user.name} loses the permissions granted to them on ${resource.name}.${instanceKind(resource.scope.resourceType) === "relay" ? "" : " What a grant on its Relay gives them stays."} You can invite them again later.`}
     </ConfirmDialog>
   )
 }
