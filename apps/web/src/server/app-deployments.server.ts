@@ -4,6 +4,7 @@ import {
   appRepositoryPathSchema,
   githubBranchNameSchema,
   relayDeploymentLogSchema,
+  type AppConfig,
   type AppGitHubBuild,
   type RelayDeploymentLog,
   type RelayDeploymentRead,
@@ -847,10 +848,29 @@ export async function readAppGitHubSource(
   data: { appId: string; relayId: string }
 ) {
   const { app } = await authorizedAppFor(user, data, "app.read")
-  if (app.config.sourceType !== "github") return null
+  return savedGitHubSource(data.appId, app.config)
+}
+
+/**
+ * Its repository source as `readAppGitHubSource` reads it, and each
+ * service's limits, from the one read of its saved configuration.
+ */
+export async function readAppSourceAndLimits(
+  user: AuthenticatedUser,
+  data: { appId: string; relayId: string }
+) {
+  const { app } = await authorizedAppFor(user, data, "app.read")
+  return {
+    serviceLimits: app.config.serviceLimits,
+    source: await savedGitHubSource(data.appId, app.config),
+  }
+}
+
+async function savedGitHubSource(appId: string, config: AppConfig) {
+  if (config.sourceType !== "github") return null
   const source = await runAppEffect(
     "apps.github.source",
-    loadAppGitHubSourceEffect(data.appId)
+    loadAppGitHubSourceEffect(appId)
   )
   return (
     source && {

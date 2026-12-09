@@ -25,11 +25,13 @@ import {
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { promiseEffect } from "@/effect/promise"
 import type { Asker } from "@/operations/operation"
+import { activeOperations } from "@/operations/records"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
+import { deployAppKind } from "@/lib/app-deployments.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { getAppDirectoryHandler } from "@/server/app-access"
-import { readAppGitHubSource } from "@/server/app-deployments.server"
+import { readAppSourceAndLimits } from "@/server/app-deployments.server"
 import { readInfraServerDirectory } from "@/server/infra-directory.server"
 import { cliDomain, instanceDomains } from "@/server/instance-domains.server"
 import {
@@ -296,6 +298,24 @@ const domainsOf = (
       )
     : Effect.succeed(null)
 
+// A deployment Hearth asked for an App that its Relay may not report yet,
+// as its Deploy button shows it: waiting its turn, or started.
+const pendingDeploymentOf = (app: {
+  readonly id: string
+  readonly relayId: string
+}) =>
+  Effect.map(activeOperations(deployAppKind), (active) => {
+    const mine = active.filter(({ input }) => {
+      const asked = input as { appId?: unknown; relayId?: unknown }
+      return asked.appId === app.id && asked.relayId === app.relayId
+    })
+    return mine.some(({ state }) => state === "running")
+      ? ("running" as const)
+      : mine.length > 0
+        ? ("waiting" as const)
+        : null
+  })
+
 /**
  * One instance a person may read, by its ID alone, as its kind shows it.
  * Without `details`, what asks its Relay for more than its kind needs is
@@ -373,44 +393,47 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
       )).find((row) => row.id === id)
       if (!app) return yield* notFound
       const where = { appId: id, relayId: app.relayId }
-      const [{ detail, relayApp }, source, domains, volumes] =
-        yield* Effect.all(
-          [
-            observeApp(user, { id, relayId: app.relayId }),
-            promiseEffect(() => readAppGitHubSource(user, where)),
-            domainsOf(asker, "app", target, options.details),
-            // What it is is known without them: a Relay that can't say
-            // soon, or doesn't know yet which volumes its Apps name, leaves
-            // them unknown rather than holding up the rest or showing too few.
-            // Given up on, it stops asking, so it holds none of the Relay's
-            // requests.
-            options.details
-              ? Effect.tryPromise({
-                  try: (signal) => appVolumesFor(user, where, signal),
-                  catch: (cause) => cause,
-                }).pipe(
-                  Effect.timeout(detailsWait),
-                  Effect.map(({ referencesKnown, volumes }) =>
-                    referencesKnown
-                      ? volumes.map((volume) => ({
-                          id: volume.id,
-                          name: volume.name,
-                          sizeBytes: volume.sizeBytes,
-                        }))
-                      : null
-                  ),
-                  Effect.tapError((cause) =>
-                    Effect.logWarning(
-                      "An App's volumes couldn't be read",
-                      cause
-                    )
-                  ),
-                  Effect.orElseSucceed(() => null)
-                )
-              : Effect.succeed(null),
-          ],
-          { concurrency: "unbounded" }
-        )
+      const [
+        { detail, relayApp },
+        { source, serviceLimits },
+        pendingDeployment,
+        domains,
+        volumes,
+      ] = yield* Effect.all(
+        [
+          observeApp(user, { id, relayId: app.relayId }),
+          promiseEffect(() => readAppSourceAndLimits(user, where)),
+          pendingDeploymentOf({ id, relayId: app.relayId }),
+          domainsOf(asker, "app", target, options.details),
+          // What it is is known without them: a Relay that can't say
+          // soon, or doesn't know yet which volumes its Apps name, leaves
+          // them unknown rather than holding up the rest or showing too few.
+          // Given up on, it stops asking, so it holds none of the Relay's
+          // requests.
+          options.details
+            ? Effect.tryPromise({
+                try: (signal) => appVolumesFor(user, where, signal),
+                catch: (cause) => cause,
+              }).pipe(
+                Effect.timeout(detailsWait),
+                Effect.map(({ referencesKnown, volumes }) =>
+                  referencesKnown
+                    ? volumes.map((volume) => ({
+                        id: volume.id,
+                        name: volume.name,
+                        sizeBytes: volume.sizeBytes,
+                      }))
+                    : null
+                ),
+                Effect.tapError((cause) =>
+                  Effect.logWarning("An App's volumes couldn't be read", cause)
+                ),
+                Effect.orElseSucceed(() => null)
+              )
+            : Effect.succeed(null),
+        ],
+        { concurrency: "unbounded" }
+      )
       return {
         kind: "app" as const,
         id,
@@ -437,6 +460,8 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
             : null,
         source,
         volumes,
+        serviceLimits,
+        pendingDeployment,
         domains,
       }
     }

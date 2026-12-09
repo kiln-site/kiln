@@ -172,15 +172,7 @@ function describe(info: CliInstanceInfo): string {
         ...groupLine(info.group),
         `State: ${info.state ?? "unknown"}`,
         `Created: ${info.createdAt}`,
-        ...(info.deployment
-          ? [
-              `Deployment: ${info.deployment.state}, started ${info.deployment.startedAt}${
-                info.deployment.finishedAt
-                  ? `, finished ${info.deployment.finishedAt}`
-                  : ""
-              }`,
-            ]
-          : []),
+        ...deploymentLines(info),
         ...(info.containers
           ? [
               `Containers: ${info.containers.running} of ${info.containers.total} running`,
@@ -194,6 +186,7 @@ function describe(info: CliInstanceInfo): string {
             ]
           : []),
         ...domainLines(info.domains),
+        ...serviceLimitLines(info.serviceLimits),
         ...volumeLines(info.volumes),
       ])
     case "database":
@@ -247,6 +240,31 @@ function groupLine(
   return group ? [`Group: ${group.name} (${group.id})`] : []
 }
 
+type AppInfo = Extract<CliInstanceInfo, { kind: "app" }>
+
+// Its deployment as its Relay reports it, or as Hearth asked for one its
+// Relay may not report yet: one started before its Relay says so, or one
+// waiting its turn.
+function deploymentLines({
+  deployment,
+  pendingDeployment,
+}: AppInfo): Array<string> {
+  if (pendingDeployment === "running" && deployment?.state !== "running") {
+    return ["Deployment: starting"]
+  }
+  const reported = deployment
+    ? `${deployment.state}, started ${deployment.startedAt}${
+        deployment.finishedAt ? `, finished ${deployment.finishedAt}` : ""
+      }`
+    : null
+  return [
+    ...(reported ? [`Deployment: ${reported}`] : []),
+    ...(pendingDeployment === "waiting"
+      ? [reported ? "Next deployment: queued" : "Deployment: queued"]
+      : []),
+  ]
+}
+
 // Its domains, a line each, with where each goes; the rest of each is
 // `kiln domains list`'s.
 function domainLines(domains: ReadonlyArray<CliDomain> | null): Array<string> {
@@ -279,11 +297,26 @@ function domainLine(domain: CliDomain): string {
   return `${at}${where}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`
 }
 
+// Each of an App's services' memory and CPU limits, as Hearth saved them.
+function serviceLimitLines(limits: AppInfo["serviceLimits"]): Array<string> {
+  const services = Object.entries(limits)
+  if (services.length === 0) return ["Limits: none"]
+  return [
+    "Limits:",
+    ...services.map(
+      ([service, { cpuMillis, memoryBytes }]) =>
+        `  ${service}: memory ${memoryBytes === null ? "no limit" : formatBytes(memoryBytes)}, CPU ${cpuLimit(cpuMillis, "no limit")}`
+    ),
+  ]
+}
+
+function cpuLimit(millis: number | null, none: string): string {
+  return millis === null ? none : `${millis / CPU_LIMIT_MILLIS_PER_CORE} cores`
+}
+
 // The volumes an App uses, each with its size; what it mounts, and where,
 // is `kiln mounts list`'s.
-function volumeLines(
-  volumes: Extract<CliInstanceInfo, { kind: "app" }>["volumes"]
-): Array<string> {
+function volumeLines(volumes: AppInfo["volumes"]): Array<string> {
   if (volumes === null) return ["Volumes: unknown, as its Relay couldn't say"]
   if (volumes.length === 0) return ["Volumes: none"]
   return [
@@ -304,11 +337,7 @@ function limitLines(limits: {
     value === null ? "No limit" : formatBytes(value)
   return [
     `Memory limit: ${bytes(limits.memoryBytes)}`,
-    `CPU limit: ${
-      limits.cpuMillis === null
-        ? "No limit"
-        : `${limits.cpuMillis / CPU_LIMIT_MILLIS_PER_CORE} cores`
-    }`,
+    `CPU limit: ${cpuLimit(limits.cpuMillis, "No limit")}`,
     `Disk limit: ${bytes(limits.diskBytes)}`,
   ]
 }

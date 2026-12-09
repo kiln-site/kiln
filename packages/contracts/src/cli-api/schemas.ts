@@ -161,6 +161,16 @@ const CliLimits = Schema.Struct({
   diskBytes: Bytes,
 })
 
+// An App's memory and CPU limits, each service's by its name. A service
+// without an entry has none.
+const CliServiceLimits = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    memoryBytes: Bytes,
+    cpuMillis: Schema.NullOr(Schema.Number),
+  })
+)
+
 // An instance's domains: a game server's join addresses and web routes, an
 // App's web routes and its own address, a database's public names, as
 // `domains list` and `info` answer them.
@@ -285,6 +295,11 @@ export const CliInstanceInfo = Schema.Union([
         })
       )
     ),
+    // Each service's memory and CPU limits, as Hearth saved them.
+    serviceLimits: CliServiceLimits,
+    // A deployment Hearth has asked for that its Relay may not report yet:
+    // waiting its turn, or started. Null for none.
+    pendingDeployment: Schema.NullOr(Schema.Literals(["waiting", "running"])),
     // Its domains, as `domains list` lists them; null when they couldn't
     // be read, as for someone who may not read its network, or when the
     // request skipped them.
@@ -846,15 +861,7 @@ export const CliInstanceChange = Schema.Struct({
   // A limits change: what is saved now. A game server's take effect when it
   // next restarts; an App's are each service's.
   limits: Schema.optionalKey(CliLimits),
-  serviceLimits: Schema.optionalKey(
-    Schema.Record(
-      Schema.String,
-      Schema.Struct({
-        memoryBytes: Bytes,
-        cpuMillis: Schema.NullOr(Schema.Number),
-      })
-    )
-  ),
+  serviceLimits: Schema.optionalKey(CliServiceLimits),
   // A tunnel's change acts on each of its gateways, and says how each went.
   gateways: Schema.optionalKey(
     Schema.Array(
