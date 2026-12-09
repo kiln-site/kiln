@@ -381,6 +381,7 @@ export class AppDriver {
             cpuMillis: container.limits.cpuMillis,
             memoryBytes: container.limits.memoryBytes,
           },
+          running: container.running,
         }))
       )
     )

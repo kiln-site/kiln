@@ -75,7 +75,11 @@ function setup(options: { readonly workloadMemoryLimit?: boolean } = {}) {
     reservedMemoryBytes: 1024 ** 3,
   })
   allocations.register("server", async () => [
-    { id: "other", limits: { ...NO_RESOURCE_LIMITS, memoryBytes: 0 } },
+    {
+      id: "other",
+      limits: { ...NO_RESOURCE_LIMITS, memoryBytes: 0 },
+      running: true,
+    },
   ])
   const slice = new WorkloadSlice(
     {

@@ -277,7 +277,11 @@ export class DatabaseDriver {
     this.#docker = docker
     this.#engine = new DockerEngine(config.dockerSocket)
     docker.allocations.register(DATABASE_KIND, async () =>
-      (await this.#existing()).map(({ id, limits }) => ({ id, limits }))
+      (await this.#existing()).map(({ id, limits, observedState }) => ({
+        id,
+        limits,
+        running: observedState === "running" || observedState === "starting",
+      }))
     )
     // A database connected to another joins that one's network with its
     // own container.

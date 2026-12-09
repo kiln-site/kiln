@@ -496,13 +496,15 @@ export class DockerDriver {
         this.#discover(),
         runEffect(this.#state.listPendingLimits()),
       ])
-      return discovered.map(({ config }) => {
+      return discovered.map(({ config, container }) => {
         const saved = pending.get(config.id)
         return {
           id: config.id,
           limits: saved
             ? widestResourceLimits(config.limits, saved)
             : config.limits,
+          pendingLimits: saved ?? null,
+          running: container.State.Running,
         }
       })
     })

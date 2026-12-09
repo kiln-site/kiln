@@ -46,6 +46,7 @@ export const relayControlOperations = [
   "relay.update.status",
   "relay.restart",
   "relay.resources.read",
+  "relay.capacity.read",
   "relay.rename",
   "relay.settings.write",
   "relay.audit.list",
@@ -292,6 +293,7 @@ export function relayControlOperationChanges(
     case "relay.system.inspect":
     case "relay.update.status":
     case "relay.resources.read":
+    case "relay.capacity.read":
     case "relay.audit.list":
     case "tunnel.list":
     case "tunnel.state":
