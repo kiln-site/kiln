@@ -512,7 +512,7 @@ function AccountFacts({
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-6 min-w-0 items-center gap-2">
+    <div className="flex min-w-0 items-baseline gap-2">
       <dt className="type-technical-label shrink-0 text-[0.6875rem] text-muted-foreground">
         {label}
       </dt>
