@@ -1,4 +1,11 @@
-import { memo, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  memo,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import {
   ArrowLeft,
   Bookmark,
@@ -120,10 +127,13 @@ export const UserAccessEditor = memo(function UserAccessEditor({
   }
   const granted = targets.filter((target) => !target.locked)
   const owned = targets.filter((target) => target.locked)
-  const select = (key: string) => {
-    onActiveChange(key)
-    setListOpen(false)
-  }
+  const select = useCallback(
+    (key: string) => {
+      onActiveChange(key)
+      setListOpen(false)
+    },
+    [onActiveChange]
+  )
 
   return (
     <div className="grid min-h-0 flex-1 md:grid-cols-[17rem_minmax(0,1fr)]">
@@ -1395,9 +1405,11 @@ function BlockGroup({
                     ? "You can't grant all of these"
                     : "Switch on all of them, including ones Kiln adds later"
             }
-            checked={collectionSaved || all}
+            // On only when the wildcard is saved, or a role covers them all;
+            // switching each one on by hand doesn't cover ones Kiln adds later.
+            checked={collectionSaved || lockedAll}
             locked={lockedAll}
-            indeterminate={!all && on.length > 0}
+            indeterminate={!collectionSaved && !lockedAll && on.length > 0}
             disabled={
               readOnly || lockedAll || (!collectionSaved && !blockGrantable)
             }
