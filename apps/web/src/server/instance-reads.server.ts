@@ -265,14 +265,10 @@ export const locateReadableInstance = Effect.fn("Instances.locate")(function* (
   return target
 })
 
-// How long info waits on what it asks its Relay for beyond what its kind
-// needs, an App's volumes and an instance's domains, well inside the CLI's
-// own wait for the answer.
+// How long info waits on its Relay for domains and volumes.
 const detailsWait = "5 seconds"
 
-// Its domains, as `domains list` lists them: what it is is known without
-// them, so a Relay that can't say soon leaves them unknown rather than
-// holding up the rest, and so does someone who may not read its network.
+// Null when its Relay can't say soon, or the asker may not read its network.
 const domainsOf = (
   asker: Asker,
   kind: ResourceKind,
@@ -298,9 +294,7 @@ const domainsOf = (
       )
     : Effect.succeed(null)
 
-// Deployments Hearth asked for an App that its Relay may not report yet,
-// as its Deploy button shows them: one started, one waiting its turn, or
-// both.
+// Deployments Hearth started or queued that its Relay may not report yet.
 const pendingDeploymentOf = (app: {
   readonly id: string
   readonly relayId: string
@@ -317,8 +311,7 @@ const pendingDeploymentOf = (app: {
 
 /**
  * One instance a person may read, by its ID alone, as its kind shows it.
- * Without `details`, what asks its Relay for more than its kind needs is
- * left out: its domains and an App's volumes.
+ * Without `details`, its domains and an App's volumes are left out.
  */
 export const readInstanceInfo = Effect.fn("Instances.info")(function* (
   asker: Asker,

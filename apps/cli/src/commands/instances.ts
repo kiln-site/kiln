@@ -236,9 +236,7 @@ function groupLine(
 
 type AppInfo = Extract<CliInstanceInfo, { kind: "app" }>
 
-// Its deployment as its Relay reports it, or as Hearth asked for one its
-// Relay may not report yet: one started before its Relay says so, or one
-// waiting its turn.
+// Includes one Hearth started or queued that its Relay doesn't report yet.
 function deploymentLines({
   deployment,
   pendingDeployment,
@@ -270,10 +268,9 @@ export function sourceLines(
   ]
 }
 
-// Its domains, a line each, with where each goes; the rest of each is
-// `kiln domains list`'s.
+// The rest of each domain is `kiln domains list`'s.
 function domainLines(domains: ReadonlyArray<CliDomain> | null): Array<string> {
-  if (domains === null) return ["Domains: unknown, as they couldn't be read"]
+  if (domains === null) return ["Domains: unknown"]
   if (domains.length === 0) return ["Domains: none"]
   return ["Domains:", ...domains.map((domain) => `  ${domainLine(domain)}`)]
 }

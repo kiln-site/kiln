@@ -775,9 +775,8 @@ const appConfigOf = (app: { appId: string; relayId: string }) =>
 
 type AppConfigRead = Awaited<ReturnType<typeof getAppConfigHandler>>
 
-// And the repository it deploys from, and whether it runs a Compose file,
-// its own or its repository's, which says its services' commands, checks
-// and ports itself.
+// And its repository, and whether it runs a Compose file, its own or its
+// repository's, which says its services' commands, checks and ports itself.
 const appConfigShown = (app: { appId: string; relayId: string }) =>
   Effect.flatMap(person, (user) =>
     promiseEffect(async () => {

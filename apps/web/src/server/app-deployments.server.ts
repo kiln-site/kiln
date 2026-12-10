@@ -851,10 +851,7 @@ export async function readAppGitHubSource(
   return savedGitHubSource(data.appId, app.config)
 }
 
-/**
- * Its repository source as `readAppGitHubSource` reads it, and each
- * service's limits, from the one read of its saved configuration.
- */
+/** Its GitHub source and each service's limits, from one read. */
 export async function readAppSourceAndLimits(
   user: AuthenticatedUser,
   data: { appId: string; relayId: string }

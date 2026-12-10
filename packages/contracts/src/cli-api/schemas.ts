@@ -161,8 +161,7 @@ const CliLimits = Schema.Struct({
   diskBytes: Bytes,
 })
 
-// An App's memory and CPU limits, each service's by its name. A service
-// without an entry has none.
+// Each service's limits by its name; a service without an entry has none.
 const CliServiceLimits = Schema.Record(
   Schema.String,
   Schema.Struct({
@@ -171,9 +170,7 @@ const CliServiceLimits = Schema.Record(
   })
 )
 
-// An instance's domains: a game server's join addresses and web routes, an
-// App's web routes and its own address, a database's public names, as
-// `domains list` and `info` answer them.
+// An instance's domains, as `domains list` and `info` answer them.
 
 /** Whether a web route's hostname's www counterpart redirects or serves. */
 export const CliDomainWww = Schema.Literals(WEB_ROUTE_WWW_MODES)
@@ -257,9 +254,7 @@ export const CliInstanceInfo = Schema.Union([
         sampledAt: Timestamp,
       })
     ),
-    // Its domains, as `domains list` lists them; null when they couldn't
-    // be read, as for someone who may not read its network, or when the
-    // request skipped them.
+    // Null when skipped or not readable.
     domains: Schema.NullOr(Schema.Array(CliDomain)),
   }),
   Schema.Struct({
@@ -297,15 +292,11 @@ export const CliInstanceInfo = Schema.Union([
     ),
     // Each service's memory and CPU limits, as Hearth saved them.
     serviceLimits: CliServiceLimits,
-    // Deployments Hearth has asked for that its Relay may not report yet:
-    // whether one has started, and whether one waits its turn, as one can
-    // behind another. Null for none.
+    // Deployments Hearth started or queued that its Relay may not report yet.
     pendingDeployment: Schema.NullOr(
       Schema.Struct({ started: Schema.Boolean, queued: Schema.Boolean })
     ),
-    // Its domains, as `domains list` lists them; null when they couldn't
-    // be read, as for someone who may not read its network, or when the
-    // request skipped them.
+    // Null when skipped or not readable.
     domains: Schema.NullOr(Schema.Array(CliDomain)),
   }),
   Schema.Struct({
@@ -322,9 +313,7 @@ export const CliInstanceInfo = Schema.Union([
     limits: Schema.NullOr(CliLimits),
     // Its data volume's size when its Relay last measured it.
     diskUsedBytes: Bytes,
-    // Its domains, as `domains list` lists them; null when they couldn't
-    // be read, as for someone who may not read its network, or when the
-    // request skipped them.
+    // Null when skipped or not readable.
     domains: Schema.NullOr(Schema.Array(CliDomain)),
   }),
   Schema.Struct({
@@ -1073,8 +1062,7 @@ export const CliAppPort = Schema.Struct({
  */
 export const CliAppConfig = Schema.Struct({
   sourceType: Schema.Literals(["image", "dockerfile", "compose", "github"]),
-  // The repository it deploys from, with what it builds there; null unless
-  // it runs a repository.
+  // The repository it deploys from; null unless it runs one.
   source: Schema.NullOr(CliAppSource),
   image: Schema.String,
   // Empty for the image's own.
@@ -1521,8 +1509,7 @@ export const CliBackupDeleted = Schema.Struct({
   relayAccepted: Schema.Boolean,
 })
 
-// What a change to an instance's domains takes; the domains themselves are
-// `CliDomain`, above.
+// What a change to an instance's domains takes.
 
 /** The label a web route is shown with beside its hostname. */
 export const CliDomainLabel = Schema.String.check(

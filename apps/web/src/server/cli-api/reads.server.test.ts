@@ -475,8 +475,7 @@ describeMysql("what the CLI API lets a caller read", () => {
             ["map.example.test"]
           )
 
-          // Who may read the game server but not its network still sees
-          // the rest of it.
+          // One who may not read its network still sees the rest.
           const reader = yield* askCliApi(`/instances/${serverId}`, {
             token: tokens["server-reader"],
           })
