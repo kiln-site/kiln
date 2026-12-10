@@ -461,9 +461,12 @@ kiln limits <app-id> --service web --memory 1GiB
 ```
 
 `kiln power <id> <action> --wait [--timeout 10m]` waits until it took
-effect: `start` and `restart` until a run that started after the request is
-running, `stop` and `kill` until stopped. It exits as `kiln wait` does
-(below), and `--json` adds the reached `status` to the answer. `--timeout` counts from the start, asking for the change included: if
+effect: `start` and `restart` until it is running, `stop` and `kill` until
+stopped. For a game server, whose state Hearth holds as its Relay last
+pushed it, a `restart` waits for a run that started after the request, and
+so does a `start` unless it found one already running or starting. It exits
+as `kiln wait` does (below), and `--json` adds the reached `status` to the
+answer. `--timeout` counts from the start, asking for the change included: if
 Hearth can't say what the instance is doing before it runs out, the action
 isn't sent, and if it doesn't answer the request in time, it exits 6 saying
 the action may still happen. Prefer it to

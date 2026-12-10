@@ -72,13 +72,15 @@ Three middlewares wrap every endpoint:
   into one of eight typed errors (`CliUnauthenticated`, `CliForbidden`,
   `CliNotFound`, `CliConflict`, `CliInvalid`, `CliRateLimited`,
   `CliRelayUnavailable`, `CliUnexpected`), each carrying the request's ID,
-  and where its cause matters to what the CLI says, a `reason`:
-  `CliConflict`'s `creation_failed` for a game server its Relay failed to
-  create, which can only be deleted, and `CliRelayUnavailable`'s
-  `relay_failed` for a Relay that was reached but failed the request,
   which is drawn for each request and is on its span as
-  `kiln.cli.request_id`. Anything that isn't a refusal is reported as an
-  error and answered without its own text.
+  `kiln.cli.request_id`. Where its cause matters to what the CLI says, the
+  error has a `reason`: `CliConflict`'s `creation_failed` for a game server
+  its Relay failed to create, which can only be deleted, and
+  `directory_not_empty` for a folder a delete without `recursive` found
+  wasn't empty; `CliInvalid`'s `too_large`; and `CliRelayUnavailable`'s
+  `relay_failed` for a Relay that was reached but failed the request.
+  Anything that isn't a refusal is reported as an error and answered
+  without its own text.
 
 Each typed error has one HTTP status, set where it is defined: 401, 403,
 404, 409, 400, 429, 503 and 500 in that order. None is 502, 504 or a
