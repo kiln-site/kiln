@@ -79,7 +79,8 @@ function PrivacyRoute() {
         </p>
         <LegalList>
           <li>
-            a random installation ID, Kiln’s version, its runtime, and whether
+            a random installation ID (or a one-way pseudonym of one you set),
+            Kiln’s version, its runtime, and whether
             it is a production, development, or test deployment;
           </li>
           <li>

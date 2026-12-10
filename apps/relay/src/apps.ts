@@ -601,8 +601,8 @@ export class AppDriver {
               "relay.app_id": input.appId,
               "relay.app.deployment_id": deployment.id,
               "relay.app.source": input.config.sourceType,
+              // The commit, not the repository, which names its owner.
               ...(input.github && {
-                "relay.app.github.repository": input.github.repository,
                 "relay.app.github.commit": input.github.commit,
               }),
             })

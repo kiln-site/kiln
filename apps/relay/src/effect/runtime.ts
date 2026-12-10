@@ -52,12 +52,10 @@ export function initializeRelayRuntime(
           serviceName: "relay",
           serviceVersion: relayBuildVersion,
           releaseBuild: relayReleaseBuild,
+          installationId,
           attributes: {
             ...(relayBuildCommit
               ? { "vcs.ref.head.revision": relayBuildCommit }
-              : {}),
-            ...(installationId
-              ? { "kiln.installation_id": installationId }
               : {}),
             ...install,
             ...(identity

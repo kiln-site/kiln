@@ -234,12 +234,10 @@ function connectionFor(relay: RelayEndpoint): RelayConnection {
   // instanceof lets old and new module generations continuously evict each
   // other while long-lived requests are still active.
   if (connection && !connection.matches(effectiveRelay)) {
-    const previous = connection.endpoint
     connection.close()
+    // The addresses stay out: logs are exported.
     logAppEvent("warning", "Relay's address changed, so Hearth reconnects", {
       "kiln.relay.id": relay.id,
-      "kiln.relay.control.endpoint": `${formatHost(effectiveRelay.hostname)}:${effectiveRelay.port}`,
-      "kiln.relay.control.previous_endpoint": previous,
     })
     connections.delete(relay.id)
     connection = undefined
@@ -293,23 +291,18 @@ function checkRelayChallenge(
 
 /**
  * Which way a control connection the Relay opened came in, as its session's
- * logs say: the address Hearth's socket is connected to, the client address
- * Hearth took from any proxy in front of it, and, through Cloudflare, the
- * request and data centre.
+ * logs say: through Cloudflare, the request and data centre. Addresses are
+ * left out, since logs are exported.
  */
 export interface RelayControlIngress {
-  readonly "client.address": string | null
   readonly "kiln.relay.control.cf_colo": string | null
   readonly "kiln.relay.control.cf_ray": string | null
-  readonly "network.peer.address": string | null
 }
 
-// A connection Hearth opened: its logs name the Relay's endpoint instead.
+// A connection Hearth opened.
 const hearthOpened: RelayControlIngress = {
-  "client.address": null,
   "kiln.relay.control.cf_colo": null,
   "kiln.relay.control.cf_ray": null,
-  "network.peer.address": null,
 }
 
 /**
@@ -1387,11 +1380,6 @@ class RelayConnection {
   reconnect(): void {
     this.#reconnectedSocket = this.#socket
     this.#socket?.terminate()
-  }
-
-  /** Where Hearth opens its own connection to this Relay. */
-  get endpoint(): string {
-    return `${formatHost(this.#relay.hostname)}:${this.#relay.port}`
   }
 
   close(): void {

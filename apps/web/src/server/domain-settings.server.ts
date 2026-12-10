@@ -62,7 +62,7 @@ import { relayJsonEffect } from "@/lib/relay-client"
 import { requireEligibleResourceUser } from "@/server/auth"
 import { resourceAccess } from "@/server/domain-resource-access.server"
 import { outsideOperation } from "@/operations/current"
-import { exclusive, partKey } from "@/operations/lanes"
+import { domainKey, exclusive, partKey } from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
@@ -808,9 +808,8 @@ const routedNow = (resource: WebHostnameResource) =>
   })
 
 // Domains managed elsewhere: Kiln holds the names under one and writes no
-// records. Each is its own lane, so adding and removing one never
-// interleave.
-const manualDomainKey = (domain: string) => `domain:${domain}`
+// records. Each is its own lane (`domainKey`), so adding and removing one
+// never interleave.
 
 export const manualDomainInputSchema = z.strictObject({
   domain: domainNameSchema,
@@ -835,7 +834,7 @@ const addManualDomain = operation<ManualDomainInput>()({
       )
     ),
   locks: ({ input }) => [
-    exclusive(manualDomainKey(input.domain)),
+    exclusive(domainKey(input.domain)),
     exclusive(domainCatalogKey),
   ],
   run: ({ context: ownerId, input }) =>
@@ -902,7 +901,7 @@ const removeManualDomain = operation<{ domain: string }>()({
       )
     }),
   locks: ({ context: allowed, input }) =>
-    allowed ? [exclusive(manualDomainKey(input.domain))] : [],
+    allowed ? [exclusive(domainKey(input.domain))] : [],
   run: ({ context: allowed, input }) =>
     allowed ? removeManualDomainEffect(input.domain) : Effect.void,
   audit: ({ context: allowed, input }) =>

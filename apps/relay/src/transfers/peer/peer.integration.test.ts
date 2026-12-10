@@ -116,6 +116,38 @@ describeLinux("transfers between Relays", () => {
   })
 })
 
+describe("a source Relay that can't be reached", () => {
+  it("fails without naming its address, which reaches telemetry", async () => {
+    const closed = createServer()
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve))
+    const address = closed.address()
+    if (address === null || typeof address === "string") throw new Error()
+    await new Promise((resolve) => closed.close(resolve))
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    cleanups.push(async () => warn.mockRestore())
+
+    const failed = await Effect.runPromise(
+      Effect.scoped(
+        fetchArtifactRange({
+          audience: newInstanceId(),
+          endpoint: {
+            caCertificatePem: null,
+            url: `http://127.0.0.1:${address.port}`,
+          },
+          grant: "grant",
+          identity: relayIdentity(),
+          offset: 0,
+          transferId: "transfer-unreachable-1",
+        })
+      ).pipe(Effect.flip)
+    )
+
+    expect(failed.retryable).toBe(true)
+    expect(failed.message).not.toContain("127.0.0.1")
+    expect(failed.message).not.toContain(String(address.port))
+  })
+})
+
 describe("a database copied between Relays", () => {
   const oldId = "a".repeat(12)
   const newId = "b".repeat(12)

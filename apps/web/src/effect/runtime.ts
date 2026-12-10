@@ -39,9 +39,9 @@ const TelemetryLive = Layer.unwrap(
         serviceName: "hearth",
         serviceVersion: import.meta.env.VITE_KILN_VERSION,
         releaseBuild: import.meta.env.VITE_KILN_RELEASE_BUILD === true,
+        installationId,
         attributes: {
           ...(sourceCommit ? { "vcs.ref.head.revision": sourceCommit } : {}),
-          ...(installationId ? { "kiln.installation_id": installationId } : {}),
           ...installationSetupAttributes(),
         },
       },

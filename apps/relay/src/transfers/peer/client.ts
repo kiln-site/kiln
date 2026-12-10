@@ -6,7 +6,7 @@
 import { randomBytes, sign } from "node:crypto"
 import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
-import { Effect, Option, Schema, Scope } from "effect"
+import { Effect, Option, Predicate, Schema, Scope } from "effect"
 
 import {
   relayPeerTransferPath,
@@ -21,9 +21,21 @@ import { currentTraceparent } from "../../effect/runtime.js"
 const IDLE_TIMEOUT_MS = 60_000
 
 /**
- * Why a fetch failed. `retryable` failures, such as a dropped connection or
- * a busy source, are worth trying again; a refused grant or a missing
- * artifact isn't.
+ * `reason` with the system's code for `cause`, such as `ECONNREFUSED`: a
+ * fixed name, where its message can carry an address or a path.
+ */
+export function withCode(reason: string, cause: unknown): string {
+  const code = Predicate.hasProperty(cause, "code") ? cause.code : undefined
+  return typeof code === "string" && /^[A-Z0-9_]{1,64}$/u.test(code)
+    ? `${reason} (${code})`
+    : reason
+}
+
+/**
+ * Why a fetch failed. Its reason is fixed text, never an address or a path:
+ * it reaches spans, logs and Hearth. `retryable` failures, such as a
+ * dropped connection or a busy source, are worth trying again; a refused
+ * grant or a missing artifact isn't.
  */
 export class PeerFetchError extends Schema.TaggedError<PeerFetchError>()(
   "PeerFetchError",
@@ -31,7 +43,6 @@ export class PeerFetchError extends Schema.TaggedError<PeerFetchError>()(
     reason: Schema.String,
     retryable: Schema.Boolean,
     status: Schema.optional(Schema.Number),
-    cause: Schema.optional(Schema.Defect()),
   }
 ) {
   override get message() {
@@ -63,7 +74,6 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
     yield* Effect.annotateCurrentSpan({
       "kiln.transfer.id": input.transferId,
       "kiln.transfer.offset": input.offset,
-      "url.full": input.endpoint.url,
     })
     const url = yield* Effect.try({
       try: () =>
@@ -71,11 +81,10 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
         new URL(
           `${input.endpoint.url.replace(/\/+$/u, "")}${relayPeerTransferPath(input.transferId)}`
         ),
-      catch: (cause) =>
+      catch: () =>
         new PeerFetchError({
           reason: "The source Relay's address is invalid",
           retryable: false,
-          cause,
         }),
     })
     if (url.protocol !== "https:" && url.protocol !== "http:") {
@@ -84,6 +93,8 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
         retryable: false,
       })
     }
+    // Only the scheme: the address names the source Relay's host.
+    yield* Effect.annotateCurrentSpan("url.scheme", url.protocol.slice(0, -1))
     const traceparent = yield* currentTraceparent
     if (traceparent) url.searchParams.set("traceparent", traceparent)
     const range = `bytes=${input.offset}-`
@@ -126,20 +137,29 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
         const request = (
           url.protocol === "https:" ? httpsRequest : httpRequest
         )(url, options, (response) => resume(Effect.succeed(response)))
-        request.once("timeout", () =>
+        let timedOut = false
+        request.once("timeout", () => {
+          timedOut = true
           request.destroy(new Error("The source Relay stopped responding"))
-        )
-        request.once("error", (cause) =>
+        })
+        request.once("error", (cause) => {
+          // The error names the source's address, which stays on this
+          // host's console: the failure reaches spans, logs and Hearth.
+          console.warn(
+            `Could not reach the source Relay at ${url.origin}:`,
+            cause.message
+          )
           resume(
             Effect.fail(
               new PeerFetchError({
-                reason: `Could not reach the source Relay at ${url.origin}: ${cause.message}`,
+                reason: timedOut
+                  ? "The source Relay stopped responding"
+                  : withCode("The source Relay could not be reached", cause),
                 retryable: true,
-                cause,
               })
             )
           )
-        )
+        })
         request.end()
         return Effect.sync(() => request.destroy())
       }),
@@ -147,9 +167,13 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
     )
     const status = body.statusCode ?? 0
     if (status !== 200 && status !== 206) {
+      // Whatever answered may not be the source, so its text stays in this
+      // Relay's own output; the error, which telemetry exports, keeps the
+      // status alone.
       const reason = yield* failureReason(body)
+      console.warn(`A transfer's source answered ${status}: ${reason}`)
       return yield* new PeerFetchError({
-        reason: `The source Relay answered ${status}: ${reason}`,
+        reason: `The source Relay answered ${status}`,
         // A busy or briefly failing source may serve the next attempt.
         retryable: status === 429 || status >= 500,
         status,
@@ -204,7 +228,8 @@ function failureReason(response: IncomingMessage) {
     Effect.map((text) =>
       Option.match(Schema.decodeUnknownOption(FailureBody)(text), {
         onNone: () => "no reason given",
-        onSome: (failure) => failure.error,
+        // Bounded: an address may answer that isn't the source.
+        onSome: (failure) => failure.error.slice(0, 200),
       })
     ),
     Effect.orElseSucceed(() => "no reason given")
