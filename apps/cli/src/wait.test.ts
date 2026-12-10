@@ -198,6 +198,26 @@ describe("kiln wait", () => {
     })
   )
 
+  // As one from a Hearth of another Kiln version: reopening meets it again.
+  it.effect("ends on a status it can't read, after one it could", () =>
+    Effect.gen(function* () {
+      const answer = () => {
+        const watch = streamed()
+        watch.send(status({ state: "starting" }), status({ kind: "satellite" }))
+        return { stream: watch.body }
+      }
+      const result = yield* kilnOverTime(
+        ["wait", ID, "--timeout", "30s", "--json"],
+        answer
+      )
+      assert.strictEqual(result.exitCode, 1)
+      assert.strictEqual(
+        JSON.parse(result.stderr).error.code,
+        "invalid_response"
+      )
+    })
+  )
+
   it.effect("opens a watch that ended again, until Hearth refuses it", () =>
     Effect.gen(function* () {
       let opened = 0

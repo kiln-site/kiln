@@ -32,6 +32,7 @@ import {
   toCommandError,
 } from "./errors.js"
 import { Profile, Token, Url } from "./globals.js"
+import { noteHearthVersion } from "./hearth-version.js"
 import { answering, streaming, type Answer } from "./output.js"
 
 /**
@@ -92,6 +93,7 @@ const hearthClient = (client: HttpClient.HttpClient) =>
                 })
               ),
           }),
+          Effect.tap((answered) => noteHearthVersion(answered.headers)),
           Effect.filterOrFail(
             (answered) => answered.status < 300 || answered.status >= 400,
             (answered) =>

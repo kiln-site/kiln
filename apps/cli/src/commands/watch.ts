@@ -45,10 +45,13 @@ export const instanceStatuses = (
         orElse: () => Stream.fail(new WatchEnded()),
       }),
       Stream.concat(Stream.fail(new WatchEnded())),
+      // A status the CLI can't read ends the watch, however many came
+      // before it: reopening only meets it again, as when Hearth runs
+      // another Kiln version.
       Stream.catchIf(
         (error) =>
           error instanceof WatchEnded ||
-          sent ||
+          (sent && toCommandError(error).code !== "invalid_response") ||
           toCommandError(error).retryable,
         () =>
           Stream.fromEffectDrain(Effect.sleep(REOPEN_AFTER)).pipe(

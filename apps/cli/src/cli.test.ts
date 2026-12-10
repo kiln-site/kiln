@@ -28,6 +28,7 @@ import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import { runCli } from "./cli.js"
 import { CredentialManagers } from "./config.js"
+import { cliVersion } from "./distribution.js"
 
 // The CLI's contract with scripts: how it exits, what `--json` prints, what
 // it refuses before asking Hearth anything, and where the credential goes.
@@ -223,6 +224,38 @@ describe("kiln", () => {
         })
     )
   }
+
+  it.effect(
+    "says to update when a newer Hearth answers what it can't read",
+    () =>
+      Effect.gen(function* () {
+        // An answer of another Kiln's, as a field this CLI needs, renamed.
+        const unreadable = (version: string) => ({
+          status: 200,
+          body: { credential: whoami.credential, person: whoami.user },
+          headers: {
+            "content-type": "application/json",
+            "kiln-version": version,
+          },
+        })
+        const newer = yield* kiln(
+          ["whoami", "--json", ...auth],
+          unreadable("99.0.0")
+        )
+        assert.strictEqual(newer.exitCode, 1)
+        const { error } = JSON.parse(newer.stderr)
+        assert.strictEqual(error.code, "invalid_response")
+        assert.include(error.hint, "Kiln 99.0.0")
+        assert.include(error.hint, "`kiln update`")
+
+        // The same version: the CLI has nothing to update.
+        const same = yield* kiln(
+          ["whoami", "--json", ...auth],
+          unreadable(cliVersion)
+        )
+        assert.strictEqual(JSON.parse(same.stderr).error.hint, undefined)
+      })
+  )
 
   for (const args of [
     ["info", "../a7c39f204bd1"],

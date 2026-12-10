@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import { CliApi, CliNotFound } from "@workspace/contracts"
+import { CliApi, CliNotFound, kilnVersionHeader } from "@workspace/contracts"
 import { Context, Effect, Layer, Schema } from "effect"
 import {
   HttpMiddleware,
@@ -55,15 +55,25 @@ const build = (services: Context.Context<AppServices>) =>
 
 let api: ReturnType<typeof build> | undefined
 
+// A development build names only its release line, which says nothing of
+// the API it serves.
+const kilnVersion =
+  import.meta.env.VITE_KILN_RELEASE_BUILD === true
+    ? import.meta.env.VITE_KILN_VERSION
+    : undefined
+
 /**
  * Answers a request to the CLI API (`/api/cli/v2`) on Hearth's runtime, in
- * the trace of the request that carries it.
+ * the trace of the request that carries it, naming the Kiln version it runs
+ * so a CLI of another version can say so when a request fails.
  */
 export async function handleCliApiRequest(request: Request): Promise<Response> {
   const services = await appRequestContext()
   api ??= build(services)
-  return api.handler(
+  const response = await api.handler(
     request,
     Context.add(services, HttpMiddleware.TracerDisabledWhen, () => true)
   )
+  if (kilnVersion) response.headers.set(kilnVersionHeader, kilnVersion)
+  return response
 }

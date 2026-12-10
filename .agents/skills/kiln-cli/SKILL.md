@@ -201,6 +201,14 @@ progress, verifying, installing), checked off as each finishes and crossed out
 where it failed; `--json` and redirected output show none. `NO_COLOR` drops
 the marks' color.
 
+The CLI and Hearth are released together. When a release build of Hearth
+runs another Kiln version and a CLI API command fails with
+`invalid_response`, `invalid_request` or `not_found` (or HTTP 400, 404 or
+405), the error's hint names both versions and which to update: `kiln update`
+when Hearth is newer on the CLI's channel (stable or nightly), the CLI of
+Hearth's version when the channels differ, or Hearth when the CLI is newer.
+Signing in (`kiln login`) is outside the CLI API and gives no such hint.
+
 A Kiln release goes out before its CLI binaries are built. When the newest
 nightly has no binary for this platform, `kiln update` installs the newest
 nightly that has one and warns which was passed over (`missing` in `--json`);

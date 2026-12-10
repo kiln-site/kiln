@@ -11,6 +11,16 @@ else. It is the one thing Hearth keeps for an older CLI, for the reason it
 keeps an outdated Relay able to connect: a client too old to know better
 must still learn it has to update.
 
+A CLI of another version than Hearth reaches `/api/cli/v2` and may not
+speak its API. Nothing is negotiated: a release build of Hearth names its
+Kiln version on every answer there (the `kiln-version` header,
+`kilnVersionHeader` in contracts), and when a request fails as such a
+difference makes one fail (an answer the CLI can't read, a request Hearth
+refuses as invalid, an endpoint not found) the CLI's error hint names both
+versions and which to update: `kiln update` when Hearth is newer on the
+CLI's channel (stable or nightly), the CLI of Hearth's version when the
+channels differ. A development build of Hearth names no version.
+
 ## Signing in
 
 `kiln login` asks `/api/cli/auth/device` for a code and opens
