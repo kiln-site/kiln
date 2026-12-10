@@ -31,7 +31,12 @@ import {
   encodeRecoveryCode,
   hostnameContainerId,
   isKilnInstallationId,
+  KILN_INSTALL_ENVIRONMENT,
+  KILN_INSTALL_METHODS,
   kilnImageRepository,
+  type KilnInstall,
+  kilnInstallEnvironment,
+  kilnInstallReport,
   type RelayPlatformActionInput,
   type RelayPlatformService,
   type RelayPlatformServiceRole,
@@ -41,7 +46,9 @@ import {
 } from "@workspace/contracts"
 import {
   environmentSettings,
+  flag,
   matching,
+  oneOf,
   port,
   readSetting,
   secret,
@@ -228,6 +235,38 @@ export function platformInputs(
     ),
     port: read(port("KILN_PLATFORM_HEARTH_PORT")),
     url,
+  }
+}
+
+/**
+ * How Kiln is being installed, from what kiln.site's installer or
+ * `compose.yaml` gave the Relay. A value it can't read counts as unset,
+ * rather than stopping the install.
+ */
+export function platformInstall(
+  environment: NodeJS.ProcessEnv,
+  restored: boolean
+): KilnInstall {
+  const settings = environmentSettings(environment)
+  const read = <A>(config: Config.Config<A>, fallback: A) =>
+    readSetting(
+      config.pipe(Config.orElse(() => Config.succeed(fallback))),
+      settings
+    )
+  return {
+    method: read(
+      oneOf(
+        KILN_INSTALL_ENVIRONMENT.method,
+        KILN_INSTALL_METHODS,
+        `${KILN_INSTALL_ENVIRONMENT.method} must be script, compose, or other`
+      ),
+      "other"
+    ),
+    restored,
+    dockerInstalled: read(
+      flag(KILN_INSTALL_ENVIRONMENT.dockerInstalled),
+      false
+    ),
   }
 }
 
@@ -491,6 +530,9 @@ function serviceSpecs(
       KILN_RELAY_BOOTSTRAP_TOKEN: state.secrets.bootstrapToken,
       KILN_RELAY_HOST: state.relay.host,
       KILN_RELAY_PORT: String(state.relay.port),
+      ...kilnInstallEnvironment(
+        kilnInstallReport(state.install, config.platformProxy)
+      ),
       ...Object.fromEntries(
         Object.entries(state.hearth.environment).sort(([left], [right]) =>
           left.localeCompare(right)
@@ -2193,11 +2235,14 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
       Effect.catch(() => Effect.succeed(null))
     )
     const relayImage = own?.Config.Image ?? null
-    const created = newPlatformState(
-      config,
-      inputs,
-      defaultHearthImage(relayImage, config.gitRepository)
-    )
+    const created: PlatformState = {
+      ...newPlatformState(
+        config,
+        inputs,
+        defaultHearthImage(relayImage, config.gitRepository)
+      ),
+      install: platformInstall(input.environment ?? process.env, false),
+    }
     state = yield* withPlatformLock(
       config.dataDirectory,
       Effect.gen(function* () {

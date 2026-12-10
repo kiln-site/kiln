@@ -6,12 +6,16 @@ import { createServerEntry } from "@tanstack/react-start/server-entry"
 import { Effect, Schedule } from "effect"
 
 import { hearthStreamHandler } from "./app-server-handler"
-import { loadInstallationId } from "./effect/installation"
+import {
+  loadInstallationId,
+  reportInstallationCreated,
+} from "./effect/installation"
 import {
   disposeAppRuntime,
   forkAppEffect,
   forkAppWorker,
   reportAppError,
+  runAppEffect,
 } from "./effect/runtime"
 import { forkPromise } from "./effect/promise"
 import { resumeInvitationDelivery } from "./lib/access-invitation-delivery"
@@ -84,6 +88,13 @@ await checkAuthSchema()
 // Before the app runtime starts, so telemetry carries the ID, and before
 // Relays connect, since Hearth sends it to them.
 await loadInstallationId()
+// On the runtime, which starts telemetry first, so the report is exported.
+forkPromise(
+  () => runAppEffect("installation.reportCreated", reportInstallationCreated()),
+  (cause) => {
+    reportAppError(cause, { operation: "installation.created.report" })
+  }
+)
 startInstanceDirectorySync()
 startGitHubSyncPolling()
 startAppDeploymentPolling()

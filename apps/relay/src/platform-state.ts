@@ -7,7 +7,8 @@
  * container in the Relay's data volume.
  *
  * The format is read by other Relay versions and backups carry it; change it
- * only by adding a new `formatVersion`.
+ * only by adding a new `formatVersion`, or a field records from before it
+ * load without.
  */
 import { randomBytes } from "node:crypto"
 import { mkdir, readFile, utimes } from "node:fs/promises"
@@ -16,6 +17,13 @@ import { DatabaseSync } from "node:sqlite"
 
 import { Effect, Predicate, Result, Schema } from "effect"
 
+import {
+  kilnInstallAttributes,
+  kilnInstallReport,
+  KilnInstallSchema,
+} from "@workspace/contracts"
+
+import type { RelayConfig } from "./config.js"
 import { writeFileAtomic } from "./effect/atomic-file.js"
 
 export const PLATFORM_STATE_FORMAT_VERSION = 1
@@ -83,6 +91,11 @@ export const PlatformStateSchema = Schema.Struct({
    * a command run from a recovery container gives Hearth the same.
    */
   relay: Schema.Struct({ host: Schema.String, port: Schema.Number }),
+  /**
+   * How Kiln was installed, for telemetry. Missing from records made before
+   * Kiln kept it, whose method is reported as `unknown`.
+   */
+  install: Schema.optionalKey(KilnInstallSchema),
 })
 
 export type PlatformState = typeof PlatformStateSchema.Type
@@ -146,6 +159,26 @@ export const readPlatformState = Effect.fn("Relay.platform.state.read")(
     )
   }
 )
+
+/**
+ * `kiln.install.*` for a platform Relay's telemetry: how its record says Kiln
+ * was installed, and the proxy it runs in front of Hearth.
+ */
+export function platformInstallAttributes(
+  config: Pick<RelayConfig, "dataDirectory" | "mode" | "platformProxy">
+): Effect.Effect<Record<string, string | boolean>> {
+  if (config.mode !== "platform") return Effect.succeed({})
+  return readPlatformState(config.dataDirectory).pipe(
+    Effect.map((state) =>
+      state
+        ? kilnInstallAttributes(
+            kilnInstallReport(state.install, config.platformProxy)
+          )
+        : {}
+    ),
+    Effect.orElseSucceed(() => ({}))
+  )
+}
 
 export const writePlatformState = Effect.fn("Relay.platform.state.write")(
   function* (dataDirectory: string, state: PlatformState) {
