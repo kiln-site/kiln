@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { it as effectIt } from "@effect/vitest"
-import { Effect, Exit, Fiber } from "effect"
+import { Effect, Exit, Fiber, Metric } from "effect"
 import { beforeEach, describe, expect } from "vite-plus/test"
 
 import { relaySnapshotSchema } from "@workspace/contracts"
@@ -290,6 +290,57 @@ describe("system updates", () => {
       )
   )
 
+  // The Relay reports its updates on every snapshot, and a Relay's own
+  // update finishes after its replacement starts, so the replacement counts
+  // it, once, however often it looks again or restarts.
+  effectIt.effect(
+    "counts a finished update once, across the Relay's replacement and restarts",
+    () =>
+      withTemporaryDataDirectory((dataDirectory) =>
+        Effect.gen(function* () {
+          const manager = yield* Effect.promise(() =>
+            docker.manager({ dataDirectory })
+          )
+          const operation = yield* manager.start({
+            ...relayTarget,
+            version: "0.1.0",
+          })
+          yield* manager.updates()
+          expect(yield* finishedUpdates()).toEqual([])
+
+          const replaced = yield* Effect.promise(() =>
+            docker.manager({ dataDirectory })
+          )
+          yield* replaced.updates()
+          yield* recordOutcome(dataDirectory, {
+            ...operation,
+            error: "The replacement never became healthy",
+            finishedAt: new Date().toISOString(),
+            rolledBack: true,
+            status: "failed",
+          })
+          yield* replaced.updates()
+          yield* replaced.updates()
+          const restarted = yield* Effect.promise(() =>
+            docker.manager({ dataDirectory })
+          )
+          yield* restarted.updates()
+          yield* manager.updates()
+
+          expect(yield* finishedUpdates()).toEqual([
+            {
+              attributes: expect.objectContaining({
+                "kiln.update.component": "relay",
+                "kiln.update.outcome": "rolled_back",
+                "kiln.update.to_version": "0.1.0",
+              }),
+              count: 1,
+            },
+          ])
+        }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()))
+      )
+  )
+
   effectIt.effect("rejects a container labeled for another installation", () =>
     withTemporaryDataDirectory((dataDirectory) =>
       Effect.gen(function* () {
@@ -368,6 +419,19 @@ function withTemporaryDataDirectory<TResult, TError, TRequirements>(
     Effect.promise(() => mkdtemp(join(tmpdir(), "kiln-system-updates-"))),
     use,
     (directory) => Effect.promise(() => removeTemporaryDirectory(directory))
+  )
+}
+
+// What the Relay counted of finished updates, by attributes.
+function finishedUpdates() {
+  return Metric.snapshot.pipe(
+    Effect.map((snapshots) =>
+      snapshots.flatMap((snapshot) =>
+        snapshot.id === "relay.update.finished" && snapshot.type === "Counter"
+          ? [{ attributes: snapshot.attributes, count: snapshot.state.count }]
+          : []
+      )
+    )
   )
 }
 

@@ -148,7 +148,14 @@ answered, learns how each update went from the Relays. Each update carries the
 ID of the browser request that started it, so the Updates dialog finds its own
 updates in the Relays' reports when that request's reply was lost. A Relay finishes an update it
 accepted even if Hearth disconnects. A Relay that goes away mid-update is
-shown updating for up to 15 minutes. Hearth's existing Relay connection state
+shown updating for up to 15 minutes.
+
+The Relay also counts each update it ran in `relay.update.finished`, by
+`kiln.update.component`, `kiln.update.outcome` (`succeeded`, `rolled_back`
+when the helper put the target back as it was, or `failed`), and
+`kiln.update.to_version`. The first Relay process to find an update finished
+counts it and leaves a marker beside its record, so it's counted once: for a
+Relay's own update, by its replacement, or by the Relay put back. Hearth's existing Relay connection state
 continues to mark instances offline while Hearth is unavailable.
 
 A Relay in platform mode updates the Hearth it installed the same way. Its

@@ -24,6 +24,8 @@ interface UpdateOperation {
   installationId?: string
   previousImage: string
   requestedImage: string
+  // The target was put back as it was after its replacement failed.
+  rolledBack?: boolean
   startedAt: string
   status: "failed" | "running" | "succeeded"
   targetContainer: string
@@ -88,6 +90,11 @@ const runRecordedOperationEffect = Effect.fn(
         ...operation,
         error: cause.message,
         finishedAt: new Date().toISOString(),
+        // The replacement failed and its rollback put everything back
+        // (update-container.ts); earlier failures changed nothing.
+        ...(cause.phase === "replace" && cause.rollbackFailures.length === 0
+          ? { rolledBack: true }
+          : {}),
         status: "failed",
       }).pipe(
         Effect.andThen(
@@ -287,6 +294,7 @@ function isUpdateOperation(value: unknown): value is UpdateOperation {
     optionalString(value.installationId) &&
     typeof value.previousImage === "string" &&
     typeof value.requestedImage === "string" &&
+    (value.rolledBack === undefined || typeof value.rolledBack === "boolean") &&
     typeof value.startedAt === "string" &&
     (value.status === "failed" ||
       value.status === "running" ||
