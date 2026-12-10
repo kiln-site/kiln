@@ -1,4 +1,4 @@
-import { otlpTarget } from "@workspace/telemetry"
+import { deploymentEnvironment, otlpTarget } from "@workspace/telemetry"
 import type { OtlpTarget } from "@workspace/telemetry"
 import { Effect, Option } from "effect"
 import { z } from "zod"
@@ -97,8 +97,16 @@ export async function forwardBrowserTelemetry(
     )
   )
 
-  const target = await Effect.runPromise(
-    otlpTarget(signal, telemetryDefaults, startedEnvironment())
+  const environment = startedEnvironment()
+  const [target, environmentName] = await Effect.runPromise(
+    Effect.all([
+      otlpTarget(signal, telemetryDefaults, environment),
+      deploymentEnvironment(
+        import.meta.env.VITE_KILN_RELEASE_BUILD === true,
+        telemetryDefaults,
+        environment
+      ),
+    ])
   )
   const installationId = loadedKilnInstallationId()
   const resource = {
@@ -107,6 +115,10 @@ export async function forwardBrowserTelemetry(
       {
         key: "service.version",
         value: { stringValue: import.meta.env.VITE_KILN_VERSION },
+      },
+      {
+        key: "deployment.environment.name",
+        value: { stringValue: environmentName },
       },
       ...(installationId
         ? [

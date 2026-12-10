@@ -8,7 +8,9 @@
  *   signal is exported only when its variable includes `otlp`. Traces and
  *   logs default to `otlp`; metrics default to off. `none` turns one off.
  * - `OTEL_TRACES_SAMPLER_ARG`: share of traces kept (default 0.05)
- * - `OTEL_RESOURCE_ATTRIBUTES`, e.g. `deployment.environment.name=production`
+ * - `OTEL_RESOURCE_ATTRIBUTES`, e.g. `deployment.environment.name=staging`.
+ *   Without a `deployment.environment.name`, signals report `production`
+ *   from a release build, `test` under Vitest and `development` otherwise.
  *
  * `DO_NOT_TRACK`, the variable many tools share, turns all of it off like
  * `OTEL_SDK_DISABLED=true`.
@@ -40,6 +42,8 @@ import { Otlp, OtlpSerialization } from "effect/observability"
 export interface TelemetryResource {
   readonly serviceName: string
   readonly serviceVersion?: string | undefined
+  /** Built for a release, such as a published image's build. */
+  readonly releaseBuild: boolean
   readonly attributes?: Record<string, unknown> | undefined
 }
 
@@ -87,18 +91,30 @@ export const layer = (
   defaults: TelemetryDefaults = {},
   environment: TelemetryEnvironment = process.env
 ): Layer.Layer<never> =>
-  Layer.effect(Tracer.Tracer, sampledTracer).pipe(
-    Layer.provideMerge(
-      Otlp.layerFromConfig({
-        resource: {
-          ...resource,
-          attributes: { ...runtimeAttributes(), ...resource.attributes },
-        },
-        loggerMergeWithExisting: true,
-      })
-    ),
-    Layer.provide(OtlpSerialization.layerProtobuf),
-    Layer.provide(FetchHttpClient.layer),
+  Layer.unwrap(
+    Effect.map(environmentName(resource.releaseBuild), (environmentName) =>
+      Layer.effect(Tracer.Tracer, sampledTracer).pipe(
+        Layer.provideMerge(
+          Otlp.layerFromConfig({
+            resource: {
+              serviceName: resource.serviceName,
+              serviceVersion: resource.serviceVersion,
+              // Effect puts these over OTEL_RESOURCE_ATTRIBUTES, so the
+              // environment is already the one that variable names, if any.
+              attributes: {
+                ...runtimeAttributes(),
+                "deployment.environment.name": environmentName,
+                ...resource.attributes,
+              },
+            },
+            loggerMergeWithExisting: true,
+          })
+        ),
+        Layer.provide(OtlpSerialization.layerProtobuf),
+        Layer.provide(FetchHttpClient.layer)
+      )
+    )
+  ).pipe(
     Layer.provide(configuration(defaults, environment)),
     Layer.catchCause((cause) => {
       console.error(
@@ -108,6 +124,40 @@ export const layer = (
       return Layer.empty
     })
   )
+
+/**
+ * The `deployment.environment.name` signals report, for those forwarded from
+ * elsewhere such as a browser. It is the one OTEL_RESOURCE_ATTRIBUTES names,
+ * else `production` for a release build, `test` under Vitest and
+ * `development` for anything else, such as `pnpm dev:docker`.
+ */
+export const deploymentEnvironment = (
+  releaseBuild: boolean,
+  defaults: TelemetryDefaults = {},
+  environment: TelemetryEnvironment = process.env
+): Effect.Effect<string> =>
+  environmentName(releaseBuild).pipe(
+    Effect.provide(configuration(defaults, environment)),
+    Effect.orElseSucceed(() => defaultEnvironmentName(releaseBuild))
+  )
+
+const environmentName = (releaseBuild: boolean) =>
+  Config.Record(
+    Schema.StringFromUriComponent,
+    Schema.StringFromUriComponent,
+    "OTEL_RESOURCE_ATTRIBUTES",
+    { trim: true, keepEmptyValues: true }
+  ).pipe(
+    Config.withDefault<Readonly<Record<string, string>>>({}),
+    Config.map(
+      (attributes) =>
+        attributes["deployment.environment.name"]?.trim() ||
+        defaultEnvironmentName(releaseBuild)
+    )
+  )
+
+const defaultEnvironmentName = (releaseBuild: boolean) =>
+  process.env.VITEST ? "test" : releaseBuild ? "production" : "development"
 
 // Which runtime runs the process, by OpenTelemetry's names, so a Relay
 // compiled by Bun can be told from one on Node.

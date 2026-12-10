@@ -5,7 +5,11 @@ import { Headers, HttpTraceContext } from "effect/http"
 
 import { loadOrCreateRelayIdentity } from "./identity.js"
 import { makeRelayStateLayer, RelayStateStore } from "./state.js"
-import { relayBuildCommit, relayBuildVersion } from "../build-info.js"
+import {
+  relayBuildCommit,
+  relayBuildVersion,
+  relayReleaseBuild,
+} from "../build-info.js"
 import { relayStateDatabasePath, type RelayConfig } from "../config.js"
 import { savedInstallationId } from "../installation.js"
 
@@ -45,6 +49,7 @@ export function initializeRelayRuntime(
         {
           serviceName: "relay",
           serviceVersion: relayBuildVersion,
+          releaseBuild: relayReleaseBuild,
           attributes: {
             ...(relayBuildCommit
               ? { "vcs.ref.head.revision": relayBuildCommit }
