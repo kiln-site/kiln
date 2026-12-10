@@ -1164,7 +1164,8 @@ kiln files chmod <id> 755 start.sh
 
 - `delete` takes one or more paths and refuses a folder that isn't empty
   without `--recursive` (`-r`), as a `conflict`. Every path is checked
-  first, so one that fails deletes nothing. It needs
+  first, so a missing path or a folder that isn't empty deletes nothing; after
+  any other error, list what's left before trying again. It needs
   `instance.files.delete`; `mkdir` and `move` need `instance.files.write`,
   and `chmod` needs `instance.sftp.connect` and `instance.files.chmod`.
 - `mkdir` makes the folders above it too, and an existing folder is fine.
@@ -1209,8 +1210,9 @@ An App has two logs:
 - `--deployment`: its latest deployment's build and deploy log.
 
 With neither, it reads the deployment's while one runs (or when the App has
-no services yet), else its first service, as the App's Logs page does; so
-`kiln deploy` then `kiln logs -f` shows the build. Pass one, not both.
+no services yet), else its first service, as the App's Logs page does. To
+follow a build after `kiln deploy`, use `kiln logs <id> --deployment -f`.
+Pass one, not both.
 
 - `--since <when>`: only lines from then on: `30s`, `10m`, `2h`, `1d`, or an
   ISO date and time (local time without a zone).
