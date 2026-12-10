@@ -2283,6 +2283,8 @@ describeMysql("what the CLI API lets a caller change", () => {
               { content: "motd=Hi", path: "server.properties" },
             ],
             [`/instances/${serverId}/sftp`, "GET", undefined],
+            [`/instances/${serverId}/startup`, "PATCH", { variables: {} }],
+            [`/instances/${serverId}/console`, "POST", { command: "list" }],
           ] as const) {
             const refused = yield* askCliApi(path, {
               ...(body === undefined ? {} : { body }),

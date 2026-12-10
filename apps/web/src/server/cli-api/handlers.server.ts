@@ -623,6 +623,12 @@ const gameServer = (id: string, lacking: (subject: string) => string) =>
       : Effect.fail(lacks(target, lacking))
   )
 
+// A game server to change, refused when its Relay failed to create it.
+const changedGameServer = (id: string, lacking: (subject: string) => string) =>
+  Effect.tap(gameServer(id, lacking), (server) =>
+    refuseFailedCreation({ ...server, kind: "server" })
+  )
+
 const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
   handlers
     // Only a game server's files are served over SFTP.
@@ -668,7 +674,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
     // Brick starts from its own defaults plus what's given.
     .handle("startup", ({ params, payload }) =>
       Effect.gen(function* () {
-        const server = yield* gameServer(
+        const server = yield* changedGameServer(
           params.id,
           (subject) => `${subject} has no startup of its own`
         )
@@ -695,7 +701,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
     )
     .handle("console", ({ params, payload }) =>
       Effect.gen(function* () {
-        const server = yield* gameServer(
+        const server = yield* changedGameServer(
           params.id,
           (subject) => `${subject} has no console to send commands to`
         )
