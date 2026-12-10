@@ -15,25 +15,15 @@ import { answer, line, withSteps } from "../output.js"
 import { instanceId } from "../params.js"
 import { expectKind } from "./instances.js"
 
-// `kiln wait <id>` and `kiln watch <id>`, and the kind nouns' own, which
-// are the same with the kind checked: what an instance is doing, as Hearth
-// pushes it. Hearth sends a game server's changes as its Relay reports
-// them, and reads an App, a database or a gateway again every few seconds.
+// `kiln wait <id>` and `kiln watch <id>`, and the kind nouns' own.
 
-// Hearth sends a status at least every 20 seconds; one silent much longer
-// than that has stalled, and is opened again, as is one that ends or
-// breaks off once it has sent something.
+// Hearth sends a heartbeat every ~10s; a watch silent this long has stalled.
 const STALLED_AFTER = Duration.seconds(60)
 const REOPEN_AFTER = Duration.seconds(2)
 
 class WatchEnded extends Schema.TaggedError<WatchEnded>()("WatchEnded", {}) {}
 
-/**
- * What an instance is doing: now, then each change once, until whoever
- * reads it stops. A watch Hearth refuses, as one of an instance that's
- * gone, ends with its refusal; one it can't answer for now, such as while
- * Hearth restarts, is asked for again.
- */
+/** An instance's status now, then each change; reopens a watch that ends or stalls. */
 export const instanceStatuses = (
   id: string
 ): Stream.Stream<CliInstanceStatus, unknown, Hearth> => {
@@ -74,9 +64,6 @@ export const instanceStatuses = (
   )
 }
 
-// A reason the Relay wrote often ends a sentence of its own.
-const sentence = (text: string) => (text.endsWith(".") ? text : `${text}.`)
-
 /** "starting (desired running): Waiting for readiness". */
 export function describeStatus(status: CliInstanceStatus): string {
   const state = status.state ?? "unknown"
@@ -100,17 +87,13 @@ export function describeStatus(status: CliInstanceStatus): string {
 
 export type AwaitedState = "running" | "stopped"
 
-// A failure that ends the wait. A game server that failed while nobody had
-// asked it to run, as one that crashed before, fails a wait for it to run
-// only once it is started and fails again.
+// A game server that failed before anyone asked it to run doesn't end a wait.
 const failedFor = (target: AwaitedState, status: CliInstanceStatus) =>
   status.state === "failed" &&
   (target === "stopped" ||
     status.desiredState === null ||
     status.desiredState === "running")
 
-// How a wait that didn't reach its state ended, carried out of its steps
-// as the failure they show.
 class WaitEnded extends Schema.TaggedError<WaitEnded>()("WaitEnded", {
   status: Schema.NullOr(Schema.Any),
   error: Schema.instanceOf(CliCommandError),
@@ -122,12 +105,7 @@ export interface Waited {
   readonly failure: CliCommandError | undefined
 }
 
-/**
- * Waits until an instance is `target`, within `timeout`, counting only a
- * status `counts` accepts. One that failed instead ends with its reason
- * (exit 1), and one that didn't arrive in time with the last status seen
- * (exit 6). A terminal shows each state as it passes.
- */
+/** Waits for `target`; exit 1 on failure, 6 on timeout. */
 export const awaitState = (
   id: string,
   target: AwaitedState,
@@ -166,7 +144,7 @@ export const awaitState = (
             exitCode: exitCodes.timeout,
             message: `${seen?.name ?? id} wasn't ${target} within ${Duration.format(timeout)}.`,
             detail: seen
-              ? sentence(`It is ${describeStatus(seen)}`)
+              ? `Last seen: ${describeStatus(seen)}`
               : "Hearth said nothing of it.",
           }),
         })
@@ -193,55 +171,11 @@ export const awaitState = (
     )
   )
 
-/**
- * What a person reads of a wait's end: what it reached. A failure says
- * nothing here, since its error already says what it is.
- */
+/** What a wait reached; a failure's error says the rest. */
 export const waitedLines = (target: AwaitedState, waited: Waited): string =>
   waited.status === null || waited.failure
     ? ""
-    : line(`${waited.status.name} is ${target}${partly(target, waited.status)}.`)
-
-// An App runs once any of its containers does, so one that isn't whole says
-// how many are; one that ran once and exited cleanly counts as not running.
-const partly = (target: AwaitedState, status: CliInstanceStatus) =>
-  target === "running" &&
-  status.containers &&
-  status.containers.running < status.containers.total
-    ? `, with ${status.containers.running} of ${status.containers.total} containers running`
-    : ""
-
-/**
- * A deadline from now: how long of `limit` is left, and `effect` run within
- * what's left, failing as `late` says when it isn't done in time. Once no
- * time is left it isn't started, failing as `unstarted` says, `late`
- * unless given: a request that must not be sent after its time.
- */
-export const deadline = (limit: Duration.Duration) =>
-  Effect.map(Clock.currentTimeMillis, (startedAt) => {
-    const remaining = Effect.map(Clock.currentTimeMillis, (now) =>
-      Duration.millis(
-        Math.max(Duration.toMillis(limit) - (now - startedAt), 0)
-      )
-    )
-    const within = <A, E, R>(
-      effect: Effect.Effect<A, E, R>,
-      late: () => CliCommandError,
-      unstarted: () => CliCommandError = late
-    ) =>
-      Effect.flatMap(remaining, (left) =>
-        Duration.isZero(left)
-          ? Effect.fail(unstarted())
-          : Effect.flatMap(
-              Effect.timeoutOption(effect, left),
-              Option.match({
-                onSome: (value) => Effect.succeed(value),
-                onNone: () => Effect.fail(late()),
-              })
-            )
-      )
-    return { remaining, within }
-  })
+    : line(`${waited.status.name} is ${target}.`)
 
 /** How long a wait lasts unless `--timeout` says. */
 export const DEFAULT_WAIT = Duration.minutes(10)
@@ -263,9 +197,7 @@ export const wait = (kind?: InstanceKind) =>
     {
       id: instanceId,
       state: Flag.Literals("state", ["running", "stopped"] as const).pipe(
-        Flag.withDescription(
-          "The state to wait for; a game server is running once its Brick says it's ready"
-        ),
+        Flag.withDescription("running or stopped (default running)"),
         Flag.withDefault("running" as const)
       ),
       timeout: waitTimeoutFlag,
@@ -273,16 +205,8 @@ export const wait = (kind?: InstanceKind) =>
     asking(({ id, state, timeout }) =>
       Effect.gen(function* () {
         const limit = Option.getOrElse(timeout, () => DEFAULT_WAIT)
-        const { remaining, within } = yield* deadline(limit)
-        yield* within(expectKind(id, kind, "wait"), () =>
-          commandError({
-            code: "timeout",
-            exitCode: exitCodes.timeout,
-            message: `Hearth said nothing of ${id} within ${Duration.format(limit)}.`,
-            retryable: true,
-          })
-        )
-        const waited = yield* awaitState(id, state, yield* remaining)
+        yield* expectKind(id, kind, "wait")
+        const waited = yield* awaitState(id, state, limit)
         return answer(
           waited.status,
           () => waitedLines(state, waited),
@@ -298,7 +222,6 @@ export const wait = (kind?: InstanceKind) =>
     )
   )
 
-// When a status came, as a person reads it beside it.
 const clock = (millis: number) => new Date(millis).toTimeString().slice(0, 8)
 
 /** `kiln watch <id>`, and the nouns'. */

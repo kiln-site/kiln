@@ -3,11 +3,11 @@ import {
   type CliInstanceChange,
   type CliInstanceStatus,
 } from "@workspace/contracts"
-import { Duration, Effect, Option, Stdio, Stream } from "effect"
+import { Effect, Option, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { commandError, exitCodes, usageError } from "../errors.js"
+import { commandError, usageError } from "../errors.js"
 import { Json } from "../globals.js"
 import { limitFlags, limitsPatch, readStdin, storageFlag } from "../inputs.js"
 import { aNoun, type InstanceKind } from "../kinds.js"
@@ -17,7 +17,6 @@ import { promptPasswordEffect } from "../password.js"
 import { expectKind } from "./instances.js"
 import {
   awaitState,
-  deadline,
   DEFAULT_WAIT,
   instanceStatuses,
   waitedLines,
@@ -131,44 +130,15 @@ export const power = (kind?: InstanceKind) =>
         if (Option.isSome(timeout) && !wait) {
           return yield* usageError("--timeout goes with --wait.")
         }
-        // The wait's time starts now, and covers asking for the change.
-        const limit = Option.getOrElse(timeout, () => DEFAULT_WAIT)
-        const { remaining, within } = yield* deadline(limit)
-        // Nothing is asked of one Hearth says nothing of in time.
-        const unasked = () =>
-          commandError({
-            code: "timeout",
-            exitCode: exitCodes.timeout,
-            message: `Hearth said nothing of ${id} within ${Duration.format(limit)}, so it wasn't asked to ${action}.`,
-            retryable: true,
-          })
-        const checked = expectKind(id, kind, "power")
-        yield* wait ? within(checked, unasked) : checked
-        // What it was doing before, so that what it does after can be
-        // told from what Hearth last heard before the change.
-        const before = wait
-          ? Option.getOrNull(
-              yield* within(Stream.runHead(instanceStatuses(id)), unasked)
-            )
-          : null
+        yield* expectKind(id, kind, "power")
+        const before =
+          wait && action === "restart"
+            ? Option.getOrNull(yield* Stream.runHead(instanceStatuses(id)))
+            : null
         const { api } = yield* Hearth
-        const asked = api.instances
+        const change = yield* api.instances
           .power({ params: { id }, payload: { action } })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
-        // One asked for and not answered in time may still happen, so it
-        // isn't one to simply ask for again.
-        const change = wait
-          ? yield* within(asked, () =>
-              commandError({
-                code: "timeout",
-                exitCode: exitCodes.timeout,
-                message: `Hearth didn't answer the ${action} of ${id} within ${Duration.format(limit)}.`,
-                detail: `It may still ${action} it; see \`kiln info ${id}\`.`,
-                retryable: false,
-              }),
-              unasked
-            )
-          : yield* asked
         const requested = (changed: CliInstanceChange) =>
           lines([
             `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
@@ -182,8 +152,8 @@ export const power = (kind?: InstanceKind) =>
         const waited = yield* awaitState(
           id,
           target,
-          yield* remaining,
-          afterPower(action, before)
+          Option.getOrElse(timeout, () => DEFAULT_WAIT),
+          afterRestart(before)
         )
         return answer(
           { ...change, status: waited.status },
@@ -196,24 +166,10 @@ export const power = (kind?: InstanceKind) =>
     described(kind, (instance) => `Start, stop, restart or kill ${instance}`)
   )
 
-/**
- * Whether a status is one a power change led to. Hearth holds a game
- * server's state as its Relay last pushed it, which can still be the run
- * before a start or a restart: only a run that started since counts, unless
- * a start found it running already. Every other kind is read from its Relay
- * as it is when asked.
- */
-const afterPower =
-  (action: typeof CliPowerAction.Type, before: CliInstanceStatus | null) =>
-  (status: CliInstanceStatus) =>
-    before === null ||
-    before.startedAt === null ||
-    action === "stop" ||
-    action === "kill" ||
-    // A start finds a run already under way, as one starting, enough.
-    (action === "start" &&
-      (before.state === "running" || before.state === "starting")) ||
-    status.startedAt !== before.startedAt
+// A restart waits for the run it started, not the one before.
+const afterRestart =
+  (before: CliInstanceStatus | null) => (status: CliInstanceStatus) =>
+    before?.startedAt == null || status.startedAt !== before.startedAt
 
 /** `kiln deploy <id>`, and `kiln <kind> deploy`. */
 export const deploy = (kind?: InstanceKind) =>

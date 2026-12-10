@@ -1433,13 +1433,7 @@ export const CliConsoleRequest = Schema.Struct({
 
 export const CliConsoleSent = Schema.Struct({ command: Schema.String })
 
-/**
- * What an instance is doing, as a watch of it sends it: its state, and why,
- * where its kind says. A game server's state is `running` once its Brick
- * says it is ready, as Minecraft's "Done" line does; `startedAt` is when its
- * current run started, so a run that began after a restart is told apart
- * from the one before it. A state of null is one its Relay can't say now.
- */
+/** An instance's status as a watch sends it; a game server is `running` once ready, `state` null when unknown. */
 export const CliInstanceStatus = Schema.Struct({
   kind: Schema.Literals(["server", "app", "database", "gateway"]),
   id: InstanceId,

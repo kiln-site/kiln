@@ -13,8 +13,7 @@ export const exitCodes = {
   unauthenticated: 3,
   forbidden: 4,
   network: 5,
-  // A command that waits, as `kiln wait` does, gave up before what it
-  // waited for happened.
+  // A wait gave up.
   timeout: 6,
   interrupted: 130,
 } as const

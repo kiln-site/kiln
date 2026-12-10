@@ -34,11 +34,7 @@ import {
 } from "@/server/managed-database-access"
 import { readServerWorkspace } from "@/server/relay-snapshots.server"
 
-// What an instance is doing, read again each time it may have changed, for
-// the CLI's `kiln wait` and `kiln watch`. A game server's Relay pushes its
-// changes, so one is read again when Hearth hears of one; an App, a
-// database and a gateway are read from their Relay on demand, so they are
-// read every few seconds, as their pages poll them.
+// An instance's status for `kiln wait`/`watch`: game servers on Relay news, others polled.
 
 /** The kinds a watch follows: each has one state of its own. */
 export type WatchedLocation = InstanceLocation & {
@@ -53,15 +49,12 @@ export const isWatched = (
   target.kind === "database" ||
   target.kind === "gateway"
 
-// How often what isn't pushed is read again, and how often a game server is
-// read even without news of it, which also sees a lost permission.
+// How often what isn't pushed is read, and a game server without news of it.
 const POLL_INTERVAL = "2 seconds"
 const SERVER_RECHECK_INTERVAL = "15 seconds"
-// A status that hasn't changed is sent again on the first read this long
-// after the last, so the CLI can tell a quiet stream from a stalled one.
+// An unchanged status is sent again this often, so the CLI can tell quiet from stalled.
 const HEARTBEAT_MS = 10_000
-// One watch runs no longer than this; the CLI opens another, which
-// authenticates its credential again.
+// The CLI opens another after this, which authenticates again.
 const WATCH_LIFETIME = "5 minutes"
 
 const unreachable = "Its Relay is unreachable"
@@ -75,11 +68,7 @@ const quiet = {
   containers: null,
 }
 
-/**
- * What one instance a person may read is doing now. One they may no longer
- * read is not found, as one that's gone. An App's or a database's name is
- * looked up once per watch, in `names`, rather than on every read.
- */
+/** An instance's status now, not found once unreadable; `names` caches App and database names per watch. */
 const readInstanceStatus = Effect.fn("Instances.status")(function* (
   user: AuthenticatedUser,
   id: string,
@@ -96,8 +85,7 @@ const readInstanceStatus = Effect.fn("Instances.status")(function* (
         workspace.status === "found" ? workspace.snapshot.instances[0] : null
       if (!server) return yield* notFound
       const connected = server.relayStatus === "connected"
-      // One its Relay failed to create has failed for good, whatever it
-      // was asked to do, and says why where its creation is kept.
+      // One its Relay failed to create has failed for good.
       const creation =
         server.provisioning?.phase === "failed" ? server.provisioning : null
       return {
@@ -182,8 +170,7 @@ const readInstanceStatus = Effect.fn("Instances.status")(function* (
         reason: relayDatabase ? relayDatabase.status : unreachable,
       } satisfies CliInstanceStatus
     }
-    // Read from its own Relay alone, which the Relay calls a tunnel: one it
-    // can't be asked of is unknown rather than gone.
+    // Unknown, not gone, while its Relay can't say.
     case "gateway": {
       const stacks = yield* promiseEffect(async () =>
         tunnelsSchema.parse(
@@ -224,9 +211,7 @@ const runtimeOf = (detail: {
   readonly value: { readonly observation: { readonly runtime: string | null } }
 }) => detail.value.observation.runtime
 
-// Whether Hearth heard something that may change a game server's status:
-// its Relay's news of it, the Relay coming or going, or a change of
-// someone's access.
+// Whether an event may change a game server's status.
 const concernsServer =
   (target: WatchedLocation) => (event: RealtimeSourceEvent) => {
     switch (event.type) {
@@ -271,19 +256,12 @@ const serverNews = (target: WatchedLocation) =>
     { bufferSize: 1, strategy: "sliding" }
   )
 
-/**
- * What a watched instance is doing: now, then each time that changes, and
- * the same again at least every 20 seconds while it doesn't. It ends when the
- * instance goes or the person may no longer read it, and after five
- * minutes; a read that fails meanwhile, such as while its Relay is away, is
- * skipped.
- */
+/** Status now and on each change, heartbeat every ~10s, ends when gone or after 5 minutes. */
 export const watchInstanceStatus = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
   target: WatchedLocation
 ) {
-  // What its reads take, from the request that asked: the stream runs on
-  // after the handler has answered.
+  // The stream outlives the handler, so it keeps the request's context.
   const context = yield* Effect.context<Database | InstanceDirectory>()
   const wakes =
     target.kind === "server"

@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Duration, Effect, Fiber, Layer, Sink, Stdio, Stream } from "effect"
+import { Effect, Fiber, Layer, Sink, Stdio, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import {
   HttpClient,
@@ -14,12 +14,8 @@ import {
 import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import { runCli } from "./cli.js"
-import { deadline } from "./commands/watch.js"
-import { commandError } from "./errors.js"
 
-// Commands that wait on what Hearth streams: when they stop, how they exit,
-// and what they count. Each runs the real command line against a stand-in
-// for Hearth that streams as the test says.
+// The waiting commands, run against a stand-in Hearth that streams as each test says.
 
 const TOKEN = "kiln_cli_secret-token-for-tests"
 const HEARTH = "https://hearth.example.test"
@@ -62,8 +58,6 @@ const streamed = () => {
 type Reply =
   | { readonly status: number; readonly body: unknown }
   | { readonly stream: ReadableStream<Uint8Array> }
-  // Hearth never answers.
-  | { readonly stalls: true }
 
 /** Runs `kiln <args>` against Hearth answering each request with `answer`. */
 const kiln = (
@@ -73,7 +67,6 @@ const kiln = (
   Effect.gen(function* () {
     const http = HttpClient.make((request) => {
       const reply = answer(request)
-      if ("stalls" in reply) return Effect.never
       return Effect.succeed(
         HttpClientResponse.fromWeb(
           request,
@@ -159,8 +152,7 @@ const notFound = {
 }
 
 describe("kiln wait", () => {
-  // A game server that failed before anyone started it doesn't end the
-  // wait; one that fails once it's asked to run does, with its reason.
+  // A failure before anyone asked it to run doesn't end the wait.
   it.effect("ends on the state it waits for, or a failure on the way", () =>
     Effect.gen(function* () {
       const watch = (statuses: ReadonlyArray<unknown>) => {
@@ -206,8 +198,6 @@ describe("kiln wait", () => {
     })
   )
 
-  // A watch that ends is opened again; one Hearth refuses, as one of an
-  // instance that's gone, ends the wait.
   it.effect("opens a watch that ended again, until Hearth refuses it", () =>
     Effect.gen(function* () {
       let opened = 0
@@ -241,8 +231,6 @@ describe("kiln wait", () => {
 })
 
 describe("kiln power --wait", () => {
-  // Hearth can still hold the run before the restart: only the run that
-  // started since counts.
   it.effect("waits for the run a restart started, not the one before", () =>
     Effect.gen(function* () {
       const before = "2026-12-09T10:00:00.000Z"
@@ -285,86 +273,6 @@ describe("kiln power --wait", () => {
   )
 })
 
-describe("a wait's --timeout", () => {
-  // Telling what the instance is comes first, and counts: nothing is asked
-  // of one Hearth says nothing of in time.
-  it.effect("covers telling what the instance is, and nothing is sent once it passes", () =>
-    Effect.gen(function* () {
-      for (const args of [
-        ["server", "wait", ID, "--timeout", "1s"],
-        ["server", "power", ID, "start", "--wait", "--timeout", "1s"],
-        ["server", "console", ID, "list", "--wait", "--timeout", "1s"],
-      ]) {
-        const methods: Array<string> = []
-        const result = yield* kilnOverTime(args, (request) => {
-          methods.push(request.method)
-          return { stalls: true }
-        })
-        assert.strictEqual(result.exitCode, 6, `${args.join(" ")}: ${result.stderr}`)
-        assert.notInclude(methods, "POST", args.join(" "))
-      }
-    })
-  )
-
-  // A step that finished just as the time ran out leaves none to send in.
-  it.effect("starts nothing once no time is left", () =>
-    Effect.gen(function* () {
-      const { within } = yield* deadline(Duration.seconds(1))
-      yield* TestClock.adjust("1 second")
-      let sent = false
-      const refused = yield* within(
-        Effect.sync(() => {
-          sent = true
-        }),
-        () => commandError({ code: "timeout", message: "may have been sent" }),
-        () => commandError({ code: "timeout", message: "wasn't sent" })
-      ).pipe(Effect.flip)
-      assert.strictEqual(refused.message, "wasn't sent")
-      assert.isFalse(sent)
-    })
-  )
-})
-
-describe("kiln power start --wait", () => {
-  // A start that finds a run already under way waits for that one.
-  it.effect("takes a run that was already starting", () =>
-    Effect.gen(function* () {
-      const started = "2026-12-09T10:00:00.000Z"
-      let watches = 0
-      const result = yield* kiln(
-        ["power", ID, "start", "--wait", "--json"],
-        (request) => {
-          if (pathOf(request) === `/instances/${ID}/power`) {
-            return {
-              status: 200,
-              body: {
-                kind: "server",
-                id: ID,
-                name: "Survival",
-                state: "starting",
-                desiredState: "running",
-              },
-            }
-          }
-          watches += 1
-          const answer = streamed()
-          answer.send(
-            ...(watches === 1
-              ? [status({ state: "starting", startedAt: started })]
-              : [
-                  status({ state: "starting", startedAt: started }),
-                  status({ startedAt: started }),
-                ])
-          )
-          return { stream: answer.body }
-        }
-      )
-      assert.strictEqual(result.exitCode, 0, result.stderr)
-      assert.strictEqual(JSON.parse(result.stdout).status.state, "running")
-    })
-  )
-})
-
 describe("kiln console --wait", () => {
   const logLine = (text: string) => ({
     timestamp: "2026-12-09T10:00:00.000Z",
@@ -372,8 +280,7 @@ describe("kiln console --wait", () => {
     text,
   })
 
-  // A console that answers the command only to whoever follows it when
-  // the command arrives, as a Relay's does, then stays open.
+  // Like a Relay's, it answers only those following when the command arrives.
   const relayConsole = () => {
     const followers: Array<ReturnType<typeof streamed>> = []
     return {

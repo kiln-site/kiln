@@ -194,11 +194,7 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
     payload: CliDeleteRequest,
     success: CliDeleted,
   }).middleware(CliChanges),
-  // What it is doing now, then again each time that changes, until the
-  // caller hangs up. One that hasn't changed is sent again at least every
-  // 20 seconds, so a stream that stalls can be told from one with nothing
-  // to say. It ends when the instance goes, or the caller may no longer
-  // read it, and after a few minutes: the CLI opens another.
+  // An instance's status now and on each change (heartbeat while idle); ends when it goes, or after a few minutes.
   HttpApiEndpoint.get("watch", "/instances/:id/watch", {
     params: instance,
     success: HttpApiSchema.StreamNdjson({

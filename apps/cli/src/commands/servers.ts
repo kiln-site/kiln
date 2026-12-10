@@ -243,10 +243,7 @@ const CONSOLE_INPUT_BYTES = 64 * 1024
 const QUIET_FOR = Duration.seconds(2)
 const REPLY_TIMEOUT = Duration.seconds(30)
 
-/**
- * `kiln console <id> [command] [--wait] [--quiet-for] [--until]
- * [--timeout]`, and `kiln server console`.
- */
+/** `kiln console`, and `kiln server console`. */
 export const consoleCommand = (kind?: "server") =>
   Command.make(
     "console",
@@ -260,7 +257,7 @@ export const consoleCommand = (kind?: "server") =>
       ),
       wait: Flag.Boolean("wait").pipe(
         Flag.withDescription(
-          "Print the console lines that follow the command, then exit; they're the server's whole console, so other activity can show up among them"
+          "Print the console lines that follow the command, then exit"
         ),
         Flag.withoutNegation,
         Flag.withDefault(false)
@@ -311,13 +308,10 @@ export const consoleCommand = (kind?: "server") =>
               Option.isSome(input.timeout)
             const pattern = until === null ? null : yield* untilPattern(until)
             if (waits) {
-              // It checks the kind within its --timeout.
               return consoleReply(
                 input.id,
                 command,
                 {
-                  // A line to wait for is waited for however quiet it gets,
-                  // unless --quiet-for says otherwise.
                   quietFor: Option.getOrElse(input.quietFor, () =>
                     pattern === null ? QUIET_FOR : null
                   ),
@@ -339,7 +333,6 @@ export const consoleCommand = (kind?: "server") =>
       )(input)
   ).pipe(Command.withDescription("Send a command to a game server's console"))
 
-// What --until takes: a regular expression, as JavaScript reads one.
 const untilPattern = (source: string) =>
   Effect.try({
     try: () => new RegExp(source),
