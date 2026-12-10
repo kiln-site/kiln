@@ -17,8 +17,9 @@ Kiln version on every answer there (the `kiln-version` header,
 `kilnVersionHeader` in contracts), and when a request fails as such a
 difference makes one fail (an answer the CLI can't read, a request Hearth
 refuses as invalid, an endpoint not found) the CLI's error hint names both
-versions and which to update: `kiln update` when Hearth is newer. A
-development build of Hearth names no version.
+versions and which to update: `kiln update` when Hearth is newer on the
+CLI's channel (stable or nightly), the CLI of Hearth's version when the
+channels differ. A development build of Hearth names no version.
 
 ## Signing in
 

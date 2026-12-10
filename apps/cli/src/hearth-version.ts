@@ -1,5 +1,6 @@
 import {
   compareKilnReleaseVersions,
+  isKilnNightlyVersion,
   isKilnReleaseVersion,
   kilnVersionHeader,
 } from "@workspace/contracts"
@@ -93,14 +94,19 @@ export const withVersionHint = (error: CliCommandError) =>
   )
 
 function versionHint(hearth: string): string | null {
-  switch (compareKilnReleaseVersions(cliVersion, hearth)) {
-    case 0:
-      return null
-    case -1:
-      return `Hearth runs Kiln ${hearth}, newer than this CLI (${cliVersion}). Run \`kiln update\`.`
-    case 1:
-      return `This CLI (${cliVersion}) is newer than Hearth, which runs Kiln ${hearth}. Update Hearth, or use the CLI of its version.`
-    default:
-      return `Hearth runs Kiln ${hearth}, and this CLI is ${cliVersion}. Use the CLI of Hearth's version.`
+  const order = compareKilnReleaseVersions(cliVersion, hearth)
+  if (order === 0) return null
+  // The error may have another cause, such as a mistyped ID.
+  const versions = `Hearth runs Kiln ${hearth} and this CLI is ${cliVersion}, which may be why.`
+  // `kiln update` keeps to the CLI's channel, stable or nightly.
+  if (
+    order === -1 &&
+    isKilnNightlyVersion(cliVersion) === isKilnNightlyVersion(hearth)
+  ) {
+    return `${versions} Run \`kiln update\`.`
   }
+  if (order === 1) {
+    return `${versions} Update Hearth, or install the CLI of its version.`
+  }
+  return `${versions} Install the CLI of Hearth's version.`
 }
