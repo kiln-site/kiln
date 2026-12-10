@@ -11,8 +11,36 @@ const unitMillis = {
   h: 3_600_000,
   d: 86_400_000,
 } as const
-// An ISO date, with or without its time; one without a zone is local.
-const isoDate = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/u
+// An ISO date and time with its zone, read as it says.
+const zonedDate = /^\d{4}-\d{2}-\d{2}[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/u
+// One without a zone, or a date alone, is the CLI's local time.
+const localDate =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?$/u
+
+const localTime = (value: string): Option.Option<DateTime.Utc> => {
+  const parts = localDate.exec(value)
+  if (!parts) return Option.none()
+  const [year, month, day, hour, minute, second, millis] = parts
+    .slice(1)
+    .map((part) => Number(part ?? 0)) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
+  const date = new Date(year, month - 1, day, hour, minute, second, millis)
+  // A day or month that doesn't exist rolls over, and isn't taken.
+  return date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day &&
+    date.getHours() === hour &&
+    date.getMinutes() === minute
+    ? Option.some(DateTime.makeUnsafe(date.getTime()))
+    : Option.none()
+}
 
 // When `value` says, as of `now`: that long ago, or that date and time.
 const sinceTime = (
@@ -31,9 +59,9 @@ const sinceTime = (
       )
     )
   }
-  return isoDate.test(value)
+  return zonedDate.test(value)
     ? Option.map(DateTime.make(value), DateTime.toUtc)
-    : Option.none()
+    : localTime(value)
 }
 
 /** Only lines from a time on: a while ago, or a date and time. */
