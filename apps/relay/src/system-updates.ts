@@ -274,10 +274,15 @@ export class SystemUpdateManager {
 
   /** The channel the Relay's own container follows, for its telemetry. */
   ownUpdateChannel(): Effect.Effect<RelayUpdateChannel> {
-    return inspectContainerEffect(this.#engine, hostname()).pipe(
-      Effect.flatMap((inspected) =>
-        this.#identity().pipe(
-          Effect.map((installation) =>
+    // The container the Relay resolved for itself, which a custom hostname
+    // doesn't hide; its hostname when it couldn't tell.
+    return this.#identity().pipe(
+      Effect.flatMap((installation) =>
+        inspectContainerEffect(
+          this.#engine,
+          installation.ownContainerId ?? hostname()
+        ).pipe(
+          Effect.map((inspected) =>
             updateChannel(inspected, installation, this.#gitRepository)
           )
         )
