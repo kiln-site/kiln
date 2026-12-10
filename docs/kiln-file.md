@@ -127,14 +127,17 @@ Each is a web route as the Add Route dialog saves one, by the same fields:
 | `httpsRedirect` | Whether plain HTTP redirects to HTTPS           | `true`           |
 | `stripPrefix`   | Whether its path is stripped                    | `true`           |
 | `name`          | A label                                         | None             |
-| `redirect`      | `{ to }`, for a route that sends people on      | None             |
+| `redirect`      | `{ to, permanent?, preservePath? }`, see below  | None             |
 | `proxied`       | The dialog's "Proxy through Cloudflare"         | `false`          |
 | `primary`       | Whether it is the App's primary address         | `false`          |
 
 They are checked by the rules a save from that dialog is, and saved the
 same way, so what the dialog would refuse a file is refused for when it is
 read: `www: redirect` on `acme.com` takes `www.acme.com` too, so a second
-route for that name is refused. A route that redirects has no port.
+route for that name is refused. A route that redirects has no port: it
+sends people to `to` (an `http` or `https` URL), with a 301 unless
+`permanent: false` says 302, and with the request's path and query kept
+unless `preservePath: false`.
 
 `proxied` is the dialog's switch, for every name of the route, its www name
 too. Cloudflare's proxy is a name's, so two routes of one name that say
