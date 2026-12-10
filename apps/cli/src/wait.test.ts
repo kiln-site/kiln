@@ -271,6 +271,27 @@ describe("kiln power --wait", () => {
       assert.strictEqual(printed.status.startedAt, after)
     })
   )
+
+  // A tunnel has no state to wait for: nothing is sent to its gateways.
+  it.effect("refuses a tunnel before sending it anything", () =>
+    Effect.gen(function* () {
+      const methods: Array<string> = []
+      const result = yield* kiln(["power", ID, "stop", "--wait"], (request) => {
+        methods.push(request.method)
+        return {
+          status: 400,
+          body: {
+            _tag: "CliInvalid",
+            message:
+              "The tunnel has no state of its own; watch one of its gateways.",
+            retryable: false,
+          },
+        }
+      })
+      assert.notStrictEqual(result.exitCode, 0)
+      assert.notInclude(methods, "POST")
+    })
+  )
 })
 
 describe("kiln console --wait", () => {

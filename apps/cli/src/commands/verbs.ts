@@ -131,10 +131,11 @@ export const power = (kind?: InstanceKind) =>
           return yield* usageError("--timeout goes with --wait.")
         }
         yield* expectKind(id, kind, "power")
-        const before =
-          wait && action === "restart"
-            ? Option.getOrNull(yield* Stream.runHead(instanceStatuses(id)))
-            : null
+        // Read before anything is sent: a tunnel, which has no state of its
+        // own, is refused here rather than after its gateways changed.
+        const before = wait
+          ? Option.getOrNull(yield* Stream.runHead(instanceStatuses(id)))
+          : null
         const { api } = yield* Hearth
         const change = yield* api.instances
           .power({ params: { id }, payload: { action } })
@@ -153,7 +154,7 @@ export const power = (kind?: InstanceKind) =>
           id,
           target,
           Option.getOrElse(timeout, () => DEFAULT_WAIT),
-          afterRestart(before)
+          afterRestart(action === "restart" ? before : null)
         )
         return answer(
           { ...change, status: waited.status },
