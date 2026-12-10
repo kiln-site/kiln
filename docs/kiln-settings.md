@@ -22,7 +22,8 @@ setting cleared on the page stays cleared.
 
 `DO_NOT_TRACK` is the exception. It isn't a setting: set to anything but `0`
 or `false` in a container's environment, it turns that container's telemetry
-off, as `OTEL_SDK_DISABLED=true` does, whatever the table says.
+off, as `OTEL_SDK_DISABLED=true` does, whatever the table says. See
+[Telemetry](telemetry.md) for what Kiln sends.
 
 Importing a Kiln export replaces the table with the export's. Hearth reads it
 again and sends it to its Relays.

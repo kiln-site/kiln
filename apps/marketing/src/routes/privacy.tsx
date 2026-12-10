@@ -12,7 +12,7 @@ export const Route = createFileRoute("/privacy")({
   head: ({ matches }) =>
     pageHead({
       description:
-        "What Hearth, Kiln's web panel, handles, how it's used, and who to contact about your data.",
+        "What Hearth, Kiln's web panel, handles, what telemetry Kiln sends QuartzDev, how to turn it off, and who to contact about your data.",
       matches,
       path: "/privacy",
       title: "Privacy Policy | Kiln",
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/privacy")({
 
 function PrivacyRoute() {
   return (
-    <LegalPage title="Privacy Policy" updated="October 22, 2026">
+    <LegalPage title="Privacy Policy" updated="December 9, 2026">
       <LegalSection title="What Hearth handles">
         <p>
           Hearth processes the information needed to authenticate users and
@@ -63,6 +63,66 @@ function PrivacyRoute() {
         </p>
       </LegalSection>
 
+      <LegalSection title="Telemetry from Kiln installations">
+        <p>
+          Official Kiln images and the install script send anonymous operational
+          telemetry to QuartzDev by default. It goes to an observability stack
+          QuartzDev runs itself, not to a third-party analytics service, and
+          helps us find errors and see how Kiln is used. It includes:
+        </p>
+        <LegalList>
+          <li>
+            a random installation ID, Kiln’s version, its runtime, and whether
+            it is a production, development, or test deployment;
+          </li>
+          <li>
+            how Kiln was installed and proxied, and each Relay’s operating
+            system, CPU architecture, Docker version and edition, bucketed CPU
+            count and memory, and the name given to it in Hearth;
+          </li>
+          <li>
+            error reports with their messages and stack traces, sampled traces
+            of operations, and resource usage metrics;
+          </li>
+          <li>
+            update outcomes and channels, and periodic counts of Relays, users,
+            and instances of each kind, which features are on, which catalog
+            Bricks are used (custom Bricks only as “custom”), and setup
+            milestones; and
+          </li>
+          <li>
+            the install script’s progress (each step it finishes, the step it
+            stopped at, or that it finished) with the operating system,
+            architecture, options chosen, script version, a random ID for that
+            run, and the installation ID once there is one.
+          </li>
+        </LegalList>
+        <p>
+          We do not intentionally collect names, email addresses, hostnames,
+          domains, IP addresses, file paths, setting values, custom Brick names,
+          file contents, console output, or other free text, apart from a
+          Relay’s name. Error messages and traces can occasionally contain such
+          details, and we work to keep them out. kiln.site counts install script
+          downloads by client type, such as curl or a browser, without storing
+          IP addresses.
+        </p>
+        <p>
+          To turn telemetry off, set{" "}
+          <code className="font-mono">DO_NOT_TRACK=1</code> or{" "}
+          <code className="font-mono">OTEL_SDK_DISABLED=true</code>, run the
+          install script with <code className="font-mono">--no-telemetry</code>,
+          or point{" "}
+          <code className="font-mono">OTEL_EXPORTER_OTLP_ENDPOINT</code> at your
+          own collector. Telemetry is kept for 90 days. Kiln built from source,
+          and other distributions of it, send nothing to QuartzDev unless
+          configured to. See the{" "}
+          <a href="https://github.com/kiln-site/kiln/blob/main/docs/telemetry.md">
+            telemetry reference
+          </a>{" "}
+          for every detail.
+        </p>
+      </LegalSection>
+
       <LegalSection title="Cookies, retention, and security">
         <p>
           Hearth uses essential session cookies and a small preference cookie;
@@ -74,16 +134,18 @@ function PrivacyRoute() {
         </p>
         <p>
           This website uses self-hosted, cookieless web analytics to count page
-          visits. It does not set tracking cookies.
+          visits and copies of the install command. It does not set tracking
+          cookies.
         </p>
       </LegalSection>
 
       <LegalSection title="Your choices">
         <p>
           You can stop using Hearth, remove connected Relays through an
-          authorized administrator, and avoid optional sharing such as mclo.gs
-          uploads. For account or data requests, email QuartzDev at{" "}
-          <ContactEmail />. If someone else runs your panel, contact them too.
+          authorized administrator, turn off telemetry, and avoid optional
+          sharing such as mclo.gs uploads. For account or data requests, email
+          QuartzDev at <ContactEmail />. If someone else runs your panel,
+          contact them too.
         </p>
       </LegalSection>
 

@@ -69,6 +69,11 @@ is when it can't), then prints the installation's status and setup link.
 `--env` and `--data-volume` change nothing then, and it says so: to change a
 setting, recreate the container.
 
+The installer and Kiln send anonymous telemetry to QuartzDev by default.
+`--no-telemetry` stops the installer's own, and `--env DO_NOT_TRACK=1` stops
+Kiln's on that machine; see [Telemetry](telemetry.md) for what's sent and the
+other ways to stop it.
+
 The script runs one container, `kiln-relay`, on the `kiln-relay-data`
 volume, with the machine's filesystem mounted at `/host` so the Relay's
 Files page can browse and edit it. Anyone with `relay.files.write` on that
