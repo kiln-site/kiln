@@ -379,7 +379,7 @@ export const kilnSettings: ReadonlyArray<KilnSetting> = [
   ),
   telemetry("OTEL_RESOURCE_ATTRIBUTES", pairs, {
     description:
-      "Attributes added to everything exported, such as deployment.environment.name=production.",
+      "Attributes added to everything exported, such as deployment.environment.name=staging, which replaces the production default.",
     kind: "text",
   }),
 ]

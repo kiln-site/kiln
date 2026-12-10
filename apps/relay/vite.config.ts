@@ -26,6 +26,11 @@ export default defineConfig({
     define: {
       "import.meta.env.KILN_BUILD_SHA": JSON.stringify(buildCommit),
       "import.meta.env.KILN_VERSION": JSON.stringify(buildVersion),
+      // Release images pass their version; local builds report the bare
+      // release line instead.
+      "import.meta.env.KILN_RELEASE_BUILD": JSON.stringify(
+        Boolean(process.env.KILN_VERSION?.trim())
+      ),
       // Kept out of import.meta.env, matching Hearth, where that object
       // reaches browser bundles.
       __KILN_TELEMETRY_DEFAULTS__: JSON.stringify(
