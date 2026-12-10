@@ -368,7 +368,10 @@ function connectEffect(session: KilnSession, connection: typeof CliSftp.Type) {
       client.on("error", ignoreError)
       resume(Effect.succeed(client))
     }
-    const fail = (cause: Error) => {
+    const fail = (
+      cause: Error,
+      reason = connectionReason(cause, hostKeyRejected)
+    ) => {
       if (settled) return
       settled = true
       removePendingListeners()
@@ -380,17 +383,27 @@ function connectEffect(session: KilnSession, connection: typeof CliSftp.Type) {
             cause,
             host: connection.host,
             port: connection.port,
-            reason: connectionReason(cause, hostKeyRejected),
+            reason,
           })
         )
       )
     }
+    const failed = (cause: Error) => fail(cause)
+    // A server can close the connection before signing in without an
+    // error, which also stops ssh2's own timeout.
+    const closed = () =>
+      fail(
+        new Error("The SFTP server closed the connection before signing in."),
+        hostKeyRejected ? "host_key_mismatch" : "closed"
+      )
     const ignoreError = () => undefined
     const removePendingListeners = () => {
-      client.off("error", fail)
+      client.off("error", failed)
+      client.off("close", closed)
       client.off("ready", ready)
     }
-    client.once("error", fail)
+    client.once("error", failed)
+    client.once("close", closed)
     client.once("ready", ready)
     client.connect({
       host: connection.host,
