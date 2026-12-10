@@ -181,12 +181,13 @@ export type TelemetryDefaults = Readonly<Record<string, string | undefined>>
 export type TelemetryEnvironment = Readonly<Record<string, string | undefined>>
 
 /**
- * Where to forward a signal received from elsewhere, such as a browser, using
- * the same OTEL_* configuration as `layer`. None when the signal is disabled
- * or the configuration is invalid.
+ * Where a signal goes, using the same OTEL_* configuration as `layer`: for
+ * forwarding one received from elsewhere, such as a browser, or for skipping
+ * work whose only use is a signal that isn't exported. None when the signal
+ * is disabled or the configuration is invalid.
  */
 export const otlpTarget = (
-  signal: "logs" | "traces",
+  signal: "logs" | "metrics" | "traces",
   defaults: TelemetryDefaults = {},
   environment: TelemetryEnvironment = process.env
 ): Effect.Effect<Option.Option<OtlpTarget>> => {

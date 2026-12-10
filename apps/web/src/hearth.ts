@@ -74,6 +74,10 @@ import {
   stopSecurityScans,
 } from "./lib/security-scans.server"
 import { startHearthMetrics, stopHearthMetrics } from "./lib/hearth-metrics"
+import {
+  startInstallationUsage,
+  stopInstallationUsage,
+} from "./lib/installation-usage.server"
 import { startRelayMetrics, stopRelayMetrics } from "./lib/relay-metrics"
 import { relayPassthroughUsages } from "./lib/relay-passthrough-limits.server"
 import { realtimeSubscriptions } from "./lib/realtime-source.server"
@@ -102,6 +106,7 @@ startInstanceUpdateChecks()
 startIconDetection()
 startSecurityScans()
 startRelayMetrics(relayConnectionsCapacity, relayPassthroughUsages)
+startInstallationUsage()
 startHearthMetrics(() => {
   const relays = relayConnectionEntries()
   const desktop = desktopSessionUsage()
@@ -251,6 +256,7 @@ export function shutdownHearth(): Promise<void> {
     stopSecurityScans(),
     stopRelayMetrics(),
     stopHearthMetrics(),
+    stopInstallationUsage(),
     stopScheduleDeliveries(),
   ])
     .then(() => Effect.runPromise(stopWarmCacheRefreshes))

@@ -5,7 +5,7 @@ import { forkAppWorker, reportAppError } from "@/effect/runtime"
 
 const passes = Metric.counter("hearth.worker.passes", {
   description:
-    "Passes a Hearth background worker made over its queue, by whether it found work",
+    "Passes a Hearth background worker made, by whether it found work",
   attributes: { unit: "{pass}" },
   incremental: true,
 })
@@ -15,6 +15,20 @@ export type PollingWorkerName =
   | "Domains.dns"
   | "Instances.postProvision"
   | "Notifications.push"
+
+/** Hearth's workers whose passes `hearth.worker.passes` counts. */
+export type HearthWorkerName = PollingWorkerName | "Installation.usage"
+
+/** Counts one pass of a Hearth worker, by what it found. */
+export function countWorkerPass(
+  name: HearthWorkerName,
+  outcome: WorkerPass["outcome"] | "failed"
+) {
+  return Metric.update(
+    Metric.withAttributes(passes, { "hearth.worker": name, outcome }),
+    1
+  )
+}
 
 /**
  * What a pass found: due jobs it worked through, or none, with when the next
@@ -76,10 +90,7 @@ export function startPollingWorker(
   const previous = worker.fiber
   let lastFailure: string | null = null
   const count = (outcome: WorkerPass["outcome"] | "failed") =>
-    Metric.update(
-      Metric.withAttributes(passes, { "hearth.worker": name, outcome }),
-      1
-    )
+    countWorkerPass(name, outcome)
   const runPass = promiseEffect(pass).pipe(
     Effect.tap((result) => {
       lastFailure = null

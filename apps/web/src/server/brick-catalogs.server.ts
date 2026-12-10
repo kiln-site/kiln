@@ -3,8 +3,11 @@ import {
   brickShownReference,
   brickSourceLineage,
   kilnBrickNamespace,
+  kilnGitRepositorySlug,
   type RelayCatalog,
 } from "@workspace/contracts"
+
+import { verifiedBrickPath } from "@/components/brick-trust"
 
 import {
   deleteBrickCatalogEffect,
@@ -359,6 +362,29 @@ export async function defaultBrickCatalog() {
       ? { catalogUrl: new URL(catalog.source) }
       : {}),
   })
+}
+
+/**
+ * The Bricks Kiln's own repository publishes in its catalog: each one's ID,
+ * by where its recipe is there (`verifiedBrickPath`). Null while the catalog
+ * can't be loaded.
+ */
+export async function officialBricks(): Promise<ReadonlyMap<
+  string,
+  string
+> | null> {
+  const catalog = await recoverPromise(
+    () => loadDefaultCatalog(),
+    () => null
+  )
+  if (!catalog) return null
+  const repository = kilnGitRepositorySlug(kilnGitRepository())
+  const bricks = new Map<string, string>()
+  for (const brick of catalog.snapshot.bricks) {
+    const path = verifiedBrickPath(brick.source, repository)
+    if (path) bricks.set(path, brick.metadata.id)
+  }
+  return bricks
 }
 
 export async function visibleBrickCatalogs(user: AuthenticatedUser) {
