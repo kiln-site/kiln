@@ -450,12 +450,12 @@ const deleteFiles = Command.make(
           // CLI's flag for it, so the CLI does.
           Effect.catchTag("CliConflict", (refusal) =>
             Effect.fail(
-              recursive || refusal.retryable
-                ? toCommandError(refusal)
-                : commandError({
+              refusal.reason === "directory_not_empty"
+                ? commandError({
                     ...toCommandError(refusal),
                     hint: "To delete a folder with everything in it, add --recursive (-r).",
                   })
+                : toCommandError(refusal)
             )
           )
         )

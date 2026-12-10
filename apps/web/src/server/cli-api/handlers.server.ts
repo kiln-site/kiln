@@ -1562,6 +1562,16 @@ const volumeFilesOf = (
       name,
       options
     )
+    // Its files open in the Relay's host files, where a link a container
+    // left in it can lead out of it, and where a restore of it doesn't
+    // wait: only an App's, opened as the volume itself, are changed.
+    if (holder === "relay" && options.changing) {
+      return yield* new CliInvalid({
+        message:
+          "A Relay's volume can be read here, not changed. Name it among the ID of an App that uses it, or change it in Hearth.",
+        retryable: false,
+      })
+    }
     // Only a Relay's readers are told where it's mounted.
     const mountpoint = holder === "relay" ? volume.mountpoint : ""
     if (!filesAvailable || mountpoint === null) {
@@ -1572,16 +1582,6 @@ const volumeFilesOf = (
       })
     }
     if (holder === "relay") {
-      // Its files open in the Relay's host files, where a link a container
-      // left in it can lead out of it, and where a restore of it doesn't
-      // wait: only an App's, opened as the volume itself, are changed.
-      if (options.changing) {
-        return yield* new CliInvalid({
-          message:
-            "A Relay's volume can be read here, not changed. Name it among the ID of an App that uses it, or change it in Hearth.",
-          retryable: false,
-        })
-      }
       return {
         relayId,
         root: relayFileRootId(relayId),
@@ -1797,7 +1797,24 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
           paths: paths.map((path) => inside(within, path)),
           recursive: payload.recursive,
           relayId,
-        })
+        }).pipe(
+          // The only state a delete's Relay refuses is a folder that isn't
+          // empty, when not deleting folders whole.
+          Effect.catchIf(
+            (cause): cause is RelayUnavailableError =>
+              !payload.recursive &&
+              cause instanceof RelayUnavailableError &&
+              cause.code === "state_conflict",
+            (cause) =>
+              Effect.fail(
+                new CliConflict({
+                  message: cause.message,
+                  retryable: false,
+                  reason: "directory_not_empty",
+                })
+              )
+          )
+        )
         return { paths }
       }).pipe(refusals)
     )

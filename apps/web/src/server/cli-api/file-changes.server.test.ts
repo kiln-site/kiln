@@ -34,6 +34,8 @@ const relay = vi.hoisted(() => ({
   changes: [] as Array<Record<string, unknown>>,
   // Whether it knows yet which volumes Apps' settings name.
   referencesKnown: true,
+  // Whether it finds a folder to delete isn't empty.
+  notEmpty: false,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -73,6 +75,14 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       }
     }
     if (operation === "instance.files.mutate.result") {
+      if (relay.notEmpty) {
+        const { RelayUnavailableError } = await import("@/effect/errors")
+        throw new RelayUnavailableError({
+          code: "state_conflict",
+          message: "A folder to delete isn't empty",
+          retryable: false,
+        })
+      }
       relay.changes.push(payload)
       return { mutated: true }
     }
@@ -90,6 +100,7 @@ const seed = (
     yield* resetDatabase
     relay.changes.length = 0
     relay.referencesKnown = true
+    relay.notEmpty = false
     yield* insertRelay(relayId)
     yield* insertUser(ownerId, { emailVerifiedAt: new Date() })
     yield* insertRows("app", {
@@ -301,6 +312,22 @@ describeMysql("changing files from the CLI", () => {
             assert.strictEqual(refused.status, 409, `${verb}: ${refused.text}`)
           }
           assert.deepStrictEqual(relay.changes, [])
+        }),
+      60_000
+    )
+
+    it.effect(
+      "says a folder to delete wasn't empty, so the CLI can name --recursive",
+      () =>
+        Effect.gen(function* () {
+          const token = yield* seed(everyFilePermission)
+          relay.notEmpty = true
+          const refused = yield* change(token, appId, "delete", {
+            paths: ["uploads"],
+            recursive: false,
+          })
+          assert.strictEqual(refused.status, 409, refused.text)
+          assert.strictEqual(refused.body?.reason, "directory_not_empty")
         }),
       60_000
     )
