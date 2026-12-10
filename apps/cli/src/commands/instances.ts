@@ -243,17 +243,17 @@ function deploymentLines({
   deployment,
   pendingDeployment,
 }: AppInfo): Array<string> {
-  if (pendingDeployment === "running" && deployment?.state !== "running") {
-    return ["Deployment: starting"]
-  }
-  const reported = deployment
-    ? `${deployment.state}, started ${deployment.startedAt}${
-        deployment.finishedAt ? `, finished ${deployment.finishedAt}` : ""
-      }`
-    : null
+  const reported =
+    pendingDeployment?.started && deployment?.state !== "running"
+      ? "starting"
+      : deployment
+        ? `${deployment.state}, started ${deployment.startedAt}${
+            deployment.finishedAt ? `, finished ${deployment.finishedAt}` : ""
+          }`
+        : null
   return [
     ...(reported ? [`Deployment: ${reported}`] : []),
-    ...(pendingDeployment === "waiting"
+    ...(pendingDeployment?.queued
       ? [reported ? "Next deployment: queued" : "Deployment: queued"]
       : []),
   ]

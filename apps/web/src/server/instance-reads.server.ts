@@ -298,8 +298,9 @@ const domainsOf = (
       )
     : Effect.succeed(null)
 
-// A deployment Hearth asked for an App that its Relay may not report yet,
-// as its Deploy button shows it: waiting its turn, or started.
+// Deployments Hearth asked for an App that its Relay may not report yet,
+// as its Deploy button shows them: one started, one waiting its turn, or
+// both.
 const pendingDeploymentOf = (app: {
   readonly id: string
   readonly relayId: string
@@ -309,11 +310,9 @@ const pendingDeploymentOf = (app: {
       const asked = input as { appId?: unknown; relayId?: unknown }
       return asked.appId === app.id && asked.relayId === app.relayId
     })
-    return mine.some(({ state }) => state === "running")
-      ? ("running" as const)
-      : mine.length > 0
-        ? ("waiting" as const)
-        : null
+    const started = mine.some(({ state }) => state === "running")
+    const queued = mine.some(({ state }) => state !== "running")
+    return started || queued ? { started, queued } : null
   })
 
 /**

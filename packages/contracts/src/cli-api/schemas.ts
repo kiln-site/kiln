@@ -297,9 +297,12 @@ export const CliInstanceInfo = Schema.Union([
     ),
     // Each service's memory and CPU limits, as Hearth saved them.
     serviceLimits: CliServiceLimits,
-    // A deployment Hearth has asked for that its Relay may not report yet:
-    // waiting its turn, or started. Null for none.
-    pendingDeployment: Schema.NullOr(Schema.Literals(["waiting", "running"])),
+    // Deployments Hearth has asked for that its Relay may not report yet:
+    // whether one has started, and whether one waits its turn, as one can
+    // behind another. Null for none.
+    pendingDeployment: Schema.NullOr(
+      Schema.Struct({ started: Schema.Boolean, queued: Schema.Boolean })
+    ),
     // Its domains, as `domains list` lists them; null when they couldn't
     // be read, as for someone who may not read its network, or when the
     // request skipped them.
