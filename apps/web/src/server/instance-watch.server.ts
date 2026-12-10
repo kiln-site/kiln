@@ -77,11 +77,13 @@ const quiet = {
 
 /**
  * What one instance a person may read is doing now. One they may no longer
- * read is not found, as one that's gone.
+ * read is not found, as one that's gone. An App's or a database's name is
+ * looked up once per watch, in `names`, rather than on every read.
  */
-export const readInstanceStatus = Effect.fn("Instances.status")(function* (
+const readInstanceStatus = Effect.fn("Instances.status")(function* (
   user: AuthenticatedUser,
-  id: string
+  id: string,
+  names: Map<string, string>
 ) {
   const target = yield* locateReadableInstance(user, id)
   const notFound = new InstanceNotFoundError({ id })
@@ -117,13 +119,16 @@ export const readInstanceStatus = Effect.fn("Instances.status")(function* (
       } satisfies CliInstanceStatus
     }
     case "app": {
-      const app = (yield* promiseEffect(() =>
-        getAppDirectoryHandler(user)
-      )).find((row) => row.id === id)
-      if (!app) return yield* notFound
+      const name =
+        names.get(id) ??
+        (yield* promiseEffect(() => getAppDirectoryHandler(user))).find(
+          (row) => row.id === id
+        )?.name
+      if (name === undefined) return yield* notFound
+      names.set(id, name)
       const { detail, relayApp: observed } = yield* observeApp(user, {
         id,
-        relayId: app.relayId,
+        relayId: target.relayId,
       })
       const relayApp = observed && "containers" in observed ? observed : null
       const state = detail && "value" in detail ? runtimeOf(detail) : null
@@ -131,7 +136,7 @@ export const readInstanceStatus = Effect.fn("Instances.status")(function* (
         ...quiet,
         kind: "app" as const,
         id,
-        name: app.name,
+        name,
         state,
         reason: relayApp ? relayApp.status : unreachable,
         deployment: relayApp?.deployment
@@ -151,13 +156,16 @@ export const readInstanceStatus = Effect.fn("Instances.status")(function* (
       } satisfies CliInstanceStatus
     }
     case "database": {
-      const database = (yield* promiseEffect(() =>
-        readManagedDatabaseDirectory(user)
-      )).find((row) => row.id === id)
-      if (!database) return yield* notFound
+      const name =
+        names.get(id) ??
+        (yield* promiseEffect(() => readManagedDatabaseDirectory(user))).find(
+          (row) => row.id === id
+        )?.name
+      if (name === undefined) return yield* notFound
+      names.set(id, name)
       const [detail] = yield* readInstanceInventory(user, [
         {
-          reference: { kind: "database", relayId: database.relayId, id },
+          reference: { kind: "database", relayId: target.relayId, id },
           view: "detail",
         },
       ]).pipe(Effect.provide(InstanceInventorySourceLive))
@@ -169,7 +177,7 @@ export const readInstanceStatus = Effect.fn("Instances.status")(function* (
         ...quiet,
         kind: "database" as const,
         id,
-        name: database.name,
+        name,
         state: detail && "value" in detail ? runtimeOf(detail) : null,
         reason: relayDatabase ? relayDatabase.status : unreachable,
       } satisfies CliInstanceStatus
@@ -283,9 +291,10 @@ export const watchInstanceStatus = Effect.fnUntraced(function* (
       : Stream.tick(POLL_INTERVAL)
   let last: string | null = null
   let sentAt = 0
+  const names = new Map<string, string>()
   return wakes.pipe(
     Stream.mapEffect(() =>
-      Effect.exit(readInstanceStatus(user, target.id)).pipe(
+      Effect.exit(readInstanceStatus(user, target.id, names)).pipe(
         Effect.flatMap((read) => decide(read))
       )
     ),
