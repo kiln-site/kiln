@@ -305,6 +305,27 @@ It's bundled when the site builds, so kiln.site serves the script from the
 commit it deployed. Edit it there; the Marketing image workflow already runs for
 changes under `apps/marketing`.
 
+The site counts `/install` downloads by kind of client (curl, wget, browser,
+or other, from the User-Agent, which isn't kept) as
+`marketing.install.downloads`, and takes the installer's events at
+`POST /api/telemetry/install`, validated against a fixed schema, as the
+`marketing.install.events` counter and one log per event. The copy buttons
+send a `Copy install command` event to Umami when it's loaded. The counters
+and logs are exported over OTLP like Hearth's (`packages/telemetry`),
+configured by `OTEL_*` variables on the marketing app at runtime; without
+`OTEL_EXPORTER_OTLP_ENDPOINT` nothing is exported. The served script carries
+the site's commit (`SOURCE_COMMIT` at build) as its version, and sends its
+events to the serving site's own `/api/telemetry/install`, only when
+`KILN_SITE_URL` is set to an http(s) address. Unlike canonical links, this
+doesn't fall back to `https://kiln.site`: a deployment without `KILN_SITE_URL`,
+or with one that isn't a URL, serves a script that sends nothing, so
+kiln.site's own deployment must set `KILN_SITE_URL=https://kiln.site` to get
+its installs' events. Without it, the install command the site shows uses
+the address the page was requested at, so a fork's site shows its own. The
+copy in the repository names no destination and sends nothing. To try the installer's events locally, run the script the dev site
+serves with `KILN_SITE_URL=http://localhost:3100`, or any copy with
+`KILN_TELEMETRY_URL=http://localhost:3100/api/telemetry/install`.
+
 The site serves the Terms of Use and Privacy Policy at `/terms` and `/privacy`.
 Hearth's footer links to them, and Hearth's own `/terms` and `/privacy`
 redirect there, on any panel running Kiln's official images, since those send

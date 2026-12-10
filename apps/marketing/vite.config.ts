@@ -20,12 +20,24 @@ const config = defineConfig(({ command }) => ({
       build: {
         command: "vp build",
         dependsOn: [{ task: "build", from: "dependencies" }],
+        cache: { env: ["GITHUB_SHA", "SOURCE_COMMIT"] },
       },
+      // Tests read the workspace packages' source, so nothing is built first.
+      test: { command: "vp test run" },
       typecheck: {
         command: "node ../../scripts/typecheck.mjs",
         dependsOn: [{ task: "build", from: "dependencies" }],
       },
     },
+  },
+  define: {
+    // The commit the image was built from, for /install and the site's own
+    // telemetry; empty in development.
+    "import.meta.env.VITE_KILN_SOURCE_SHA": JSON.stringify(
+      command === "serve"
+        ? ""
+        : (process.env.SOURCE_COMMIT || process.env.GITHUB_SHA || "").trim()
+    ),
   },
   envDir: "../..",
   resolve: {

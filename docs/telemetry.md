@@ -39,7 +39,9 @@ send:
 The installer's own events stop with `--no-telemetry`
 (`… | sh -s -- --no-telemetry`), or with `DO_NOT_TRACK=1`,
 `OTEL_SDK_DISABLED=true`, or `KILN_TELEMETRY=0` in its environment
-(`curl -fsSL https://kiln.site/install | DO_NOT_TRACK=1 sh`).
+(`curl -fsSL https://kiln.site/install | DO_NOT_TRACK=1 sh`). Any of them
+also starts the Relay it installs with `DO_NOT_TRACK=1`; a Relay installed
+before keeps its settings, and the installer says so.
 
 Each signal can also be turned off alone with `OTEL_TRACES_EXPORTER`,
 `OTEL_LOGS_EXPORTER`, or `OTEL_METRICS_EXPORTER` set to `none`.
@@ -153,7 +155,9 @@ work for it, and the Relay's are kept or dropped together.
 - **Updates**: `relay.update.finished`, counted once per finished Hearth or
   Relay update, with `kiln.update.component` (`hearth` or `relay`),
   `kiln.update.outcome` (`succeeded`, `rolled_back`, or `failed`), and
-  `kiln.update.to_version`.
+  `kiln.update.to_version`. It's counted however long the Relay was down
+  before it saw the outcome; updates started before Kiln counted them never
+  are.
 - **Usage**: gauges Hearth refreshes a few minutes after it starts and every
   6 hours, only while metrics are exported:
   - `hearth.installation.relays` (by `state`: connected or disconnected),
@@ -171,7 +175,9 @@ work for it, and the Relay's are kept or dropped together.
   - `hearth.installation.bricks`, instances per Brick (by `kind` and
     `brick`). Only Bricks from Kiln's own catalog are named; others count as
     `custom` or `unknown`, and Bricks past the top 25 as `other`. With
-    `KILN_GIT_REPO` set to another repository, every Brick counts as `custom`;
+    `KILN_GIT_REPO` set to another repository, every Brick counts as
+    `custom`. A game server's Brick is known only by its ID, so a custom
+    Brick reusing an official ID counts as that Brick;
   - `hearth.installation.milestone`, 1 or 0 for each `milestone`:
     `admin_created`, `relay_connected`, `second_relay_joined`,
     `first_instance_created`, and `first_backup_completed` (a backup
@@ -192,19 +198,24 @@ it, so treat the count as a slight undercount.
 
 ### The installer
 
-Unless it's run with `DO_NOT_TRACK=1`, `KILN_TELEMETRY=0`, or
-`--no-telemetry`, the install script sends kiln.site
-(`/api/telemetry/install`) progress events in the background:
+Unless it's run with `DO_NOT_TRACK=1`, `KILN_TELEMETRY=0`,
+`OTEL_SDK_DISABLED=true`, or `--no-telemetry`, the install script sends the
+site that served it (kiln.site's `/api/telemetry/install` for Kiln's own)
+progress events in the background:
 `started`, a `step` event for each step it finishes, and one of `finished`,
 `failed` (with the step it stopped at), or `aborted`. Each carries the
 `step`, the install `mode`, `os` and `arch`, the install `options` chosen (as
 choices such as `join` or `proxy-traefik`, never the values typed, such as
 the address), the script's `version` (its commit), how long it has run, and
 a random `run` ID made for that run, plus the `installationId` once Kiln has
-one. kiln.site counts them as `marketing.install.events` and logs each one,
-without reading or storing the client's IP address or headers. A fork's
-copy of the script sends nothing unless `KILN_TELEMETRY_URL` names a
-destination.
+one, only when Kiln generated it (a random UUID), never one set with
+`KILN_INSTALLATION_ID`. kiln.site counts them as `marketing.install.events`
+by event, step, mode, OS, architecture and proxy, and logs each one with its
+options, without reading or storing the client's IP address or headers. The
+script names no destination itself: the site serving it fills in its own
+when its deployment sets `KILN_SITE_URL`, so
+a fork's site gets its own installs' events and a copy from anywhere else
+sends nothing unless `KILN_TELEMETRY_URL` names a destination.
 
 ### kiln.site
 
