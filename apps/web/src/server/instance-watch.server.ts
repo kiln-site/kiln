@@ -1,9 +1,10 @@
 import {
   formatRelayInstanceStateReason,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
+  tunnelsSchema,
   type CliInstanceStatus,
 } from "@workspace/contracts"
-import { Cause, Clock, Effect, Exit, Queue, Stream } from "effect"
+import { Cause, Clock, Effect, Exit, Option, Queue, Stream } from "effect"
 
 import type { Database } from "@/effect/database"
 import {
@@ -26,9 +27,12 @@ import {
   locateReadableInstance,
   observeApp,
 } from "@/server/instance-reads.server"
-import { readManagedDatabaseDirectory } from "@/server/managed-database-access"
+import {
+  databaseRpc,
+  readManagedDatabaseDirectory,
+  requiredRelay,
+} from "@/server/managed-database-access"
 import { readServerWorkspace } from "@/server/relay-snapshots.server"
-import { readTunnels } from "@/server/tunnels.server"
 
 // What an instance is doing, read again each time it may have changed, for
 // the CLI's `kiln wait` and `kiln watch`. A game server's Relay pushes its
@@ -170,11 +174,30 @@ export const readInstanceStatus = Effect.fn("Instances.status")(function* (
         reason: relayDatabase ? relayDatabase.status : unreachable,
       } satisfies CliInstanceStatus
     }
+    // Read from its own Relay alone, which the Relay calls a tunnel: one it
+    // can't be asked of is unknown rather than gone.
     case "gateway": {
-      const { tunnels } = yield* promiseEffect(() => readTunnels(user))
-      const gateway = tunnels
-        .flatMap((tunnel) => tunnel.gateways)
-        .find((candidate) => candidate.id === id)
+      const stacks = yield* promiseEffect(async () =>
+        tunnelsSchema.parse(
+          await databaseRpc(
+            await requiredRelay(target.relayId),
+            "tunnel.list",
+            {},
+            5_000
+          )
+        )
+      ).pipe(Effect.option)
+      if (Option.isNone(stacks)) {
+        return {
+          ...quiet,
+          kind: "gateway" as const,
+          id,
+          name: id,
+          state: null,
+          reason: unreachable,
+        } satisfies CliInstanceStatus
+      }
+      const gateway = stacks.value.find((candidate) => candidate.id === id)
       if (!gateway) return yield* notFound
       return {
         ...quiet,
