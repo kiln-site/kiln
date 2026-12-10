@@ -155,8 +155,6 @@ not authenticated, 4 forbidden, 5 Hearth (or a Relay's SFTP) unreachable or
 not answering in time, 6 timed out (a command that waits, such as
 `kiln wait`, gave up first), 130 interrupted. A request that timed
 out may still be taking effect: read the instance before retrying a change.
-So may a change whose connection broke after it was sent (`network_error`,
-not retryable); one that never connected is retryable.
 An answer that isn't Hearth's, such as a proxy's error page, is
 `http_<status>`, retryable for 502, 503 and 504. Hearth's CLI API itself never
 answers 502 or 504, which a CDN in front of it would replace with its own page.
@@ -463,17 +461,11 @@ kiln limits <app-id> --service web --memory 1GiB
 ```
 
 `kiln power <id> <action> --wait [--timeout 10m]` waits until it took
-effect: `start` and `restart` until it is running, `stop` and `kill` until
-stopped. For a game server, whose state Hearth holds as its Relay last
-pushed it, a `restart` waits for a run that started after the request, and
-so does a `start` unless it found one already running or starting. It exits
-as `kiln wait` does (below), and `--json` adds the reached `status` to the
-answer. `--timeout` counts from the start, asking for the change included: if
-Hearth can't say what the instance is doing before it runs out, the action
-isn't sent, and if it doesn't answer the request in time, it exits 6 saying
-the action may still happen. Prefer it to
-`power` followed by `wait`, which can return at once on the state from
-before the request.
+effect: `start` and `restart` until it is running (a restart, a new run),
+`stop` and `kill` until stopped. It exits as `kiln wait` does (below), and
+`--json` adds the reached `status`. If it times out after sending, the
+action may still happen. Prefer it to `power` followed by `wait`, which can
+return at once on the state from before the request.
 
 Treat `kill` as destructive and reserve it for an explicit request or an
 instance that cannot stop normally. Each prints the instance's name and its
@@ -542,20 +534,13 @@ kiln watch <id>                         # one line per change, until interrupted
 
 `wait` blocks until the instance reaches `--state` (`running`, the
 default, or `stopped`) and prints `Survival is running.` (or its status
-with `--json`). An App is `running` once any of its containers runs, so
-`wait` says when only some do (`Shop is running, with 2 of 3 containers
-running.`; one that ran once and exited cleanly counts among those not
-running); check `kiln info` when every service must be up. A game server
-is `running` only once its Brick's ready line
-(such as Paper's `Done (`) appeared or its health check passed; until then
-it is `starting`, so waiting for `running` is waiting until it's ready.
-`--timeout` defaults to 10m. It exits 1 (`instance_failed`) with the reason
-when the instance fails instead (for a game server, only while it is meant
-to run, so a crash from before doesn't end a wait for a start, or when its
-Relay failed to create it, whatever it was asked), and 6
-(`timeout`) giving the last state seen; in both, stdout still has the last
-status with `--json`. It reconnects on its own when the stream drops, and
-stops on a real refusal such as `not_found`.
+with `--json`). An App is `running` once any of its containers runs, and
+`wait` says when only some do; check `kiln info` when every service must
+be up. A game server is `running` once its Brick's ready line (such as
+Paper's `Done (`) appeared or its health check passed, or after two
+minutes without either. `--timeout` defaults to 10m. It exits 1
+(`instance_failed`) when the instance fails instead and 6 (`timeout`) with
+the last state seen, and reconnects on its own when the stream drops.
 
 `watch` prints a line for each change of state, deployment or containers,
 such as `10:42:07  starting: Waiting for readiness`, and `--json` prints each
@@ -1308,8 +1293,8 @@ lines: [{ timestamp, level, text }], ended }`, where `ended` is `match`,
 `quiet`, `timeout` or `closed`. An `--until` that never matched exits 6
 (`timeout`) after printing what came.
 
-A console command sent while a server is still starting can be lost, or on
-Paper crash its console reader, so wait first:
+A console command sent while a server is still starting can be lost, so
+wait first:
 
 ```sh
 kiln wait <id> && kiln console <id> "plugins" --wait
