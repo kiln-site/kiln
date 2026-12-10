@@ -155,7 +155,9 @@ The Relay also counts each update it ran in `relay.update.finished`, by
 when the helper put the target back as it was, or `failed`), and
 `kiln.update.to_version`. The first Relay process to find an update finished
 counts it and leaves a marker beside its record, so it's counted once: for a
-Relay's own update, by its replacement, or by the Relay put back. Hearth's existing Relay connection state
+Relay's own update, by its replacement, or by the Relay put back, however
+long the Relay was down after it finished. Updates recorded before the count
+existed are never counted. Hearth's existing Relay connection state
 continues to mark instances offline while Hearth is unavailable.
 
 A Relay in platform mode updates the Hearth it installed the same way. Its

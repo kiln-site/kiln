@@ -43,10 +43,6 @@ const REPLACEMENT_WAIT_MS = 20 * 60_000
 // How often the Relay reads the records on disk again, for updates another
 // process started: the installer's.
 const RECORDS_REREAD_MS = 60_000
-// How long after it finished an update is still counted, by a Relay that
-// starts after it: the replacement an update put in. Records older than that
-// are from before the count existed, or were counted by a Relay since.
-const COUNT_FINISHED_WITHIN_MS = 24 * 60 * 60_000
 
 /**
  * Hearth and Relay updates this Relay ran, by how they ended. Each is
@@ -102,6 +98,10 @@ interface HelperInspect {
 export interface UpdateOperation {
   batchId?: string
   component: KilnComponent
+  // Counted in `relay.update.finished` once it finishes, however long the
+  // Relay is down meanwhile. Records from before the count don't have it,
+  // and are never counted.
+  countable?: boolean
   error: string | null
   phase?: string
   finishedAt: string | null
@@ -175,7 +175,8 @@ export class SystemUpdateManager {
   readonly #starting = new Set<string>()
   readonly #ownContainer: Effect.Effect<string | null>
   #ownContainerId: string | null = null
-  // Finished updates this process has counted, or found counted or too old.
+  // Finished updates this process has counted, or found counted or not
+  // countable.
   readonly #counted = new Set<string>()
   readonly #relayId: () => string
 
@@ -587,7 +588,7 @@ export class SystemUpdateManager {
       )
       const found = current.flatMap((operation) => operation ?? [])
       this.#remember(found)
-      yield* this.#countFinished([...recorded, ...found], now)
+      yield* this.#countFinished([...recorded, ...found])
       return Array.from(this.#latest.values()).flatMap(reportedUpdate)
     })
   }
@@ -598,8 +599,7 @@ export class SystemUpdateManager {
    * count it again.
    */
   #countFinished(
-    operations: ReadonlyArray<UpdateOperation>,
-    now: number
+    operations: ReadonlyArray<UpdateOperation>
   ): Effect.Effect<void> {
     return Effect.forEach(
       operations,
@@ -607,8 +607,7 @@ export class SystemUpdateManager {
         if (operation.status === "running" || this.#counted.has(operation.id)) {
           return Effect.void
         }
-        const finishedAt = Date.parse(operation.finishedAt ?? "")
-        if (now - finishedAt > COUNT_FINISHED_WITHIN_MS) {
+        if (operation.countable !== true) {
           this.#counted.add(operation.id)
           return Effect.void
         }
@@ -761,7 +760,7 @@ export class SystemUpdateManager {
     const operationsDirectory = this.#operationsDirectory
     const starting = this.#starting
     return Effect.gen(function* () {
-      if (!/^[0-9a-f-]{36}$/u.test(id)) return null
+      if (!operationIdPattern.test(id)) return null
       const operation = yield* readOperationEffect(operationsDirectory, id)
       if (!operation) return null
       // Its helper isn't launched yet, so a missing helper means nothing.
@@ -811,6 +810,7 @@ export class SystemUpdateManager {
   }
 }
 
+const operationIdPattern = /^[0-9a-f-]{36}$/u
 const operationFilePattern = /^[0-9a-f-]{36}\.json$/u
 
 export type RelayReplacement =
@@ -908,6 +908,7 @@ export const replaceRelayEffect = Effect.fn("relay.systemUpdates.replaceRelay")(
     const operation: UpdateOperation = {
       batchId,
       component: "relay",
+      countable: true,
       error: null,
       finishedAt: null,
       id: randomUUID(),
@@ -1098,11 +1099,18 @@ const recordedOperationsEffect = Effect.fn("relay.systemUpdates.recorded")(
 )
 
 // Creates the marker that says an update was counted: true when this call
-// created it, false when it was already there.
+// created it, false when it was already there. `id` names a file, so only a
+// record ID is one.
 function markCountedEffect(
   directory: string,
   id: string
 ): Effect.Effect<boolean, RelaySystemUpdateError> {
+  if (!operationIdPattern.test(id)) {
+    return systemUpdateFailure(
+      "operation.markCounted",
+      "The update operation ID is invalid"
+    )
+  }
   return systemUpdateOperation("operation.markCounted", () =>
     writeFile(join(directory, `${id}.counted`), "", { flag: "wx", mode: 0o600 })
   ).pipe(
@@ -1209,6 +1217,7 @@ const prepareUpdateEffect = Effect.fn("relay.systemUpdates.prepare")(function* (
     operation: {
       batchId,
       component: targetComponent,
+      countable: true,
       error: null,
       phase: "Preparing",
       finishedAt: null,
@@ -1860,8 +1869,10 @@ function readOperationEffect(
           ),
       })
     ),
+    // Its ID names the files beside it, such as its counted marker, so
+    // it must be the one its own file is named by.
     Effect.flatMap((decoded) =>
-      isUpdateOperation(decoded)
+      isUpdateOperation(decoded) && decoded.id === id
         ? Effect.succeed(decoded)
         : systemUpdateFailure(
             "operation.decode",
@@ -2047,6 +2058,7 @@ function isUpdateOperation(value: unknown): value is UpdateOperation {
   return (
     optionalString(value.batchId) &&
     (value.component === "hearth" || value.component === "relay") &&
+    (value.countable === undefined || typeof value.countable === "boolean") &&
     (value.error === null || typeof value.error === "string") &&
     optionalString(value.phase) &&
     (value.finishedAt === null || typeof value.finishedAt === "string") &&
