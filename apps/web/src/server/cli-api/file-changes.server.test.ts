@@ -32,6 +32,8 @@ const mountpoint = (id: string) => `/var/lib/docker/volumes/kiln-${id}/_data`
 // asked for, by root.
 const relay = vi.hoisted(() => ({
   changes: [] as Array<Record<string, unknown>>,
+  // Whether it knows yet which volumes Apps' settings name.
+  referencesKnown: true,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -46,7 +48,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         filesAvailable: true,
         measuring: false,
         missing: [],
-        protection: { ready: true, reason: null },
+        protection: { ready: relay.referencesKnown, reason: null },
         uncovered: [],
         volumes: volumes.map((volume) => ({
           createdAt: null,
@@ -87,6 +89,7 @@ const seed = (
   Effect.gen(function* () {
     yield* resetDatabase
     relay.changes.length = 0
+    relay.referencesKnown = true
     yield* insertRelay(relayId)
     yield* insertUser(ownerId, { emailVerifiedAt: new Date() })
     yield* insertRows("app", {
@@ -274,6 +277,25 @@ describeMysql("changing files from the CLI", () => {
               path: "mods",
             },
           ])
+        }),
+      60_000
+    )
+
+    it.effect(
+      "changes none of an App's volumes until its Relay knows which are the App's",
+      () =>
+        Effect.gen(function* () {
+          const token = yield* seed(everyFilePermission)
+          relay.referencesKnown = false
+          for (const [verb, body] of [
+            ["delete", { paths: ["a.txt"], recursive: true, volume: "data" }],
+            ["folders", { path: "mods", volume: "data" }],
+            ["move", { from: "a.txt", to: "b.txt", volume: "data" }],
+          ] as const) {
+            const refused = yield* change(token, appId, verb, body)
+            assert.strictEqual(refused.status, 409, `${verb}: ${refused.text}`)
+          }
+          assert.deepStrictEqual(relay.changes, [])
         }),
       60_000
     )

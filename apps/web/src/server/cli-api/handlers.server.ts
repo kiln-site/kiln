@@ -1551,11 +1551,16 @@ const filesOf = (id: string) =>
 // opens as that App's, for its readers' file permissions; a Relay's opens
 // at its mountpoint in the Relay's own files, as its Volumes page opens
 // it, for theirs. `within` is where that is in the files it opens in.
-const volumeFilesOf = (id: string, name: string) =>
+const volumeFilesOf = (
+  id: string,
+  name: string,
+  options: { readonly changing?: boolean } = {}
+) =>
   Effect.gen(function* () {
     const { filesAvailable, holder, relayId, volume } = yield* volumeAmong(
       id,
-      name
+      name,
+      options
     )
     // Only a Relay's readers are told where it's mounted.
     const mountpoint = holder === "relay" ? volume.mountpoint : ""
@@ -1620,6 +1625,13 @@ const transferRefused = (refusal: { status: number; message: string }) => {
 
 const readableFiles = (id: string, volume: string | undefined) =>
   volume === undefined ? filesOf(id) : volumeFilesOf(id, volume)
+
+// Files to change: a volume named among an App's only once its Relay knows
+// which are the App's, so a name can't land on another volume of it.
+const changedFiles = (id: string, volume: string | undefined) =>
+  volume === undefined
+    ? filesOf(id)
+    : volumeFilesOf(id, volume, { changing: true })
 
 // A path to change as the Relay takes it, without empty or `.` parts; never
 // the top folder of the files it's in, which in a volume is the volume.
@@ -1763,7 +1775,7 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
     )
     .handle("delete", ({ params, payload }) =>
       Effect.gen(function* () {
-        const { relayId, root, within } = yield* readableFiles(
+        const { relayId, root, within } = yield* changedFiles(
           params.id,
           payload.volume
         )
@@ -1780,7 +1792,7 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
     )
     .handle("mkdir", ({ params, payload }) =>
       Effect.gen(function* () {
-        const { relayId, root, within } = yield* readableFiles(
+        const { relayId, root, within } = yield* changedFiles(
           params.id,
           payload.volume
         )
@@ -1796,7 +1808,7 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
     )
     .handle("move", ({ params, payload }) =>
       Effect.gen(function* () {
-        const { relayId, root, within } = yield* readableFiles(
+        const { relayId, root, within } = yield* changedFiles(
           params.id,
           payload.volume
         )
