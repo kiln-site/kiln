@@ -288,8 +288,9 @@ as the Relay counts when it refuses a limit:
   the node's cores.
 
 `--instances` adds a table of what holds the allocation (kind, name, state,
-memory, CPU, disk, ID), largest memory first; an instance the account can't
-read still counts, shown unnamed. `--json` answers `capacity`
+memory, CPU, disk, ID), largest memory first, listing only the instances
+the account may read; the rest still count in the totals. `--json` answers
+`capacity`
 (`{ memory, disk, cpu, instances }`, with `instances` always included), or
 null when the Relay isn't connected, the account lacks `relay.read`, or the
 Relay couldn't count it in time. Before creating or raising a limit, read
@@ -427,8 +428,9 @@ the account can't read the instance's network (a game server's needs
 `instance.network.read`, a database's `database.network.read`; an App
 reader always sees its App's). An App's `--json` adds `serviceLimits`
 (`{ <service>: { memoryBytes, cpuMillis } }`, saved limits only; a service
-without an entry has none) and `pendingDeployment` (`waiting`, `running` or
-null). A game server, an
+without an entry has none) and `pendingDeployment` (`{ started, queued }`
+for deployments its Relay may not report yet, as one started and another
+queued behind it, or null). A game server, an
 App or a database in a group shows `Group: <name> (<group-id>)`, and
 `--json` answers it as `group` (`{ id, name }`, or null for none). An App's volumes are
 `unknown` when its Relay can't say; `kiln mounts list <app-id>` shows where
@@ -461,7 +463,9 @@ kiln limits <app-id> --service web --memory 1GiB
 `kiln power <id> <action> --wait [--timeout 10m]` waits until it took
 effect: `start` and `restart` until a run that started after the request is
 running, `stop` and `kill` until stopped. It exits as `kiln wait` does
-(below), and `--json` adds the reached `status` to the answer. Prefer it to
+(below), and `--json` adds the reached `status` to the answer. `--timeout`
+counts from the start: if Hearth can't say what the instance is doing
+before it runs out, the action isn't sent and it exits 6. Prefer it to
 `power` followed by `wait`, which can return at once on the state from
 before the request.
 
@@ -532,12 +536,17 @@ kiln watch <id>                         # one line per change, until interrupted
 
 `wait` blocks until the instance reaches `--state` (`running`, the
 default, or `stopped`) and prints `Survival is running.` (or its status
-with `--json`). A game server is `running` only once its Brick's ready line
+with `--json`). An App is `running` once any of its containers runs, so
+`wait` says when only some do (`Shop is running, with 2 of 3 containers
+running.`; one that ran once and exited cleanly counts among those not
+running); check `kiln info` when every service must be up. A game server
+is `running` only once its Brick's ready line
 (such as Paper's `Done (`) appeared or its health check passed; until then
 it is `starting`, so waiting for `running` is waiting until it's ready.
 `--timeout` defaults to 10m. It exits 1 (`instance_failed`) with the reason
 when the instance fails instead (for a game server, only while it is meant
-to run, so a crash from before doesn't end a wait for a start), and 6
+to run, so a crash from before doesn't end a wait for a start, or when its
+Relay failed to create it, whatever it was asked), and 6
 (`timeout`) giving the last state seen; in both, stdout still has the last
 status with `--json`. It reconnects on its own when the stream drops, and
 stops on a real refusal such as `not_found`.
@@ -1194,15 +1203,18 @@ kiln files chmod <id> 755 start.sh
 - `delete` takes one or more paths and refuses a folder that isn't empty
   without `--recursive` (`-r`). Every path is checked first, so one missing
   path or non-empty folder deletes nothing. The files' top folder (`.`) is
-  always refused. It needs `instance.files.delete`, and the others
-  `instance.files.write` (`relay.files.write` for a Relay's volume).
+  always refused. It needs `instance.files.delete`; `mkdir` and `move`
+  need `instance.files.write` (`relay.files.write` for a Relay's volume),
+  and `chmod` needs `instance.sftp.connect` and `instance.files.chmod`.
 - `mkdir` makes the folders above it too, and an existing folder is fine.
 - `move` also renames. `<to>` must not exist yet; one ending in `/` moves
   the file into that folder under its own name. Folders it goes in are made.
 - `chmod` takes an octal mode (`755`, `0644`) for one or more paths, not
   recursively, and only for a game server (over SFTP).
 - `delete`, `mkdir` and `move` take `--volume` as `list` does, and paths
-  stay relative to the volume. Each answers with what it did, and `--json`
+  stay relative to the volume. An App's volume is refused (`conflict`,
+  retryable) until its Relay knows which volumes the App uses, as just
+  after it reconnects. Each answers with what it did, and `--json`
   with the paths (`{ paths }`, `{ path }`, `{ from, to }`, `{ mode, paths }`).
 
 Folders and files the Relay makes are owned by root; a game server that runs
@@ -1268,7 +1280,10 @@ is one line of at most 512 characters. Without waiting it answers only
 `Command sent.`
 
 `--wait` prints the console lines that follow the command, listening before
-it sends so none are missed (lines printed just before can appear too):
+it sends so none are missed (lines printed just before can appear too).
+They're the server's whole console, not only the command's answer: another
+command, a player or a plugin can print among them, and match `--until`,
+so make the pattern specific to the reply.
 
 - `--quiet-for <duration>`: stop once no line has come for this long
   (default 2s).
@@ -1566,7 +1581,7 @@ It needs a full-access credential and the database's
 kind is refused (`invalid_request`). A database engine without dumps
 (Redis, Valkey) is refused once the dump is sent. When the database
 client fails on the dump, as on a syntax error, the error says only that
-the Relay couldn't complete the request (`relay_unavailable`, not
+the Relay couldn't complete the request (`relay_failed`, exit 1, not
 retryable), with the Relay request's ID to find the client's words by in
 Kiln's telemetry. Statements that ran before the failure stay.
 

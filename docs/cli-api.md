@@ -142,7 +142,8 @@ checked again. `kiln wait` and `kiln watch` read it.
 A Relay's info (`/relays/:id`) adds its `capacity` when it is connected and
 the caller has `relay.read`, from one Relay request (`relay.capacity.read`)
 built on the count the Relay refuses limits by, so the two can't disagree;
-the instances it counts are named only where the caller may read them.
+its totals count every instance, and it lists only those the caller may
+read.
 A Relay that can't answer in time leaves `capacity` null.
 
 Files (`/instances/:id/files`) are a game server's and an App's. A
@@ -153,9 +154,15 @@ it, through the file roots its pages open: an App's as that App's volume
 root, for the App's file permissions, and a Relay's at its mountpoint in
 the Relay's own files (`relay:<id>`), for `relay.files.read`, with paths
 answered relative to the volume. Its Relay must have host files mounted.
-Deleting, moving and making folders take `?volume=` too; writing a file
-stays with an instance's own files. The files' top folder, which in a
-volume is the volume itself, is refused to every change.
+Deleting, moving and making folders (`POST /instances/:id/files/delete`,
+`/files/move` and `/files/folders`) name a volume in their JSON body
+instead, beside what they change, as in
+`{ "paths": ["cache"], "recursive": true, "volume": "data" }`; writing a
+file stays with an instance's own files. A volume named among an App's is
+refused (`409`, retryable) while its Relay doesn't yet know which volumes
+the App uses, so a name can't land on another volume. The files' top
+folder, which in a volume is the volume itself, is refused to every
+change.
 
 A download (`/instances/:id/files/download`, also with `?volume=`) streams
 one file's bytes, with their count in `x-kiln-size`. Hearth fetches it as a
