@@ -35,6 +35,7 @@ import {
   usageError,
 } from "./errors.js"
 import { globalFlags } from "./globals.js"
+import { HearthVersion } from "./hearth-version.js"
 import {
   instanceKinds,
   listKinds,
@@ -174,6 +175,7 @@ export const runCli = Effect.gen(function* () {
   )(args).pipe(
     Effect.as(exitCodes.ok as number),
     Effect.catchCause((cause) => exitWith(cause, json)),
+    Effect.provide(HearthVersion.layer),
     Effect.provideService(CliOutput.Presenter, presenter),
     Effect.provideService(
       CliConfig.CliConfig,

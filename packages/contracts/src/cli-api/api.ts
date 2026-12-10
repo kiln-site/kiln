@@ -644,3 +644,10 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}
+
+/**
+ * The header on every answer of a release build of Hearth's CLI API, naming
+ * the Kiln version it runs. A CLI of another version names both when a
+ * request fails, as one Kiln's CLI may not speak another's API.
+ */
+export const kilnVersionHeader = "kiln-version"

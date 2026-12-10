@@ -7,6 +7,7 @@ import {
   toCommandError,
 } from "./errors.js"
 import { Json } from "./globals.js"
+import { withVersionHint } from "./hearth-version.js"
 
 // Every command answers through here: it returns what Hearth answered and
 // how to show it to a person, and this prints one or the other. With
@@ -95,7 +96,10 @@ const report = (cause: Cause.Cause<unknown>, json: boolean) =>
 
 /** Shows an error on stderr and says how the CLI exits on it. */
 export const reportError = (error: CliCommandError, json: boolean) =>
-  writeErr(json ? renderJson(error) : renderHuman(error)).pipe(
+  withVersionHint(error).pipe(
+    Effect.flatMap((shown) =>
+      writeErr(json ? renderJson(shown) : renderHuman(shown))
+    ),
     Effect.as(error.exitCode)
   )
 
