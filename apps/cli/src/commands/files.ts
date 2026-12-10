@@ -386,7 +386,7 @@ const deleteFiles = Command.make(
 ).pipe(
   Command.withShortDescription("Delete files and folders"),
   Command.withDescription(
-    "Delete files and folders. A folder that isn't empty needs --recursive; if any path fails, nothing is deleted."
+    "Delete files and folders. A folder that isn't empty needs --recursive. Every path is checked before any is deleted."
   ),
   Command.withExamples([
     {
