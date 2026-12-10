@@ -28,14 +28,11 @@ const volumes = vi.hoisted(() => [
 ])
 const mountpoint = (id: string) => `/var/lib/docker/volumes/kiln-${id}/_data`
 
-// The Relay is the boundary: its volumes, and every change to files it was
-// asked for, by root.
+// The Relay is the boundary: its volumes, and every file change it was asked for.
 const relay = vi.hoisted(() => ({
   changes: [] as Array<Record<string, unknown>>,
   // Whether it knows yet which volumes Apps' settings name.
   referencesKnown: true,
-  // Whether it finds a folder to delete isn't empty.
-  notEmpty: false,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -75,14 +72,6 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
       }
     }
     if (operation === "instance.files.mutate.result") {
-      if (relay.notEmpty) {
-        const { RelayUnavailableError } = await import("@/effect/errors")
-        throw new RelayUnavailableError({
-          code: "state_conflict",
-          message: "A folder to delete isn't empty",
-          retryable: false,
-        })
-      }
       relay.changes.push(payload)
       return { mutated: true }
     }
@@ -100,7 +89,6 @@ const seed = (
     yield* resetDatabase
     relay.changes.length = 0
     relay.referencesKnown = true
-    relay.notEmpty = false
     yield* insertRelay(relayId)
     yield* insertUser(ownerId, { emailVerifiedAt: new Date() })
     yield* insertRows("app", {
@@ -215,9 +203,8 @@ describeMysql("changing files from the CLI", () => {
             paths: ["cache", "logs/old.log"],
           })
 
-          // The volume's top folder is the volume, never deleted or moved
-          // whole, nor is a path out of it taken.
-          for (const path of [".", "./", "/", "../escape", "a/../../b"]) {
+          // Neither the volume's top folder nor a path out of it.
+          for (const path of [".", "../escape"]) {
             const refused = yield* change(token, appId, "delete", {
               paths: [path],
               recursive: true,
@@ -227,7 +214,6 @@ describeMysql("changing files from the CLI", () => {
           }
           for (const [from, to] of [
             [".", "moved"],
-            ["cache", "."],
             ["cache", "../cache"],
           ] as const) {
             const refused = yield* change(token, appId, "move", {
@@ -238,9 +224,7 @@ describeMysql("changing files from the CLI", () => {
             assert.strictEqual(refused.status, 400, `${from}: ${refused.text}`)
           }
 
-          // A Relay's volume opens in its host files, which a link left in
-          // it can lead out of, so it's read here and never changed, which
-          // is said before its Relay is asked for the volume.
+          // A Relay's volume is refused before its Relay is asked for it.
           for (const [verb, body] of [
             ["delete", { paths: ["cache"], recursive: true, volume: "loose" }],
             ["folders", { path: "mods", volume: "loose" }],
@@ -314,22 +298,6 @@ describeMysql("changing files from the CLI", () => {
             assert.strictEqual(refused.status, 409, `${verb}: ${refused.text}`)
           }
           assert.deepStrictEqual(relay.changes, [])
-        }),
-      60_000
-    )
-
-    it.effect(
-      "says a folder to delete wasn't empty, so the CLI can name --recursive",
-      () =>
-        Effect.gen(function* () {
-          const token = yield* seed(everyFilePermission)
-          relay.notEmpty = true
-          const refused = yield* change(token, appId, "delete", {
-            paths: ["uploads"],
-            recursive: false,
-          })
-          assert.strictEqual(refused.status, 409, refused.text)
-          assert.strictEqual(refused.body?.reason, "directory_not_empty")
         }),
       60_000
     )

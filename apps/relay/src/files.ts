@@ -1059,51 +1059,20 @@ export class FilesystemDriver {
         const segments = requested
           .split("/")
           .filter((segment) => segment && segment !== ".")
-        const name = segments.at(-1)
-        if (!name) {
+        if (segments.length === 0) {
           return yield* filesystemFailure(
             "invalid_path",
             "mutation",
             "Invalid relative path"
           )
         }
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const parent = yield* openParentPath(
-              root,
-              segments.slice(0, -1),
-              "mutation"
-            )
-            const existing = yield* optionalFileMetadata(
-              resolve(fileDescriptorPath(parent), name)
-            )
-            if (existing && !existing.isDirectory()) {
-              return yield* filesystemFailure(
-                "target_exists",
-                "mutation",
-                "Something other than a folder is at this path"
-              )
-            }
-            // Its folders are made, or opened, as an upload's are.
-            yield* openParentPath(root, segments, "mutation")
-          })
-        )
+        yield* Effect.scoped(openParentPath(root, segments, "mutation"))
       }
 
       if (input.operation === "delete") {
-        // Every path is found before any is deleted, so one that's missing,
-        // a folder's inside one also named included, or a folder that isn't
-        // empty, deletes nothing.
-        const named = [
-          ...new Set(input.paths.map((path) => path.replace(/\/+$/u, ""))),
-        ]
-        yield* Effect.forEach(
-          named,
-          (path) => existingMutationEntry(root, path),
-          { concurrency: 4, discard: true }
-        )
+        const paths = distinctMutationPaths(input.paths)
         const entries = yield* Effect.forEach(
-          distinctMutationPaths(input.paths),
+          paths,
           (path) => existingMutationEntry(root, path),
           { concurrency: 4 }
         )
@@ -1131,14 +1100,10 @@ export class FilesystemDriver {
             { concurrency: 4, discard: true }
           )
         }
-        // Each is deleted through its folder, opened again from the top
-        // without following links and held open, so a folder above it
-        // replaced since, as by a link, can't lead the deletion out.
+        // Delete through freshly opened, link-free parents.
         yield* requireLinuxDescriptorAnchoring()
         yield* Effect.forEach(
-          distinctMutationPaths(input.paths).map(
-            (path, index) => [path, entries[index]!] as const
-          ),
+          paths.map((path, index) => [path, entries[index]!] as const),
           ([path, entry]) =>
             Effect.scoped(
               Effect.gen(function* () {
@@ -1172,19 +1137,12 @@ export class FilesystemDriver {
                   )
                 }
                 if (entry.kind === "file") {
-                  // Only a file, though a folder took its place since.
                   return yield* filesystemOperation("mutation.delete", () =>
                     unlink(target)
                   )
                 }
-                // Still only while it's empty, whatever was put in it since.
                 return yield* filesystemOperation("mutation.delete", () =>
                   rmdir(target)
-                ).pipe(
-                  Effect.catchIf(
-                    (error) => isFolderNotEmpty(error.cause),
-                    () => Effect.fail(folderNotEmpty())
-                  )
                 )
               })
             ),
@@ -1424,8 +1382,7 @@ export class FilesystemDriver {
     )
   }
 
-  // A new file, put in place as an upload is, folders it needs and all, and
-  // only if nothing took its name meanwhile.
+  // A new file, with any missing folders, put in place only if nothing took its name meanwhile.
   #createFile(
     instance: FileRoot,
     requestedPath: string,
@@ -1819,8 +1776,7 @@ function fileDescriptorPath(file: FileHandle): string {
   return `/proc/self/fd/${file.fd}`
 }
 
-// Opens each parent directory without following symlinks, creating any
-// that's missing unless `create` is false, when one missing isn't found.
+// Opens each parent directory without following symlinks, creating missing ones unless `create` is false.
 const openParentPath = Effect.fn("relay.files.openParentPath")(function* (
   root: string,
   segments: ReadonlyArray<string>,
@@ -3183,20 +3139,11 @@ function isAlreadyExists(cause: unknown): boolean {
   )
 }
 
-function isFolderNotEmpty(cause: unknown): boolean {
-  return Boolean(
-    cause &&
-    typeof cause === "object" &&
-    "code" in cause &&
-    (cause.code === "ENOTEMPTY" || cause.code === "EEXIST")
-  )
-}
-
 function folderNotEmpty() {
   return makeFilesystemError(
     "directory_not_empty",
     "mutation.delete",
-    "A folder to delete isn't empty: delete it recursively to delete what's in it too"
+    "A folder to delete isn't empty; delete it with --recursive"
   )
 }
 

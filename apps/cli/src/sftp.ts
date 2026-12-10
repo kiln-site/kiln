@@ -122,10 +122,7 @@ export const uploadSftpFileEffect = Effect.fn("cli.sftp.upload")(
   }
 )
 
-/**
- * Changes the mode of files or folders, as `chmod` does, one after another
- * in one connection; the server keeps only the permission bits.
- */
+// chmod each path over one connection.
 export const chmodSftpEffect = Effect.fn("cli.sftp.chmod")(function* (input: {
   connection: typeof CliSftp.Type
   mode: number
@@ -145,49 +142,37 @@ export const chmodSftpEffect = Effect.fn("cli.sftp.chmod")(function* (input: {
   )
 })
 
-// The folders a file goes in, made where they aren't there yet, as
-// `mkdir -p` makes them. Its own folder being there, as it usually is, takes
-// one question.
+// mkdir -p the file's folders.
 const makeParents = Effect.fnUntraced(function* (
   sftp: SFTPWrapper,
   root: string,
   remotePath: string
 ) {
   const parent = posix.dirname(remotePath)
-  if (parent === root || (yield* whatIsAt(sftp, parent)) === "folder") return
+  if (parent === root || (yield* existsAt(sftp, parent))) return
   let folder = root
   for (const segment of posix.relative(root, parent).split("/")) {
     folder = posix.join(folder, segment)
-    const found = yield* whatIsAt(sftp, folder)
-    if (found === "folder") continue
-    if (found === "other") {
-      return yield* commandError({
-        code: "invalid_arguments",
-        exitCode: 2,
-        message: `${posix.relative(root, folder)} is a file, not a folder.`,
-      })
-    }
+    if (yield* existsAt(sftp, folder)) continue
     yield* sftpOperation("upload", (done) => sftp.mkdir(folder, done))
   }
 })
 
-const whatIsAt = (sftp: SFTPWrapper, path: string) =>
-  Effect.callback<"folder" | "missing" | "other", ReturnType<typeof sftpError>>(
-    (resume) => {
-      sftp.stat(path, (cause, stats) => {
-        if (!cause) {
-          resume(Effect.succeed(stats.isDirectory() ? "folder" : "other"))
-        } else if (
-          "code" in cause &&
-          (cause.code as unknown) === STATUS_CODE.NO_SUCH_FILE
-        ) {
-          resume(Effect.succeed("missing"))
-        } else {
-          resume(Effect.fail(sftpError("upload", cause)))
-        }
-      })
-    }
-  )
+const existsAt = (sftp: SFTPWrapper, path: string) =>
+  Effect.callback<boolean, ReturnType<typeof sftpError>>((resume) => {
+    sftp.stat(path, (cause) => {
+      if (!cause) {
+        resume(Effect.succeed(true))
+      } else if (
+        "code" in cause &&
+        (cause.code as unknown) === STATUS_CODE.NO_SUCH_FILE
+      ) {
+        resume(Effect.succeed(false))
+      } else {
+        resume(Effect.fail(sftpError("upload", cause)))
+      }
+    })
+  })
 
 function withSftp<TResult>(
   session: KilnSession,

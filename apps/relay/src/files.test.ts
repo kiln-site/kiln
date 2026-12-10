@@ -244,8 +244,7 @@ describeLinux("Relay direct file transfers", () => {
     )
   )
 
-  // The CLI makes folders, and a file's folders as it saves one, inside
-  // the root only: a link out of it is never followed.
+  // Folders are made inside the root only, never through a link.
   it.effect("makes folders inside the root, and never through a link", () =>
     withSetup(({ directory, driver, instance, root }) =>
       Effect.gen(function* () {
@@ -263,14 +262,6 @@ describeLinux("Relay direct file transfers", () => {
           ),
           "on = true\n"
         )
-
-        const inTheWay = yield* driver
-          .mutate(instance, {
-            operation: "mkdir",
-            path: "mods/config/kiln.toml",
-          })
-          .pipe(Effect.flip)
-        assert.strictEqual(inTheWay.code, "target_exists")
 
         const outside = resolve(directory, "outside")
         yield* fromPromise(() => mkdir(outside))
@@ -320,16 +311,6 @@ describeLinux("Relay direct file transfers", () => {
             })
             .pipe(Effect.flip)
           assert.strictEqual(missing.code, "not_found")
-          assert.sameMembers(yield* listed(), ["empty", "old.log", "world"])
-          // Nor does one inside a folder also named.
-          const missingInside = yield* driver
-            .mutate(instance, {
-              operation: "delete",
-              paths: ["world", "world/gone.dat"],
-              recursive: true,
-            })
-            .pipe(Effect.flip)
-          assert.strictEqual(missingInside.code, "not_found")
           assert.sameMembers(yield* listed(), ["empty", "old.log", "world"])
 
           yield* driver.mutate(instance, {

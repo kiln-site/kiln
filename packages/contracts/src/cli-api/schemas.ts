@@ -1499,13 +1499,9 @@ export const CliFileUploaded = Schema.Struct({
   modifiedAt: Timestamp,
 })
 
-// A file or folder to change: inside its files, never their top folder.
 const CliFileTarget = CliFilePath.check(Schema.isMinLength(1))
 
-/**
- * Files and folders to delete, in the instance's own files or one of its
- * volumes. A folder that isn't empty is deleted only with `recursive`.
- */
+/** Files and folders to delete; a folder that isn't empty needs `recursive`. */
 export const CliFilesDeleteRequest = Schema.Struct({
   paths: Schema.Array(CliFileTarget).check(
     Schema.isMinLength(1),
@@ -1519,7 +1515,7 @@ export const CliFilesDeleted = Schema.Struct({
   paths: Schema.Array(Schema.String),
 })
 
-/** A folder, with any folders above it that aren't there yet. */
+/** A folder, with any missing folders above it. */
 export const CliFolderRequest = Schema.Struct({
   path: CliFileTarget,
   volume: Schema.optionalKey(CliVolumeName),
@@ -1527,10 +1523,7 @@ export const CliFolderRequest = Schema.Struct({
 
 export const CliFolderMade = Schema.Struct({ path: Schema.String })
 
-/**
- * Moves or renames a file or folder to a path nothing is at, making the
- * folders it goes in.
- */
+/** Moves or renames a file or folder to a path nothing is at. */
 export const CliFileMoveRequest = Schema.Struct({
   from: CliFileTarget,
   to: CliFileTarget,

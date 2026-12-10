@@ -158,11 +158,7 @@ export const uploadFileFromUrl = fileOperation({
 
 type FileChange = Omit<FileTarget, "path"> & RelayFileMutationInput
 
-/**
- * Renames, moves, deletes, duplicates, archives or unarchives files, or
- * makes a folder, as the Files page's actions do. Deleting takes the
- * permission to delete files; the rest, to change them.
- */
+/** The Files page's file actions: deleting needs delete permission, the rest write. */
 export const changeFiles = fileOperation({
   name: "files.change",
   doing: "Changing files here",

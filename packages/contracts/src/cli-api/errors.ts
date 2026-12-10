@@ -38,17 +38,10 @@ export class CliNotFound extends Schema.TaggedError<CliNotFound>()(
   { httpApiStatus: 404 }
 ) {}
 
-/**
- * Its state doesn't allow it now; `retryable` when it is only busy.
- * `reason` is `directory_not_empty` for a folder a delete without
- * `recursive` found wasn't empty.
- */
+/** Its state doesn't allow it now; `retryable` when it is only busy. */
 export class CliConflict extends Schema.TaggedError<CliConflict>()(
   "CliConflict",
-  {
-    ...fields,
-    reason: Schema.optionalKey(Schema.Literal("directory_not_empty")),
-  },
+  fields,
   { httpApiStatus: 409 }
 ) {}
 

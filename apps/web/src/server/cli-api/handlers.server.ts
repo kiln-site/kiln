@@ -1557,14 +1557,11 @@ const volumeFilesOf = (
   options: { readonly changing?: boolean } = {}
 ) =>
   Effect.gen(function* () {
-    // Its files open in the Relay's host files, where a link a container
-    // left in it can lead out of it, and where a restore of it doesn't
-    // wait: only an App's, opened as the volume itself, are changed. That
-    // is refused before its Relay is asked which volumes it has.
+    // A Relay's volume opens in its host files: read-only here.
     if (options.changing && (yield* volumeHolder(id)).kind === "relay") {
       return yield* new CliInvalid({
         message:
-          "A Relay's volume can be read here, not changed. Name it among the ID of an App that uses it, or change it in Hearth.",
+          "A Relay's volume can't be changed from the CLI. Name it with an App that uses it.",
         retryable: false,
       })
     }
@@ -1637,16 +1634,12 @@ const transferRefused = (refusal: { status: number; message: string }) => {
 const readableFiles = (id: string, volume: string | undefined) =>
   volume === undefined ? filesOf(id) : volumeFilesOf(id, volume)
 
-// Files to change: a volume named among an App's only once its Relay knows
-// which are the App's, so a name can't land on another volume of it, and
-// never one named among a Relay's.
 const changedFiles = (id: string, volume: string | undefined) =>
   volume === undefined
     ? filesOf(id)
     : volumeFilesOf(id, volume, { changing: true })
 
-// A path to change as the Relay takes it, without empty or `.` parts; never
-// the top folder of the files it's in, which in a volume is the volume.
+// A path to change without empty or `.` parts; never the files' top folder.
 const changedPath = (path: string) => {
   const parts = path.split("/").filter((part) => part !== "" && part !== ".")
   return parts.length === 0
@@ -1787,49 +1780,26 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
     )
     .handle("delete", ({ params, payload }) =>
       Effect.gen(function* () {
-        const { relayId, root, within } = yield* changedFiles(
-          params.id,
-          payload.volume
-        )
+        const { relayId, root } = yield* changedFiles(params.id, payload.volume)
         const paths = yield* Effect.forEach(payload.paths, changedPath)
         yield* operationFor(changeFiles, {
           instanceId: root,
           operation: "delete",
-          paths: paths.map((path) => inside(within, path)),
+          paths,
           recursive: payload.recursive,
           relayId,
-        }).pipe(
-          // The only state a delete's Relay refuses is a folder that isn't
-          // empty, when not deleting folders whole.
-          Effect.catchIf(
-            (cause): cause is RelayUnavailableError =>
-              !payload.recursive &&
-              cause instanceof RelayUnavailableError &&
-              cause.code === "state_conflict",
-            (cause) =>
-              Effect.fail(
-                new CliConflict({
-                  message: cause.message,
-                  retryable: false,
-                  reason: "directory_not_empty",
-                })
-              )
-          )
-        )
+        })
         return { paths }
       }).pipe(refusals)
     )
     .handle("mkdir", ({ params, payload }) =>
       Effect.gen(function* () {
-        const { relayId, root, within } = yield* changedFiles(
-          params.id,
-          payload.volume
-        )
+        const { relayId, root } = yield* changedFiles(params.id, payload.volume)
         const path = yield* changedPath(payload.path)
         yield* operationFor(changeFiles, {
           instanceId: root,
           operation: "mkdir",
-          path: inside(within, path),
+          path,
           relayId,
         })
         return { path }
@@ -1837,17 +1807,14 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
     )
     .handle("move", ({ params, payload }) =>
       Effect.gen(function* () {
-        const { relayId, root, within } = yield* changedFiles(
-          params.id,
-          payload.volume
-        )
+        const { relayId, root } = yield* changedFiles(params.id, payload.volume)
         const from = yield* changedPath(payload.from)
         const to = yield* changedPath(payload.to)
         yield* operationFor(changeFiles, {
-          destination: inside(within, to),
+          destination: to,
           instanceId: root,
           operation: "rename",
-          path: inside(within, from),
+          path: from,
           relayId,
         })
         return { from, to }

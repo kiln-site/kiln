@@ -5,7 +5,6 @@ import {
   CliVolumeName,
   type CliDirectory,
   type CliInvalid,
-  type CliVolume,
 } from "@workspace/contracts"
 import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
@@ -16,9 +15,9 @@ import {
   refuseToReplace,
   saveFileStreamEffect,
 } from "../downloads.js"
-import { commandError, toCommandError, usageError } from "../errors.js"
+import { commandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
-import { answer, formatBytes, line, lines, table, tableOr } from "../output.js"
+import { answer, formatBytes, line, lines, tableOr } from "../output.js"
 import {
   destinationPath,
   directoryPath,
@@ -31,12 +30,7 @@ import {
   uploadSftpFileEffect,
 } from "../sftp.js"
 
-// `kiln files ...`: an instance's files, by its ID. Listing, reading,
-// downloading, deleting, moving and making folders go through the CLI API,
-// in one of an App's or a Relay's volumes with --volume; a game server's
-// own files download, and local files upload, over the Relay's SFTP, which
-// serves a game server's files only and doesn't pass through Hearth, as a
-// mode is changed. Writing and uploading make the folders a file goes in.
+// `kiln files ...`: an instance's files by ID, through the CLI API; a game server's SFTP transfers and chmod go to its Relay.
 
 // One of an App's or a Relay's volumes, read in place of its own files.
 const volumeFlag = Flag.String("volume").pipe(
@@ -46,8 +40,7 @@ const volumeFlag = Flag.String("volume").pipe(
   Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
   Flag.optional
 )
-// One of an App's volumes, changed in place of its own files; a Relay's
-// volumes are only read.
+// One of an App's volumes to change; a Relay's are read-only.
 const changedVolumeFlag = Flag.String("volume").pipe(
   Flag.withDescription(
     "Change one of an App's volumes, by its ID or name, rather than its own files"
@@ -78,55 +71,6 @@ const compareNames = (left: string, right: string) => {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-// The volumes an App uses, as `kiln volumes list` names them; none for
-// any other kind, or when they can't be read, as the listing stands alone.
-const volumesOfApp = (id: string) =>
-  Effect.gen(function* () {
-    const { api } = yield* Hearth
-    const { volumes } = yield* api.volumes
-      .list({ params: { id } })
-      .pipe(Effect.provideService(RequestTimeout, longRequest))
-    return volumes.flatMap((each) =>
-      each.id === null
-        ? []
-        : [
-            {
-              id: each.id,
-              name: each.name,
-              sizeBytes: each.sizeBytes,
-              mountedAt: [...new Set(each.mounts.map((m) => m.destination))],
-            },
-          ]
-    )
-  }).pipe(Effect.orElseSucceed(() => []))
-
-type AppVolume = {
-  readonly id: string
-  readonly name: string
-  readonly sizeBytes: CliVolume["sizeBytes"]
-  readonly mountedAt: ReadonlyArray<string>
-}
-
-function appVolumesHint(id: string, volumes: ReadonlyArray<AppVolume>) {
-  // A name two of them share is no use to --volume: those go by their ID.
-  const named = (each: AppVolume) =>
-    volumes.filter((other) => other.name === each.name).length === 1
-      ? each.name
-      : each.id
-  return [
-    line("No files in this App's own folder. It keeps its data in volumes:"),
-    table(
-      ["VOLUME", "SIZE", "MOUNTED AT", "LIST ITS FILES"],
-      volumes.map((each) => [
-        each.name,
-        each.sizeBytes === null ? "-" : formatBytes(each.sizeBytes),
-        each.mountedAt.join(", ") || "-",
-        `kiln files list ${id} --volume ${shellQuoted(named(each))}`,
-      ])
-    ),
-  ].join("")
-}
-
 const list = Command.make(
   "list",
   { id: instanceId, path: directoryPath, volume: volumeFlag },
@@ -146,21 +90,11 @@ const list = Command.make(
         directory = page.path
         cursor = page.cursor
       } while (cursor !== null)
-      // An App's own folder is often empty: what it keeps is in its
-      // volumes, which are named rather than left to look lost.
-      const volumes =
-        entries.length === 0 && directory === "" && Option.isNone(volume)
-          ? yield* volumesOfApp(id)
-          : []
-      const listed = { path: directory, entries, cursor: null }
-      if (volumes.length > 0) {
-        return answer({ ...listed, volumes }, () => appVolumesHint(id, volumes))
-      }
-      return answer(listed, (shown) =>
+      return answer({ path: directory, entries, cursor: null }, (listed) =>
         tableOr(
           "No files found.",
           ["PATH", "SIZE"],
-          sortedForPeople(shown.entries).map((entry) => [
+          sortedForPeople(listed.entries).map((entry) => [
             // A directory's path ends in / as Hearth answers it.
             entry.kind === "directory" && !entry.path.endsWith("/")
               ? `${entry.path}/`
@@ -171,12 +105,7 @@ const list = Command.make(
       )
     })
   )
-).pipe(
-  Command.withShortDescription("List a directory of an instance's files"),
-  Command.withDescription(
-    "List a directory of an instance's files, or with --volume one of an App's or a Relay's volumes. An App's empty folder names the volumes its data is in."
-  )
-)
+).pipe(Command.withDescription("List a directory of an instance's files"))
 
 const read = Command.make(
   "read",
@@ -406,8 +335,7 @@ const upload = Command.make(
   )
 )
 
-// A file or folder to change, inside an instance's files: never their top
-// folder, however it's written.
+// A file or folder inside an instance's files, never their top folder.
 const isChangedPath = (path: string) =>
   Schema.is(CliFilePath)(path) &&
   path.split("/").some((part) => part !== "" && part !== ".")
@@ -444,21 +372,7 @@ const deleteFiles = Command.make(
           params: { id },
           payload: { paths, recursive, ...inVolume(volume) },
         })
-        .pipe(
-          Effect.provideService(RequestTimeout, longRequest),
-          // The Relay's refusal of a folder that isn't empty can't name the
-          // CLI's flag for it, so the CLI does.
-          Effect.catchTag("CliConflict", (refusal) =>
-            Effect.fail(
-              refusal.reason === "directory_not_empty"
-                ? commandError({
-                    ...toCommandError(refusal),
-                    hint: "To delete a folder with everything in it, add --recursive (-r).",
-                  })
-                : toCommandError(refusal)
-            )
-          )
-        )
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
       return answer(deleted, (done) =>
         done.paths.length === 1
           ? line(`Deleted ${done.paths[0]}.`)
@@ -472,7 +386,7 @@ const deleteFiles = Command.make(
 ).pipe(
   Command.withShortDescription("Delete files and folders"),
   Command.withDescription(
-    "Delete files and folders. A folder that isn't empty takes --recursive, and nothing is deleted when any path is missing or a folder isn't empty. The files' top folder itself can't be deleted."
+    "Delete files and folders. A folder that isn't empty needs --recursive; if any path fails, nothing is deleted."
   ),
   Command.withExamples([
     {
@@ -503,9 +417,7 @@ const mkdir = Command.make(
     })
   )
 ).pipe(
-  Command.withDescription(
-    "Make a folder, and any folders above it that aren't there yet; one that's there already is left as it is"
-  )
+  Command.withDescription("Make a folder and any missing folders above it")
 )
 
 const move = Command.make(
@@ -538,7 +450,7 @@ const move = Command.make(
 ).pipe(
   Command.withShortDescription("Move or rename a file or folder"),
   Command.withDescription(
-    "Move or rename a file or folder, making the folders it goes in. Nothing may be at the new path already; a destination ending in / moves it into that folder under its own name."
+    "Move or rename a file or folder. A destination ending in / moves it into that folder."
   ),
   Command.withExamples([
     {
