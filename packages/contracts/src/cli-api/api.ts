@@ -80,6 +80,7 @@ import {
   CliLogEvent,
   cliLogEventMaxBytes,
   CliLogs,
+  CliLogSelection,
   CliPortChange,
   CliPortName,
   CliPortRequest,
@@ -318,13 +319,13 @@ export class CliLogsApi extends HttpApiGroup.make("logs").add(
   HttpApiEndpoint.get("history", "/instances/:id/logs", {
     params: instance,
     // The latest lines; a Relay keeps at most 5,000 of a console.
-    query: { limit: limit(2_000, 5_000) },
+    query: { limit: limit(2_000, 5_000), ...CliLogSelection.fields },
     success: CliLogs,
   }),
   HttpApiEndpoint.get("stream", "/instances/:id/logs/stream", {
     params: instance,
     // How many of each log's latest lines come first.
-    query: { limit: limit(2_000, 5_000) },
+    query: { limit: limit(2_000, 5_000), ...CliLogSelection.fields },
     success: HttpApiSchema.StreamNdjson({
       schema: CliLogEvent,
       maxElementBytes: cliLogEventMaxBytes,

@@ -26,10 +26,11 @@ import {
   type CliBackupKind,
   type CliBackupRequest,
   type CliInstanceChange,
+  type CliLogSelection,
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
-import { Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Layer, Option, Schema, Stream } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { z } from "zod"
 
@@ -153,6 +154,7 @@ import {
 import {
   databaseConnections,
   locateReadableInstance,
+  observeApp,
   readDatabaseConnections,
   readInstanceInfo,
   readInstanceList,
@@ -183,6 +185,7 @@ import {
   followedLog,
   type RelayLogEvent,
 } from "@/server/cli-api/followed-log.server"
+import { logFilter } from "@/server/cli-api/log-filter.server"
 import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 import {
   appVolumesFor,
@@ -1361,79 +1364,134 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
     )
 )
 
+// The most of a console a Relay keeps.
+const MAX_RELAY_LOG_LINES = 5_000
+
+// The log asked for, or the one the App's logs page shows first.
+const logStream = Effect.fnUntraced(function* (
+  target: InstanceLocation,
+  selection: CliLogSelection
+) {
+  if (target.kind !== "app" || target.relayId === null) {
+    if (selection.service === undefined && selection.source === undefined) {
+      return undefined
+    }
+    return yield* lacks(target, (subject) => `${subject} has one log`)
+  }
+  if (selection.source === "deployment") return "deployment"
+  const { relayApp } = yield* observeApp(yield* person, {
+    id: target.id,
+    relayId: target.relayId,
+  })
+  const app = relayApp && "containers" in relayApp ? relayApp : null
+  const services = [
+    ...new Set((app?.containers ?? []).map(({ service }) => service)),
+  ].sort((left, right) => left.localeCompare(right))
+  const named = selection.service
+  if (named !== undefined) {
+    if (services.length > 0 && !services.includes(named)) {
+      return yield* new CliInvalid({
+        message: `The App has no service ${named}; its services are ${services.join(", ")}`,
+        retryable: false,
+      })
+    }
+    return `service:${named}`
+  }
+  const first = services[0]
+  return app?.deployment?.state === "running" || first === undefined
+    ? "deployment"
+    : `service:${first}`
+})
+
+// A log as its Relay streams it; closing the scope it is opened in unsubscribes.
+const relayLogEvents = Effect.fnUntraced(function* (
+  target: InstanceLocation,
+  selection: CliLogSelection
+) {
+  const kind = consoleResource(target)
+  if (!kind || target.relayId === null) {
+    return yield* lacks(
+      target,
+      (subject) => `${subject} has no log of its own; follow a gateway's`
+    )
+  }
+  const stream = yield* logStream(target, selection)
+  const resource: RelayConsoleResource =
+    stream === undefined ? kind : { ...kind, stream }
+  const relayId = target.relayId
+  const principal = yield* cliPrincipal
+  const iterator = yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const lifecycle = new AbortController()
+      const events = openHearthRelayConsoleStream({
+        credentialId: principal.credentialId,
+        relayId,
+        resource,
+        signal: lifecycle.signal,
+        user: principal.user,
+      })
+      return { events, lifecycle }
+    }),
+    ({ lifecycle }) => Effect.sync(() => lifecycle.abort())
+  ).pipe(Effect.map(({ events }) => events))
+  // Its first event comes once the Relay has let the caller in, so a
+  // refusal is answered as one rather than ending the stream.
+  const first = yield* promiseEffect(() => iterator.next())
+  const rest: AsyncIterable<RelayConsoleStreamEvent> = {
+    [Symbol.asyncIterator]: () => iterator,
+  }
+  return Stream.fromIterable(first.done ? [] : [first.value]).pipe(
+    Stream.concat(Stream.fromAsyncIterable(rest, (cause) => cause)),
+    // Its readiness says nothing the CLI shows.
+    Stream.filter((event): event is RelayLogEvent => event.type !== "ready")
+  )
+})
+
 const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
   handlers
     .handle("history", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
-        if (!consoleResource(target)) {
-          return yield* lacks(
+        const filter = logFilter(query)
+        // A game server's Relay keeps its console's history to read.
+        if (target.kind === "server") {
+          yield* logStream(target, query)
+          const history = yield* readConsoleHistory(
+            yield* asker,
             target,
-            (subject) => `${subject} has no log of its own; follow a gateway's`
+            filter.sparse ? MAX_RELAY_LOG_LINES : query.limit
           )
+          const matching = history.lines.filter(filter.keeps)
+          const lines = matching.slice(-query.limit)
+          const oldest = history.lines[0]
+          return {
+            lines: lines.map(cliLogLine),
+            truncated:
+              lines.length < matching.length ||
+              (history.truncated &&
+                !(oldest !== undefined && filter.endsBefore(oldest))),
+          }
         }
-        // Only a game server's Relay keeps a console history to read.
-        if (target.kind !== "server") {
-          return yield* lacks(
-            target,
-            (subject) =>
-              `${subject}'s log has no history to read; follow it instead (--follow)`
+        // Any other log's latest lines are those it starts with when followed.
+        const first = yield* Effect.scoped(
+          Effect.flatMap(relayLogEvents(target, query), (events) =>
+            Stream.runHead(followedLog(events, query.limit, filter))
           )
-        }
-        const history = yield* readConsoleHistory(
-          yield* asker,
-          target,
-          query.limit
         )
-        return {
-          lines: history.lines.map(cliLogLine),
-          truncated: history.truncated,
-        }
+        return Option.match(first, {
+          onNone: () => ({ lines: [], truncated: false }),
+          onSome: (event) =>
+            event.type === "line"
+              ? { lines: [event.line], truncated: false }
+              : { lines: event.lines, truncated: event.truncated },
+        })
       }).pipe(refusals)
     )
     .handle("stream", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
-        const resource = consoleResource(target)
-        if (!resource || target.relayId === null) {
-          return yield* lacks(
-            target,
-            (subject) => `${subject} has no log of its own; follow a gateway's`
-          )
-        }
-        const relayId = target.relayId
-        const principal = yield* cliPrincipal
-        // The subscription belongs to the request: its scope closes it
-        // however the request ends, the CLI hanging up included, whether
-        // or not the answer was ever read.
-        const iterator = yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            const lifecycle = new AbortController()
-            const events = openHearthRelayConsoleStream({
-              credentialId: principal.credentialId,
-              relayId,
-              resource,
-              signal: lifecycle.signal,
-              user: principal.user,
-            })
-            return { events, lifecycle }
-          }),
-          ({ lifecycle }) => Effect.sync(() => lifecycle.abort())
-        ).pipe(Effect.map(({ events }) => events))
-        // Its first event comes once the Relay has let the caller in, so a
-        // refusal is answered as one rather than ending the stream.
-        const first = yield* promiseEffect(() => iterator.next())
-        const rest: AsyncIterable<RelayConsoleStreamEvent> = {
-          [Symbol.asyncIterator]: () => iterator,
-        }
-        return Stream.fromIterable(first.done ? [] : [first.value]).pipe(
-          Stream.concat(Stream.fromAsyncIterable(rest, (cause) => cause)),
-          // Its readiness says nothing the CLI shows.
-          Stream.filter(
-            (event): event is RelayLogEvent => event.type !== "ready"
-          ),
-          (events) => followedLog(events, query.limit)
-        )
+        const events = yield* relayLogEvents(target, query)
+        return followedLog(events, query.limit, logFilter(query))
       }).pipe(refusals)
     )
 )

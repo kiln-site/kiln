@@ -402,6 +402,19 @@ export type CliLogEvent = typeof CliLogEvent.Type
 // newest lines that fit, and the CLI reads no more.
 export const cliLogEventMaxBytes = 1024 * 1024
 
+// Which of an instance's logs to read (only an App has several), and which lines.
+export const CliLogSelection = Schema.Struct({
+  service: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u))
+  ),
+  source: Schema.optionalKey(Schema.Literal("deployment")),
+  since: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  grep: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
+  ),
+})
+export type CliLogSelection = typeof CliLogSelection.Type
+
 /**
  * A path inside an instance's files, relative to its root: never absolute,
  * and never stepping out of it.
