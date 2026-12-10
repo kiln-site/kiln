@@ -281,6 +281,53 @@ describeLinux("Relay direct file transfers", () => {
     )
   )
 
+  it.effect("moves inside the root, from its folder as it is now", () =>
+    withSetup(({ driver, instance, root }) =>
+      Effect.gen(function* () {
+        yield* fromPromise(() =>
+          writeFile(resolve(root, "world", "level.dat"), "level")
+        )
+        yield* driver.mutate(instance, {
+          operation: "rename",
+          path: "world/level.dat",
+          destination: "backup/level.dat",
+        })
+        yield* driver.mutate(instance, {
+          operation: "rename",
+          path: "backup",
+          destination: "kept",
+        })
+        assert.strictEqual(
+          yield* fromPromise(() =>
+            readFile(resolve(root, "kept", "level.dat"), "utf8")
+          ),
+          "level"
+        )
+
+        // A folder above it that is a link isn't followed, even to a
+        // folder inside the root.
+        yield* fromPromise(async () => {
+          await mkdir(resolve(root, "inside"))
+          await writeFile(resolve(root, "inside", "notes.txt"), "notes")
+          await symlink("inside", resolve(root, "linked"))
+        })
+        const refused = yield* driver
+          .mutate(instance, {
+            operation: "rename",
+            path: "linked/notes.txt",
+            destination: "notes.txt",
+          })
+          .pipe(Effect.flip)
+        assert.instanceOf(refused, RelayFilesystemError)
+        assert.strictEqual(refused.code, "not_a_directory")
+        assert.deepEqual(
+          yield* fromPromise(() => readdir(resolve(root, "inside"))),
+          ["notes.txt"]
+        )
+      })
+    )
+  )
+
   it.effect(
     "deletes a folder that isn't empty only when asked to, and then nothing else",
     () =>
