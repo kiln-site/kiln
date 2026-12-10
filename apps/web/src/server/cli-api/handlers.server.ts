@@ -1367,30 +1367,16 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
 // The most of a console a Relay keeps.
 const MAX_RELAY_LOG_LINES = 5_000
 
-// Which of an App's logs to read: the one asked for, or what its page shows
-// first. That is the latest deployment's while one runs or before any
-// service has a container, and otherwise its service: its only one, or the
-// only one running. Of several, it names them rather than guess. Other
-// kinds have one log.
+// The log asked for, or the one the App's logs page shows first.
 const logStream = Effect.fnUntraced(function* (
   target: InstanceLocation,
   selection: CliLogSelection
 ) {
-  if (selection.service !== undefined && selection.source !== undefined) {
-    return yield* new CliInvalid({
-      message: "Read a service's log or the deployment's, not both",
-      retryable: false,
-    })
-  }
   if (target.kind !== "app" || target.relayId === null) {
     if (selection.service === undefined && selection.source === undefined) {
       return undefined
     }
-    return yield* lacks(
-      target,
-      (subject) =>
-        `${subject} has one log; only an App has a log for each service and its deployments`
-    )
+    return yield* lacks(target, (subject) => `${subject} has one log`)
   }
   if (selection.source === "deployment") return "deployment"
   const { relayApp } = yield* observeApp(yield* person, {
@@ -1398,9 +1384,9 @@ const logStream = Effect.fnUntraced(function* (
     relayId: target.relayId,
   })
   const app = relayApp && "containers" in relayApp ? relayApp : null
-  const containers = app?.containers ?? []
-  const services = [...new Set(containers.map(({ service }) => service))]
-  services.sort()
+  const services = [
+    ...new Set((app?.containers ?? []).map(({ service }) => service)),
+  ].sort((left, right) => left.localeCompare(right))
   const named = selection.service
   if (named !== undefined) {
     if (services.length > 0 && !services.includes(named)) {
@@ -1411,32 +1397,13 @@ const logStream = Effect.fnUntraced(function* (
     }
     return `service:${named}`
   }
-  if (app?.deployment?.state === "running" || services.length === 0) {
-    return "deployment"
-  }
-  const running = [
-    ...new Set(
-      containers.filter(({ running }) => running).map(({ service }) => service)
-    ),
-  ]
-  const only =
-    services.length === 1
-      ? services[0]
-      : running.length === 1
-        ? running[0]
-        : undefined
-  if (only === undefined) {
-    return yield* new CliInvalid({
-      message: `The App has more than one service (${services.join(", ")}); name one with --service, or read its latest deployment's log with --deployment`,
-      retryable: false,
-    })
-  }
-  return `service:${only}`
+  const first = services[0]
+  return app?.deployment?.state === "running" || first === undefined
+    ? "deployment"
+    : `service:${first}`
 })
 
-// A log as its Relay streams it, for the scope it is opened in: closing that
-// closes the subscription, however the request ends, the CLI hanging up
-// included, whether or not the answer was ever read.
+// A log as its Relay streams it; closing the scope it is opened in unsubscribes.
 const relayLogEvents = Effect.fnUntraced(function* (
   target: InstanceLocation,
   selection: CliLogSelection
@@ -1489,7 +1456,6 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
         // A game server's Relay keeps its console's history to read.
         if (target.kind === "server") {
           yield* logStream(target, query)
-          // Lines a filter keeps may be anywhere in what the Relay keeps.
           const history = yield* readConsoleHistory(
             yield* asker,
             target,
@@ -1506,8 +1472,7 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
                 !(oldest !== undefined && filter.endsBefore(oldest))),
           }
         }
-        // Any other log's latest lines are those it starts with when
-        // followed.
+        // Any other log's latest lines are those it starts with when followed.
         const first = yield* Effect.scoped(
           Effect.flatMap(relayLogEvents(target, query), (events) =>
             Stream.runHead(followedLog(events, query.limit, filter))

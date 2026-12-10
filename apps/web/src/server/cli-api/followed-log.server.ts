@@ -7,7 +7,7 @@ import {
 } from "@workspace/contracts"
 import { Array as Arr, Clock, Effect, Option, Queue, Stream } from "effect"
 
-import { allLines, type LogFilter } from "@/server/cli-api/log-filter.server"
+import type { LogFilter } from "@/server/cli-api/log-filter.server"
 
 export type RelayLogEvent = Exclude<RelayConsoleStreamEvent, { type: "ready" }>
 type RelayLogBatch = Extract<RelayLogEvent, { type: "reset" }>
@@ -64,7 +64,7 @@ const lineEvent = (line: RelayConsoleLine): CliLogEvent => ({
 export const followedLog = <E>(
   events: Stream.Stream<RelayLogEvent, E>,
   limit: number,
-  filter: LogFilter = allLines
+  filter: LogFilter
 ): Stream.Stream<CliLogEvent, E> =>
   Stream.unwrap(
     Effect.gen(function* () {

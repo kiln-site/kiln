@@ -62,7 +62,7 @@ const steps = (from: number, to: number) =>
  * Follows a Relay console fed by the test; `next` waits for what the CLI is
  * sent next.
  */
-const following = (limit: number, filter?: LogFilter) =>
+const following = (limit: number, filter: LogFilter = logFilter({})) =>
   Effect.gen(function* () {
     const relay = yield* Queue.unbounded<RelayLogEvent>()
     const sent = yield* Queue.unbounded<CliLogEvent>()
@@ -250,8 +250,7 @@ describe("followedLog", () => {
     }).pipe(Effect.scoped)
   )
 
-  // `--grep`: `limit` counts the lines kept, so their latest are found
-  // however far back they are, and new lines that don't match are dropped.
+  // `--grep`: `limit` counts the lines kept, and new lines that don't match are dropped.
   it.effect("gathers the latest lines a filter keeps, however far back", () =>
     Effect.gen(function* () {
       const { next, send } = yield* following(3, logFilter({ grep: "step 1" }))
@@ -269,8 +268,7 @@ describe("followedLog", () => {
     }).pipe(Effect.scoped)
   )
 
-  // `--since`: once a line from before then has come, older ones would be
-  // dropped too, so none are waited for.
+  // `--since`: once a line from before then has come, no older ones are waited for.
   it.effect("doesn't wait for lines older than `since` keeps", () =>
     Effect.gen(function* () {
       const { next, send } = yield* following(

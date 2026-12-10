@@ -402,13 +402,7 @@ export type CliLogEvent = typeof CliLogEvent.Type
 // newest lines that fit, and the CLI reads no more.
 export const cliLogEventMaxBytes = 1024 * 1024
 
-/**
- * Which of an instance's logs to read, and which of its lines. Only an App
- * has more than one: a service's container output (`service`), or its
- * latest deployment's build and deploy log (`source`). Hearth picks one
- * when neither is named. `since` keeps lines from that time on, and `grep`
- * lines whose text contains it as written; `limit` counts the lines kept.
- */
+// Which of an instance's logs to read (only an App has several), and which lines.
 export const CliLogSelection = Schema.Struct({
   service: Schema.optionalKey(
     Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u))

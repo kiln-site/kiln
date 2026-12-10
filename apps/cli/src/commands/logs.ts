@@ -95,19 +95,11 @@ export const logs = (kind?: InstanceKind) =>
         Flag.withDefault(false)
       ),
       service: Flag.String("service").pipe(
-        Flag.withDescription(
-          "An App's service whose container output to read; its only service, or only running one, when left out"
-        ),
-        Flag.filter(
-          (name) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/u.test(name),
-          () => "a service's name, as its Compose file names it"
-        ),
+        Flag.withDescription("An App service's output to read"),
         Flag.optional
       ),
       deployment: Flag.Boolean("deployment").pipe(
-        Flag.withDescription(
-          "Read an App's latest deployment's build and deploy log instead of a service's output"
-        ),
+        Flag.withDescription("Read an App's latest deployment log"),
         Flag.withDefault(false)
       ),
       since,

@@ -3,17 +3,10 @@ import { DateTime } from "effect"
 
 type Line = { readonly timestamp: string | null; readonly text: string }
 
-/**
- * The lines of a log the CLI asked for: those from `since` on, and those
- * whose text contains `grep` as written. A line without a time is kept
- * whatever `since` says, as nothing places it before then.
- */
+// A line without a time passes `since`.
 export interface LogFilter {
   readonly keeps: (line: Line) => boolean
-  // No line older than this one is kept, so reading further back is futile.
   readonly endsBefore: (line: Line) => boolean
-  // It drops lines anywhere in a log, so its latest kept lines may be found
-  // further back than its latest lines.
   readonly sparse: boolean
 }
 
@@ -40,6 +33,3 @@ export const logFilter = (
     sparse: grep !== undefined,
   }
 }
-
-/** Keeps everything. */
-export const allLines: LogFilter = logFilter({})
