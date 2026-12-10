@@ -54,6 +54,9 @@ one of these two ways rather than running Hearth, its database, or a Relay
 by hand. See [Self-hosting](docs/self-hosting.md) for how it works, its
 settings, and recovery.
 
+Official images send telemetry to QuartzDev by default. See
+[Telemetry](docs/telemetry.md) for what's sent and how to turn it off.
+
 ## Relay access
 
 A Relay's workspace in Hearth includes a root terminal on its host, its
