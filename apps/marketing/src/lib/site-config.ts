@@ -30,12 +30,13 @@ export function siteUrl(): string {
   return baseUrl(process.env.KILN_SITE_URL, "https://kiln.site")
 }
 
-// The request's address goes into a shell command people copy, so only a
-// plain name or address is used; anything else shows kiln.site's.
+// It goes into a shell command people copy, so the configured address and
+// the request's pass the same check: only a plain name or address is used.
 async function installSiteUrl(): Promise<string> {
-  if (URL.canParse(process.env.KILN_SITE_URL?.trim() ?? "")) return siteUrl()
+  const configured = safeOrigin(process.env.KILN_SITE_URL)
+  if (configured) return configured
   const { getRequestUrl } = await import("@tanstack/react-start/server")
-  return safeOrigin(getRequestUrl().href) ?? siteUrl()
+  return safeOrigin(getRequestUrl().href) ?? "https://kiln.site"
 }
 
 function analyticsConfig(): SiteConfig["analytics"] {

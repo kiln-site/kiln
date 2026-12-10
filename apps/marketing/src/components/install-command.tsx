@@ -29,7 +29,10 @@ function trackCopy(command: string) {
 /** The command that installs Kiln, or just its CLI, from this site's `/install`. */
 export function useInstallCommand(options: { cli?: boolean } = {}): string {
   const { installSiteUrl } = useSiteConfig()
-  return `curl -fsSL ${installSiteUrl}/install | sh${options.cli ? " -s -- --cli" : ""}`
+  // An IPv6 address's brackets would be a glob to some shells, so quote it.
+  const url = `${installSiteUrl}/install`
+  const quoted = url.includes("[") ? `'${url}'` : url
+  return `curl -fsSL ${quoted} | sh${options.cli ? " -s -- --cli" : ""}`
 }
 
 /** A shell prompt line with the command and a button that copies it. */

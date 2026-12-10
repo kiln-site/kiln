@@ -307,7 +307,7 @@ changes under `apps/marketing`.
 
 The site counts `/install` downloads by kind of client (curl, wget, browser,
 or other, from the User-Agent, which isn't kept) as
-`marketing.install.downloads`, and takes the installer's anonymous events at
+`marketing.install.downloads`, and takes the installer's events at
 `POST /api/telemetry/install`, validated against a fixed schema, as the
 `marketing.install.events` counter and one log per event. The copy buttons
 send a `Copy install command` event to Umami when it's loaded. The counters
@@ -320,8 +320,9 @@ events to the serving site's own `/api/telemetry/install`, only when
 doesn't fall back to `https://kiln.site`: a deployment without `KILN_SITE_URL`,
 or with one that isn't a URL, serves a script that sends nothing, so
 kiln.site's own deployment must set `KILN_SITE_URL=https://kiln.site` to get
-its installs' events. The copy in the repository names no destination and
-sends nothing. To try the installer's events locally, run the script the dev site
+its installs' events. Without it, the install command the site shows uses
+the address the page was requested at, so a fork's site shows its own. The
+copy in the repository names no destination and sends nothing. To try the installer's events locally, run the script the dev site
 serves with `KILN_SITE_URL=http://localhost:3100`, or any copy with
 `KILN_TELEMETRY_URL=http://localhost:3100/api/telemetry/install`.
 
