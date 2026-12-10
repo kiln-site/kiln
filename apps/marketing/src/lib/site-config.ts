@@ -14,9 +14,14 @@ export const getSiteConfig = createServerFn({ method: "GET" }).handler(
     analytics: analyticsConfig(),
     docsUrl: baseUrl(process.env.KILN_DOCS_URL, "https://docs.kiln.site"),
     hearthUrl: baseUrl(process.env.KILN_HEARTH_URL, "https://panel.kiln.site"),
-    siteUrl: baseUrl(process.env.KILN_SITE_URL, "https://kiln.site"),
+    siteUrl: siteUrl(),
   })
 )
+
+/** Where this site is served, from `KILN_SITE_URL`, without a trailing `/`. */
+export function siteUrl(): string {
+  return baseUrl(process.env.KILN_SITE_URL, "https://kiln.site")
+}
 
 function analyticsConfig(): SiteConfig["analytics"] {
   const scriptUrl = process.env.KILN_WEB_ANALYTICS_URL?.trim()

@@ -74,11 +74,15 @@ it runs, the installer reports each step it finishes or fails at, the
 operating system and architecture, and which options were chosen, so Kiln can
 see where installs fail. It never sends names, addresses, domains, paths, or
 anything typed in, the install log keeps a copy of each event, and sending
-never slows or stops the install. `--no-telemetry`, `DO_NOT_TRACK=1`, or
-`KILN_TELEMETRY=0` stops the installer's own; `--env DO_NOT_TRACK=1` also
-stops Kiln's on that machine. A fork's copy of the script sends nothing unless
-`KILN_TELEMETRY_URL` says where. See [Telemetry](telemetry.md) for everything
-that's sent and the other ways to stop it.
+never slows or stops the install. `--no-telemetry`, `DO_NOT_TRACK=1`,
+`KILN_TELEMETRY=0`, or `OTEL_SDK_DISABLED=true` stops it, and also starts
+the Relay it installs with `DO_NOT_TRACK=1`, so Kiln on that machine sends
+none either (a platform Relay passes it on to Hearth). The script sends its
+events to the site that served it, so a fork's site gets its own, and the
+copy in the repository sends nothing unless `KILN_TELEMETRY_URL` says where.
+Only an installation ID Kiln generated is sent, never one set with
+`KILN_INSTALLATION_ID`. See [Telemetry](telemetry.md) for everything that's
+sent and the other ways to stop it.
 
 The script runs one container, `kiln-relay`, on the `kiln-relay-data`
 volume, with the machine's filesystem mounted at `/host` so the Relay's

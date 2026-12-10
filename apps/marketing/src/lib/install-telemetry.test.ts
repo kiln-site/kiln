@@ -27,7 +27,7 @@ const event = {
   event: "failed",
   step: "docker-install",
   run: "0123456789abcdef0123456789abcdef",
-  installationId: "kiln_inst-01.a",
+  installationId: "3b241101-e2bb-4255-8caf-4136c566a962",
   version: "0123456789ab",
   mode: "platform",
   os: "linux",
@@ -68,7 +68,7 @@ describe("POST /api/telemetry/install", () => {
       "kiln.install.arch": "x64",
       "kiln.install.options": "yes,proxy-traefik",
       "kiln.install.duration_ms": 4200,
-      "kiln.installation_id": "kiln_inst-01.a",
+      "kiln.installation_id": event.installationId,
     })
     expect(JSON.stringify(log.mock.calls)).not.toContain("203.0.113.9")
     expect(JSON.stringify(log.mock.calls)).not.toContain("curl/8.5.0")
@@ -83,6 +83,11 @@ describe("POST /api/telemetry/install", () => {
     ["a run that isn't hex", { ...event, run: "Z".repeat(32) }],
     ["free text as the version", { ...event, version: "my laptop" }],
     ["an invalid installation ID", { ...event, installationId: "../etc" }],
+    // KILN_INSTALLATION_ID allows these, and they may name a host or customer.
+    [
+      "an installation ID an operator chose",
+      { ...event, installationId: "acme-prod-db1.example.com" },
+    ],
     ["a negative duration", { ...event, durationMs: -1 }],
     [
       "a step event without its step",

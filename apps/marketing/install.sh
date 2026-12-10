@@ -23,12 +23,15 @@
 # The terminal shows one line per step. Everything each step ran and printed
 # goes to the install log (~/kiln-install.log), for when something fails.
 #
-# It sends anonymous install stats to kiln.site as it goes: the step it
-# reached and how long it took, the OS and architecture, which options were
-# chosen, a random ID for the run, and the installation's ID once Kiln has
-# one; never names, addresses, or paths. --no-telemetry, DO_NOT_TRACK=1 or
-# KILN_TELEMETRY=0 sends none. KILN_TELEMETRY_URL sends them elsewhere; a
-# fork's copy (another `repository` below) sends nothing without it.
+# It sends anonymous install stats, as it goes, to the site that served it
+# (kiln.site for Kiln's own): the step it reached and how long it took, the
+# OS and architecture, which options were chosen, a random ID for the run,
+# and the installation's generated ID once Kiln has one; never names,
+# addresses, or paths. --no-telemetry, DO_NOT_TRACK=1, KILN_TELEMETRY=0 or
+# OTEL_SDK_DISABLED=true sends none, and starts the Relay with
+# DO_NOT_TRACK=1 so Kiln sends none either. KILN_TELEMETRY_URL sends them
+# elsewhere. This file as it is in the repository names no site, so a copy
+# not served by a Kiln site sends nothing without KILN_TELEMETRY_URL.
 #
 # See docs/self-hosting.md in https://github.com/kiln-site/kiln.
 set -eu
@@ -42,6 +45,9 @@ image_prefix="ghcr.io/kiln-site"
 repository="kiln-site/kiln"
 # The commit kiln.site serves this from, filled in as it serves it.
 script_version="dev"
+# Where install stats go: the serving site's /api/telemetry/install, filled
+# in as it serves this. Empty here, so a copy from anywhere else sends none.
+telemetry_site_url=""
 # 1 sends anonymous install stats; 0 with --no-telemetry.
 telemetry=1
 channel="latest"
@@ -162,8 +168,10 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
                      files until someone mounts them from Hearth
   --skip-docker-install
                      Don't install Docker if it's missing; stop instead
-  --no-telemetry     Don't send anonymous install stats (DO_NOT_TRACK=1
-                     and KILN_TELEMETRY=0 do the same)
+  --no-telemetry     Don't send anonymous install stats, and start the
+                     Relay with DO_NOT_TRACK=1 so Kiln sends none either
+                     (DO_NOT_TRACK=1, KILN_TELEMETRY=0 and
+                     OTEL_SDK_DISABLED=true do the same)
   -y, --yes          Don't ask; use the defaults for anything not given,
                      and install Docker if it's missing
   -h, --help         Show this help
@@ -412,21 +420,28 @@ fail() {
 # installs fail: fixed names, counts, and random IDs only, never anything
 # typed in, found on the machine, or read from its network. Each is sent in
 # the background and may fail silently; the install never waits on one.
-# They go to kiln.site only from Kiln's own copy of this script.
+# They go only to the site that served this, or to KILN_TELEMETRY_URL. Any
+# opt-out also starts the Relay with DO_NOT_TRACK=1, so that Kiln sends
+# none either.
 telemetry_url=""
-case "$(printf '%s' "${DO_NOT_TRACK:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+telemetry_value() {
+  printf '%s' "$1" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]'
+}
+case "$(telemetry_value "${DO_NOT_TRACK:-}")" in
   "" | 0 | false) ;;
   *) telemetry=0 ;;
 esac
-case "$(printf '%s' "${KILN_TELEMETRY:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+case "$(telemetry_value "${KILN_TELEMETRY:-}")" in
   0 | false | no | off) telemetry=0 ;;
 esac
+case "$(telemetry_value "${OTEL_SDK_DISABLED:-}")" in
+  true | 1 | yes | on | y) telemetry=0 ;;
+esac
+# `--env DO_NOT_TRACK=1` for each Relay this starts, when stats are off.
+do_not_track=""
+[ "$telemetry" -eq 1 ] || do_not_track="DO_NOT_TRACK=1"
 if [ "$telemetry" -eq 1 ]; then
-  if [ -n "${KILN_TELEMETRY_URL:-}" ]; then
-    telemetry_url=$KILN_TELEMETRY_URL
-  elif [ "$repository" = "kiln-site/kiln" ]; then
-    telemetry_url="https://kiln.site/api/telemetry/install"
-  fi
+  telemetry_url=${KILN_TELEMETRY_URL:-$telemetry_site_url}
 fi
 case "$telemetry_url" in http://* | https://*) ;; *) telemetry_url="" ;; esac
 command -v curl >/dev/null 2>&1 || telemetry_url=""
@@ -450,6 +465,9 @@ telemetry_started=0
 # The step running, or the last one; preflight before the first.
 telemetry_step="preflight"
 installation_id=""
+# 1 once Kiln is installed, so an event without the installation's ID reads
+# it from Hearth's container, in the background with the event.
+installation_id_lookup=0
 rerun=0
 docker_installed=0
 docker_started=0
@@ -503,15 +521,44 @@ telemetry_options() {
   printf '%s' "$telemetry_json"
 }
 
-# Sends event $1 for step $2 (or none) that took $3 milliseconds. Everything
-# in it is one of a fixed set of words, a number, or an ID checked above, so
-# it's always valid JSON. The install log keeps a copy of each.
+# Whether $1 is an installation ID Kiln generated: a random UUID, as Hearth
+# and the Relay make them. One an operator chose may name a host or a
+# customer, so it's never sent.
+generated_id() {
+  case "$1" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-4[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;;
+  esac
+  return 1
+}
+
+# The installation's ID from the label on Hearth's container. Only ever run
+# in the background, by report; never asks for a password.
+installation_label() {
+  case "$docker_cmd" in
+    sudo*) sudo -n docker inspect --format '{{index .Config.Labels "io.kiln.installation"}}' "$hearth" ;;
+    *) docker inspect --format '{{index .Config.Labels "io.kiln.installation"}}' "$hearth" ;;
+  esac
+}
+
+# Sends event $1 for step $2 (or none) that took $3 milliseconds, in the
+# background, so the install never waits on it, even to read the
+# installation's ID. Everything in it is one of a fixed set of words, a
+# number, or an ID checked above, so it's always valid JSON. The install log
+# keeps a copy of each.
 report() {
   [ -n "$telemetry_url" ] || return 0
-  telemetry_body="{\"event\":\"$1\",${2:+\"step\":\"$2\",}\"run\":\"$telemetry_run\",\"version\":\"$script_version\",\"mode\":\"$mode\",\"os\":\"$telemetry_os\",\"arch\":\"$telemetry_arch\",\"options\":[$(telemetry_options)],\"durationMs\":$3${installation_id:+,\"installationId\":\"$installation_id\"}}"
-  log "install stats: $telemetry_body"
-  (curl -fsS -m 3 -o /dev/null -H 'Content-Type: application/json' \
-    --data "$telemetry_body" --url "$telemetry_url" </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
+  telemetry_body="{\"event\":\"$1\",${2:+\"step\":\"$2\",}\"run\":\"$telemetry_run\",\"version\":\"$script_version\",\"mode\":\"$mode\",\"os\":\"$telemetry_os\",\"arch\":\"$telemetry_arch\",\"options\":[$(telemetry_options)],\"durationMs\":$3"
+  (
+    telemetry_id=$installation_id
+    if [ -z "$telemetry_id" ] && [ "$installation_id_lookup" -eq 1 ]; then
+      telemetry_id=$(installation_label 2>/dev/null || true)
+    fi
+    generated_id "$telemetry_id" || telemetry_id=""
+    telemetry_body="$telemetry_body${telemetry_id:+,\"installationId\":\"$telemetry_id\"}}"
+    log "install stats: $telemetry_body"
+    curl -fsS -m 3 -o /dev/null -H 'Content-Type: application/json' \
+      --data "$telemetry_body" --url "$telemetry_url"
+  ) </dev/null >/dev/null 2>&1 &
 }
 
 # Says that stats are sent, and how not to, then sends the first.
@@ -538,13 +585,10 @@ telemetry_end() {
 }
 
 # Keeps the installation's ID from `kiln-relay platform status`, $1, when
-# it's a valid one.
+# Kiln generated it.
 read_installation_id() {
   telemetry_id=$(printf '%s\n' "$1" | sed -n 's/^Installation \([^ ]*\) (.*/\1/p' | head -n 1)
-  case "$telemetry_id" in
-    "" | [!A-Za-z0-9]* | *[!A-Za-z0-9_.-]*) return 0 ;;
-  esac
-  [ "${#telemetry_id}" -le 120 ] || return 0
+  generated_id "$telemetry_id" || return 0
   installation_id=$telemetry_id
 }
 
@@ -1044,6 +1088,7 @@ start_platform_relay() {
     --env KILN_PLATFORM_PROXY="$proxy" \
     --env KILN_INSTALL_METHOD=script \
     --env KILN_INSTALL_DOCKER_INSTALLED="${docker_missing:-0}" \
+    ${do_not_track:+--env "$do_not_track"} \
     ${KILN_ACME_CA_SERVER:+--env KILN_RELAY_ACME_CA_SERVER="$KILN_ACME_CA_SERVER"} \
     ${bind_address:+--env KILN_PLATFORM_HEARTH_BIND="$bind_address"} \
     ${hearth_image:+--env KILN_PLATFORM_HEARTH_IMAGE="$hearth_image"} \
@@ -1091,6 +1136,7 @@ restore_backup() {
     --env KILN_URL="$url" \
     --env KILN_INSTALL_METHOD=script \
     --env KILN_INSTALL_DOCKER_INSTALLED="${docker_missing:-0}" \
+    ${do_not_track:+--env "$do_not_track"} \
     ${bind_address:+--env KILN_PLATFORM_HEARTH_BIND="$bind_address"} \
     ${hearth_image:+--env KILN_PLATFORM_HEARTH_IMAGE="$hearth_image"} \
     ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \
@@ -1167,6 +1213,7 @@ start_node_relay() {
     --volume "$volume:/data" \
     $relay_port ${sftp_publish:+--publish "${sftp_bind:+$sftp_bind:}$sftp_port:2022"} \
     --env KILN_RELAY_HOST="$relay_host" \
+    ${do_not_track:+--env "$do_not_track"} \
     ${proxy:+--env KILN_RELAY_PROXY="$proxy"} \
     ${public_route:+--env KILN_RELAY_PUBLIC_ROUTE="$public_route"} \
     ${KILN_ACME_CA_SERVER:+--env KILN_RELAY_ACME_CA_SERVER="$KILN_ACME_CA_SERVER"} \
@@ -2114,6 +2161,18 @@ if docker_reachable && dk container inspect "$container" >/dev/null 2>&1; then
     say "  change nothing here. To change a setting, recreate the Relay's"
     say "  container: see https://github.com/kiln-site/kiln/blob/main/docs/self-hosting.md#settings"
   fi
+  # Telemetry turned off now can't reach the running Relay's settings either.
+  if [ -n "$do_not_track" ]; then
+    relay_dnt=$(dk inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" 2>/dev/null |
+      sed -n 's/^DO_NOT_TRACK=//p' | head -n 1)
+    case "$(telemetry_value "$relay_dnt")" in
+      "" | 0 | false)
+        say "  This Relay was installed with telemetry on, and keeps it. To"
+        say "  turn it off, set DO_NOT_TRACK=1 on the Relay's container: see"
+        say "  https://github.com/kiln-site/kiln/blob/main/docs/telemetry.md"
+        ;;
+    esac
+  fi
   say ""
   refresh_relay
   if [ -n "$join" ]; then
@@ -2317,8 +2376,7 @@ case "$url" in
     ;;
 esac
 telemetry_step="setup"
-[ -z "$telemetry_url" ] ||
-  read_installation_id "$(dk exec "$container" kiln-relay platform status 2>>"$log_file" || true)"
+installation_id_lookup=1
 
 if [ -n "$restore" ] && [ "$move" -eq 1 ]; then
   say ""

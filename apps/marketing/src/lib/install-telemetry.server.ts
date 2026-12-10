@@ -1,4 +1,3 @@
-import { KilnInstallationIdSchema } from "@workspace/contracts"
 import * as Telemetry from "@workspace/telemetry"
 import { Effect, ManagedRuntime, Metric, Schema } from "effect"
 
@@ -61,7 +60,9 @@ const InstallEvent = Schema.Struct({
   step: Schema.optionalKey(InstallStep),
   // Random per run, so one run's events can be put in order.
   run: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}$/u)),
-  installationId: Schema.optionalKey(KilnInstallationIdSchema),
+  // Only an ID Kiln generated (Hearth's `randomUUID()`): one an operator set
+  // with KILN_INSTALLATION_ID may name a host or a customer.
+  installationId: Schema.optionalKey(Schema.String.check(Schema.isUUID(4))),
   // The commit kiln.site served the script from, or `dev`.
   version: Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{12}|dev)$/u)),
   mode: Schema.Literals(["platform", "node", "cli"]),
@@ -96,7 +97,7 @@ const maxBodyBytes = 2048
 const eventsPerMinute = 6000
 
 const installEvents = Metric.counter("marketing.install.events", {
-  description: "Events the installer reported, by event, step, and choices",
+  description: "Events the installer reported, by event, step, and proxy",
   attributes: { unit: "{event}" },
   incremental: true,
 })
@@ -181,10 +182,6 @@ const recordInstallEvent = (event: typeof InstallEvent.Type) => {
   const proxy =
     event.options.find((option) => option.startsWith("proxy-"))?.slice(6) ??
     "default"
-  const flags = event.options
-    .filter((option) => !option.startsWith("proxy-"))
-    .sort()
-    .join(",")
   return Effect.all(
     [
       Metric.update(
@@ -194,8 +191,9 @@ const recordInstallEvent = (event: typeof InstallEvent.Type) => {
           mode: event.mode,
           os: event.os,
           arch: event.arch,
+          // Not the other options: together they'd make thousands of
+          // series. Each event's log has them.
           proxy,
-          options: flags || "none",
         }),
         1
       ),

@@ -314,8 +314,11 @@ send a `Copy install command` event to Umami when it's loaded. The counters
 and logs are exported over OTLP like Hearth's (`packages/telemetry`),
 configured by `OTEL_*` variables on the marketing app at runtime; without
 `OTEL_EXPORTER_OTLP_ENDPOINT` nothing is exported. The served script carries
-the site's commit (`SOURCE_COMMIT` at build) as its version. To try the
-installer's events locally, run it with
+the site's commit (`SOURCE_COMMIT` at build) as its version, and sends its
+events to the serving site's own `/api/telemetry/install`, from
+`KILN_SITE_URL`; the copy in the repository names no destination and sends
+nothing. To try the installer's events locally, run the script the dev site
+serves with `KILN_SITE_URL=http://localhost:3100`, or any copy with
 `KILN_TELEMETRY_URL=http://localhost:3100/api/telemetry/install`.
 
 The site serves the Terms of Use and Privacy Policy at `/terms` and `/privacy`.
