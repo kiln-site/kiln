@@ -12,6 +12,7 @@ import {
 } from "../build-info.js"
 import { relayStateDatabasePath, type RelayConfig } from "../config.js"
 import { savedInstallationId } from "../installation.js"
+import { platformInstallAttributes } from "../platform-state.js"
 
 declare const __KILN_TELEMETRY_DEFAULTS__: Telemetry.TelemetryDefaults
 
@@ -45,6 +46,7 @@ export function initializeRelayRuntime(
       const identity = yield* loadOrCreateRelayIdentity(config).pipe(
         Effect.orElseSucceed(() => null)
       )
+      const install = yield* platformInstallAttributes(config)
       return Telemetry.layer(
         {
           serviceName: "relay",
@@ -57,6 +59,7 @@ export function initializeRelayRuntime(
             ...(installationId
               ? { "kiln.installation_id": installationId }
               : {}),
+            ...install,
             ...(identity
               ? {
                   "service.instance.id": identity.id,

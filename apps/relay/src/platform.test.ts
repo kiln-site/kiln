@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto"
+import { readFile, writeFile } from "node:fs/promises"
 import { hostname } from "node:os"
+import { join } from "node:path"
 
 import { Effect } from "effect"
 import { describe, expect, it } from "vite-plus/test"
@@ -152,6 +154,52 @@ describe("platform mode", () => {
     )
     expect(database.executedSql[0]).not.toContain("DROP TABLE")
     expect(hearth.starts).toBe(starts + 1)
+  })
+
+  it("keeps how Kiln was installed, and runs a record from before it did", async () => {
+    const relay = await platformRelay()
+    const installer = {
+      KILN_INSTALL_METHOD: "script",
+      KILN_INSTALL_DOCKER_INSTALLED: "1",
+    }
+    await relay.start({ environment: installer })
+    await relay.pass()
+
+    expect(fakeDocker.container(names.hearth)?.env).toMatchObject({
+      KILN_INSTALL_DOCKER_INSTALLED: "true",
+      KILN_INSTALL_METHOD: "script",
+      KILN_INSTALL_PROXY: "none",
+      KILN_INSTALL_RESTORED: "false",
+    })
+
+    // An earlier Relay's record. The installer's variables are still on the
+    // Relay's container, but say nothing of how that Kiln was installed.
+    const path = join(
+      relay.config.dataDirectory,
+      "platform",
+      "installation.json"
+    )
+    const { install: _, ...earlier } = JSON.parse(
+      await readFile(path, "utf8")
+    ) as Record<string, unknown>
+    await writeFile(path, JSON.stringify(earlier))
+    const running = fakeDocker.container(names.hearth)!
+    const starts = running.starts
+    const { state } = await relay.start({ environment: installer })
+    await relay.pass()
+
+    expect(state?.install).toBeUndefined()
+    // Regression: telemetry's variables alone restarted a running Hearth
+    // when a Relay update first gave them. A newly created Hearth gets them.
+    expect(fakeDocker.container(names.hearth)?.id).toBe(running.id)
+    expect(fakeDocker.container(names.hearth)?.starts).toBe(starts)
+
+    fakeDocker.removeContainer(names.hearth)
+    await relay.pass()
+    const hearth = fakeDocker.container(names.hearth)?.env
+    expect(hearth?.KILN_INSTALL_METHOD).toBe("unknown")
+    expect(hearth).not.toHaveProperty("KILN_INSTALL_RESTORED")
+    expect(hearth).not.toHaveProperty("KILN_INSTALL_DOCKER_INSTALLED")
   })
 
   it("lets only the Hearth it installed manage Kiln's services", async () => {

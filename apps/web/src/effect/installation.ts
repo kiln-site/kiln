@@ -3,13 +3,20 @@ import { randomUUID } from "node:crypto"
 import * as MysqlClient from "@effect/sql-mysql2/MysqlClient"
 import { Clock, Effect, Option, Schema } from "effect"
 import { SqlClient } from "effect/sql"
+import type { ResultSetHeader } from "mysql2/promise"
 
-import { KilnInstallationIdSchema } from "@workspace/contracts"
+import {
+  KilnInstallationIdSchema,
+  kilnInstallAttributes,
+  type KilnInstallReport,
+} from "@workspace/contracts"
 
-import { databaseTableName } from "@/lib/database-config"
+import { databaseTable, databaseTableName } from "@/lib/database-config"
 import { configuredKilnInstallationId } from "@/lib/environment"
+import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
-import { databaseClientConfig } from "./database"
+import { Database, databaseClientConfig } from "./database"
+import { isDeadlock } from "./database-deadlocks"
 
 // One installation-wide row, so its fixed ID keeps it unique: MySQL's
 // (user_id, setting_key) key allows any number of NULL user IDs.
@@ -17,6 +24,10 @@ const installationSettingId = "00000000-0000-4000-8000-000000000004"
 const installationSettingKey = "kiln.installation"
 // Hearth's platform backup target before it saved its own installation ID.
 const legacyInstallationId = "kiln"
+// Saved by the start that created the installation, until Hearth's telemetry
+// reports it; see `reportInstallationCreated`.
+const createdSettingId = "00000000-0000-4000-8000-000000000008"
+const createdSettingKey = "kiln.installation.created"
 
 // mysql2 returns JSON columns parsed.
 const decodeInstallationSetting = Schema.decodeUnknownOption(
@@ -64,17 +75,42 @@ export const ensureInstallationId = Effect.fn("Installation.ensure")(
     const table = databaseTableName("setting")
     const configured = configuredKilnInstallationId()
     const now = yield* Clock.currentTimeMillis
-    const id = yield* sql.withTransaction(
+    // The start that saved the installation's ID first created it, unless
+    // the installation already has accounts: restored from a backup, or from
+    // before Hearth saved its ID.
+    const markCreated = Effect.gen(function* () {
+      if (installationSetup().restored) return
+      const accounts = yield* sql`
+        SELECT 1 FROM ${sql(databaseTableName("user"))} LIMIT 1
+      `
+      if (accounts.length > 0) return
+      yield* sql`
+        INSERT IGNORE INTO ${sql(table)}
+          (id, user_id, setting_key, setting_value, created_at, updated_at)
+        VALUES (${createdSettingId}, NULL, ${createdSettingKey},
+                ${JSON.stringify({ createdAt: now })}, ${now}, ${now})
+      `
+    })
+    const save = sql.withTransaction(
       Effect.gen(function* () {
         if (configured) {
+          const value = JSON.stringify({ id: configured })
+          // The update locks a saved row first, so restarts take turns. A
+          // shared lock from the insert first would let two restarts each
+          // wait on the other to update it.
           yield* sql`
-            INSERT INTO ${sql(table)}
+            UPDATE ${sql(table)}
+            SET setting_value = ${value}, updated_at = ${now}
+            WHERE id = ${installationSettingId}
+          `
+          // Concurrent first starts all insert; only one row is inserted.
+          const inserted = (yield* sql`
+            INSERT IGNORE INTO ${sql(table)}
               (id, user_id, setting_key, setting_value, created_at, updated_at)
             VALUES (${installationSettingId}, NULL, ${installationSettingKey},
-                    ${JSON.stringify({ id: configured })}, ${now}, ${now})
-            ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
-                                    updated_at = VALUES(updated_at)
-          `
+                    ${value}, ${now}, ${now})
+          `.raw) as ResultSetHeader
+          if (inserted.affectedRows === 1) yield* markCreated
           return configured
         }
         const generated = randomUUID()
@@ -109,11 +145,54 @@ export const ensureInstallationId = Effect.fn("Installation.ensure")(
             WHERE target_kind = 'platform'
               AND target_id = ${legacyInstallationId}
           `
+          yield* markCreated
         }
         return saved
       })
     )
+    // Concurrent first starts with a configured ID each lock the gap where
+    // its row goes, and MySQL ends one to let the other insert. Run again,
+    // it finds the row.
+    const id = yield* save.pipe(Effect.retry({ times: 2, while: isDeadlock }))
     loaded.kilnInstallationId = id
     return id
   }
 )
+
+/** How the Relay that installed Kiln says it was set up. */
+export function installationSetup(): KilnInstallReport {
+  return readHearthSetting(hearthSettings.install)
+}
+
+/** `kiln.install.*`, which Hearth's telemetry carries. */
+export function installationSetupAttributes(): Record<
+  string,
+  string | boolean
+> {
+  return kilnInstallAttributes(installationSetup())
+}
+
+/**
+ * Logs `installation.created` once per installation, run on Hearth's runtime
+ * so its telemetry exports it: from the start that created the installation,
+ * or from a later one if that start stopped first. The record is claimed
+ * before the log, so a crash may lose the report but never repeat it, and
+ * concurrent starts report it once.
+ */
+export const reportInstallationCreated = Effect.fn(
+  "Installation.reportCreated"
+)(function* () {
+  const database = yield* Database
+  const claimed = yield* database.execute(
+    "installation.created.claim",
+    `DELETE FROM ${databaseTable("setting")} WHERE id = ?`,
+    [createdSettingId]
+  )
+  if (claimed.affectedRows !== 1) return
+  yield* Effect.logInfo("Kiln installation created").pipe(
+    Effect.annotateLogs({
+      "kiln.event": "installation.created",
+      ...installationSetupAttributes(),
+    })
+  )
+})

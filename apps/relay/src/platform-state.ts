@@ -7,15 +7,32 @@
  * container in the Relay's data volume.
  *
  * The format is read by other Relay versions and backups carry it; change it
- * only by adding a new `formatVersion`.
+ * only by adding a new `formatVersion`, or a field records from before it
+ * load without.
  */
 import { randomBytes } from "node:crypto"
 import { mkdir, readFile, utimes } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
-import { Effect, Predicate, Result, Schema } from "effect"
+import { Config, Effect, Predicate, Result, Schema } from "effect"
 
+import {
+  KILN_INSTALL_ENVIRONMENT,
+  KILN_INSTALL_METHODS,
+  type KilnInstall,
+  kilnInstallAttributes,
+  kilnInstallReport,
+  KilnInstallSchema,
+} from "@workspace/contracts"
+import {
+  environmentSettings,
+  flag,
+  oneOf,
+  readSetting,
+} from "@workspace/contracts/settings"
+
+import type { RelayConfig } from "./config.js"
 import { writeFileAtomic } from "./effect/atomic-file.js"
 
 export const PLATFORM_STATE_FORMAT_VERSION = 1
@@ -83,6 +100,11 @@ export const PlatformStateSchema = Schema.Struct({
    * a command run from a recovery container gives Hearth the same.
    */
   relay: Schema.Struct({ host: Schema.String, port: Schema.Number }),
+  /**
+   * How Kiln was installed, for telemetry. Missing from records made before
+   * Kiln kept it, whose method is reported as `unknown`.
+   */
+  install: Schema.optionalKey(KilnInstallSchema),
 })
 
 export type PlatformState = typeof PlatformStateSchema.Type
@@ -146,6 +168,60 @@ export const readPlatformState = Effect.fn("Relay.platform.state.read")(
     )
   }
 )
+
+/**
+ * How Kiln is being installed, from what kiln.site's installer or
+ * `compose.yaml` gave the Relay. A value it can't read counts as unset,
+ * rather than stopping the install.
+ */
+export function platformInstall(
+  environment: NodeJS.ProcessEnv,
+  restored: boolean
+): KilnInstall {
+  const settings = environmentSettings(environment)
+  const read = <A>(config: Config.Config<A>, fallback: A) =>
+    readSetting(
+      config.pipe(Config.orElse(() => Config.succeed(fallback))),
+      settings
+    )
+  return {
+    method: read(
+      oneOf(
+        KILN_INSTALL_ENVIRONMENT.method,
+        KILN_INSTALL_METHODS,
+        `${KILN_INSTALL_ENVIRONMENT.method} must be script, compose, or other`
+      ),
+      "other"
+    ),
+    restored,
+    dockerInstalled: read(
+      flag(KILN_INSTALL_ENVIRONMENT.dockerInstalled),
+      false
+    ),
+  }
+}
+
+/**
+ * `kiln.install.*` for a platform Relay's telemetry: how its record says Kiln
+ * was installed, and the proxy it runs in front of Hearth. Before the first
+ * start saves the record, what that start will save in it.
+ */
+export function platformInstallAttributes(
+  config: Pick<RelayConfig, "dataDirectory" | "mode" | "platformProxy">
+): Effect.Effect<Record<string, string | boolean>> {
+  if (config.mode !== "platform") return Effect.succeed({})
+  return readPlatformState(config.dataDirectory).pipe(
+    Effect.map((state) =>
+      kilnInstallAttributes(
+        kilnInstallReport(
+          state ? state.install : platformInstall(process.env, false),
+          config.platformProxy
+        )
+      )
+    ),
+    Effect.orElseSucceed(() => ({}))
+  )
+}
 
 export const writePlatformState = Effect.fn("Relay.platform.state.write")(
   function* (dataDirectory: string, state: PlatformState) {

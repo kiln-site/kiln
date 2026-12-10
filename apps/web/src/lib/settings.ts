@@ -2,6 +2,10 @@ import { Config, Option, Redacted, Result, Schema } from "effect"
 
 import {
   isKilnInstallationId,
+  KILN_INSTALL_ENVIRONMENT,
+  KILN_INSTALL_METHODS,
+  KILN_INSTALL_PROXIES,
+  type KilnInstallReport,
   kilnSetting,
   resolveKilnGitRepository,
 } from "@workspace/contracts"
@@ -9,6 +13,7 @@ import {
   flag,
   integer,
   matching,
+  oneOf,
   port,
   readSetting,
   secret,
@@ -36,6 +41,13 @@ import { parseSecretKeyring } from "../../keyring.mjs"
 const optional = <A>(config: Config.Config<A>) => Config.option(config)
 
 const webOrigin = (value: string) => URL.canParse(value)
+
+// Unset, or a value Hearth can't read, is null.
+const orNull = <A>(config: Config.Config<A>) =>
+  config.pipe(
+    Config.map((value): A | null => value),
+    Config.orElse(() => Config.succeed(null))
+  )
 
 const gitRepository = (name: string) =>
   matching(
@@ -125,6 +137,25 @@ export const hearthSettings = {
       "KILN_INSTALLATION_ID must use 1-120 letters, numbers, dots, underscores, or hyphens"
     )
   ),
+  // How the platform Relay that installed Kiln says it was set up, for
+  // telemetry. A value Hearth can't read counts as unknown, rather than
+  // stopping it.
+  install: Config.all({
+    method: oneOf(
+      KILN_INSTALL_ENVIRONMENT.method,
+      [...KILN_INSTALL_METHODS, "unknown"],
+      `${KILN_INSTALL_ENVIRONMENT.method} must be script, compose, other, or unknown`
+    ).pipe(Config.orElse(() => Config.succeed("unknown" as const))),
+    proxy: orNull(
+      oneOf(
+        KILN_INSTALL_ENVIRONMENT.proxy,
+        KILN_INSTALL_PROXIES,
+        `${KILN_INSTALL_ENVIRONMENT.proxy} must be none, traefik, or coolify`
+      )
+    ),
+    restored: orNull(flag(KILN_INSTALL_ENVIRONMENT.restored)),
+    dockerInstalled: orNull(flag(KILN_INSTALL_ENVIRONMENT.dockerInstalled)),
+  }).pipe(Config.map((install): KilnInstallReport => install)),
   signupsEnabled: flag("KILN_ENABLE_SIGNUPS").pipe(Config.withDefault(false)),
   // Named for the database terminal it began with; it covers every terminal.
   terminalIdleTimeoutMinutes: integer(

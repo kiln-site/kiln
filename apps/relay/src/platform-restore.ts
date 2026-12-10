@@ -81,6 +81,7 @@ import {
 import {
   PlatformError,
   platformDirectory,
+  platformInstall,
   readOptional,
   readPlatformState,
   updatePlatformState,
@@ -637,6 +638,8 @@ const putBack = Effect.fnUntraced(function* (
         defaultHearthImage(relayImage, config.gitRepository),
       url: inputs.url ? new URL(inputs.url).origin : installation.hearth.url,
     },
+    // Set up here by this restore, however the backup's Kiln was installed.
+    install: platformInstall(environment ?? process.env, true),
     names: platformNames(config),
     phase: "maintenance",
     relay: { host: config.advertisedHost, port: config.port },

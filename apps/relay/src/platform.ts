@@ -31,7 +31,10 @@ import {
   encodeRecoveryCode,
   hostnameContainerId,
   isKilnInstallationId,
+  KILN_INSTALL_ENVIRONMENT,
   kilnImageRepository,
+  kilnInstallEnvironment,
+  kilnInstallReport,
   type RelayPlatformActionInput,
   type RelayPlatformService,
   type RelayPlatformServiceRole,
@@ -83,6 +86,7 @@ import {
   type PlatformNames,
   type PlatformState,
   platformSecret,
+  platformInstall,
   readPlatformState,
   updatePlatformState,
   withPlatformLock,
@@ -491,6 +495,7 @@ function serviceSpecs(
       KILN_RELAY_BOOTSTRAP_TOKEN: state.secrets.bootstrapToken,
       KILN_RELAY_HOST: state.relay.host,
       KILN_RELAY_PORT: String(state.relay.port),
+      ...hearthInstallEnvironment(state, config),
       ...Object.fromEntries(
         Object.entries(state.hearth.environment).sort(([left], [right]) =>
           left.localeCompare(right)
@@ -587,14 +592,35 @@ const attachCoolifyProxy = Effect.fnUntraced(function* (
   yield* engine.connectNetwork(state.names.network, proxy.Id)
 })
 
+/** The `KILN_INSTALL_*` variables Kiln's Hearth gets, for its telemetry. */
+function hearthInstallEnvironment(
+  state: PlatformState,
+  config: Pick<RelayConfig, "platformProxy">
+): Record<string, string> {
+  return kilnInstallEnvironment(
+    kilnInstallReport(state.install, config.platformProxy)
+  )
+}
+
+const INSTALL_VARIABLES: ReadonlySet<string> = new Set(
+  Object.values(KILN_INSTALL_ENVIRONMENT)
+)
+
 function withSpecLabel(spec: ContainerSpec): ContainerSpec {
   const { image: _image, ...configuration } = spec
+  // KILN_INSTALL_* only feed Hearth's telemetry, so they don't restart a
+  // running Hearth: Hearth gets them the next time its container is created.
+  const env =
+    spec.env &&
+    Object.fromEntries(
+      Object.entries(spec.env).filter(([name]) => !INSTALL_VARIABLES.has(name))
+    )
   return {
     ...spec,
     labels: {
       ...spec.labels,
       [PLATFORM_SPEC_LABEL]: createHash("sha256")
-        .update(JSON.stringify(configuration))
+        .update(JSON.stringify({ ...configuration, env }))
         .digest("hex")
         .slice(0, 32),
     },
@@ -2193,11 +2219,14 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
       Effect.catch(() => Effect.succeed(null))
     )
     const relayImage = own?.Config.Image ?? null
-    const created = newPlatformState(
-      config,
-      inputs,
-      defaultHearthImage(relayImage, config.gitRepository)
-    )
+    const created: PlatformState = {
+      ...newPlatformState(
+        config,
+        inputs,
+        defaultHearthImage(relayImage, config.gitRepository)
+      ),
+      install: platformInstall(input.environment ?? process.env, false),
+    }
     state = yield* withPlatformLock(
       config.dataDirectory,
       Effect.gen(function* () {
@@ -2208,9 +2237,7 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
         return created
       })
     )
-    yield* Effect.logInfo(
-      `Installing Kiln ${state.installationId}: Hearth will be at ${state.hearth.url}`
-    )
+    yield* Effect.logInfo(`Installing Kiln ${state.installationId}`)
   } else if (input.saveInputs) {
     const next = withPlatformInputs(state, inputs, config)
     if (next !== state) {

@@ -883,6 +883,8 @@ start_platform_relay() {
     --env KILN_URL="$url" \
     --env KILN_PLATFORM_HEARTH_PORT="$port" \
     --env KILN_PLATFORM_PROXY="$proxy" \
+    --env KILN_INSTALL_METHOD=script \
+    --env KILN_INSTALL_DOCKER_INSTALLED="${docker_missing:-0}" \
     ${KILN_ACME_CA_SERVER:+--env KILN_RELAY_ACME_CA_SERVER="$KILN_ACME_CA_SERVER"} \
     ${bind_address:+--env KILN_PLATFORM_HEARTH_BIND="$bind_address"} \
     ${hearth_image:+--env KILN_PLATFORM_HEARTH_IMAGE="$hearth_image"} \
@@ -928,6 +930,8 @@ restore_backup() {
     --env KILN_RELAY_MODE=platform \
     --env KILN_RELAY_CONTAINER="$restore_name" \
     --env KILN_URL="$url" \
+    --env KILN_INSTALL_METHOD=script \
+    --env KILN_INSTALL_DOCKER_INSTALLED="${docker_missing:-0}" \
     ${bind_address:+--env KILN_PLATFORM_HEARTH_BIND="$bind_address"} \
     ${hearth_image:+--env KILN_PLATFORM_HEARTH_IMAGE="$hearth_image"} \
     ${namespace:+--env KILN_RELAY_RESOURCE_NAMESPACE="$namespace"} \

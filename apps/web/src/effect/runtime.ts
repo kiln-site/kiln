@@ -6,7 +6,10 @@ import type { AppCache } from "./cache"
 import { AppCacheLive } from "./cache"
 import type { Database } from "./database"
 import { DatabaseLive } from "./database"
-import { loadedKilnInstallationId } from "./installation"
+import {
+  installationSetupAttributes,
+  loadedKilnInstallationId,
+} from "./installation"
 import { InstanceDirectory } from "./instance-ids"
 import {
   OperationsEngineLive,
@@ -39,6 +42,7 @@ const TelemetryLive = Layer.unwrap(
         attributes: {
           ...(sourceCommit ? { "vcs.ref.head.revision": sourceCommit } : {}),
           ...(installationId ? { "kiln.installation_id": installationId } : {}),
+          ...installationSetupAttributes(),
         },
       },
       telemetryDefaults,

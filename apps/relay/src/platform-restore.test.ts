@@ -220,11 +220,15 @@ describe("restoring Kiln", () => {
     const lost = await runningKiln()
     const fresh = await machine()
 
-    await fresh.restore(lost.backup, lost.code)
+    await fresh.restore(lost.backup, lost.code, {
+      KILN_INSTALL_METHOD: "script",
+    })
 
     expect(fresh.imported()).toContain("CREATE TABLE kept (id int);")
     expect(await fresh.record()).toMatchObject({
       installationId: lost.record.installationId,
+      // Set up here by restoring it, which Hearth isn't to report as new.
+      install: { method: "script", restored: true },
       ownerInvitationIds: lost.record.ownerInvitationIds,
       phase: "ready",
       secrets: lost.record.secrets,
@@ -240,6 +244,10 @@ describe("restoring Kiln", () => {
     await fresh.start()
     await fresh.pass()
     expect(fresh.hearthRuns()).toBe(true)
+    expect(fakeDocker.container(names.hearth)?.env).toMatchObject({
+      KILN_INSTALL_METHOD: "script",
+      KILN_INSTALL_RESTORED: "true",
+    })
   })
 
   it("brings back a Kiln something else ran, from its backup and code alone", async () => {
