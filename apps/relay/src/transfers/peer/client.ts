@@ -167,9 +167,13 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
     )
     const status = body.statusCode ?? 0
     if (status !== 200 && status !== 206) {
+      // Whatever answered may not be the source, so its text stays in this
+      // Relay's own output; the error, which telemetry exports, keeps the
+      // status alone.
       const reason = yield* failureReason(body)
+      console.warn(`A transfer's source answered ${status}: ${reason}`)
       return yield* new PeerFetchError({
-        reason: `The source Relay answered ${status}: ${reason}`,
+        reason: `The source Relay answered ${status}`,
         // A busy or briefly failing source may serve the next attempt.
         retryable: status === 429 || status >= 500,
         status,

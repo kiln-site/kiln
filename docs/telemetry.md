@@ -121,8 +121,10 @@ Unexpected errors are error logs carrying `exception.type`,
 `exception.message`, `exception.stacktrace`, and an `error.fingerprint` that
 groups occurrences, with `kiln.operation` naming what failed. A browser's
 also carry `kiln.page.route`, the route template of the page it happened on,
-such as `/_app/server/$serverId/files`, never the page's path. Expected
-outcomes, such as a failed sign-in, aren't reported.
+such as `/_app/server/$serverId/files`, never the page's path. Hearth drops
+the panel's own address from browsers' stack traces and messages as it
+forwards them, keeping each frame's path and line. Expected outcomes, such
+as a failed sign-in, aren't reported.
 
 ### Traces
 
@@ -249,7 +251,9 @@ Error messages, stack traces, and span attributes come from the code that
 failed and can sometimes include an identifier, such as a path or an
 address in an error from Docker or the network. Spans of database queries
 name the database as `database` and `kiln`, never its configured host or
-database name. Kiln works to keep personal
+database name, and carry the query's SQL text, whose values are sent apart
+and aren't included. That text names tables with any table prefix Hearth is
+configured with. Kiln works to keep personal
 data out of them; turn telemetry off, or send it to your own backend, if
 that matters for your installation.
 

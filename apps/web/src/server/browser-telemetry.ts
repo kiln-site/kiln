@@ -168,6 +168,7 @@ export async function forwardBrowserTelemetry(
   }
 
   const { url, headers } = target.value
+  forwarded = withoutOrigins(forwarded)
   await Effect.runPromise(
     Effect.tryPromise(() =>
       fetch(url, {
@@ -194,6 +195,21 @@ export async function forwardBrowserTelemetry(
     )
   )
   return status(204)
+}
+
+// Browser stack traces and network errors name the panel's own address in
+// every script and request URL. The path and line stay, the origin goes.
+const originPattern = /\b(?:https?|wss?):\/\/[^\s/"'()<>]+/giu
+
+function withoutOrigins(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(originPattern, "")
+  if (Array.isArray(value)) return value.map(withoutOrigins)
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, withoutOrigins(entry)])
+    )
+  }
+  return value
 }
 
 /**

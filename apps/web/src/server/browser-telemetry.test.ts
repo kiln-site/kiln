@@ -89,4 +89,39 @@ describe("browser telemetry forwarding", () => {
     expect(malformed.status).toBe(400)
     expect(boundary.forwarded).toEqual([])
   })
+
+  it("drops the panel's address from forwarded stacks and messages", async () => {
+    const stack =
+      "TypeError: boom\n    at run (https://panel.acme.example:8443/assets/app.js:1:2)"
+    await forwardBrowserTelemetry(
+      telemetryRequest({
+        resourceLogs: [
+          {
+            scopeLogs: [
+              {
+                logRecords: [
+                  {
+                    body: {
+                      stringValue:
+                        "Failed to fetch https://panel.acme.example/api",
+                    },
+                    attributes: [
+                      {
+                        key: "exception.stacktrace",
+                        value: { stringValue: stack },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+      "logs"
+    )
+    const forwarded = JSON.stringify(boundary.forwarded[0]?.body)
+    expect(forwarded).not.toContain("acme")
+    expect(forwarded).toContain("/assets/app.js:1:2")
+  })
 })
