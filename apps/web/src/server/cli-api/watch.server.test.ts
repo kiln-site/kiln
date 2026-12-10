@@ -174,6 +174,28 @@ describeMysql("watching an instance through the CLI API", () => {
           assert.strictEqual(ready?.state, "running")
           assert.strictEqual(ready?.readyAt, "2026-12-09T10:00:30.000Z")
 
+          // One its Relay failed to create has failed, though it was left
+          // stopped, and says why.
+          relayPushes([
+            {
+              ...server,
+              desiredState: "stopped",
+              observedState: "stopped",
+              provisioning: {
+                attempt: 1,
+                error: "Port 25565 is already allocated",
+                failedPhase: "creating_container",
+                phase: "failed",
+              },
+            },
+          ])
+          const failed = yield* next
+          assert.strictEqual(failed?.state, "failed")
+          assert.isNull(failed?.desiredState)
+          assert.include(failed?.reason, "Port 25565 is already allocated")
+          relayPushes([{ ...server, observedState: "running" }])
+          yield* next
+
           // Hanging up lets go of what the watch listened to.
           hangingUp.abort()
           yield* Effect.promise(() =>

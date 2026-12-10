@@ -90,18 +90,24 @@ export const readInstanceStatus = Effect.fn("Instances.status")(function* (
         workspace.status === "found" ? workspace.snapshot.instances[0] : null
       if (!server) return yield* notFound
       const connected = server.relayStatus === "connected"
+      // One its Relay failed to create has failed for good, whatever it
+      // was asked to do, and says why where its creation is kept.
+      const creation =
+        server.provisioning?.phase === "failed" ? server.provisioning : null
       return {
         ...quiet,
         kind: "server" as const,
         id,
         name: server.name,
-        state: connected ? server.observedState : null,
-        desiredState: server.desiredState,
+        state: connected ? (creation ? "failed" : server.observedState) : null,
+        desiredState: creation ? null : server.desiredState,
         reason: !connected
           ? unreachable
-          : server.stateReason
-            ? formatRelayInstanceStateReason(server.stateReason)
-            : null,
+          : creation
+            ? `Its Relay failed to create it${creation.error ? `: ${creation.error}` : ""}`
+            : server.stateReason
+              ? formatRelayInstanceStateReason(server.stateReason)
+              : null,
         startedAt: lifecycleEventTime(server.lifecycle, "started"),
         readyAt: lifecycleEventTime(server.lifecycle, "ready"),
       } satisfies CliInstanceStatus
