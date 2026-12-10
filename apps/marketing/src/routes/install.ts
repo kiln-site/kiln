@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
 
+import { safeOrigin } from "~/lib/site-origin"
+
 import source from "../../install.sh?raw"
 
 // `curl -fsSL https://kiln.site/install | sh` installs Kiln (see
@@ -25,17 +27,15 @@ const versioned = commit
 // from anywhere else sends none. Only a deployment that sets `KILN_SITE_URL`
 // to an http(s) origin fills one in, never `siteUrl()`'s kiln.site default,
 // so a fork that leaves it unset sends nothing rather than kiln.site its
-// stats. Only an origin goes in, so nothing in it can break out of the
-// script's quotes.
+// stats. The origin goes into executable shell text, so one whose host isn't
+// a plain name or address sends nothing too, and a callback puts it in, so
+// no `$` in it reads as a replacement pattern.
 function served(): string {
-  const configured = process.env.KILN_SITE_URL?.trim() ?? ""
-  const site = URL.canParse(configured) ? new URL(configured) : null
-  if (site?.protocol !== "https:" && site?.protocol !== "http:") {
-    return versioned
-  }
+  const site = safeOrigin(process.env.KILN_SITE_URL)
+  if (!site) return versioned
   return versioned.replace(
     'telemetry_site_url=""',
-    `telemetry_site_url="${site.origin}/api/telemetry/install"`
+    () => `telemetry_site_url="${site}/api/telemetry/install"`
   )
 }
 

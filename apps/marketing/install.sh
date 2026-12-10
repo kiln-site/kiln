@@ -1771,9 +1771,12 @@ choose_proxy() {
   if docker_reachable &&
     [ "$(dk inspect --format '{{.State.Running}}' coolify-proxy 2>/dev/null)" = "true" ]; then
     # Coolify's proxy would route Kiln alone, leaving the Relay's Apps on no
-    # domain, so this is the operator's choice to make.
-    [ "$move" -eq 0 ] ||
+    # domain, so this is the operator's choice to make. Moving, it holds the
+    # ports Kiln's Traefik needs, so the stats report a port conflict.
+    [ "$move" -eq 0 ] || {
+      telemetry_step="port-check"
       fail "Coolify's proxy is running. This machine's App domains are served only through Kiln's own Traefik, on ports 80 and 443: stop Coolify's proxy from Coolify's Proxy page (Coolify starts it again if it's stopped any other way), then run this again with --proxy traefik. To keep Coolify's proxy, which then serves Kiln but none of the App domains, run it with --proxy coolify."
+    }
     proxy=coolify
     say "  Coolify is running here, so Kiln will use its proxy."
     asked=1
@@ -1789,8 +1792,12 @@ choose_proxy() {
   say "  so Kiln can't set up HTTPS."
   [ "$move" -eq 0 ] || say "  Nothing will serve this machine's App domains either."
   asked=1
-  confirm "Use http://$address:$port instead?" ||
+  # Declined, this stops before check_ports, so it names the port check
+  # itself rather than leaving the stats at preflight.
+  confirm "Use http://$address:$port instead?" || {
+    telemetry_step="port-check"
     fail "Free ports 80 and 443, then run this again."
+  }
   proxy=none
 }
 
