@@ -165,7 +165,8 @@ export const power = (kind?: InstanceKind) =>
                 message: `Hearth didn't answer the ${action} of ${id} within ${Duration.format(limit)}.`,
                 detail: `It may still ${action} it; see \`kiln info ${id}\`.`,
                 retryable: false,
-              })
+              }),
+              unasked
             )
           : yield* asked
         const requested = (changed: CliInstanceChange) =>

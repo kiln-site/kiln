@@ -1,5 +1,5 @@
 import type { CliLogEvent } from "@workspace/contracts"
-import { Clock, Duration, Effect, Option, Sink, Stream } from "effect"
+import { Duration, Effect, Option, Sink, Stream } from "effect"
 
 import { Hearth } from "../api.js"
 import { commandError, exitCodes } from "../errors.js"
@@ -7,6 +7,7 @@ import { Json } from "../globals.js"
 import type { InstanceKind } from "../kinds.js"
 import { answer, line, lines } from "../output.js"
 import { expectKind } from "./instances.js"
+import { deadline } from "./watch.js"
 
 // `kiln console <id> <command> --wait`: a command sent to a game server's
 // console, and the lines it prints after. The console is followed before
@@ -43,12 +44,7 @@ export const consoleReply = (
       const json = yield* Json
       // `timeout` counts from here: opening the console and sending the
       // command take from it too.
-      const startedAt = yield* Clock.currentTimeMillis
-      const remaining = Effect.map(Clock.currentTimeMillis, (now) =>
-        Duration.millis(
-          Math.max(Duration.toMillis(options.timeout) - (now - startedAt), 0)
-        )
-      )
+      const { remaining, within } = yield* deadline(options.timeout)
       // One sent and not answered in time may have run, so it isn't one to
       // simply send again.
       const late = (message: string, sent?: string) =>
@@ -59,22 +55,23 @@ export const consoleReply = (
           ...(sent ? { detail: sent } : {}),
           retryable: sent === undefined,
         })
-      // Its first event comes once the Relay has let the CLI in, carrying
-      // the console's latest line, which came before the command.
-      const opened = yield* Effect.gen(function* () {
-        yield* expectKind(id, kind, "console")
-        const events = yield* api.logs.stream({
-          params: { id },
-          query: { limit: 1 },
-        })
-        return yield* Stream.peel(events, Sink.head())
-      }).pipe(Effect.timeoutOption(options.timeout))
-      if (Option.isNone(opened)) {
-        return yield* late(
+      const unsent = () =>
+        late(
           `The console didn't open within ${Duration.format(options.timeout)}, so the command wasn't sent.`
         )
-      }
-      const [first, rest] = opened.value
+      // Its first event comes once the Relay has let the CLI in, carrying
+      // the console's latest line, which came before the command.
+      const [first, rest] = yield* within(
+        Effect.gen(function* () {
+          yield* expectKind(id, kind, "console")
+          const events = yield* api.logs.stream({
+            params: { id },
+            query: { limit: 1 },
+          })
+          return yield* Stream.peel(events, Sink.head())
+        }),
+        unsent
+      )
       if (Option.isNone(first)) {
         return yield* commandError({
           code: "console_closed",
@@ -82,15 +79,18 @@ export const consoleReply = (
           retryable: true,
         })
       }
-      const sent = yield* api.servers
-        .console({ params: { id }, payload: { command } })
-        .pipe(Effect.timeoutOption(yield* remaining))
-      if (Option.isNone(sent)) {
-        return yield* late(
-          `Hearth didn't take the command within ${Duration.format(options.timeout)}.`,
-          "It may still have been sent."
-        )
-      }
+      yield* within(
+        api.servers.console({ params: { id }, payload: { command } }),
+        () =>
+          late(
+            `Hearth didn't take the command within ${Duration.format(options.timeout)}.`,
+            "It may still have been sent."
+          ),
+        () =>
+          late(
+            `The ${Duration.format(options.timeout)} --timeout ran out before the command was sent.`
+          )
+      )
       const left = yield* remaining
 
       let ended: Ended = "quiet"

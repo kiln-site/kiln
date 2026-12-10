@@ -4,7 +4,7 @@ import { join } from "node:path"
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Layer, Sink, Stdio, Stream } from "effect"
+import { Duration, Effect, Fiber, Layer, Sink, Stdio, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import {
   HttpClient,
@@ -14,6 +14,8 @@ import {
 import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import { runCli } from "./cli.js"
+import { deadline } from "./commands/watch.js"
+import { commandError } from "./errors.js"
 
 // Commands that wait on what Hearth streams: when they stop, how they exit,
 // and what they count. Each runs the real command line against a stand-in
@@ -301,6 +303,24 @@ describe("a wait's --timeout", () => {
         assert.strictEqual(result.exitCode, 6, `${args.join(" ")}: ${result.stderr}`)
         assert.notInclude(methods, "POST", args.join(" "))
       }
+    })
+  )
+
+  // A step that finished just as the time ran out leaves none to send in.
+  it.effect("starts nothing once no time is left", () =>
+    Effect.gen(function* () {
+      const { within } = yield* deadline(Duration.seconds(1))
+      yield* TestClock.adjust("1 second")
+      let sent = false
+      const refused = yield* within(
+        Effect.sync(() => {
+          sent = true
+        }),
+        () => commandError({ code: "timeout", message: "may have been sent" }),
+        () => commandError({ code: "timeout", message: "wasn't sent" })
+      ).pipe(Effect.flip)
+      assert.strictEqual(refused.message, "wasn't sent")
+      assert.isFalse(sent)
     })
   )
 })

@@ -213,7 +213,9 @@ const partly = (target: AwaitedState, status: CliInstanceStatus) =>
 
 /**
  * A deadline from now: how long of `limit` is left, and `effect` run within
- * what's left, failing as `late` says when it isn't done in time.
+ * what's left, failing as `late` says when it isn't done in time. Once no
+ * time is left it isn't started, failing as `unstarted` says, `late`
+ * unless given: a request that must not be sent after its time.
  */
 export const deadline = (limit: Duration.Duration) =>
   Effect.map(Clock.currentTimeMillis, (startedAt) => {
@@ -224,16 +226,19 @@ export const deadline = (limit: Duration.Duration) =>
     )
     const within = <A, E, R>(
       effect: Effect.Effect<A, E, R>,
-      late: () => CliCommandError
+      late: () => CliCommandError,
+      unstarted: () => CliCommandError = late
     ) =>
       Effect.flatMap(remaining, (left) =>
-        Effect.flatMap(
-          Effect.timeoutOption(effect, left),
-          Option.match({
-            onSome: (value) => Effect.succeed(value),
-            onNone: () => Effect.fail(late()),
-          })
-        )
+        Duration.isZero(left)
+          ? Effect.fail(unstarted())
+          : Effect.flatMap(
+              Effect.timeoutOption(effect, left),
+              Option.match({
+                onSome: (value) => Effect.succeed(value),
+                onNone: () => Effect.fail(late()),
+              })
+            )
       )
     return { remaining, within }
   })
