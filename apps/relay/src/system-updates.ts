@@ -1537,8 +1537,16 @@ function updateChannel(
       ? "latest-nightly"
       : "latest"
   }
-  return eligibility.sameInstallation &&
+  // Pinned only when it runs this distribution's own image under another
+  // tag or a digest; a mirror's or a local retag's image is external, even
+  // when it keeps the distribution's labels.
+  const repository =
     eligibility.component &&
+    kilnImageRepository(eligibility.component, gitRepository)
+  return eligibility.sameInstallation &&
+    repository &&
+    (eligibility.currentImage.startsWith(`${repository}:`) ||
+      eligibility.currentImage.startsWith(`${repository}@`)) &&
     isKilnGitRepositorySource(
       inspected.Config.Labels?.["org.opencontainers.image.source"],
       gitRepository
