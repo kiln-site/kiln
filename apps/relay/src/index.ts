@@ -346,6 +346,7 @@ import {
   platformSetupUrl,
   printPlatformHearthSettings,
   platformStatus,
+  platformUpdateEnvironment,
   platformUpdateRefusal,
   platformManagedContainer,
   mayReadRecoveryCode,
@@ -607,6 +608,7 @@ const systemUpdates = new SystemUpdateManager(config, {
   ),
   refuseTarget: (container) =>
     platformUpdateRefusal(config.dataDirectory, container),
+  environment: (container) => platformUpdateEnvironment(config, container),
   recordOperations: (write) =>
     runOperation(lanes, recordUpdate, write, { kind: "worker" }).pipe(
       Effect.catchIf(

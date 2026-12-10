@@ -15,13 +15,22 @@ import { mkdir, readFile, utimes } from "node:fs/promises"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 
-import { Effect, Predicate, Result, Schema } from "effect"
+import { Config, Effect, Predicate, Result, Schema } from "effect"
 
 import {
+  KILN_INSTALL_ENVIRONMENT,
+  KILN_INSTALL_METHODS,
+  type KilnInstall,
   kilnInstallAttributes,
   kilnInstallReport,
   KilnInstallSchema,
 } from "@workspace/contracts"
+import {
+  environmentSettings,
+  flag,
+  oneOf,
+  readSetting,
+} from "@workspace/contracts/settings"
 
 import type { RelayConfig } from "./config.js"
 import { writeFileAtomic } from "./effect/atomic-file.js"
@@ -161,8 +170,41 @@ export const readPlatformState = Effect.fn("Relay.platform.state.read")(
 )
 
 /**
+ * How Kiln is being installed, from what kiln.site's installer or
+ * `compose.yaml` gave the Relay. A value it can't read counts as unset,
+ * rather than stopping the install.
+ */
+export function platformInstall(
+  environment: NodeJS.ProcessEnv,
+  restored: boolean
+): KilnInstall {
+  const settings = environmentSettings(environment)
+  const read = <A>(config: Config.Config<A>, fallback: A) =>
+    readSetting(
+      config.pipe(Config.orElse(() => Config.succeed(fallback))),
+      settings
+    )
+  return {
+    method: read(
+      oneOf(
+        KILN_INSTALL_ENVIRONMENT.method,
+        KILN_INSTALL_METHODS,
+        `${KILN_INSTALL_ENVIRONMENT.method} must be script, compose, or other`
+      ),
+      "other"
+    ),
+    restored,
+    dockerInstalled: read(
+      flag(KILN_INSTALL_ENVIRONMENT.dockerInstalled),
+      false
+    ),
+  }
+}
+
+/**
  * `kiln.install.*` for a platform Relay's telemetry: how its record says Kiln
- * was installed, and the proxy it runs in front of Hearth.
+ * was installed, and the proxy it runs in front of Hearth. Before the first
+ * start saves the record, what that start will save in it.
  */
 export function platformInstallAttributes(
   config: Pick<RelayConfig, "dataDirectory" | "mode" | "platformProxy">
@@ -170,11 +212,12 @@ export function platformInstallAttributes(
   if (config.mode !== "platform") return Effect.succeed({})
   return readPlatformState(config.dataDirectory).pipe(
     Effect.map((state) =>
-      state
-        ? kilnInstallAttributes(
-            kilnInstallReport(state.install, config.platformProxy)
-          )
-        : {}
+      kilnInstallAttributes(
+        kilnInstallReport(
+          state ? state.install : platformInstall(process.env, false),
+          config.platformProxy
+        )
+      )
     ),
     Effect.orElseSucceed(() => ({}))
   )

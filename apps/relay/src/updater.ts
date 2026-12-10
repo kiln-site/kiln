@@ -17,6 +17,7 @@ const docker = new DockerEngine("/var/run/docker.sock")
 interface UpdateOperation {
   batchId?: string
   component: "hearth" | "relay"
+  environment?: Record<string, string>
   error: string | null
   phase?: string
   finishedAt: string | null
@@ -58,6 +59,7 @@ const runOperationEffect = Effect.fn("relay.updater.replace")(function* (
     replaceContainerEffect(
       {
         backupName,
+        environment: operation.environment,
         installationId: operation.installationId,
         targetContainer: operation.targetContainer,
         targetImage: operation.requestedImage,
@@ -280,6 +282,11 @@ function isUpdateOperation(value: unknown): value is UpdateOperation {
     isRecord(value) &&
     optionalString(value.batchId) &&
     (value.component === "hearth" || value.component === "relay") &&
+    (value.environment === undefined ||
+      (isRecord(value.environment) &&
+        Object.values(value.environment).every(
+          (entry) => typeof entry === "string"
+        ))) &&
     (value.error === null || typeof value.error === "string") &&
     optionalString(value.phase) &&
     (value.finishedAt === null || typeof value.finishedAt === "string") &&

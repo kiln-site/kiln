@@ -87,6 +87,8 @@ const UPDATE_OPERATION_LABEL = "io.kiln.update-operation"
 export function replaceContainerEffect(
   input: {
     backupName: string
+    // Variables the replacement sets over the container's own.
+    environment?: Readonly<Record<string, string>> | undefined
     // Added as the installation label when the container has none.
     installationId?: string | undefined
     targetContainer: string
@@ -154,11 +156,23 @@ export function replaceContainerEffect(
       delete preservedConfig.Healthcheck
       // The join link a Relay was installed with is spent once it joined,
       // and holds a secret: a replacement starts without it.
-      if (Array.isArray(current.Config.Env)) {
-        preservedConfig.Env = current.Config.Env.filter(
-          (entry: unknown) =>
-            typeof entry !== "string" || !entry.startsWith("KILN_RELAY_JOIN=")
-        )
+      const environment = Object.entries(input.environment ?? {})
+      const replaced = new Set([
+        "KILN_RELAY_JOIN",
+        ...environment.map(([name]) => name),
+      ])
+      if (Array.isArray(current.Config.Env) || environment.length > 0) {
+        preservedConfig.Env = [
+          ...(Array.isArray(current.Config.Env)
+            ? current.Config.Env
+            : []
+          ).filter(
+            (entry: unknown) =>
+              typeof entry !== "string" ||
+              !replaced.has(entry.split("=", 1)[0] ?? "")
+          ),
+          ...environment.map(([name, value]) => `${name}=${value}`),
+        ]
       }
       // Docker's default hostname is the old container ID. Let Docker
       // regenerate it after the old container becomes the backup.

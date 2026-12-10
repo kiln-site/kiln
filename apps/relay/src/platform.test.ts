@@ -16,6 +16,7 @@ import {
   mayReadRecoveryCode,
   platformRecoveryCode,
   platformStatus,
+  platformUpdateEnvironment,
   reconcilePlatform,
   runPlatformCli,
   startPlatform,
@@ -183,10 +184,26 @@ describe("platform mode", () => {
       await readFile(path, "utf8")
     ) as Record<string, unknown>
     await writeFile(path, JSON.stringify(earlier))
+    const running = fakeDocker.container(names.hearth)!
+    const starts = running.starts
     const { state } = await relay.start({ environment: installer })
     await relay.pass()
 
     expect(state?.install).toBeUndefined()
+    // Regression: telemetry's variables alone restarted a running Hearth
+    // when a Relay update first gave them. Its update brings them instead.
+    expect(fakeDocker.container(names.hearth)?.id).toBe(running.id)
+    expect(fakeDocker.container(names.hearth)?.starts).toBe(starts)
+    const update = await run(
+      platformUpdateEnvironment(relay.config, names.hearth)
+    )
+    expect(update).toEqual({
+      KILN_INSTALL_METHOD: "unknown",
+      KILN_INSTALL_PROXY: "none",
+    })
+
+    fakeDocker.removeContainer(names.hearth)
+    await relay.pass()
     const hearth = fakeDocker.container(names.hearth)?.env
     expect(hearth?.KILN_INSTALL_METHOD).toBe("unknown")
     expect(hearth).not.toHaveProperty("KILN_INSTALL_RESTORED")

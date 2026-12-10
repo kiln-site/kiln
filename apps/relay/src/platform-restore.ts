@@ -55,7 +55,6 @@ import {
   hearthsWithSecrets,
   ownContainer,
   platformInputs,
-  platformInstall,
   platformNames,
   provenHearthRunning,
   reconcilePlatform,
@@ -82,6 +81,7 @@ import {
 import {
   PlatformError,
   platformDirectory,
+  platformInstall,
   readOptional,
   readPlatformState,
   updatePlatformState,

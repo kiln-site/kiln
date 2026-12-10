@@ -62,6 +62,25 @@ describeMysql("Installation ID", () => {
         assert.strictEqual(removed, "kiln-production")
       })
     )
+
+    // Regression: Hearths restarting at once with KILN_INSTALLATION_ID
+    // deadlocked saving it over the saved one, and one failed to start.
+    it.effect("restarts several Hearths at once with a configured ID", () =>
+      Effect.gen(function* () {
+        yield* resetDatabase
+        vi.stubEnv("KILN_INSTALLATION_ID", "kiln-production")
+        yield* ensureInstallationId()
+
+        // A race, so it's run several times over.
+        for (let round = 0; round < 20; round++) {
+          const restarted = yield* Effect.all(
+            Array.from({ length: 4 }, () => ensureInstallationId()),
+            { concurrency: "unbounded" }
+          )
+          assert.deepStrictEqual(restarted, Array(4).fill("kiln-production"))
+        }
+      })
+    )
   })
 })
 

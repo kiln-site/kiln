@@ -32,9 +32,7 @@ import {
   hostnameContainerId,
   isKilnInstallationId,
   KILN_INSTALL_ENVIRONMENT,
-  KILN_INSTALL_METHODS,
   kilnImageRepository,
-  type KilnInstall,
   kilnInstallEnvironment,
   kilnInstallReport,
   type RelayPlatformActionInput,
@@ -46,9 +44,7 @@ import {
 } from "@workspace/contracts"
 import {
   environmentSettings,
-  flag,
   matching,
-  oneOf,
   port,
   readSetting,
   secret,
@@ -90,6 +86,7 @@ import {
   type PlatformNames,
   type PlatformState,
   platformSecret,
+  platformInstall,
   readPlatformState,
   updatePlatformState,
   withPlatformLock,
@@ -235,38 +232,6 @@ export function platformInputs(
     ),
     port: read(port("KILN_PLATFORM_HEARTH_PORT")),
     url,
-  }
-}
-
-/**
- * How Kiln is being installed, from what kiln.site's installer or
- * `compose.yaml` gave the Relay. A value it can't read counts as unset,
- * rather than stopping the install.
- */
-export function platformInstall(
-  environment: NodeJS.ProcessEnv,
-  restored: boolean
-): KilnInstall {
-  const settings = environmentSettings(environment)
-  const read = <A>(config: Config.Config<A>, fallback: A) =>
-    readSetting(
-      config.pipe(Config.orElse(() => Config.succeed(fallback))),
-      settings
-    )
-  return {
-    method: read(
-      oneOf(
-        KILN_INSTALL_ENVIRONMENT.method,
-        KILN_INSTALL_METHODS,
-        `${KILN_INSTALL_ENVIRONMENT.method} must be script, compose, or other`
-      ),
-      "other"
-    ),
-    restored,
-    dockerInstalled: read(
-      flag(KILN_INSTALL_ENVIRONMENT.dockerInstalled),
-      false
-    ),
   }
 }
 
@@ -530,9 +495,7 @@ function serviceSpecs(
       KILN_RELAY_BOOTSTRAP_TOKEN: state.secrets.bootstrapToken,
       KILN_RELAY_HOST: state.relay.host,
       KILN_RELAY_PORT: String(state.relay.port),
-      ...kilnInstallEnvironment(
-        kilnInstallReport(state.install, config.platformProxy)
-      ),
+      ...hearthInstallEnvironment(state, config),
       ...Object.fromEntries(
         Object.entries(state.hearth.environment).sort(([left], [right]) =>
           left.localeCompare(right)
@@ -629,14 +592,36 @@ const attachCoolifyProxy = Effect.fnUntraced(function* (
   yield* engine.connectNetwork(state.names.network, proxy.Id)
 })
 
+/** The `KILN_INSTALL_*` variables Kiln's Hearth gets, for its telemetry. */
+function hearthInstallEnvironment(
+  state: PlatformState,
+  config: Pick<RelayConfig, "platformProxy">
+): Record<string, string> {
+  return kilnInstallEnvironment(
+    kilnInstallReport(state.install, config.platformProxy)
+  )
+}
+
+const INSTALL_VARIABLES: ReadonlySet<string> = new Set(
+  Object.values(KILN_INSTALL_ENVIRONMENT)
+)
+
 function withSpecLabel(spec: ContainerSpec): ContainerSpec {
   const { image: _image, ...configuration } = spec
+  // KILN_INSTALL_* only feed Hearth's telemetry, so they don't restart a
+  // running Hearth: Hearth gets them when it's next created or updated
+  // (`platformUpdateEnvironment`).
+  const env =
+    spec.env &&
+    Object.fromEntries(
+      Object.entries(spec.env).filter(([name]) => !INSTALL_VARIABLES.has(name))
+    )
   return {
     ...spec,
     labels: {
       ...spec.labels,
       [PLATFORM_SPEC_LABEL]: createHash("sha256")
-        .update(JSON.stringify(configuration))
+        .update(JSON.stringify({ ...configuration, env }))
         .digest("hex")
         .slice(0, 32),
     },
@@ -2175,6 +2160,26 @@ export const platformUpdateRefusal = Effect.fn("Relay.platform.updateRefusal")(
   }
 )
 
+/**
+ * Variables an update of Kiln's Hearth sets over those its container has:
+ * the `KILN_INSTALL_*` a Hearth created now would get, which don't recreate
+ * a running Hearth on their own.
+ */
+export const platformUpdateEnvironment = Effect.fn(
+  "Relay.platform.updateEnvironment"
+)(function* (
+  config: Pick<RelayConfig, "dataDirectory" | "mode" | "platformProxy">,
+  container: string
+) {
+  if (config.mode !== "platform") return {}
+  const state = yield* readPlatformState(config.dataDirectory).pipe(
+    Effect.catch(() => Effect.succeed(null))
+  )
+  return state?.names.hearth === container
+    ? hearthInstallEnvironment(state, config)
+    : {}
+})
+
 // --------------------------------------------------------------- lifecycle
 
 export interface PlatformStartup {
@@ -2253,9 +2258,7 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
         return created
       })
     )
-    yield* Effect.logInfo(
-      `Installing Kiln ${state.installationId}: Hearth will be at ${state.hearth.url}`
-    )
+    yield* Effect.logInfo(`Installing Kiln ${state.installationId}`)
   } else if (input.saveInputs) {
     const next = withPlatformInputs(state, inputs, config)
     if (next !== state) {

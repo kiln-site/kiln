@@ -74,6 +74,8 @@ interface HelperInspect {
 export interface UpdateOperation {
   batchId?: string
   component: KilnComponent
+  // Variables the replacement sets over the container's own.
+  environment?: Record<string, string>
   error: string | null
   phase?: string
   finishedAt: string | null
@@ -148,6 +150,9 @@ export class SystemUpdateManager {
   // Why a container may not be updated now, such as a Hearth held stopped
   // for an offline restore; null when it may.
   readonly #refuseTarget: (container: string) => Effect.Effect<string | null>
+  readonly #environment: (
+    container: string
+  ) => Effect.Effect<Record<string, string>>
   readonly #recordOperations: (
     write: Effect.Effect<void, RelaySystemUpdateError>
   ) => Effect.Effect<void, RelaySystemUpdateError>
@@ -162,6 +167,8 @@ export class SystemUpdateManager {
     },
     options: {
       refuseTarget?: (container: string) => Effect.Effect<string | null>
+      /** Variables a container's replacement sets over its own. */
+      environment?: (container: string) => Effect.Effect<Record<string, string>>
       /** The ID of the Relay's own container, or null when it can't tell. */
       ownContainer?: Effect.Effect<string | null>
       /**
@@ -174,6 +181,7 @@ export class SystemUpdateManager {
     } = {}
   ) {
     this.#refuseTarget = options.refuseTarget ?? (() => Effect.succeed(null))
+    this.#environment = options.environment ?? (() => Effect.succeed({}))
     this.#ownContainer = options.ownContainer ?? Effect.succeed(null)
     this.#recordOperations = options.recordOperations ?? ((write) => write)
     this.#engine = new DockerEngine(
@@ -330,10 +338,15 @@ export class SystemUpdateManager {
         )
         // Each names the helper image it runs under, which may never become
         // the Relay's own, so cleanup knows it's this Relay's.
-        const operations = prepared.map(({ operation }) => ({
-          ...operation,
-          helperImage: input.helperImage,
-        }))
+        const operations = yield* Effect.forEach(prepared, ({ operation }) =>
+          this.#environment(operation.targetContainer).pipe(
+            Effect.map((environment) => ({
+              ...operation,
+              ...(Object.keys(environment).length > 0 && { environment }),
+              helperImage: input.helperImage,
+            }))
+          )
+        )
 
         yield* acquireOperationLocksEffect(operationsDirectory, operations)
         for (const { id } of operations) starting.add(id)

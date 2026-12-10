@@ -16,6 +16,7 @@ import { configuredKilnInstallationId } from "@/lib/environment"
 import { hearthSettings, readHearthSetting } from "@/lib/settings"
 
 import { Database, databaseClientConfig } from "./database"
+import { isDeadlock } from "./database-deadlocks"
 
 // One installation-wide row, so its fixed ID keeps it unique: MySQL's
 // (user_id, setting_key) key allows any number of NULL user IDs.
@@ -90,10 +91,18 @@ export const ensureInstallationId = Effect.fn("Installation.ensure")(
                 ${JSON.stringify({ createdAt: now })}, ${now}, ${now})
       `
     })
-    const id = yield* sql.withTransaction(
+    const save = sql.withTransaction(
       Effect.gen(function* () {
         if (configured) {
           const value = JSON.stringify({ id: configured })
+          // The update locks a saved row first, so restarts take turns. A
+          // shared lock from the insert first would let two restarts each
+          // wait on the other to update it.
+          yield* sql`
+            UPDATE ${sql(table)}
+            SET setting_value = ${value}, updated_at = ${now}
+            WHERE id = ${installationSettingId}
+          `
           // Concurrent first starts all insert; only one row is inserted.
           const inserted = (yield* sql`
             INSERT IGNORE INTO ${sql(table)}
@@ -101,15 +110,7 @@ export const ensureInstallationId = Effect.fn("Installation.ensure")(
             VALUES (${installationSettingId}, NULL, ${installationSettingKey},
                     ${value}, ${now}, ${now})
           `.raw) as ResultSetHeader
-          if (inserted.affectedRows === 1) {
-            yield* markCreated
-          } else {
-            yield* sql`
-              UPDATE ${sql(table)}
-              SET setting_value = ${value}, updated_at = ${now}
-              WHERE id = ${installationSettingId}
-            `
-          }
+          if (inserted.affectedRows === 1) yield* markCreated
           return configured
         }
         const generated = randomUUID()
@@ -149,6 +150,10 @@ export const ensureInstallationId = Effect.fn("Installation.ensure")(
         return saved
       })
     )
+    // Concurrent first starts with a configured ID each lock the gap where
+    // its row goes, and MySQL ends one to let the other insert. Run again,
+    // it finds the row.
+    const id = yield* save.pipe(Effect.retry({ times: 2, while: isDeadlock }))
     loaded.kilnInstallationId = id
     return id
   }
