@@ -73,14 +73,9 @@ Three middlewares wrap every endpoint:
   `CliNotFound`, `CliConflict`, `CliInvalid`, `CliRateLimited`,
   `CliRelayUnavailable`, `CliUnexpected`), each carrying the request's ID,
   which is drawn for each request and is on its span as
-  `kiln.cli.request_id`. Where its cause matters to what the CLI says, the
-  error has a `reason`: `CliConflict`'s `creation_failed` for a game server
-  its Relay failed to create, which can only be deleted, and
-  `directory_not_empty` for a folder a delete without `recursive` found
-  wasn't empty; `CliInvalid`'s `too_large`; and `CliRelayUnavailable`'s
-  `relay_failed` for a Relay that was reached but failed the request.
-  Anything that isn't a refusal is reported as an error and answered
-  without its own text.
+  `kiln.cli.request_id`. Where the CLI needs the cause, the error carries a
+  `reason` (`creation_failed`, `too_large`, `relay_failed`). Anything that
+  isn't a refusal is reported as an error and answered without its own text.
 
 Each typed error has one HTTP status, set where it is defined: 401, 403,
 404, 409, 400, 429, 503 and 500 in that order. None is 502, 504 or a
@@ -115,22 +110,18 @@ newest first; Hearth gathers them into the one batch the CLI is sent first
 (`history`, up to `?limit=` lines), drops older lines that come later, and
 sends a `reset` only when a new log replaces it, such as a new deployment's
 (`followedLog`, `server/cli-api/followed-log.server.ts`). A history
-(`/instances/:id/logs`) is a game server's console history read as it is;
-any other log's is that same first batch, taken from a subscription opened
-for it and closed. An App's log is its latest deployment's
-(`?source=deployment`) or a service's (`?service=`), the streams its Logs
-page opens; with neither, Hearth picks as that page does, and refuses,
-naming its services, an App with several and none running alone.
-`?since=` and `?grep=` (a plain substring, never a pattern a request could
-make Hearth run) narrow the lines as `followedLog` gathers them
-(`server/cli-api/log-filter.server.ts`), so `?limit=` counts the lines kept.
+(`/instances/:id/logs`) is a game server's console history; any other
+log's is that same first batch, from a subscription opened and closed. An
+App's log is its latest deployment's (`?source=deployment`) or a service's
+(`?service=`); with neither, Hearth picks as its Logs page does: the
+deployment's while one runs or there are no services, else the first
+service. `?since=` and `?grep=` (a plain substring, not a pattern) narrow
+the lines as `followedLog` gathers them, so `?limit=` counts the lines kept.
 
-An instance's info (`/instances/:id`) reads its parts at once, and a part
-its Relay can't give in time, as an App's volumes or any instance's
-domains, is null rather than holding up or failing the rest. Its domains
-are `instanceDomains`, the read `/instances/:id/domains` answers with, so
-one the caller may not read the network of is null. `?details=skip`
-leaves those parts out, for a caller that only needs its kind.
+An instance's info (`/instances/:id`) reads its parts at once; a part its
+Relay can't give in time, as an App's volumes or its domains, is null
+rather than holding up the rest. `?details=skip` leaves those parts out,
+for a caller that only checks its kind.
 
 A watch (`/instances/:id/watch`) streams an instance's status as NDJSON:
 what it is now, then each change, and the same again at least every 20
@@ -141,12 +132,9 @@ when the instance is deleted or the caller may no longer read it, and
 after 5 minutes at most, so the CLI opens it again and its credential is
 checked again. `kiln wait` and `kiln watch` read it.
 
-A Relay's info (`/relays/:id`) adds its `capacity` when it is connected and
-the caller has `relay.read`, from one Relay request (`relay.capacity.read`)
-built on the count the Relay refuses limits by, so the two can't disagree;
-its totals count every instance, and it lists only those the caller may
-read.
-A Relay that can't answer in time leaves `capacity` null.
+A Relay's info (`/relays/:id`) adds its `capacity` when it is connected
+and the caller has `relay.read`, else null. Its totals count every
+instance; it lists only those the caller may read.
 
 Files (`/instances/:id/files`) are a game server's and an App's. A
 database has none to browse, and is refused by name: its data is reached
@@ -156,18 +144,11 @@ it, through the file roots its pages open: an App's as that App's volume
 root, for the App's file permissions, and a Relay's at its mountpoint in
 the Relay's own files (`relay:<id>`), for `relay.files.read`, with paths
 answered relative to the volume. Its Relay must have host files mounted.
-Deleting, moving and making folders (`POST /instances/:id/files/delete`,
-`/files/move` and `/files/folders`) name a volume in their JSON body
-instead, beside what they change, as in
-`{ "paths": ["cache"], "recursive": true, "volume": "data" }`; writing a
-file stays with an instance's own files. Only an App's volume is changed,
-opened as the volume itself under the App's volume lanes; a Relay's opens in
-its host files, which a link left in the volume could lead out of, so it is
-read and never changed here. A volume named among an App's is
-refused (`409`, retryable) while its Relay doesn't yet know which volumes
-the App uses, so a name can't land on another volume. The files' top
-folder, which in a volume is the volume itself, is refused to every
-change.
+Deleting, moving and making folders name a volume in their JSON body
+instead; writing a file stays with an instance's own files. Only an App's
+volume is changed; a Relay's is read-only here, since a link left in it
+could lead into its host files. While the Relay doesn't know which volumes
+the App uses, a volume name is refused (`409`, retryable).
 
 A download (`/instances/:id/files/download`, also with `?volume=`) streams
 one file's bytes, with their count in `x-kiln-size`. Hearth fetches it as a
@@ -671,10 +652,7 @@ rest: a game server's disk usage and limit, a database's data volume size
 as its Relay last measured it, and an App's volumes (`appVolumesFor`), read
 at once with what else it answers. A Relay that can't list them within a
 few seconds, or doesn't know yet which volumes its Apps name, leaves an
-App's volumes unknown, not its `info` refused or slowed. A verb that only
-checks an instance's kind first asks with `?details=skip`, which leaves
-out an App's volumes and any instance's domains, so it never waits on
-them.
+App's volumes unknown, not its `info` refused or slowed.
 
 ## Mounts
 
