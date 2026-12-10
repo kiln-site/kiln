@@ -1557,21 +1557,22 @@ const volumeFilesOf = (
   options: { readonly changing?: boolean } = {}
 ) =>
   Effect.gen(function* () {
-    const { filesAvailable, holder, relayId, volume } = yield* volumeAmong(
-      id,
-      name,
-      options
-    )
     // Its files open in the Relay's host files, where a link a container
     // left in it can lead out of it, and where a restore of it doesn't
-    // wait: only an App's, opened as the volume itself, are changed.
-    if (holder === "relay" && options.changing) {
+    // wait: only an App's, opened as the volume itself, are changed. That
+    // is refused before its Relay is asked which volumes it has.
+    if (options.changing && (yield* volumeHolder(id)).kind === "relay") {
       return yield* new CliInvalid({
         message:
           "A Relay's volume can be read here, not changed. Name it among the ID of an App that uses it, or change it in Hearth.",
         retryable: false,
       })
     }
+    const { filesAvailable, holder, relayId, volume } = yield* volumeAmong(
+      id,
+      name,
+      options
+    )
     // Only a Relay's readers are told where it's mounted.
     const mountpoint = holder === "relay" ? volume.mountpoint : ""
     if (!filesAvailable || mountpoint === null) {

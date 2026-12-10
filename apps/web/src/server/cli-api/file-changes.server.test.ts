@@ -239,11 +239,13 @@ describeMysql("changing files from the CLI", () => {
           }
 
           // A Relay's volume opens in its host files, which a link left in
-          // it can lead out of, so it's read here and never changed.
+          // it can lead out of, so it's read here and never changed, which
+          // is said before its Relay is asked for the volume.
           for (const [verb, body] of [
             ["delete", { paths: ["cache"], recursive: true, volume: "loose" }],
             ["folders", { path: "mods", volume: "loose" }],
             ["move", { from: "a.txt", to: "b.txt", volume: "loose" }],
+            ["folders", { path: "mods", volume: "nowhere" }],
           ] as const) {
             const refused = yield* change(token, relayId, verb, body)
             assert.strictEqual(refused.status, 400, `${verb}: ${refused.text}`)
