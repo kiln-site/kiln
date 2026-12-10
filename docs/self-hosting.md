@@ -69,7 +69,7 @@ is when it can't), then prints the installation's status and setup link.
 `--env` and `--data-volume` change nothing then, and it says so: to change a
 setting, recreate the container.
 
-The installer and Kiln send anonymous telemetry to QuartzDev by default. As
+The installer and Kiln send telemetry to QuartzDev by default. As
 it runs, the installer reports each step it finishes or fails at, the
 operating system and architecture, and which options were chosen, so Kiln can
 see where installs fail. It never sends names, addresses, domains, paths, or

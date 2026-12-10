@@ -155,7 +155,9 @@ work for it, and the Relay's are kept or dropped together.
 - **Updates**: `relay.update.finished`, counted once per finished Hearth or
   Relay update, with `kiln.update.component` (`hearth` or `relay`),
   `kiln.update.outcome` (`succeeded`, `rolled_back`, or `failed`), and
-  `kiln.update.to_version`.
+  `kiln.update.to_version`. It's counted however long the Relay was down
+  before it saw the outcome; updates started before Kiln counted them never
+  are.
 - **Usage**: gauges Hearth refreshes a few minutes after it starts and every
   6 hours, only while metrics are exported:
   - `hearth.installation.relays` (by `state`: connected or disconnected),
@@ -173,7 +175,9 @@ work for it, and the Relay's are kept or dropped together.
   - `hearth.installation.bricks`, instances per Brick (by `kind` and
     `brick`). Only Bricks from Kiln's own catalog are named; others count as
     `custom` or `unknown`, and Bricks past the top 25 as `other`. With
-    `KILN_GIT_REPO` set to another repository, every Brick counts as `custom`;
+    `KILN_GIT_REPO` set to another repository, every Brick counts as
+    `custom`. A game server's Brick is known only by its ID, so a custom
+    Brick reusing an official ID counts as that Brick;
   - `hearth.installation.milestone`, 1 or 0 for each `milestone`:
     `admin_created`, `relay_connected`, `second_relay_joined`,
     `first_instance_created`, and `first_backup_completed` (a backup

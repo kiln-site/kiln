@@ -23,7 +23,7 @@
 # The terminal shows one line per step. Everything each step ran and printed
 # goes to the install log (~/kiln-install.log), for when something fails.
 #
-# It sends anonymous install stats, as it goes, to the site that served it
+# It sends install stats, as it goes, to the site that served it
 # (kiln.site for Kiln's own): the step it reached and how long it took, the
 # OS and architecture, which options were chosen, a random ID for the run,
 # and the installation's generated ID once Kiln has one; never names,
@@ -48,7 +48,7 @@ script_version="dev"
 # Where install stats go: the serving site's /api/telemetry/install, filled
 # in as it serves this. Empty here, so a copy from anywhere else sends none.
 telemetry_site_url=""
-# 1 sends anonymous install stats; 0 with --no-telemetry.
+# 1 sends install stats; 0 with --no-telemetry.
 telemetry=1
 channel="latest"
 container="kiln-relay"
@@ -168,7 +168,7 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
                      files until someone mounts them from Hearth
   --skip-docker-install
                      Don't install Docker if it's missing; stop instead
-  --no-telemetry     Don't send anonymous install stats, and start the
+  --no-telemetry     Don't send install stats, and start the
                      Relay with DO_NOT_TRACK=1 so Kiln sends none either
                      (DO_NOT_TRACK=1, KILN_TELEMETRY=0 and
                      OTEL_SDK_DISABLED=true do the same)
@@ -416,7 +416,7 @@ fail() {
 
 # ------------------------------------------------------------ install stats
 
-# Anonymous events about how the install goes, so Kiln can see where
+# Events about how the install goes, so Kiln can see where
 # installs fail: fixed names, counts, and random IDs only, never anything
 # typed in, found on the machine, or read from its network. Each is sent in
 # the background and may fail silently; the install never waits on one.
@@ -566,7 +566,7 @@ telemetry_begin() {
   [ -n "$telemetry_url" ] || return 0
   telemetry_started=1
   telemetry_host=$(printf '%s' "$telemetry_url" | sed 's|^[a-z]*://||; s|[/:?#].*||')
-  say "  ${dim}Sends anonymous install stats to $telemetry_host; --no-telemetry turns them off.$reset"
+  say "  ${dim}Sends install stats to $telemetry_host; --no-telemetry turns them off.$reset"
   say ""
   report started "" 0
 }
