@@ -2254,5 +2254,61 @@ describeMysql("what the CLI API lets a caller change", () => {
           assert.deepStrictEqual([...relay.members.keys()], [])
         })
     )
+
+    it.effect(
+      "tells a change to a game server its Relay failed to create apart from a Relay that can't be reached",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          // Its Relay is connected, and keeps it as its provisioning left it.
+          relay.servers.set(serverId, {
+            ...server,
+            containerId: null,
+            observedState: "failed",
+            provisioning: {
+              attempt: 1,
+              error: "Memory limit exceeds the node's assignable capacity",
+              failedPhase: "preparing",
+              phase: "failed",
+            },
+          })
+          for (const [path, method, body] of [
+            [`/instances/${serverId}/power`, "POST", { action: "start" }],
+            [
+              `/instances/${serverId}/files/content`,
+              "PUT",
+              { content: "motd=Hi", path: "server.properties" },
+            ],
+            [`/instances/${serverId}/sftp`, "GET", undefined],
+            [`/instances/${serverId}/startup`, "PATCH", { variables: {} }],
+          ] as const) {
+            const refused = yield* askCliApi(path, {
+              ...(body === undefined ? {} : { body }),
+              method,
+              token: tokens.admin,
+            })
+            assert.strictEqual(refused.status, 409, `${path}: ${refused.text}`)
+            assert.strictEqual(refused.body?._tag, "CliConflict", path)
+            assert.strictEqual(
+              refused.body?.reason,
+              "creation_failed",
+              refused.text
+            )
+          }
+          assert.deepStrictEqual(changes(), [])
+
+          // Deleting it is what's left, and goes on to its own checks.
+          const deletion = yield* askCliApi(`/instances/${serverId}`, {
+            body: {
+              confirmation: "Survival",
+              finalBackup: false,
+              password: "not-the-password",
+            },
+            method: "DELETE",
+            token: tokens.admin,
+          })
+          assert.strictEqual(deletion.body?._tag, "CliForbidden", deletion.text)
+        })
+    )
   })
 })

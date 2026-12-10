@@ -6,7 +6,9 @@ import {
   CliChanges,
   CliForbidden,
   CliRequests,
+  type CliConflict,
   type CliInvalid,
+  type CliRelayUnavailable,
   CliUnexpected,
   cliErrors,
   type CliError,
@@ -23,8 +25,15 @@ import { isExpectedAppError } from "@/observability/error-policy"
 
 import { cliRefusal, cliRelayFailure, refusals } from "./errors.server"
 
-type Fields = Pick<CliError, "message" | "retryable" | "detail" | "requestId"> &
-  Pick<Partial<CliInvalid>, "reason">
+type Fields = Pick<
+  CliError,
+  "message" | "retryable" | "detail" | "requestId"
+> & {
+  readonly reason?:
+    | CliInvalid["reason"]
+    | CliConflict["reason"]
+    | CliRelayUnavailable["reason"]
+}
 const errorClasses = Object.fromEntries(
   cliErrors.map((error) => [error.identifier, error])
 ) as unknown as Record<CliError["_tag"], new (fields: Fields) => CliError>
@@ -34,7 +43,7 @@ const withRequestId = (error: CliError, requestId: string): CliError =>
     message: error.message,
     retryable: error.retryable,
     ...(error.detail ? { detail: error.detail } : {}),
-    ...(error._tag === "CliInvalid" && error.reason
+    ...("reason" in error && error.reason
       ? { reason: error.reason }
       : {}),
     requestId,

@@ -20,6 +20,7 @@ import {
   RelayResponseError,
   RelayUnavailableError,
 } from "@/effect/errors"
+import { InstanceCreationFailedError } from "@/server/failed-creation.server"
 
 const isCliError = Schema.is(Schema.Union(cliErrors))
 
@@ -72,6 +73,7 @@ export function cliRefusal(cause: unknown): CliError | null {
     return new CliRelayUnavailable({
       message: "The Relay answered in a way Hearth couldn't read.",
       retryable: false,
+      reason: "relay_failed",
     })
   }
   switch (tagOf(cause)) {
@@ -101,6 +103,15 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "Something else is changing this now."),
         retryable: true,
       })
+    case "InstanceCreationFailedError":
+      return cause instanceof InstanceCreationFailedError
+        ? new CliConflict({
+            message: `${cause.name} failed to be created on its Relay and can only be deleted: \`kiln delete ${cause.id}\`.`,
+            retryable: false,
+            reason: "creation_failed",
+            ...(cause.reason ? { detail: detailOf(cause.reason) } : {}),
+          })
+        : null
     case "SftpUnavailableError":
       return new CliConflict({
         message: messageOf(cause, "SFTP is unavailable."),
@@ -218,6 +229,7 @@ export function cliRelayFailure(cause: unknown): CliError | null {
   return new CliRelayUnavailable({
     message: "The Relay could not complete the request.",
     retryable: cause.retryable ?? false,
+    reason: "relay_failed",
     ...(cause.requestId ? { detail: `Relay request ${cause.requestId}` } : {}),
   })
 }

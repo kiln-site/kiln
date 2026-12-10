@@ -3,6 +3,9 @@ import { Duration, Predicate, Schema, SchemaIssue } from "effect"
 import { CliError as ParseError } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
+// kinds.ts imports this module; read its exports only inside functions.
+import { instanceKinds, listKinds } from "./kinds.js"
+
 /**
  * How the CLI exits, a format scripts depend on: keep each code's meaning.
  */
@@ -99,8 +102,10 @@ export function parseErrorMessage(error: ParseError.CliError): string {
         : `This command takes ${error.arguments.length} arguments fewer than it was given.`
     case "UnrecognizedOption":
       return `Unknown flag${flagName(error.option)}${within(error.command)}.${suggesting(error.suggestions)}`
-    case "UnknownSubcommand":
-      return `Unknown command${within(error.parent)}.${suggesting(error.suggestions)}`
+    case "UnknownSubcommand": {
+      const elsewhere = commandElsewhere(error.subcommand, error.parent ?? [])
+      return `Unknown command${within(error.parent)}.${elsewhere ? ` Did you mean \`${elsewhere}\`?` : suggesting(error.suggestions)}`
+    }
     case "MissingOption":
       return `--${error.option} is required.`
     case "MissingArgument":
@@ -128,6 +133,66 @@ const within = (command: ReadonlyArray<string> | undefined) =>
 
 const suggesting = (suggestions: ReadonlyArray<string>) =>
   suggestions.length > 0 ? ` Did you mean ${suggestions.join(" or ")}?` : ""
+
+// Commands people guess for one instance, and the command each is, after
+// `kiln` or a kind noun (`kiln server`). Only a word found here is shown:
+// it is the CLI's own, and quotes nothing else that was typed.
+const instanceGuesses: Record<string, string> = {
+  start: "power <id> start",
+  stop: "power <id> stop",
+  restart: "power <id> restart",
+  reboot: "power <id> restart",
+  kill: "power <id> kill",
+  rm: "delete <id>",
+  remove: "delete <id>",
+  destroy: "delete <id>",
+  status: "info <id>",
+  show: "info <id>",
+  inspect: "info <id>",
+  describe: "info <id>",
+  redeploy: "deploy <id>",
+  rebuild: "deploy <id>",
+  mv: "rename <id> <name>",
+  resize: "limits <id>",
+  tail: "logs <id> --follow",
+  exec: "console <id> <command>",
+  run: "console <id> <command>",
+  send: "console <id> <command>",
+  rcon: "console <id> <command>",
+}
+
+// Commands people guess after `kiln` alone.
+const topLevelGuesses: Record<string, string> = {
+  ls: "list",
+  ps: "list",
+  upload: "files upload <id> <source>",
+  download: "files download <id> <path>",
+  read: "files read <id> <path>",
+  cat: "files read <id> <path>",
+  write: "files write <id> <path>",
+  create: "servers create <relay-id> <brick> --name <name>",
+  new: "servers create <relay-id> <brick> --name <name>",
+}
+
+// Where a guessed command lives, as `kiln restart` is `kiln power`.
+function commandElsewhere(
+  typed: string,
+  parent: ReadonlyArray<string>
+): string | null {
+  const word = typed.toLowerCase()
+  const noun = parent[1]
+  if (noun === undefined && Object.hasOwn(topLevelGuesses, word)) {
+    return `kiln ${topLevelGuesses[word]}`
+  }
+  const underInstances =
+    noun === undefined ||
+    [...instanceKinds, ...Object.values(listKinds)].some(
+      (kind) => kind === noun
+    )
+  return underInstances && Object.hasOwn(instanceGuesses, word)
+    ? `kiln ${instanceGuesses[word]}`
+    : null
+}
 
 /**
  * Why a request to Hearth gave up: no answer within `timeout`. What it asked
@@ -185,6 +250,10 @@ export function toCommandError(error: unknown): CliCommandError {
   if (isApiRefusal(error)) {
     return commandError({
       ...refusals[error._tag],
+      ...("reason" in error &&
+      (error.reason === "creation_failed" || error.reason === "relay_failed")
+        ? { code: error.reason }
+        : {}),
       message: error.message,
       retryable: error.retryable,
       ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
@@ -268,12 +337,14 @@ function httpError(error: HttpClientError.HttpClientError): CliCommandError {
         })
       }
       const code = systemCode(reason.cause)
+      const hint = code ? unreachableHearth(code) : null
       return commandError({
         code: "network_error",
         exitCode: exitCodes.network,
         message: `Could not reach ${origin(reason.request.url)}.`,
         retryable: true,
         ...(code ? { detail: code } : {}),
+        ...(hint ? { hint } : {}),
       })
     }
     case "StatusCodeError":
@@ -288,6 +359,28 @@ function httpError(error: HttpClientError.HttpClientError): CliCommandError {
             code: "invalid_response",
             message: "Hearth returned a response the CLI does not understand.",
           })
+  }
+}
+
+// What to try when Hearth can't be reached, by the system error's code.
+function unreachableHearth(code: string): string | null {
+  switch (code) {
+    case "ECONNREFUSED":
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+    case "ETIMEDOUT":
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+      return "Check that Hearth is running at that address and this network can reach it; `--url` or `kiln login` sets the address."
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+    case "SELF_SIGNED_CERT_IN_CHAIN":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "UNABLE_TO_GET_ISSUER_CERT_LOCALLY":
+    case "CERT_HAS_EXPIRED":
+    case "ERR_TLS_CERT_ALTNAME_INVALID":
+      return "Hearth's TLS certificate isn't one this machine trusts for that address. Give Hearth a trusted certificate, or trust its CA with NODE_EXTRA_CA_CERTS."
+    default:
+      return null
   }
 }
 

@@ -8,7 +8,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises"
-import type { AddressInfo } from "node:net"
+import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -200,8 +200,40 @@ describe("CLI SFTP transfers", () => {
       })
     )
 
-    assert.strictEqual(defectCode(exit), "sftp_failed")
+    assert.strictEqual(defectCode(exit), "sftp_host_key_mismatch")
     assert.deepStrictEqual(relay.passwords, [])
+  })
+
+  it("says a server that hung up before signing in closed the connection", async () => {
+    // It answers as an SSH server would, then hangs up without an error.
+    const server = createServer((socket) => {
+      socket.end("SSH-2.0-OpenSSH_9.6\r\n")
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const source = join(directory, "source.jar")
+    await writeFile(source, "contents")
+
+    try {
+      const exit = await Effect.runPromiseExit(
+        uploadSftpFileEffect({
+          connection: {
+            host: "127.0.0.1",
+            hostKeyFingerprint,
+            port: (server.address() as AddressInfo).port,
+            root,
+            username: "test@example.test",
+          },
+          localPath: source,
+          remotePath: "plugins/source.jar",
+          session,
+        })
+      )
+
+      assert.strictEqual(defectCode(exit), "sftp_unreachable")
+    } finally {
+      server.close()
+    }
   })
 
   it("replaces a file only when the download is whole, and with --force", async () => {

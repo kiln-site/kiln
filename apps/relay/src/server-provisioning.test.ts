@@ -4,11 +4,14 @@ import {
   relayCreateInstanceSchema,
   relayUpdateInstanceStartupSchema,
 } from "@workspace/contracts"
+import { totalmem } from "node:os"
+
 import { Effect } from "effect"
 import { describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
+import { RelayRefusalError } from "./effect/errors.js"
 import { controlRequestLocks } from "./operation-plans.js"
 import { fakeDocker } from "./test/docker.js"
 import { relayHarness } from "./test/relay.js"
@@ -40,6 +43,29 @@ const recipe = brickRecipeSchema.parse({
 })
 
 describe("game server provisioning", () => {
+  it("refuses limits the node can't hold before the server is prepared", async () => {
+    const harness = await relayHarness()
+    const refused = await harness.lifecycle
+      .prepareInstance(
+        newServerId,
+        relayCreateInstanceSchema.parse({
+          diskLimitBytes: MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
+          limits: { memoryBytes: totalmem() * 2 },
+          name: "Lobby",
+          recipe: "https://bricks.test/paper.yml",
+          recipeDefinition: recipe,
+          start: false,
+          variables: {},
+        })
+      )
+      .then(
+        () => null,
+        (error: unknown) => error
+      )
+    expect(refused).toBeInstanceOf(RelayRefusalError)
+    expect((refused as RelayRefusalError).code).toBe("invalid_input")
+  })
+
   it("keeps a game server's ports from another create while its startup change downloads", async () => {
     // Just its two ports, so another create can only take one of them.
     const harness = await relayHarness({
