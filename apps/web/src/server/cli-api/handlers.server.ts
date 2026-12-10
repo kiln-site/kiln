@@ -196,6 +196,7 @@ import {
   readRelayFile,
   readRelayOverviews,
 } from "@/server/relay-snapshots.server"
+import { relayCapacityFor } from "@/server/relay-capacity.server"
 
 import { cliRefusal, refusals } from "./errors.server"
 import { cliPrincipal } from "./middleware.server"
@@ -317,8 +318,23 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
           })
         }
         const { node } = overview
+        const capacity =
+          overview.status === "connected"
+            ? yield* promiseEffect(() =>
+                relayCapacityFor(user, params.relayId)
+              ).pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning(
+                    "A Relay's capacity couldn't be read",
+                    cause
+                  )
+                ),
+                Effect.orElseSucceed(() => null)
+              )
+            : null
         return {
           relay: relaySummary(overview),
+          capacity,
           node: node
             ? {
                 name: node.name,

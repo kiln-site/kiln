@@ -64,6 +64,40 @@ const CliUsage = Schema.Struct({
   usedBytes: Bytes,
 })
 
+const CliReservedCapacity = Schema.Struct({
+  poolBytes: Schema.Number,
+  allocatedBytes: Schema.Number,
+  assignableBytes: Schema.Number,
+})
+
+// Null is no limit, which counts nothing against the pool.
+const CliCapacityLimits = Schema.Struct({
+  memoryBytes: Bytes,
+  cpuMillis: Schema.NullOr(Schema.Number),
+  diskBytes: Bytes,
+})
+
+/** What a Relay's node can still assign, from the Relay's own count. */
+export const CliRelayCapacity = Schema.Struct({
+  memory: CliReservedCapacity,
+  disk: CliReservedCapacity,
+  cpu: Schema.Struct({
+    cores: Schema.Number,
+    limitMillis: Schema.Number,
+    allocatedMillis: Schema.Number,
+  }),
+  // Only the instances the caller may read.
+  instances: Schema.Array(
+    Schema.Struct({
+      kind: ResourceKind,
+      id: InstanceId,
+      name: Name,
+      limits: CliCapacityLimits,
+    })
+  ),
+})
+export type CliRelayCapacity = typeof CliRelayCapacity.Type
+
 /** A Relay and its node, as its connection last reported it. */
 export const CliRelayInfo = Schema.Struct({
   relay: CliRelay,
@@ -80,6 +114,8 @@ export const CliRelayInfo = Schema.Struct({
       uptimeSeconds: Schema.NullOr(Schema.Number),
     })
   ),
+  // Null while the Relay is away, or for a caller who may not read it.
+  capacity: Schema.NullOr(CliRelayCapacity),
 })
 export type CliRelayInfo = typeof CliRelayInfo.Type
 

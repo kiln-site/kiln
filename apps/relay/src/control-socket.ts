@@ -1747,6 +1747,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.system.inspect":
     case "relay.update.status":
     case "relay.resources.read":
+    case "relay.capacity.read":
       return "relay.read"
     case "relay.update.apply":
       return "relay.update"

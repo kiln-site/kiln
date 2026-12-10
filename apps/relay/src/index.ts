@@ -9,7 +9,7 @@ import { Desktop } from "./desktop.js"
 import { createServer as createHttpServer } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { createHmac, randomBytes, randomUUID } from "node:crypto"
-import { mkdir, rm } from "node:fs/promises"
+import { mkdir, rm, statfs } from "node:fs/promises"
 import { hostname } from "node:os"
 import { join, relative } from "node:path"
 import { Cause, Effect, Fiber, Predicate, Redacted, Schema } from "effect"
@@ -2692,6 +2692,11 @@ async function executeControlRequest(
       return { restarting: true }
     case "relay.resources.read":
       return { history: docker.relayResourceHistory() }
+    // Disk is measured where every disk limit is checked against it.
+    case "relay.capacity.read": {
+      const filesystem = await statfs(config.rootDirectory)
+      return docker.allocations.capacity(filesystem.blocks * filesystem.bsize)
+    }
     case "tunnel.list":
       return lifecycle.tunnels()
     case "tunnel.state":
