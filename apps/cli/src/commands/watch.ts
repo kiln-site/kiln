@@ -200,7 +200,16 @@ export const awaitState = (
 export const waitedLines = (target: AwaitedState, waited: Waited): string =>
   waited.status === null || waited.failure
     ? ""
-    : line(`${waited.status.name} is ${target}.`)
+    : line(`${waited.status.name} is ${target}${partly(target, waited.status)}.`)
+
+// An App runs once any of its containers does, so one that isn't whole says
+// how many are; one that ran once and exited cleanly counts as not running.
+const partly = (target: AwaitedState, status: CliInstanceStatus) =>
+  target === "running" &&
+  status.containers &&
+  status.containers.running < status.containers.total
+    ? `, with ${status.containers.running} of ${status.containers.total} containers running`
+    : ""
 
 /** How long a wait lasts unless `--timeout` says. */
 export const DEFAULT_WAIT = Duration.minutes(10)

@@ -260,7 +260,7 @@ export const consoleCommand = (kind?: "server") =>
       ),
       wait: Flag.Boolean("wait").pipe(
         Flag.withDescription(
-          "Print the console lines that follow the command, then exit"
+          "Print the console lines that follow the command, then exit; they're the server's whole console, so other activity can show up among them"
         ),
         Flag.withoutNegation,
         Flag.withDefault(false)
