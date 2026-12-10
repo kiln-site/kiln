@@ -132,7 +132,7 @@ function describeCapacity(
     (instances
       ? line() +
         tableOr(
-          "No instances hold any of it.",
+          "No instances you can read hold any of it.",
           ["KIND", "NAME", "MEMORY", "CPU", "DISK", "ID"],
           [...capacity.instances]
             .sort(
