@@ -106,8 +106,8 @@ as it forwards them.
   (`traefik`, `coolify`, or `none`), and, when recorded,
   `kiln.install.restored` and `kiln.install.docker_installed` (whether the
   installer installed Docker). A Hearth already running when its Relay first
-  records them isn't restarted for them; it reports them from its next
-  update.
+  records them isn't restarted for them; it reports them once its container
+  is next created.
 
 ### Errors
 

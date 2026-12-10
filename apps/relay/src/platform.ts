@@ -609,8 +609,7 @@ const INSTALL_VARIABLES: ReadonlySet<string> = new Set(
 function withSpecLabel(spec: ContainerSpec): ContainerSpec {
   const { image: _image, ...configuration } = spec
   // KILN_INSTALL_* only feed Hearth's telemetry, so they don't restart a
-  // running Hearth: Hearth gets them when it's next created or updated
-  // (`platformUpdateEnvironment`).
+  // running Hearth: Hearth gets them the next time its container is created.
   const env =
     spec.env &&
     Object.fromEntries(
@@ -2159,26 +2158,6 @@ export const platformUpdateRefusal = Effect.fn("Relay.platform.updateRefusal")(
       : null
   }
 )
-
-/**
- * Variables an update of Kiln's Hearth sets over those its container has:
- * the `KILN_INSTALL_*` a Hearth created now would get, which don't recreate
- * a running Hearth on their own.
- */
-export const platformUpdateEnvironment = Effect.fn(
-  "Relay.platform.updateEnvironment"
-)(function* (
-  config: Pick<RelayConfig, "dataDirectory" | "mode" | "platformProxy">,
-  container: string
-) {
-  if (config.mode !== "platform") return {}
-  const state = yield* readPlatformState(config.dataDirectory).pipe(
-    Effect.catch(() => Effect.succeed(null))
-  )
-  return state?.names.hearth === container
-    ? hearthInstallEnvironment(state, config)
-    : {}
-})
 
 // --------------------------------------------------------------- lifecycle
 

@@ -117,33 +117,6 @@ describe("container replacement", () => {
   )
 
   effectIt.effect(
-    "sets the variables it's given over the container's own",
-    () =>
-      Effect.gen(function* () {
-        const { current, docker } = yield* runningHearth()
-        current.env.KILN_INSTALL_METHOD = "unknown"
-
-        yield* replaceContainerEffect(
-          {
-            ...replacement,
-            environment: {
-              KILN_INSTALL_METHOD: "script",
-              KILN_INSTALL_PROXY: "none",
-            },
-          },
-          docker,
-          ignorePhase
-        )
-
-        expect(hearth()?.env).toEqual({
-          EXAMPLE: "true",
-          KILN_INSTALL_METHOD: "script",
-          KILN_INSTALL_PROXY: "none",
-        })
-      })
-  )
-
-  effectIt.effect(
     "restores the old container and channel image after a failed health check",
     () =>
       Effect.gen(function* () {

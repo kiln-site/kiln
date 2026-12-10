@@ -16,7 +16,6 @@ import {
   mayReadRecoveryCode,
   platformRecoveryCode,
   platformStatus,
-  platformUpdateEnvironment,
   reconcilePlatform,
   runPlatformCli,
   startPlatform,
@@ -191,16 +190,9 @@ describe("platform mode", () => {
 
     expect(state?.install).toBeUndefined()
     // Regression: telemetry's variables alone restarted a running Hearth
-    // when a Relay update first gave them. Its update brings them instead.
+    // when a Relay update first gave them. A newly created Hearth gets them.
     expect(fakeDocker.container(names.hearth)?.id).toBe(running.id)
     expect(fakeDocker.container(names.hearth)?.starts).toBe(starts)
-    const update = await run(
-      platformUpdateEnvironment(relay.config, names.hearth)
-    )
-    expect(update).toEqual({
-      KILN_INSTALL_METHOD: "unknown",
-      KILN_INSTALL_PROXY: "none",
-    })
 
     fakeDocker.removeContainer(names.hearth)
     await relay.pass()
