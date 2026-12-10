@@ -13,6 +13,7 @@ import {
   rm,
   rmdir,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises"
 import {
@@ -1090,11 +1091,19 @@ export class FilesystemDriver {
       }
 
       if (input.operation === "delete") {
-        const paths = distinctMutationPaths(input.paths)
         // Every path is found before any is deleted, so one that's missing,
-        // or a folder that isn't empty, deletes nothing.
+        // a folder's inside one also named included, or a folder that isn't
+        // empty, deletes nothing.
+        const named = [
+          ...new Set(input.paths.map((path) => path.replace(/\/+$/u, ""))),
+        ]
+        yield* Effect.forEach(
+          named,
+          (path) => existingMutationEntry(root, path),
+          { concurrency: 4, discard: true }
+        )
         const entries = yield* Effect.forEach(
-          paths,
+          distinctMutationPaths(input.paths),
           (path) => existingMutationEntry(root, path),
           { concurrency: 4 }
         )
@@ -1125,11 +1134,16 @@ export class FilesystemDriver {
         yield* Effect.forEach(
           entries,
           (entry) =>
-            whole || entry.kind === "file"
+            whole
               ? filesystemOperation("mutation.delete", () =>
                   rm(entry.absolute, { recursive: true })
                 )
-              : // Still only while it's empty, whatever was put in it since.
+              : entry.kind === "file"
+                ? // Only a file, though a folder took its place since.
+                  filesystemOperation("mutation.delete", () =>
+                    unlink(entry.absolute)
+                  )
+                : // Still only while it's empty, whatever was put in it since.
                 filesystemOperation("mutation.delete", () =>
                   rmdir(entry.absolute)
                 ).pipe(

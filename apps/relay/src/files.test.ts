@@ -321,6 +321,16 @@ describeLinux("Relay direct file transfers", () => {
             .pipe(Effect.flip)
           assert.strictEqual(missing.code, "not_found")
           assert.sameMembers(yield* listed(), ["empty", "old.log", "world"])
+          // Nor does one inside a folder also named.
+          const missingInside = yield* driver
+            .mutate(instance, {
+              operation: "delete",
+              paths: ["world", "world/gone.dat"],
+              recursive: true,
+            })
+            .pipe(Effect.flip)
+          assert.strictEqual(missingInside.code, "not_found")
+          assert.sameMembers(yield* listed(), ["empty", "old.log", "world"])
 
           yield* driver.mutate(instance, {
             operation: "delete",
