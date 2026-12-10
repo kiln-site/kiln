@@ -130,10 +130,13 @@ export const power = (kind?: InstanceKind) =>
         if (Option.isSome(timeout) && !wait) {
           return yield* usageError("--timeout goes with --wait.")
         }
-        yield* expectKind(id, kind, "power")
-        // The wait's time starts now, before what it was doing is read.
+        // The wait's time starts now, and covers asking for the change.
         const limit = Option.getOrElse(timeout, () => DEFAULT_WAIT)
         const startedAt = yield* Clock.currentTimeMillis
+        const remaining = Effect.map(Clock.currentTimeMillis, (now) =>
+          Duration.millis(Math.max(Duration.toMillis(limit) - (now - startedAt), 0))
+        )
+        yield* expectKind(id, kind, "power")
         // What it was doing before, so that what it does after can be
         // told from what Hearth last heard before the change. One Hearth
         // doesn't say in time isn't changed at all.
@@ -141,7 +144,7 @@ export const power = (kind?: InstanceKind) =>
           ? Option.getOrNull(
               Option.flatten(
                 yield* Stream.runHead(instanceStatuses(id)).pipe(
-                  Effect.timeoutOption(limit)
+                  Effect.timeoutOption(yield* remaining)
                 )
               )
             )
@@ -155,9 +158,29 @@ export const power = (kind?: InstanceKind) =>
           })
         }
         const { api } = yield* Hearth
-        const change = yield* api.instances
+        const asked = api.instances
           .power({ params: { id }, payload: { action } })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
+        const change = wait
+          ? yield* Effect.flatMap(
+              Effect.flatMap(remaining, (left) =>
+                Effect.timeoutOption(asked, left)
+              ),
+              Option.match({
+                onSome: Effect.succeed,
+                onNone: () =>
+                  Effect.fail(
+                    commandError({
+                      code: "timeout",
+                      exitCode: exitCodes.timeout,
+                      message: `Hearth didn't answer the ${action} of ${id} within ${Duration.format(limit)}.`,
+                      detail: `It may still ${action} it; see \`kiln info ${id}\`.`,
+                      retryable: true,
+                    })
+                  ),
+              })
+            )
+          : yield* asked
         const requested = (changed: CliInstanceChange) =>
           lines([
             `${powerLabels[action]} requested for ${changed.name}.${stateLine(changed)}`,
@@ -168,11 +191,10 @@ export const power = (kind?: InstanceKind) =>
         }
         const target =
           action === "start" || action === "restart" ? "running" : "stopped"
-        const elapsed = (yield* Clock.currentTimeMillis) - startedAt
         const waited = yield* awaitState(
           id,
           target,
-          Duration.millis(Math.max(Duration.toMillis(limit) - elapsed, 0)),
+          yield* remaining,
           afterPower(action, before)
         )
         return answer(

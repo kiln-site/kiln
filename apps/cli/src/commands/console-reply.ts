@@ -1,5 +1,5 @@
 import type { CliLogEvent } from "@workspace/contracts"
-import { Duration, Effect, Option, Sink, Stream } from "effect"
+import { Clock, Duration, Effect, Option, Sink, Stream } from "effect"
 
 import { Hearth } from "../api.js"
 import { commandError, exitCodes } from "../errors.js"
@@ -38,13 +38,37 @@ export const consoleReply = (
     Effect.gen(function* () {
       const { api } = yield* Hearth
       const json = yield* Json
+      // `timeout` counts from here: opening the console and sending the
+      // command take from it too.
+      const startedAt = yield* Clock.currentTimeMillis
+      const remaining = Effect.map(Clock.currentTimeMillis, (now) =>
+        Duration.millis(
+          Math.max(Duration.toMillis(options.timeout) - (now - startedAt), 0)
+        )
+      )
+      const late = (message: string, detail?: string) =>
+        commandError({
+          code: "timeout",
+          exitCode: exitCodes.timeout,
+          message,
+          ...(detail ? { detail } : {}),
+          retryable: true,
+        })
       // Its first event comes once the Relay has let the CLI in, carrying
       // the console's latest line, which came before the command.
-      const events = yield* api.logs.stream({
-        params: { id },
-        query: { limit: 1 },
-      })
-      const [first, rest] = yield* Stream.peel(events, Sink.head())
+      const opened = yield* Effect.gen(function* () {
+        const events = yield* api.logs.stream({
+          params: { id },
+          query: { limit: 1 },
+        })
+        return yield* Stream.peel(events, Sink.head())
+      }).pipe(Effect.timeoutOption(options.timeout))
+      if (Option.isNone(opened)) {
+        return yield* late(
+          `The console didn't open within ${Duration.format(options.timeout)}, so the command wasn't sent.`
+        )
+      }
+      const [first, rest] = opened.value
       if (Option.isNone(first)) {
         return yield* commandError({
           code: "console_closed",
@@ -52,7 +76,16 @@ export const consoleReply = (
           retryable: true,
         })
       }
-      yield* api.servers.console({ params: { id }, payload: { command } })
+      const sent = yield* api.servers
+        .console({ params: { id }, payload: { command } })
+        .pipe(Effect.timeoutOption(yield* remaining))
+      if (Option.isNone(sent)) {
+        return yield* late(
+          `Hearth didn't take the command within ${Duration.format(options.timeout)}.`,
+          "It may still have been sent."
+        )
+      }
+      const left = yield* remaining
 
       let ended: Ended = "quiet"
       const replies = rest.pipe(
@@ -79,7 +112,7 @@ export const consoleReply = (
           return true
         }),
         Stream.interruptWhen(
-          Effect.sleep(options.timeout).pipe(
+          Effect.sleep(left).pipe(
             Effect.andThen(
               Effect.sync(() => {
                 ended = "timeout"
