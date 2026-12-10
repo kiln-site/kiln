@@ -118,7 +118,11 @@ import {
   importDatabaseInputSchema,
 } from "@/server/database-dumps.server"
 import { createDatabaseInputSchema } from "@/server/databases"
-import { saveFile, uploadFileFromUrl } from "@/server/file-changes.server"
+import {
+  changeFiles,
+  saveFile,
+  uploadFileFromUrl,
+} from "@/server/file-changes.server"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
 import {
   readConsoleHistory,
@@ -1547,11 +1551,24 @@ const filesOf = (id: string) =>
 // opens as that App's, for its readers' file permissions; a Relay's opens
 // at its mountpoint in the Relay's own files, as its Volumes page opens
 // it, for theirs. `within` is where that is in the files it opens in.
-const volumeFilesOf = (id: string, name: string) =>
+const volumeFilesOf = (
+  id: string,
+  name: string,
+  options: { readonly changing?: boolean } = {}
+) =>
   Effect.gen(function* () {
+    // A Relay's volume opens in its host files: read-only here.
+    if (options.changing && (yield* volumeHolder(id)).kind === "relay") {
+      return yield* new CliInvalid({
+        message:
+          "A Relay's volume can't be changed from the CLI. Name it with an App that uses it.",
+        retryable: false,
+      })
+    }
     const { filesAvailable, holder, relayId, volume } = yield* volumeAmong(
       id,
-      name
+      name,
+      options
     )
     // Only a Relay's readers are told where it's mounted.
     const mountpoint = holder === "relay" ? volume.mountpoint : ""
@@ -1616,6 +1633,25 @@ const transferRefused = (refusal: { status: number; message: string }) => {
 
 const readableFiles = (id: string, volume: string | undefined) =>
   volume === undefined ? filesOf(id) : volumeFilesOf(id, volume)
+
+const changedFiles = (id: string, volume: string | undefined) =>
+  volume === undefined
+    ? filesOf(id)
+    : volumeFilesOf(id, volume, { changing: true })
+
+// A path to change without empty or `.` parts; never the files' top folder.
+const changedPath = (path: string) => {
+  const parts = path.split("/").filter((part) => part !== "" && part !== ".")
+  return parts.length === 0
+    ? Effect.fail(
+        new CliInvalid({
+          message:
+            "Name a file or folder inside its files, not their top folder.",
+          retryable: false,
+        })
+      )
+    : Effect.succeed(parts.join("/"))
+}
 
 const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
   handlers
@@ -1740,6 +1776,48 @@ const files = HttpApiBuilder.group(CliApi, "files", (handlers) =>
           sha256: uploaded.sha256,
           modifiedAt: uploaded.modifiedAt,
         }
+      }).pipe(refusals)
+    )
+    .handle("delete", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, root } = yield* changedFiles(params.id, payload.volume)
+        const paths = yield* Effect.forEach(payload.paths, changedPath)
+        yield* operationFor(changeFiles, {
+          instanceId: root,
+          operation: "delete",
+          paths,
+          recursive: payload.recursive,
+          relayId,
+        })
+        return { paths }
+      }).pipe(refusals)
+    )
+    .handle("mkdir", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, root } = yield* changedFiles(params.id, payload.volume)
+        const path = yield* changedPath(payload.path)
+        yield* operationFor(changeFiles, {
+          instanceId: root,
+          operation: "mkdir",
+          path,
+          relayId,
+        })
+        return { path }
+      }).pipe(refusals)
+    )
+    .handle("move", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const { relayId, root } = yield* changedFiles(params.id, payload.volume)
+        const from = yield* changedPath(payload.from)
+        const to = yield* changedPath(payload.to)
+        yield* operationFor(changeFiles, {
+          destination: to,
+          instanceId: root,
+          operation: "rename",
+          path: from,
+          relayId,
+        })
+        return { from, to }
       }).pipe(refusals)
     )
 )

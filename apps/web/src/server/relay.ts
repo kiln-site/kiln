@@ -10,7 +10,6 @@ import {
   relayFileSearchPageSchema,
   relayFileEntrySchema,
   relayFileMutationInputSchema,
-  relayFileMutationResultSchema,
   relayFileTreeSchema,
   relayConsoleCommandSchema,
   relayConsoleCompletionInputSchema,
@@ -74,7 +73,6 @@ import { runAppEffect, traceAppPromise } from "@/effect/runtime"
 import { applyManagedDomainAddressesEffect } from "@/server/addresses.server"
 import {
   cachedRelayJsonEffect,
-  invalidateRelayCache,
   relayCachePolicy,
   relayJsonEffect,
 } from "@/lib/relay-client"
@@ -98,6 +96,7 @@ import {
 import { promiseEffect } from "@/effect/promise"
 import { sendConsoleCommand } from "@/server/game-server-console.server"
 import {
+  changeFiles,
   fileOperation,
   publishFileActivityChange,
   recordFileActivityBestEffort,
@@ -669,14 +668,6 @@ export const mutateRelayDatabase = createServerFn({ method: "POST" })
     )
   )
 
-const changeFiles = fileOperation({
-  name: "files.change",
-  doing: "Changing files here",
-  access: (input: z.infer<typeof fileMutationInputSchema>) =>
-    input.operation === "delete" ? "delete" : "write",
-  run: changeFilesHandler,
-})
-
 export const mutateRelayFiles = createServerFn({ method: "POST" })
   .validator(fileMutationInputSchema)
   .handler(async ({ data }) =>
@@ -684,31 +675,6 @@ export const mutateRelayFiles = createServerFn({ method: "POST" })
       user: await instanceSessionUser(),
     })
   )
-
-async function changeFilesHandler(
-  _user: AuthenticatedUser,
-  data: z.infer<typeof fileMutationInputSchema>,
-  subject: string
-) {
-  const relay = await instanceRelay(data.relayId)
-  const input = relayFileMutationInputSchema.parse(data)
-  const response = await relayFetch(
-    relay,
-    `/v1/instances/${encodeURIComponent(data.instanceId)}/file-mutations`,
-    {
-      method: "POST",
-      body: JSON.stringify(input),
-    },
-    undefined,
-    subject
-  )
-  const result = relayFileMutationResultSchema.parse(await response.json())
-  await runAppEffect(
-    "relay.tree.invalidate",
-    invalidateRelayCache(relayCachePolicy.tree(relay.id, data.instanceId))
-  )
-  return result
-}
 
 export const getRelayFileActivity = createServerFn({ method: "GET" })
   .validator(instanceInputSchema)

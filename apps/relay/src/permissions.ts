@@ -111,6 +111,8 @@ export function fileMutationAction(
       return "instance.files.delete"
     case "rename":
       return "instance.files.rename"
+    case "mkdir":
+      return "instance.files.create"
     case "duplicate":
     case "archive":
     case "unarchive":

@@ -57,10 +57,16 @@ import {
   CliDomains,
   CliDownloadRequest,
   CliFile,
+  CliFileMoved,
+  CliFileMoveRequest,
   CliFilePath,
+  CliFilesDeleted,
+  CliFilesDeleteRequest,
   CliFileUploaded,
   CliFileWriteRequest,
   CliFileWritten,
+  CliFolderMade,
+  CliFolderRequest,
   CliGroupCreateRequest,
   CliGroupDeleteRequest,
   CliGroupDeleted,
@@ -382,6 +388,22 @@ export class CliFilesApi extends HttpApiGroup.make("files").add(
     params: instance,
     payload: CliUploadUrlRequest,
     success: CliFileUploaded,
+  }).middleware(CliChanges),
+  // As the Files page's actions change files, through the same operation.
+  HttpApiEndpoint.post("delete", "/instances/:id/files/delete", {
+    params: instance,
+    payload: CliFilesDeleteRequest,
+    success: CliFilesDeleted,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("mkdir", "/instances/:id/files/folders", {
+    params: instance,
+    payload: CliFolderRequest,
+    success: CliFolderMade,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.post("move", "/instances/:id/files/move", {
+    params: instance,
+    payload: CliFileMoveRequest,
+    success: CliFileMoved,
   }).middleware(CliChanges)
 ) {}
 

@@ -3224,6 +3224,13 @@ export const relayFileMutationInputSchema = z.discriminatedUnion("operation", [
   z.object({
     operation: z.literal("delete"),
     paths: z.array(relayFileMutationPathSchema).min(1).max(500),
+    // False deletes a folder only while it's empty.
+    recursive: z.boolean().optional(),
+  }),
+  // A folder, with any missing folders above it.
+  z.object({
+    operation: z.literal("mkdir"),
+    path: relayFileMutationPathSchema,
   }),
   z.object({
     operation: z.literal("duplicate"),

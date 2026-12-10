@@ -105,8 +105,12 @@ export const uploadSftpFileEffect = Effect.fn("cli.sftp.upload")(
       input.remotePath || basename(input.localPath)
     )
     yield* withSftp(input.session, input.connection, (sftp) =>
-      sftpOperation("upload", (done) =>
-        sftp.fastPut(input.localPath, remotePath, done)
+      makeParents(sftp, input.connection.root, remotePath).pipe(
+        Effect.andThen(
+          sftpOperation("upload", (done) =>
+            sftp.fastPut(input.localPath, remotePath, done)
+          )
+        )
       )
     )
     return {
@@ -117,6 +121,58 @@ export const uploadSftpFileEffect = Effect.fn("cli.sftp.upload")(
     }
   }
 )
+
+// chmod each path over one connection.
+export const chmodSftpEffect = Effect.fn("cli.sftp.chmod")(function* (input: {
+  connection: typeof CliSftp.Type
+  mode: number
+  remotePaths: ReadonlyArray<string>
+  session: KilnSession
+}) {
+  const remotePaths = input.remotePaths.map((path) =>
+    resolveRemotePath(input.connection.root, path)
+  )
+  yield* withSftp(input.session, input.connection, (sftp) =>
+    Effect.forEach(
+      remotePaths,
+      (path) =>
+        sftpOperation("chmod", (done) => sftp.chmod(path, input.mode, done)),
+      { discard: true }
+    )
+  )
+})
+
+// mkdir -p the file's folders.
+const makeParents = Effect.fnUntraced(function* (
+  sftp: SFTPWrapper,
+  root: string,
+  remotePath: string
+) {
+  const parent = posix.dirname(remotePath)
+  if (parent === root || (yield* existsAt(sftp, parent))) return
+  let folder = root
+  for (const segment of posix.relative(root, parent).split("/")) {
+    folder = posix.join(folder, segment)
+    if (yield* existsAt(sftp, folder)) continue
+    yield* sftpOperation("upload", (done) => sftp.mkdir(folder, done))
+  }
+})
+
+const existsAt = (sftp: SFTPWrapper, path: string) =>
+  Effect.callback<boolean, ReturnType<typeof sftpError>>((resume) => {
+    sftp.stat(path, (cause) => {
+      if (!cause) {
+        resume(Effect.succeed(true))
+      } else if (
+        "code" in cause &&
+        (cause.code as unknown) === STATUS_CODE.NO_SUCH_FILE
+      ) {
+        resume(Effect.succeed(false))
+      } else {
+        resume(Effect.fail(sftpError("upload", cause)))
+      }
+    })
+  })
 
 function withSftp<TResult>(
   session: KilnSession,

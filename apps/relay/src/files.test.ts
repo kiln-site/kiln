@@ -243,6 +243,91 @@ describeLinux("Relay direct file transfers", () => {
       })
     )
   )
+
+  // Folders are made inside the root only, never through a link.
+  it.effect("makes folders inside the root, and never through a link", () =>
+    withSetup(({ directory, driver, instance, root }) =>
+      Effect.gen(function* () {
+        yield* driver.mutate(instance, { operation: "mkdir", path: "a/b/c" })
+        yield* driver.mutate(instance, { operation: "mkdir", path: "a/b" })
+        assert.isTrue(
+          (yield* fromPromise(() => stat(resolve(root, "a/b/c")))).isDirectory()
+        )
+        yield* driver.write(instance, "mods/config/kiln.toml", {
+          content: "on = true\n",
+        })
+        assert.strictEqual(
+          yield* fromPromise(() =>
+            readFile(resolve(root, "mods/config/kiln.toml"), "utf8")
+          ),
+          "on = true\n"
+        )
+
+        const outside = resolve(directory, "outside")
+        yield* fromPromise(() => mkdir(outside))
+        yield* fromPromise(() => symlink(outside, resolve(root, "out")))
+        for (const made of [
+          Effect.asVoid(
+            driver.mutate(instance, { operation: "mkdir", path: "out/escaped" })
+          ),
+          Effect.asVoid(
+            driver.write(instance, "out/escaped/file.txt", { content: "x" })
+          ),
+        ]) {
+          assert.instanceOf(yield* Effect.flip(made), RelayFilesystemError)
+        }
+        assert.deepEqual(yield* fromPromise(() => readdir(outside)), [])
+      })
+    )
+  )
+
+  it.effect(
+    "deletes a folder that isn't empty only when asked to, and then nothing else",
+    () =>
+      withSetup(({ driver, instance, root }) =>
+        Effect.gen(function* () {
+          yield* fromPromise(async () => {
+            await mkdir(resolve(root, "empty"))
+            await writeFile(resolve(root, "world", "level.dat"), "level")
+            await writeFile(resolve(root, "old.log"), "old")
+          })
+          const listed = () => fromPromise(() => readdir(root))
+
+          const refused = yield* driver
+            .mutate(instance, {
+              operation: "delete",
+              paths: ["old.log", "empty", "world"],
+              recursive: false,
+            })
+            .pipe(Effect.flip)
+          assert.strictEqual(refused.code, "directory_not_empty")
+          assert.sameMembers(yield* listed(), ["empty", "old.log", "world"])
+
+          // A missing path deletes nothing either.
+          const missing = yield* driver
+            .mutate(instance, {
+              operation: "delete",
+              paths: ["old.log", "gone.txt"],
+            })
+            .pipe(Effect.flip)
+          assert.strictEqual(missing.code, "not_found")
+          assert.sameMembers(yield* listed(), ["empty", "old.log", "world"])
+
+          yield* driver.mutate(instance, {
+            operation: "delete",
+            paths: ["old.log", "empty"],
+            recursive: false,
+          })
+          assert.deepEqual(yield* listed(), ["world"])
+          yield* driver.mutate(instance, {
+            operation: "delete",
+            paths: ["world"],
+            recursive: true,
+          })
+          assert.deepEqual(yield* listed(), [])
+        })
+      )
+  )
 })
 
 function withSetup<TResult>(

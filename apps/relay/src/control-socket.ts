@@ -2450,6 +2450,7 @@ function filesystemRefusal(
       return "file_too_large"
     case "file_changed":
     case "target_exists":
+    case "directory_not_empty":
       return "state_conflict"
     default:
       return "invalid_input"

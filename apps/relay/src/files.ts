@@ -13,6 +13,7 @@ import {
   rm,
   rmdir,
   stat,
+  unlink,
   writeFile,
 } from "node:fs/promises"
 import {
@@ -1051,17 +1052,99 @@ export class FilesystemDriver {
         )
       }
 
+      if (input.operation === "mkdir") {
+        yield* requireLinuxDescriptorAnchoring()
+        const requested = input.path.replace(/\/+$/u, "")
+        yield* validateRelativePath(requested)
+        const segments = requested
+          .split("/")
+          .filter((segment) => segment && segment !== ".")
+        if (segments.length === 0) {
+          return yield* filesystemFailure(
+            "invalid_path",
+            "mutation",
+            "Invalid relative path"
+          )
+        }
+        yield* Effect.scoped(openParentPath(root, segments, "mutation"))
+      }
+
       if (input.operation === "delete") {
         const paths = distinctMutationPaths(input.paths)
-        yield* Effect.forEach(
+        const entries = yield* Effect.forEach(
           paths,
-          (path) =>
-            existingMutationEntry(root, path).pipe(
-              Effect.flatMap((entry) =>
-                filesystemOperation("mutation.delete", () =>
-                  rm(entry.absolute, { recursive: true })
+          (path) => existingMutationEntry(root, path),
+          { concurrency: 4 }
+        )
+        const whole = input.recursive ?? true
+        if (!whole) {
+          yield* Effect.forEach(
+            entries.filter((entry) => entry.kind === "directory"),
+            (entry) =>
+              Effect.acquireUseRelease(
+                filesystemOperation("mutation.inspect", () =>
+                  opendir(entry.absolute)
+                ),
+                (folder) =>
+                  filesystemOperation("mutation.inspect", () =>
+                    folder.read()
+                  ).pipe(
+                    Effect.flatMap((first) =>
+                      first === null
+                        ? Effect.void
+                        : Effect.fail(folderNotEmpty())
+                    )
+                  ),
+                (folder) => closeDirectoryEffect(folder).pipe(Effect.ignore)
+              ),
+            { concurrency: 4, discard: true }
+          )
+        }
+        // Delete through freshly opened, link-free parents.
+        yield* requireLinuxDescriptorAnchoring()
+        yield* Effect.forEach(
+          paths.map((path, index) => [path, entries[index]!] as const),
+          ([path, entry]) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const segments = path
+                  .split("/")
+                  .filter((segment) => segment && segment !== ".")
+                const parent = yield* openParentPath(
+                  root,
+                  segments.slice(0, -1),
+                  "mutation",
+                  { create: false }
                 )
-              )
+                const target = resolve(
+                  fileDescriptorPath(parent),
+                  segments.at(-1)!
+                )
+                const now = yield* filesystemOperation(
+                  "mutation.statSource",
+                  () => lstat(target)
+                )
+                if (now.isSymbolicLink()) {
+                  return yield* filesystemFailure(
+                    "unsupported_file",
+                    "mutation",
+                    "Symbolic links cannot be changed with file actions"
+                  )
+                }
+                if (whole) {
+                  return yield* filesystemOperation("mutation.delete", () =>
+                    rm(target, { recursive: true })
+                  )
+                }
+                if (entry.kind === "file") {
+                  return yield* filesystemOperation("mutation.delete", () =>
+                    unlink(target)
+                  )
+                }
+                return yield* filesystemOperation("mutation.delete", () =>
+                  rmdir(target)
+                )
+              })
             ),
           { concurrency: 4, discard: true }
         )
@@ -1299,30 +1382,13 @@ export class FilesystemDriver {
     )
   }
 
-  // A new file, in a folder that must already be there, put in place as an
-  // upload is, and only if nothing took its name meanwhile.
+  // A new file, with any missing folders, put in place only if nothing took its name meanwhile.
   #createFile(
     instance: FileRoot,
     requestedPath: string,
     input: RelaySaveFileInput
   ) {
     return Effect.gen({ self: this }, function* () {
-      const root = yield* this.#instanceRoot(instance)
-      const folder = dirname(requestedPath)
-      const parent = yield* filesystemOperation("write.resolveParent", () =>
-        realpath(resolve(root, folder))
-      ).pipe(
-        Effect.catchIf(
-          (error) => error.code === "not_found",
-          () =>
-            filesystemFailure(
-              "not_found",
-              "write",
-              `There is no folder ${folder}; create it first`
-            )
-        )
-      )
-      yield* ensureContained(root, parent)
       const encoded = yield* prepareFileWrite(
         requestedPath.toLowerCase(),
         Buffer.alloc(0),
@@ -1710,11 +1776,12 @@ function fileDescriptorPath(file: FileHandle): string {
   return `/proc/self/fd/${file.fd}`
 }
 
-// Opens (creating as needed) each parent directory without following symlinks.
+// Opens each parent directory without following symlinks, creating missing ones unless `create` is false.
 const openParentPath = Effect.fn("relay.files.openParentPath")(function* (
   root: string,
   segments: ReadonlyArray<string>,
-  operation: "mutation" | "upload"
+  operation: "mutation" | "upload",
+  options: { readonly create: boolean } = { create: true }
 ) {
   let parentHandle = yield* Effect.acquireRelease(
     filesystemOperation(`${operation}.openRoot`, () =>
@@ -1729,6 +1796,13 @@ const openParentPath = Effect.fn("relay.files.openParentPath")(function* (
   for (const segment of segments) {
     const child = resolve(fileDescriptorPath(parentHandle), segment)
     const existing = yield* optionalFileMetadata(child)
+    if (!existing && !options.create) {
+      return yield* filesystemFailure(
+        "not_found",
+        operation,
+        "A parent path does not exist"
+      )
+    }
     if (!existing) {
       yield* filesystemOperation(`${operation}.createParent`, () =>
         mkdir(child, { mode: 0o755 })
@@ -3062,6 +3136,14 @@ function isAlreadyExists(cause: unknown): boolean {
     typeof cause === "object" &&
     "code" in cause &&
     cause.code === "EEXIST"
+  )
+}
+
+function folderNotEmpty() {
+  return makeFilesystemError(
+    "directory_not_empty",
+    "mutation.delete",
+    "A folder to delete isn't empty; delete it with --recursive"
   )
 }
 

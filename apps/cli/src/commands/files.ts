@@ -1,6 +1,7 @@
-import { basename } from "node:path"
+import { basename, posix } from "node:path"
 
 import {
+  CliFilePath,
   CliVolumeName,
   type CliDirectory,
   type CliInvalid,
@@ -16,25 +17,33 @@ import {
 } from "../downloads.js"
 import { commandError, usageError } from "../errors.js"
 import { defaultRemotePath, readText } from "../inputs.js"
-import { answer, formatBytes, line, tableOr } from "../output.js"
+import { answer, formatBytes, line, lines, tableOr } from "../output.js"
 import {
   destinationPath,
   directoryPath,
   instanceId,
   remotePath,
 } from "../params.js"
-import { downloadSftpFileEffect, uploadSftpFileEffect } from "../sftp.js"
+import {
+  chmodSftpEffect,
+  downloadSftpFileEffect,
+  uploadSftpFileEffect,
+} from "../sftp.js"
 
-// `kiln files ...`: an instance's files, by its ID. Listing, reading and
-// downloading go through the CLI API, in one of an App's or a Relay's
-// volumes with --volume; a game server's own files download, and local
-// files upload, over the Relay's SFTP, which serves a game server's files
-// only and doesn't pass through Hearth.
+// `kiln files ...`: an instance's files by ID, through the CLI API; a game server's SFTP transfers and chmod go to its Relay.
 
 // One of an App's or a Relay's volumes, read in place of its own files.
 const volumeFlag = Flag.String("volume").pipe(
   Flag.withDescription(
     "Use one of an App's volumes, or a Relay's, by its ID or name, rather than its own files"
+  ),
+  Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
+  Flag.optional
+)
+// One of an App's volumes to change; a Relay's are read-only.
+const changedVolumeFlag = Flag.String("volume").pipe(
+  Flag.withDescription(
+    "Change one of an App's volumes, by its ID or name, rather than its own files"
   ),
   Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
   Flag.optional
@@ -254,7 +263,11 @@ const write = Command.make(
       )
     })
   )
-).pipe(Command.withDescription("Write a text file, up to 2 MiB"))
+).pipe(
+  Command.withDescription(
+    "Write a text file, up to 2 MiB, making the folders it goes in"
+  )
+)
 
 // What `upload` takes as a URL rather than a local file.
 const urlOf = (source: string) =>
@@ -318,11 +331,199 @@ const upload = Command.make(
   )
 ).pipe(
   Command.withDescription(
-    "Upload a local file over SFTP, or have the Relay download an HTTPS URL"
+    "Upload a local file over SFTP, or have the Relay download an HTTPS URL, making the folders it goes in"
   )
 )
 
+// A file or folder inside an instance's files, never their top folder.
+const isChangedPath = (path: string) =>
+  Schema.is(CliFilePath)(path) &&
+  path.split("/").some((part) => part !== "" && part !== ".")
+const changedPathExpectation =
+  "a file or folder inside the instance's files, such as mods/old.jar, with no / at the start and no .. in it"
+const changedPath = (name: string, description: string) =>
+  Argument.String(name).pipe(
+    Argument.withDescription(description),
+    Argument.filter(isChangedPath, () => changedPathExpectation)
+  )
+
+const deleteFiles = Command.make(
+  "delete",
+  {
+    id: instanceId,
+    paths: changedPath("path", "A file or folder to delete").pipe(
+      Argument.atLeast(1)
+    ),
+    recursive: Flag.Boolean("recursive").pipe(
+      Flag.withAlias("r"),
+      Flag.withDescription(
+        "Delete folders that aren't empty, with everything in them"
+      ),
+      Flag.withoutNegation,
+      Flag.withDefault(false)
+    ),
+    volume: changedVolumeFlag,
+  },
+  asking(({ id, paths, recursive, volume }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const deleted = yield* api.files
+        .delete({
+          params: { id },
+          payload: { paths, recursive, ...inVolume(volume) },
+        })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(deleted, (done) =>
+        done.paths.length === 1
+          ? line(`Deleted ${done.paths[0]}.`)
+          : lines([
+              `Deleted ${done.paths.length} files and folders:`,
+              ...done.paths.map((path) => `  ${path}`),
+            ])
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Delete files and folders"),
+  Command.withDescription(
+    "Delete files and folders. A folder that isn't empty needs --recursive. Every path is checked before any is deleted."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln files delete <id> logs/old.log crash-reports",
+      description: "A file and an empty folder",
+    },
+    {
+      command: "kiln files delete <id> mods/old --recursive",
+      description: "A folder and everything in it",
+    },
+  ])
+)
+
+const mkdir = Command.make(
+  "mkdir",
+  {
+    id: instanceId,
+    path: changedPath("path", "The folder to make"),
+    volume: changedVolumeFlag,
+  },
+  asking(({ id, path, volume }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const made = yield* api.files
+        .mkdir({ params: { id }, payload: { path, ...inVolume(volume) } })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(made, (folder) => line(`Made folder ${folder.path}/.`))
+    })
+  )
+).pipe(
+  Command.withDescription("Make a folder and any missing folders above it")
+)
+
+const move = Command.make(
+  "move",
+  {
+    id: instanceId,
+    from: changedPath("from", "The file or folder to move"),
+    to: changedPath(
+      "to",
+      "Where it goes: a path nothing is at, or a folder ending in / to move it into"
+    ),
+    volume: changedVolumeFlag,
+  },
+  asking(({ from, id, to, volume }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      // Into a folder, as `mv` takes one ending in /.
+      const destination = to.endsWith("/")
+        ? `${to}${posix.basename(posix.normalize(from))}`
+        : to
+      const moved = yield* api.files
+        .move({
+          params: { id },
+          payload: { from, to: destination, ...inVolume(volume) },
+        })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(moved, (done) => line(`Moved ${done.from} to ${done.to}.`))
+    })
+  )
+).pipe(
+  Command.withShortDescription("Move or rename a file or folder"),
+  Command.withDescription(
+    "Move or rename a file or folder. A destination ending in / moves it into that folder."
+  ),
+  Command.withExamples([
+    {
+      command: "kiln files move <id> server.properties server.properties.bak",
+      description: "Rename a file",
+    },
+    {
+      command: "kiln files move <id> fabric-api.jar mods/",
+      description: "Move a file into a folder",
+    },
+  ])
+)
+
+// A mode as `chmod` writes it in octal, such as 755 or 0644.
+const isMode = (value: string) => /^0?[0-7]{3}$/u.test(value)
+
+const chmod = Command.make(
+  "chmod",
+  {
+    id: instanceId,
+    mode: Argument.String("mode").pipe(
+      Argument.withDescription("The mode in octal, such as 755 or 644"),
+      Argument.filter(isMode, () => "a mode in octal, such as 755 or 644")
+    ),
+    paths: changedPath("path", "A file or folder").pipe(Argument.atLeast(1)),
+  },
+  asking(({ id, mode, paths }) =>
+    Effect.gen(function* () {
+      const { api, session } = yield* Hearth
+      // Only SFTP changes a mode, and it serves a game server's files only.
+      const connection = yield* api.servers.sftp({ params: { id } })
+      const octal = mode.slice(-3)
+      yield* chmodSftpEffect({
+        connection,
+        mode: Number.parseInt(octal, 8),
+        remotePaths: paths,
+        session,
+      })
+      return answer({ mode: octal, paths }, (done) =>
+        line(
+          done.paths.length === 1
+            ? `Changed the mode of ${done.paths[0]} to ${done.mode}.`
+            : `Changed the mode of ${done.paths.length} files and folders to ${done.mode}.`
+        )
+      )
+    })
+  )
+).pipe(
+  Command.withShortDescription("Change a game server's files' mode"),
+  Command.withDescription(
+    "Change the mode of a game server's files or folders, over SFTP, as `chmod` does with an octal mode; not recursive"
+  ),
+  Command.withExamples([
+    {
+      command: "kiln files chmod <id> 755 start.sh",
+      description: "Let a script run",
+    },
+  ])
+)
+
 export const files = Command.make("files").pipe(
-  Command.withDescription("Read, write and transfer an instance's files"),
-  Command.withSubcommands([list, read, write, download, upload])
+  Command.withDescription(
+    "Read, write, transfer and organize an instance's files"
+  ),
+  Command.withSubcommands([
+    list,
+    read,
+    write,
+    download,
+    upload,
+    mkdir,
+    move,
+    deleteFiles,
+    chmod,
+  ])
 )
