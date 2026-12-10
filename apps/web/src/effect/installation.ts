@@ -20,7 +20,7 @@ import { isDeadlock } from "./database-deadlocks"
 
 // One installation-wide row, so its fixed ID keeps it unique: MySQL's
 // (user_id, setting_key) key allows any number of NULL user IDs.
-const installationSettingId = "00000000-0000-4000-8000-000000000004"
+export const installationSettingId = "00000000-0000-4000-8000-000000000004"
 const installationSettingKey = "kiln.installation"
 // Hearth's platform backup target before it saved its own installation ID.
 const legacyInstallationId = "kiln"

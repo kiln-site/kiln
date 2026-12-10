@@ -175,21 +175,39 @@ export const listAppRecordsEffect = Effect.fn("apps.list")(function* () {
  */
 export const listAppBrickNamesEffect = Effect.fn("apps.brickNames")(
   function* () {
-    const database = yield* Database
-    const rows = yield* database.queryRows<AppBrickRow>(
-      "apps_brick_names",
-      `SELECT app_id, relay_id, brick_ciphertext
-         FROM ${databaseTable("app")}
-        WHERE brick_ciphertext IS NOT NULL`
-    )
     const names = new Map<string, string>()
-    for (const row of rows) {
-      const brick = yield* Effect.orElseSucceed(decryptBrick(row), () => null)
-      if (brick) names.set(`${row.relay_id}:${row.app_id}`, brick.name)
+    for (const { row, brick } of yield* installedAppBricks()) {
+      names.set(`${row.relay_id}:${row.app_id}`, brick.name)
     }
     return names
   }
 )
+
+/**
+ * Where the Brick each App follows came from, as it was when installed. One
+ * whose Brick can't be read is left out, as one that follows none is.
+ */
+export const listAppBrickSourcesEffect = Effect.fn("apps.brickSources")(
+  function* () {
+    return (yield* installedAppBricks()).map(({ brick }) => brick.source)
+  }
+)
+
+const installedAppBricks = Effect.fnUntraced(function* () {
+  const database = yield* Database
+  const rows = yield* database.queryRows<AppBrickRow>(
+    "apps_brick_names",
+    `SELECT app_id, relay_id, brick_ciphertext
+       FROM ${databaseTable("app")}
+      WHERE brick_ciphertext IS NOT NULL`
+  )
+  const bricks: Array<{ row: AppBrickRow; brick: AppBrickRecord }> = []
+  for (const row of rows) {
+    const brick = yield* Effect.orElseSucceed(decryptBrick(row), () => null)
+    if (brick) bricks.push({ row, brick })
+  }
+  return bricks
+})
 
 export const appNameExistsEffect = Effect.fn("apps.nameExists")(function* (
   relayId: string,

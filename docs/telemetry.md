@@ -157,9 +157,11 @@ work for it, and the Relay's are kept or dropped together.
 - **Usage**: gauges Hearth refreshes a few minutes after it starts and every
   6 hours, only while metrics are exported:
   - `hearth.installation.relays` (by `state`: connected or disconnected),
-    `hearth.installation.users` and `hearth.installation.users.active`
-    (signed in within 30 days), and `hearth.installation.instances` (by
-    `kind`: game server, App, database, or tunnel);
+    `hearth.installation.users` and
+    `hearth.installation.users.with_session` (people with a session used in
+    the last 30 days; one who signed out isn't counted), and
+    `hearth.installation.instances` (by `kind`: game server, App, database,
+    or tunnel);
   - `hearth.installation.feature`, 1 or 0 for each `feature`:
     `backups_scheduled`, `backup_storage_s3`, `schedules`,
     `dns_integration`, `custom_domains`, `github_app`, `github_sync`,
@@ -168,10 +170,14 @@ work for it, and the Relay's are kept or dropped together.
     and `two_factor`;
   - `hearth.installation.bricks`, instances per Brick (by `kind` and
     `brick`). Only Bricks from Kiln's own catalog are named; others count as
-    `custom` or `unknown`, and Bricks past the top 25 as `other`;
+    `custom` or `unknown`, and Bricks past the top 25 as `other`. With
+    `KILN_GIT_REPO` set to another repository, every Brick counts as `custom`;
   - `hearth.installation.milestone`, 1 or 0 for each `milestone`:
     `admin_created`, `relay_connected`, `second_relay_joined`,
-    `first_instance_created`, and `first_backup_completed`;
+    `first_instance_created`, and `first_backup_completed` (a backup
+    available with a complete copy; a failed one never counts). Hearth saves
+    each one it sees reached, so it stays 1 even once what showed it, such
+    as the second Relay, is removed;
   - `hearth.installation.age_days`, days since the installation first
     started.
 
