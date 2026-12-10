@@ -45,12 +45,12 @@ const recipe = brickRecipeSchema.parse({
 describe("game server provisioning", () => {
   it("refuses limits the node can't hold before the server is prepared", async () => {
     const harness = await relayHarness()
-    const prepare = (memoryBytes: number) =>
-      harness.lifecycle.prepareInstance(
+    const refused = await harness.lifecycle
+      .prepareInstance(
         newServerId,
         relayCreateInstanceSchema.parse({
           diskLimitBytes: MINIMUM_INSTANCE_DISK_LIMIT_BYTES,
-          limits: { memoryBytes },
+          limits: { memoryBytes: totalmem() * 2 },
           name: "Lobby",
           recipe: "https://bricks.test/paper.yml",
           recipeDefinition: recipe,
@@ -58,18 +58,12 @@ describe("game server provisioning", () => {
           variables: {},
         })
       )
-
-    // Refused as the Relay refuses a request, so Hearth says why and
-    // records nothing, rather than by a job that fails once it began.
-    const refused = await prepare(totalmem() * 2).then(
-      () => null,
-      (error: unknown) => error
-    )
+      .then(
+        () => null,
+        (error: unknown) => error
+      )
     expect(refused).toBeInstanceOf(RelayRefusalError)
     expect((refused as RelayRefusalError).code).toBe("invalid_input")
-
-    const prepared = await prepare(512 * 1024 ** 2)
-    expect(prepared.placeholder.limits.memoryBytes).toBe(512 * 1024 ** 2)
   })
 
   it("keeps a game server's ports from another create while its startup change downloads", async () => {

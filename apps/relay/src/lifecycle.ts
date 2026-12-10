@@ -2424,8 +2424,7 @@ export class LifecycleDriver {
       ? String(resolved.values.version)
       : "custom"
     const limits = gameServerLimits(input, resolved.memory)
-    // Limits that can't fit are refused here, before Hearth records the
-    // server, rather than by its provisioning once Hearth said it began.
+    // Refused before Hearth records the server, not once provisioning began.
     await this.#assertAllocationFits({
       currentDiskLimitBytes: null,
       currentMemoryLimitBytes: null,
@@ -3282,8 +3281,6 @@ export class LifecycleDriver {
   }
 
   // Whether an instance's limits fit beside every other instance's now.
-  // Under the allocations lane it decides; outside it, it only refuses
-  // early what the lane would refuse anyway.
   async #assertAllocationFits(
     input: Pick<
       AllocationRequest,

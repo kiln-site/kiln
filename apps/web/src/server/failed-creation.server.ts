@@ -2,12 +2,7 @@ import { Effect, Schema } from "effect"
 
 import { relayConnectionSnapshot } from "@/lib/relay-connection"
 
-/**
- * An instance its Relay failed to create. Its Relay is there and keeps it as
- * it failed, so whatever is asked of it but its deletion fails for this
- * reason, not for want of the Relay. `reason` is what the Relay said of the
- * failure, as Hearth's pages show it; null when it said nothing.
- */
+/** A game server its Relay failed to create; only deleting it is allowed. */
 export class InstanceCreationFailedError extends Schema.TaggedError<InstanceCreationFailedError>()(
   "InstanceCreationFailedError",
   {
@@ -17,11 +12,7 @@ export class InstanceCreationFailedError extends Schema.TaggedError<InstanceCrea
   }
 ) {}
 
-/**
- * Refuses to act on a game server whose creation failed on its Relay, from
- * what the Relay last pushed Hearth. A Relay Hearth isn't connected to says
- * nothing here, and whatever asks it finds that out itself.
- */
+/** Refuses a game server whose creation failed, per the Relay's last snapshot. */
 export const refuseFailedCreation = (target: {
   readonly id: string
   readonly kind: string

@@ -3,8 +3,7 @@ import { Duration, Predicate, Schema, SchemaIssue } from "effect"
 import { CliError as ParseError } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
-// Read only when an error is told, so the cycle through `kinds.ts`, which
-// makes errors of its own, never reads either before it is defined.
+// kinds.ts imports this module; read its exports only inside functions.
 import { instanceKinds, listKinds } from "./kinds.js"
 
 /**
@@ -175,44 +174,25 @@ const topLevelGuesses: Record<string, string> = {
   new: "servers create <relay-id> <brick> --name <name>",
 }
 
-// What a kind noun (`kiln server`) offers beyond every kind's verbs.
-const kindOnly: Record<string, ReadonlyArray<string>> = {
-  console: ["server"],
-}
-
-/**
- * The command a word typed where no command is called lives at, as
- * `restart` is `kiln power <id> restart`: under a kind noun, that noun's
- * own where it has one, and under a kind's list, the generic one.
- */
+// Where a guessed command lives, as `kiln restart` is `kiln power`.
 function commandElsewhere(
   typed: string,
   parent: ReadonlyArray<string>
 ): string | null {
   const word = typed.toLowerCase()
-  if (!Object.hasOwn(instanceGuesses, word)) {
-    return parent.length <= 1 && Object.hasOwn(topLevelGuesses, word)
-      ? `kiln ${topLevelGuesses[word]}`
-      : null
+  const noun = parent[1]
+  if (noun === undefined && Object.hasOwn(topLevelGuesses, word)) {
+    return `kiln ${topLevelGuesses[word]}`
   }
-  const command = instanceGuesses[word]!
-  const [noun] = parent.slice(1)
-  if (parent.length === 2 && noun && isOneOf(instanceKinds, noun)) {
-    // One the noun's kind lacks has nothing to point to.
-    const only = kindOnly[command.split(" ")[0]!]
-    return only === undefined || only.includes(noun)
-      ? `kiln ${noun} ${command}`
-      : null
-  }
-  // Under a kind's list (`kiln servers`), or `kiln` alone.
-  return parent.length <= 1 ||
-    (noun !== undefined && isOneOf(Object.values(listKinds), noun))
-    ? `kiln ${command}`
+  const underInstances =
+    noun === undefined ||
+    [...instanceKinds, ...Object.values(listKinds)].some(
+      (kind) => kind === noun
+    )
+  return underInstances && Object.hasOwn(instanceGuesses, word)
+    ? `kiln ${instanceGuesses[word]}`
     : null
 }
-
-const isOneOf = (words: ReadonlyArray<string>, word: string) =>
-  words.includes(word)
 
 /**
  * Why a request to Hearth gave up: no answer within `timeout`. What it asked
@@ -270,15 +250,9 @@ export function toCommandError(error: unknown): CliCommandError {
   if (isApiRefusal(error)) {
     return commandError({
       ...refusals[error._tag],
-      // An instance its Relay failed to create, or a Relay that failed the
-      // request itself, told apart from a Relay that can't be reached or a
-      // state that may pass.
-      ...(error._tag === "CliConflict" && error.reason === "creation_failed"
-        ? { code: "creation_failed" }
-        : {}),
-      ...(error._tag === "CliRelayUnavailable" &&
-      error.reason === "relay_failed"
-        ? { code: "relay_failed" }
+      ...("reason" in error &&
+      (error.reason === "creation_failed" || error.reason === "relay_failed")
+        ? { code: error.reason }
         : {}),
       message: error.message,
       retryable: error.retryable,
@@ -395,10 +369,9 @@ function unreachableHearth(code: string): string | null {
     case "EHOSTUNREACH":
     case "ENETUNREACH":
     case "ETIMEDOUT":
-      return "Check that Hearth is running at that address and this network can reach it; `--url` or `kiln login` sets the address."
     case "ENOTFOUND":
     case "EAI_AGAIN":
-      return "Its name doesn't resolve from here; check the address with `kiln profile list`, or set it with `--url` or `kiln login`."
+      return "Check that Hearth is running at that address and this network can reach it; `--url` or `kiln login` sets the address."
     case "DEPTH_ZERO_SELF_SIGNED_CERT":
     case "SELF_SIGNED_CERT_IN_CHAIN":
     case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":

@@ -32,10 +32,6 @@ const tagOf = (cause: unknown) =>
 const messageOf = (cause: unknown, fallback: string) =>
   cause instanceof Error && cause.message ? cause.message : fallback
 
-// A name as one word of a shell command, quoted when it must be.
-const shellWord = (text: string) =>
-  /^[\w@%+=:,./-]+$/u.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`
-
 // Short and safe to show, as the CLI prints it beside the message.
 const detailOf = (text: string) =>
   text.length <= 240 ? text : `${text.slice(0, 237)}...`
@@ -107,12 +103,10 @@ export function cliRefusal(cause: unknown): CliError | null {
         message: messageOf(cause, "Something else is changing this now."),
         retryable: true,
       })
-    // Its Relay is there and failed to create it: only deleting it helps,
-    // which asks for the account password, so the command says so first.
     case "InstanceCreationFailedError":
       return cause instanceof InstanceCreationFailedError
         ? new CliConflict({
-            message: `${cause.name} failed to be created on its Relay, so it can only be deleted: \`kiln delete ${cause.id} --confirm ${shellWord(cause.name)} --no-backup\`, which asks for your account password.`,
+            message: `${cause.name} failed to be created on its Relay and can only be deleted: \`kiln delete ${cause.id}\`.`,
             retryable: false,
             reason: "creation_failed",
             ...(cause.reason ? { detail: detailOf(cause.reason) } : {}),

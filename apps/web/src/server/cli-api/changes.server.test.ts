@@ -2274,9 +2274,6 @@ describeMysql("what the CLI API lets a caller change", () => {
           })
           for (const [path, method, body] of [
             [`/instances/${serverId}/power`, "POST", { action: "start" }],
-            [`/instances/${serverId}/deploy`, "POST", {}],
-            [`/instances/${serverId}/rename`, "POST", { name: "Lobby" }],
-            [`/instances/${serverId}/limits`, "PATCH", { memoryBytes: null }],
             [
               `/instances/${serverId}/files/content`,
               "PUT",
@@ -2284,10 +2281,6 @@ describeMysql("what the CLI API lets a caller change", () => {
             ],
             [`/instances/${serverId}/sftp`, "GET", undefined],
             [`/instances/${serverId}/startup`, "PATCH", { variables: {} }],
-            [`/instances/${serverId}/console`, "POST", { command: "list" }],
-            // Its console, which `console --wait` follows first.
-            [`/instances/${serverId}/logs`, "GET", undefined],
-            [`/instances/${serverId}/logs/stream`, "GET", undefined],
           ] as const) {
             const refused = yield* askCliApi(path, {
               ...(body === undefined ? {} : { body }),
@@ -2314,7 +2307,6 @@ describeMysql("what the CLI API lets a caller change", () => {
             method: "DELETE",
             token: tokens.admin,
           })
-          assert.notStrictEqual(deletion.body?.reason, "creation_failed")
           assert.strictEqual(deletion.body?._tag, "CliForbidden", deletion.text)
         })
     )

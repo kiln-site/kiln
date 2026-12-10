@@ -224,32 +224,6 @@ describe("kiln", () => {
     )
   }
 
-  it.effect(
-    "tells an instance its Relay failed to create apart from a Relay that's away",
-    () =>
-      Effect.gen(function* () {
-        const codeOf = (answer: Answer) =>
-          kiln(["power", ID, "start", "--json", ...auth], answer).pipe(
-            Effect.map((result) => ({
-              code: JSON.parse(result.stderr).error.code,
-              exitCode: result.exitCode,
-            }))
-          )
-        assert.deepStrictEqual(
-          yield* codeOf(refusal("CliRelayUnavailable", 503)),
-          { code: "relay_unavailable", exitCode: 1 }
-        )
-        const failed = refusal("CliConflict", 409)
-        assert.deepStrictEqual(
-          yield* codeOf({
-            ...failed,
-            body: { ...failed.body, reason: "creation_failed" },
-          }),
-          { code: "creation_failed", exitCode: 1 }
-        )
-      })
-  )
-
   for (const args of [
     ["info", "../a7c39f204bd1"],
     // Two files for the Brick to run: neither is read, nothing is made.

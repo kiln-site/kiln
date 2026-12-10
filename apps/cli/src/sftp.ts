@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises"
 import { basename, posix } from "node:path"
 
 import type { CliSftp } from "@workspace/contracts"
-import { Effect, Predicate, Schema } from "effect"
+import { Effect, Predicate } from "effect"
 import { Client, utils } from "ssh2"
 import type { SFTPWrapper } from "ssh2"
 
@@ -65,12 +65,7 @@ export const downloadSftpFileEffect = Effect.fn("cli.sftp.download")(
     )
     const details = yield* Effect.tryPromise({
       try: () => stat(input.localPath),
-      catch: (cause) =>
-        commandError({
-          cause,
-          code: "local_file_unavailable",
-          message: `Could not read ${input.localPath} after downloading it.`,
-        }),
+      catch: (cause) => sftpError("inspect download", cause),
     })
     return {
       bytes: details.size,
@@ -179,156 +174,53 @@ const existsAt = (sftp: SFTPWrapper, path: string) =>
     })
   })
 
-/**
- * Why the CLI couldn't open an SFTP connection to a Relay, at the address
- * Hearth gave for it: what the SSH client reported, by its kind and its
- * system error's code, never its words.
- */
-export class SftpConnectionError extends Schema.TaggedError<SftpConnectionError>()(
-  "SftpConnectionError",
-  {
-    host: Schema.String,
-    port: Schema.Number,
-    reason: Schema.Literals([
-      // Nothing took the connection there, from this network.
-      "refused",
-      // Nothing answered, or not in time.
-      "timed_out",
-      // No route to the address from this network.
-      "unreachable",
-      // The address's name didn't resolve.
-      "host_not_found",
-      // It closed the connection before SFTP was set up.
-      "closed",
-      // It refused the session's credential.
-      "credential_refused",
-      // It didn't show the host key Hearth gave, so it was never signed in to.
-      "host_key_mismatch",
-      // The SSH handshake failed otherwise.
-      "handshake_failed",
-    ]),
-    cause: Schema.optional(Schema.Defect()),
-  }
-) {}
-
-type SftpConnectionReason = SftpConnectionError["reason"]
-
-// What a socket's system error says of the connection, by its code.
-const socketReasons: Record<string, SftpConnectionReason> = {
-  ECONNREFUSED: "refused",
-  ETIMEDOUT: "timed_out",
-  EHOSTUNREACH: "unreachable",
-  ENETUNREACH: "unreachable",
-  EHOSTDOWN: "unreachable",
-  EADDRNOTAVAIL: "unreachable",
-  ENOTFOUND: "host_not_found",
-  EAI_AGAIN: "host_not_found",
-  EAI_NONAME: "host_not_found",
-  EAI_FAIL: "host_not_found",
-  ECONNRESET: "closed",
-  EPIPE: "closed",
-}
-
-// The kind of failure ssh2 reports as `level` before the session is ready.
-function connectionReason(
+// Why an SFTP connection failed before signing in, naming where it tried.
+function connectionError(
+  connection: typeof CliSftp.Type,
   cause: unknown,
   hostKeyRejected: boolean
-): SftpConnectionReason {
-  if (hostKeyRejected) return "host_key_mismatch"
-  const level = Predicate.hasProperty(cause, "level") ? cause.level : null
-  switch (level) {
-    case "client-authentication":
-      return "credential_refused"
-    case "client-timeout":
-      return "timed_out"
-    case "client-dns":
-      return "host_not_found"
-    case "client-socket":
-      return socketReasons[systemCode(cause) ?? ""] ?? "unreachable"
-    default:
-      return "handshake_failed"
-  }
-}
-
-// Where the CLI tried, as an address: an IPv6 one in brackets.
-const address = (host: string, port: number) =>
-  `${host.includes(":") ? `[${host}]` : host}:${port}`
-
-// What to try when the Relay's SFTP port can't be reached from here.
-const unreachableHint = (port: number) =>
-  [
-    `Check that the Relay publishes port ${port}/tcp and that this network can reach that address.`,
-    "The Relay advertises KILN_RELAY_HOST, or an address it discovers such as its public IP, which a network behind the same router often can't reach.",
-    "Without SFTP, the Relay can download a file itself (`kiln files upload <id> <https-url>`), and `kiln files read` prints a text file through Hearth.",
-  ].join(" ")
-
-/** An SFTP connection's failure as the CLI reports it, with what to try. */
-function connectionFailure(error: SftpConnectionError) {
-  const where = address(error.host, error.port)
-  const network = (code: string, message: string, retryable: boolean) =>
-    commandError({
-      cause: error.cause,
-      code,
-      exitCode: exitCodes.network,
-      message,
-      retryable,
-      hint: unreachableHint(error.port),
+) {
+  const { host, port } = connection
+  const where = `${host.includes(":") ? `[${host}]` : host}:${port}`
+  if (hostKeyRejected) {
+    return commandError({
+      cause,
+      code: "sftp_host_key_mismatch",
+      message: `The SFTP server at ${where} didn't present the host key Hearth gave for the Relay, so the CLI didn't sign in.`,
+      hint: "Check that the address is the Relay's, and try again once the Relay has reconnected to Hearth.",
     })
-  switch (error.reason) {
-    case "refused":
-      return network(
-        "sftp_connection_refused",
-        `The Relay's SFTP at ${where} refused the connection from this network.`,
-        false
-      )
-    case "timed_out":
-      return network(
-        "sftp_timeout",
-        `The Relay's SFTP at ${where} didn't answer in time.`,
-        true
-      )
-    case "unreachable":
-      return network(
-        "sftp_host_unreachable",
-        `The Relay's SFTP at ${where} can't be reached from this network.`,
-        false
-      )
-    case "host_not_found":
-      return network(
-        "sftp_host_not_found",
-        `The Relay's SFTP host ${error.host} doesn't resolve from this network.`,
-        true
-      )
-    case "closed":
-      return network(
-        "sftp_connection_closed",
-        `The Relay's SFTP at ${where} closed the connection before it was set up.`,
-        true
-      )
-    case "credential_refused":
-      return commandError({
-        cause: error.cause,
-        code: "sftp_authentication_failed",
-        exitCode: exitCodes.unauthenticated,
-        message: `The Relay's SFTP at ${where} refused this profile's credential.`,
-        hint: "Sign in again with `kiln login`, and check that your account may use this game server's files.",
-      })
-    case "host_key_mismatch":
-      return commandError({
-        cause: error.cause,
-        code: "sftp_host_key_mismatch",
-        message: `The SFTP server at ${where} didn't present the host key Hearth gave for the Relay, so the CLI didn't sign in.`,
-        detail:
-          "Something other than the Relay may be answering at that address, or the Relay's key changed since Hearth last heard from it.",
-        hint: "Check that the address is the Relay's, and try again once the Relay has reconnected to Hearth.",
-      })
-    case "handshake_failed":
-      return commandError({
-        cause: error.cause,
-        code: "sftp_failed",
-        message: `The SFTP connection to ${where} couldn't be set up securely.`,
-      })
   }
+  const level = Predicate.hasProperty(cause, "level") ? cause.level : null
+  if (level === "client-authentication") {
+    return commandError({
+      cause,
+      code: "sftp_authentication_failed",
+      exitCode: exitCodes.unauthenticated,
+      message: `The Relay's SFTP at ${where} refused this profile's credential.`,
+      hint: "Sign in again with `kiln login`.",
+    })
+  }
+  if (
+    level === "client-socket" ||
+    level === "client-dns" ||
+    level === "client-timeout"
+  ) {
+    const code = systemCode(cause)
+    return commandError({
+      cause,
+      code: "sftp_unreachable",
+      exitCode: exitCodes.network,
+      message: `The Relay's SFTP at ${where} can't be reached from this network.`,
+      retryable: true,
+      ...(code ? { detail: code } : {}),
+      hint: `Check that the Relay publishes port ${port}/tcp and this network can reach it; from behind the Relay's own router, use its LAN address. Set KILN_RELAY_HOST on the Relay if it advertises an address this network can't reach.`,
+    })
+  }
+  return commandError({
+    cause,
+    code: "sftp_failed",
+    message: `The SFTP connection to ${where} couldn't be set up securely.`,
+  })
 }
 
 function withSftp<TResult>(
@@ -339,11 +231,7 @@ function withSftp<TResult>(
   ) => Effect.Effect<TResult, ReturnType<typeof sftpError>>
 ) {
   return Effect.acquireUseRelease(
-    Effect.interruptible(connectEffect(session, connection)).pipe(
-      Effect.catchTag("SftpConnectionError", (error) =>
-        Effect.fail(connectionFailure(error))
-      )
-    ),
+    Effect.interruptible(connectEffect(session, connection)),
     (client) =>
       openSftpEffect(client).pipe(
         Effect.flatMap((sftp) =>
@@ -355,11 +243,9 @@ function withSftp<TResult>(
 }
 
 function connectEffect(session: KilnSession, connection: typeof CliSftp.Type) {
-  return Effect.callback<Client, SftpConnectionError>((resume) => {
+  return Effect.callback<Client, ReturnType<typeof sftpError>>((resume) => {
     const client = new Client()
     let settled = false
-    // Set when the server's host key isn't the one Hearth gave, which ssh2
-    // reports as a handshake failure like any other.
     let hostKeyRejected = false
     const ready = () => {
       if (settled) return
@@ -368,41 +254,29 @@ function connectEffect(session: KilnSession, connection: typeof CliSftp.Type) {
       client.on("error", ignoreError)
       resume(Effect.succeed(client))
     }
-    const fail = (
-      cause: Error,
-      reason = connectionReason(cause, hostKeyRejected)
-    ) => {
+    const fail = (cause: Error) => {
       if (settled) return
       settled = true
       removePendingListeners()
       client.on("error", ignoreError)
       client.destroy()
-      resume(
-        Effect.fail(
-          new SftpConnectionError({
-            cause,
-            host: connection.host,
-            port: connection.port,
-            reason,
-          })
-        )
-      )
+      resume(Effect.fail(connectionError(connection, cause, hostKeyRejected)))
     }
-    const failed = (cause: Error) => fail(cause)
-    // A server can close the connection before signing in without an
-    // error, which also stops ssh2's own timeout.
+    // A server that hangs up before signing in raises no error, and stops
+    // ssh2's own timeout.
     const closed = () =>
       fail(
-        new Error("The SFTP server closed the connection before signing in."),
-        hostKeyRejected ? "host_key_mismatch" : "closed"
+        Object.assign(new Error("The SFTP server closed the connection."), {
+          level: "client-socket",
+        })
       )
     const ignoreError = () => undefined
     const removePendingListeners = () => {
-      client.off("error", failed)
+      client.off("error", fail)
       client.off("close", closed)
       client.off("ready", ready)
     }
-    client.once("error", failed)
+    client.once("error", fail)
     client.once("close", closed)
     client.once("ready", ready)
     client.connect({

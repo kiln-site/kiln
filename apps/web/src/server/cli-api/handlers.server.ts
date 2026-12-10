@@ -382,8 +382,7 @@ const verbTarget = (id: string) =>
     relayId: target.relayId,
   }))
 
-// A verb's instance, refused when its Relay failed to create it: only
-// deleting it can change it then.
+// A verb's instance, refused when its Relay failed to create it.
 const changeTarget = (id: string) =>
   Effect.tap(verbTarget(id), refuseFailedCreation)
 
@@ -1482,9 +1481,6 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
     .handle("history", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
-        // A game server its Relay failed to create has no console, and says
-        // why rather than that none could be found.
-        yield* refuseFailedCreation(target)
         const filter = logFilter(query)
         // A game server's Relay keeps its console's history to read.
         if (target.kind === "server") {
@@ -1523,7 +1519,6 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
     .handle("stream", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
-        yield* refuseFailedCreation(target)
         const events = yield* relayLogEvents(target, query)
         return followedLog(events, query.limit, logFilter(query))
       }).pipe(refusals)
