@@ -524,7 +524,7 @@ const move = Command.make(
       const { api } = yield* Hearth
       // Into a folder, as `mv` takes one ending in /.
       const destination = to.endsWith("/")
-        ? `${to}${posix.basename(from.replace(/\/+$/u, ""))}`
+        ? `${to}${posix.basename(posix.normalize(from))}`
         : to
       const moved = yield* api.files
         .move({
