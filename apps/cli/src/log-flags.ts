@@ -20,6 +20,9 @@ const localDate =
 const localTime = (value: string): Option.Option<DateTime.Utc> => {
   const parts = localDate.exec(value)
   if (!parts) return Option.none()
+  // A fraction is of a second: `.5` is 500 milliseconds.
+  const fraction = parts[7]
+  if (fraction !== undefined) parts[7] = fraction.padEnd(3, "0")
   const [year, month, day, hour, minute, second, millis] = parts
     .slice(1)
     .map((part) => Number(part ?? 0)) as [
