@@ -1,8 +1,10 @@
 # Telemetry
 
-Kiln's official images send anonymous operational telemetry to QuartzDev,
-who build Kiln: traces, logs, and metrics that show how Kiln runs, where it
-fails, and how it's used. It's on by default and goes to QuartzDev's own
+Kiln's official images send operational telemetry to QuartzDev, who build
+Kiln: traces, logs, and metrics that show how Kiln runs, where it fails, and
+how it's used. It's tied to a random installation ID rather than to a person,
+so it doesn't say who runs Kiln, but everything from one installation can be
+linked together. It's on by default and goes to QuartzDev's own
 Grafana stack (Prometheus, Loki, and Tempo), not to a third-party service.
 The [privacy policy](https://kiln.site/privacy) covers the same ground for
 people who don't run Kiln.
@@ -14,7 +16,13 @@ below.
 
 ## Turning it off
 
-Any of these stops it:
+For a new installation, run the installer with `--no-telemetry` (or with
+`DO_NOT_TRACK=1` in its environment): it then sends nothing itself and starts
+its Relay with `DO_NOT_TRACK=1`, which the Relay passes on to the Hearth it
+installs, so nothing is sent at all.
+
+On an existing installation, any of these stops what Hearth and its Relays
+send:
 
 - **Kiln › Info › Settings**, under **Telemetry**: turn on `OTEL_SDK_DISABLED`.
   Hearth sends it to every Relay, and Hearth and each Relay stop exporting
@@ -27,9 +35,11 @@ Any of these stops it:
 - `OTEL_SDK_DISABLED=true` in a container's environment, before the setting
   is saved. [Kiln's settings](kiln-settings.md) explains when a variable
   counts.
-- For the installer's own events: `DO_NOT_TRACK=1` or `KILN_TELEMETRY=0` in
-  its environment (`curl -fsSL https://kiln.site/install | DO_NOT_TRACK=1 sh`),
-  or `--no-telemetry` (`… | sh -s -- --no-telemetry`).
+
+The installer's own events stop with `--no-telemetry`
+(`… | sh -s -- --no-telemetry`), or with `DO_NOT_TRACK=1`,
+`OTEL_SDK_DISABLED=true`, or `KILN_TELEMETRY=0` in its environment
+(`curl -fsSL https://kiln.site/install | DO_NOT_TRACK=1 sh`).
 
 Each signal can also be turned off alone with `OTEL_TRACES_EXPORTER`,
 `OTEL_LOGS_EXPORTER`, or `OTEL_METRICS_EXPORTER` set to `none`.
@@ -80,12 +90,14 @@ as it forwards them.
 - `kiln.installation_id`, a random ID made once per installation
   (`apps/web/src/effect/installation.ts`). A Relay reports the one Hearth
   gives it from its next start. It links signals from one installation and
-  says nothing about who runs it;
+  says nothing about who runs it. An ID set with `KILN_INSTALLATION_ID` is
+  sent as it is, so don't put a name or address in it;
 - `deployment.environment.name`: `production` for released images,
   `development` for a stack run from source, and `test` under the test
   runner. A value in `OTEL_RESOURCE_ATTRIBUTES` wins, so set it there to label
   a staging installation;
-- on a Relay, `service.instance.id`, the Relay's fingerprint, and
+- on a Relay, `service.instance.id`, the Relay's 12-character instance ID
+  (see [Instance IDs](instance-ids.md)), and
   `kiln.relay.name`, the name it's given in Hearth. Hearth gives a Relay its
   name each time it connects, and a new name is reported from its next start;
 - on Hearth and a platform Relay, how Kiln was installed:
@@ -166,13 +178,15 @@ work for it, and the Relay's are kept or dropped together.
 Hearth logs one event, with `kiln.event=installation.created` and the
 `kiln.install.*` attributes, when a new installation first starts. Restarts,
 restores from a backup, and installations from before this event existed
-never log it, so counting it counts new installations.
+never log it, so counting it counts new installations. It's sent at most
+once: Hearth stopping in the second or so before the log is exported loses
+it, so treat the count as a slight undercount.
 
 ### The installer
 
 Unless it's run with `DO_NOT_TRACK=1`, `KILN_TELEMETRY=0`, or
 `--no-telemetry`, the install script sends kiln.site
-(`/api/telemetry/install`) anonymous progress events in the background:
+(`/api/telemetry/install`) progress events in the background:
 `started`, a `step` event for each step it finishes, and one of `finished`,
 `failed` (with the step it stopped at), or `aborted`. Each carries the
 `step`, the install `mode`, `os` and `arch`, the install `options` chosen (as
@@ -201,7 +215,9 @@ enums, versions, booleans, IDs, and sizes in buckets.
 
 Error messages, stack traces, and span attributes come from the code that
 failed and can sometimes include an identifier, such as a path or an
-address in an error from Docker or the network. Kiln works to keep personal
+address in an error from Docker or the network. Spans of database queries
+carry the configured database host and database name (normally Kiln's own
+database container). Kiln works to keep personal
 data out of them; turn telemetry off, or send it to your own backend, if
 that matters for your installation.
 

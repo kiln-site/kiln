@@ -65,10 +65,12 @@ function PrivacyRoute() {
 
       <LegalSection title="Telemetry from Kiln installations">
         <p>
-          Official Kiln images and the install script send anonymous operational
-          telemetry to QuartzDev by default. It goes to an observability stack
-          QuartzDev runs itself, not to a third-party analytics service, and
-          helps us find errors and see how Kiln is used. It includes:
+          Official Kiln images and the install script send operational telemetry
+          to QuartzDev by default. It goes to an observability stack QuartzDev
+          runs itself, not to a third-party analytics service, and helps us find
+          errors and see how Kiln is used. It is tied to a random installation
+          ID rather than to you, but everything from one installation can be
+          linked together. It includes:
         </p>
         <LegalList>
           <li>
@@ -107,15 +109,17 @@ function PrivacyRoute() {
           IP addresses.
         </p>
         <p>
-          To turn telemetry off, set{" "}
+          To install Kiln without any telemetry, run the install script with{" "}
+          <code className="font-mono">--no-telemetry</code>: the script then
+          sends nothing and turns telemetry off in the Kiln it installs. On an
+          existing installation, set{" "}
           <code className="font-mono">DO_NOT_TRACK=1</code> or{" "}
-          <code className="font-mono">OTEL_SDK_DISABLED=true</code>, run the
-          install script with <code className="font-mono">--no-telemetry</code>,
+          <code className="font-mono">OTEL_SDK_DISABLED=true</code> to stop it,
           or point{" "}
           <code className="font-mono">OTEL_EXPORTER_OTLP_ENDPOINT</code> at your
-          own collector. Telemetry is kept for 90 days. Kiln built from source,
-          and other distributions of it, send nothing to QuartzDev unless
-          configured to. See the{" "}
+          own collector to send it there instead. Telemetry is kept for 90
+          days. Kiln built from source, and other distributions of it, send
+          nothing to QuartzDev unless configured to. See the{" "}
           <a href="https://github.com/kiln-site/kiln/blob/main/docs/telemetry.md">
             telemetry reference
           </a>{" "}
