@@ -1572,6 +1572,16 @@ const volumeFilesOf = (
       })
     }
     if (holder === "relay") {
+      // Its files open in the Relay's host files, where a link a container
+      // left in it can lead out of it, and where a restore of it doesn't
+      // wait: only an App's, opened as the volume itself, are changed.
+      if (options.changing) {
+        return yield* new CliInvalid({
+          message:
+            "A Relay's volume can be read here, not changed. Name it among the ID of an App that uses it, or change it in Hearth.",
+          retryable: false,
+        })
+      }
       return {
         relayId,
         root: relayFileRootId(relayId),
@@ -1627,7 +1637,8 @@ const readableFiles = (id: string, volume: string | undefined) =>
   volume === undefined ? filesOf(id) : volumeFilesOf(id, volume)
 
 // Files to change: a volume named among an App's only once its Relay knows
-// which are the App's, so a name can't land on another volume of it.
+// which are the App's, so a name can't land on another volume of it, and
+// never one named among a Relay's.
 const changedFiles = (id: string, volume: string | undefined) =>
   volume === undefined
     ? filesOf(id)

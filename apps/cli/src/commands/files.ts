@@ -46,6 +46,15 @@ const volumeFlag = Flag.String("volume").pipe(
   Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
   Flag.optional
 )
+// One of an App's volumes, changed in place of its own files; a Relay's
+// volumes are only read.
+const changedVolumeFlag = Flag.String("volume").pipe(
+  Flag.withDescription(
+    "Change one of an App's volumes, by its ID or name, rather than its own files"
+  ),
+  Flag.filter(Schema.is(CliVolumeName), () => "a volume's ID or name"),
+  Flag.optional
+)
 const inVolume = (volume: Option.Option<string>) =>
   Option.match(volume, {
     onNone: () => ({}),
@@ -425,7 +434,7 @@ const deleteFiles = Command.make(
       Flag.withoutNegation,
       Flag.withDefault(false)
     ),
-    volume: volumeFlag,
+    volume: changedVolumeFlag,
   },
   asking(({ id, paths, recursive, volume }) =>
     Effect.gen(function* () {
@@ -482,7 +491,7 @@ const mkdir = Command.make(
   {
     id: instanceId,
     path: changedPath("path", "The folder to make"),
-    volume: volumeFlag,
+    volume: changedVolumeFlag,
   },
   asking(({ id, path, volume }) =>
     Effect.gen(function* () {
@@ -508,7 +517,7 @@ const move = Command.make(
       "to",
       "Where it goes: a path nothing is at, or a folder ending in / to move it into"
     ),
-    volume: volumeFlag,
+    volume: changedVolumeFlag,
   },
   asking(({ from, id, to, volume }) =>
     Effect.gen(function* () {

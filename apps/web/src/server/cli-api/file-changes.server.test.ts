@@ -190,15 +190,14 @@ describeMysql("changing files from the CLI", () => {
     )
 
     it.effect(
-      "changes a Relay's volume only inside it, as the Relay's files",
+      "changes an App's volume only inside it, and never a Relay's volume",
       () =>
         Effect.gen(function* () {
           const token = yield* seed(everyFilePermission)
-          const within = mountpoint(volumes[1]!.id).slice(1)
-          const deleted = yield* change(token, relayId, "delete", {
+          const deleted = yield* change(token, appId, "delete", {
             paths: ["cache", "logs/old.log"],
             recursive: false,
-            volume: "loose",
+            volume: "data",
           })
           assert.strictEqual(deleted.status, 200, deleted.text)
           assert.deepStrictEqual(deleted.body, {
@@ -208,10 +207,10 @@ describeMysql("changing files from the CLI", () => {
           // The volume's top folder is the volume, never deleted or moved
           // whole, nor is a path out of it taken.
           for (const path of [".", "./", "/", "../escape", "a/../../b"]) {
-            const refused = yield* change(token, relayId, "delete", {
+            const refused = yield* change(token, appId, "delete", {
               paths: [path],
               recursive: true,
-              volume: "loose",
+              volume: "data",
             })
             assert.strictEqual(refused.status, 400, `${path}: ${refused.text}`)
           }
@@ -220,18 +219,29 @@ describeMysql("changing files from the CLI", () => {
             ["cache", "."],
             ["cache", "../cache"],
           ] as const) {
-            const refused = yield* change(token, relayId, "move", {
+            const refused = yield* change(token, appId, "move", {
               from,
               to,
-              volume: "loose",
+              volume: "data",
             })
             assert.strictEqual(refused.status, 400, `${from}: ${refused.text}`)
           }
+
+          // A Relay's volume opens in its host files, which a link left in
+          // it can lead out of, so it's read here and never changed.
+          for (const [verb, body] of [
+            ["delete", { paths: ["cache"], recursive: true, volume: "loose" }],
+            ["folders", { path: "mods", volume: "loose" }],
+            ["move", { from: "a.txt", to: "b.txt", volume: "loose" }],
+          ] as const) {
+            const refused = yield* change(token, relayId, verb, body)
+            assert.strictEqual(refused.status, 400, `${verb}: ${refused.text}`)
+          }
           assert.deepStrictEqual(relay.changes, [
             {
-              instanceId: `relay:${relayId}`,
+              instanceId: `app:${appId}:volume:${volumes[0]!.id}`,
               operation: "delete",
-              paths: [`${within}/cache`, `${within}/logs/old.log`],
+              paths: ["cache", "logs/old.log"],
               recursive: false,
             },
           ])
@@ -240,7 +250,7 @@ describeMysql("changing files from the CLI", () => {
     )
 
     it.effect(
-      "refuses a read-only link, or the Relay's volume to a reader of the App",
+      "refuses a read-only link, and changes an App's own volume for its file permissions",
       () =>
         Effect.gen(function* () {
           const readOnly = yield* seed(everyFilePermission, "read_only")
@@ -253,7 +263,7 @@ describeMysql("changing files from the CLI", () => {
             assert.strictEqual(refused.status, 403, `${verb}: ${refused.text}`)
           }
 
-          // The App's own volume is the App's; the Relay's take its own.
+          // The App's own volume is changed for the App's file permissions.
           const token = yield* seed([
             "app.read",
             "instance.files.read",
@@ -265,11 +275,6 @@ describeMysql("changing files from the CLI", () => {
             volume: "data",
           })
           assert.strictEqual(own.status, 200, own.text)
-          const relayFiles = yield* change(token, relayId, "folders", {
-            path: "mods",
-            volume: "loose",
-          })
-          assert.strictEqual(relayFiles.status, 403, relayFiles.text)
           assert.deepStrictEqual(relay.changes, [
             {
               instanceId: `app:${appId}:volume:${volumes[0]!.id}`,
