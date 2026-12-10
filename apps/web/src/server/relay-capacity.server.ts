@@ -18,9 +18,9 @@ import {
 /**
  * What a Relay's node can still assign to limits, and what holds the rest,
  * as the Relay counts it when it checks a limit: one request to it. Only
- * people who may read the node get it, as its limits dialogs show it. Each
- * instance is named only for a person who may read it; one they may not
- * still counts, without its ID or name.
+ * people who may read the node get it, as its limits dialogs show it. Only
+ * the instances a person may read are listed; the rest still count in the
+ * totals, and nothing else of them is shown.
  */
 export async function relayCapacityFor(
   user: AuthenticatedUser,
@@ -50,17 +50,21 @@ export async function relayCapacityFor(
   )
   return {
     ...capacity,
-    instances: capacity.instances.map((instance) => {
+    instances: capacity.instances.flatMap((instance) => {
       const kind = instanceKind(instance.kind)
       const name = names.get(`${kind}:${instance.id}`)
-      return {
-        kind,
-        id: name === undefined ? null : instance.id,
-        name: name ?? null,
-        running: instance.running,
-        limits: instance.limits,
-        pendingLimits: instance.pendingLimits,
-      }
+      return name === undefined
+        ? []
+        : [
+            {
+              kind,
+              id: instance.id,
+              name,
+              running: instance.running,
+              limits: instance.limits,
+              pendingLimits: instance.pendingLimits,
+            },
+          ]
     }),
   }
 }

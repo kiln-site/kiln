@@ -101,9 +101,10 @@ export const CliRelayCapacity = Schema.Struct({
   instances: Schema.Array(
     Schema.Struct({
       kind: ResourceKind,
-      // Null for an instance the caller may not read: it still counts.
-      id: Schema.NullOr(InstanceId),
-      name: Schema.NullOr(Name),
+      // Only the instances the caller may read; the rest count in the
+      // totals alone.
+      id: InstanceId,
+      name: Name,
       running: Schema.Boolean,
       // What counts: the larger of its limits and `pendingLimits`.
       limits: CliCapacityLimits,

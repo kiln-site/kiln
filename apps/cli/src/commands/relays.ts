@@ -155,18 +155,18 @@ function describeCapacity(
             )
             .map((instance) => [
               instance.kind,
-              instance.name ?? "(one you may not see)",
+              instance.name,
               instance.running ? "running" : "stopped",
               limit(instance.limits.memoryBytes, formatBytes),
               limit(instance.limits.cpuMillis, cores),
               limit(instance.limits.diskBytes, formatBytes),
-              instance.id ?? "-",
+              instance.id,
             ])
         ) +
         lines(
           pending.map(
             ({ id, name, pendingLimits }) =>
-              `${name ?? "One you may not see"}${id ? ` (${id})` : ""} holds the larger of its limits and those saved for its next start: ${limitsText(pendingLimits)}.`
+              `${name} (${id}) takes new limits when it next starts: ${limitsText(pendingLimits)}.`
           )
         )
       : "")

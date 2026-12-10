@@ -122,7 +122,7 @@ const capacity = () => Effect.promise(() => relayCapacityFor(member, relayId))
 describeMysql("a Relay's capacity", () => {
   layer(TestDatabase)((it) => {
     it.effect(
-      "counts every instance, naming only those the person may read",
+      "lists only the instances the person may read",
       () =>
         Effect.gen(function* () {
           yield* seed
@@ -140,10 +140,7 @@ describeMysql("a Relay's capacity", () => {
               kind,
               name,
             })),
-            [
-              { id: survivalId, kind: "server", name: "Survival" },
-              { id: null, kind: "server", name: null },
-            ]
+            [{ id: survivalId, kind: "server", name: "Survival" }]
           )
         })
     )
