@@ -13,6 +13,8 @@ export const exitCodes = {
   unauthenticated: 3,
   forbidden: 4,
   network: 5,
+  // A wait gave up.
+  timeout: 6,
   interrupted: 130,
 } as const
 

@@ -25,6 +25,7 @@ import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
 import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
 import { volumes } from "./commands/volumes.js"
+import { wait, watch } from "./commands/watch.js"
 import { cliVersion } from "./distribution.js"
 import {
   commandError,
@@ -56,6 +57,8 @@ const verbs = (kind: InstanceKind) => [
   limits(kind),
   remove(kind),
   logs(kind),
+  wait(kind),
+  watch(kind),
   // A game server's own, an App's and a database's.
   ...(kind === "server"
     ? [consoleCommand(kind), brick, startup, ports(kind)]
@@ -110,6 +113,8 @@ export const kiln = Command.make("kiln").pipe(
         remove(),
         logs(),
         consoleCommand(),
+        wait(),
+        watch(),
         files,
         domains,
         ports(),

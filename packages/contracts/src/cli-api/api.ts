@@ -74,6 +74,8 @@ import {
   CliGroups,
   CliInstanceChange,
   CliInstanceInfo,
+  CliInstanceStatus,
+  cliInstanceStatusMaxBytes,
   CliInstances,
   CliLimitsRequest,
   CliListKind,
@@ -191,7 +193,15 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
     params: instance,
     payload: CliDeleteRequest,
     success: CliDeleted,
-  }).middleware(CliChanges)
+  }).middleware(CliChanges),
+  // An instance's status now and on each change (heartbeat while idle); ends when it goes, or after a few minutes.
+  HttpApiEndpoint.get("watch", "/instances/:id/watch", {
+    params: instance,
+    success: HttpApiSchema.StreamNdjson({
+      schema: CliInstanceStatus,
+      maxElementBytes: cliInstanceStatusMaxBytes,
+    }),
+  })
 ) {}
 
 /** A game server's own: creating one, its startup, console and SFTP. */

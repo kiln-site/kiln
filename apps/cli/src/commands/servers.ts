@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto"
 
 import type { CliInstanceChange } from "@workspace/contracts"
-import { Effect, Option } from "effect"
+import { Duration, Effect, Option, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
-import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
+import {
+  asking,
+  askingStream,
+  Hearth,
+  longRequest,
+  RequestTimeout,
+} from "../api.js"
+import { durationFlag } from "../durations.js"
 import {
   commandError,
   refusedBeforeChanging,
@@ -26,6 +33,7 @@ import {
   instanceName,
   relayId,
 } from "../params.js"
+import { consoleReply } from "./console-reply.js"
 import { expectKind } from "./instances.js"
 import { stateLine } from "./verbs.js"
 
@@ -231,7 +239,11 @@ export const startup = Command.make(
 // More than one console line could ever be.
 const CONSOLE_INPUT_BYTES = 64 * 1024
 
-/** `kiln console <id> [command]`, and `kiln server console`. */
+// What `--wait` waits for unless its flags say.
+const QUIET_FOR = Duration.seconds(2)
+const REPLY_TIMEOUT = Duration.seconds(30)
+
+/** `kiln console`, and `kiln server console`. */
 export const consoleCommand = (kind?: "server") =>
   Command.make(
     "console",
@@ -243,35 +255,87 @@ export const consoleCommand = (kind?: "server") =>
         ),
         Argument.variadic()
       ),
+      wait: Flag.Boolean("wait").pipe(
+        Flag.withDescription(
+          "Print the console lines that follow the command, then exit"
+        ),
+        Flag.withoutNegation,
+        Flag.withDefault(false)
+      ),
+      quietFor: durationFlag(
+        "quiet-for",
+        "With --wait, stop once no line has come for this long (default 2s)"
+      ),
+      until: Flag.String("until").pipe(
+        Flag.withDescription(
+          "With --wait, stop at the first line matching this regular expression; exits 6 if none does in time"
+        ),
+        Flag.optional
+      ),
+      timeout: durationFlag(
+        "timeout",
+        "With --wait, stop after this long whatever comes (default 30s)"
+      ),
     },
-    asking((input) =>
-      Effect.gen(function* () {
-        const command = (
-          input.command.length > 0
-            ? input.command.join(" ")
-            : yield* readStdin(
-                CONSOLE_INPUT_BYTES,
-                "A console command is one line."
+    (input) =>
+      askingStream(() =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const command = (
+              input.command.length > 0
+                ? input.command.join(" ")
+                : yield* readStdin(
+                    CONSOLE_INPUT_BYTES,
+                    "A console command is one line."
+                  )
+            ).trim()
+            if (command === "") {
+              return yield* usageError("A console command is required.")
+            }
+            if (/[\r\n]/u.test(command)) {
+              return yield* usageError("A console command is one line.")
+            }
+            if (command.length > 512) {
+              return yield* usageError(
+                "A console command is at most 512 characters."
               )
-        ).trim()
-        if (command === "") {
-          return yield* usageError("A console command is required.")
-        }
-        if (/[\r\n]/u.test(command)) {
-          return yield* usageError("A console command is one line.")
-        }
-        if (command.length > 512) {
-          return yield* usageError(
-            "A console command is at most 512 characters."
-          )
-        }
-        yield* expectKind(input.id, kind, "console")
-        const { api } = yield* Hearth
-        const sent = yield* api.servers.console({
-          params: { id: input.id },
-          payload: { command },
-        })
-        return answer(sent, () => line("Command sent."))
-      })
-    )
+            }
+            const until = Option.getOrNull(input.until)
+            const waits =
+              input.wait ||
+              until !== null ||
+              Option.isSome(input.quietFor) ||
+              Option.isSome(input.timeout)
+            const pattern = until === null ? null : yield* untilPattern(until)
+            if (waits) {
+              return consoleReply(
+                input.id,
+                command,
+                {
+                  quietFor: Option.getOrElse(input.quietFor, () =>
+                    pattern === null ? QUIET_FOR : null
+                  ),
+                  timeout: Option.getOrElse(input.timeout, () => REPLY_TIMEOUT),
+                  until: pattern,
+                },
+                kind
+              )
+            }
+            yield* expectKind(input.id, kind, "console")
+            const { api } = yield* Hearth
+            const sent = yield* api.servers.console({
+              params: { id: input.id },
+              payload: { command },
+            })
+            return Stream.make(answer(sent, () => line("Command sent.")))
+          })
+        )
+      )(input)
   ).pipe(Command.withDescription("Send a command to a game server's console"))
+
+const untilPattern = (source: string) =>
+  Effect.try({
+    try: () => new RegExp(source),
+    catch: () =>
+      usageError("--until takes a regular expression, such as 'Done \\('."),
+  })

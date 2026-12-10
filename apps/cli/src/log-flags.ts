@@ -1,34 +1,25 @@
 import { DateTime, Duration, Effect, Option } from "effect"
 import { Flag } from "effect/cli"
 
+import { durationMillis } from "./durations.js"
+
 // Flags for any command that reads a log.
 
-const ago = /^(\d{1,6})([smhd])$/u
-const unitMillis = {
-  s: 1_000,
-  m: 60_000,
-  h: 3_600_000,
-  d: 86_400_000,
-} as const
 // An ISO date, with a time and zone if given; one without a zone is local time.
 const isoDate = /^\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?$/u
+
+// Further back than any log keeps, so a while ago stays a real time.
+const LONGEST_AGO_MS = 3_650 * 86_400_000
 
 // When `value` says, as of `now`: that long ago, or that date and time.
 const sinceTime = (
   value: string,
   now: DateTime.Utc
 ): Option.Option<DateTime.Utc> => {
-  const relative = ago.exec(value)
-  if (relative) {
-    const [, amount, unit] = relative
-    return Option.some(
-      DateTime.subtractDuration(
-        now,
-        Duration.millis(
-          Number(amount) * unitMillis[unit as keyof typeof unitMillis]
-        )
-      )
-    )
+  const ago = durationMillis(value)
+  if (ago !== null) {
+    if (ago > LONGEST_AGO_MS) return Option.none()
+    return Option.some(DateTime.subtractDuration(now, Duration.millis(ago)))
   }
   if (!isoDate.test(value)) return Option.none()
   // A date alone is local midnight, not UTC.
