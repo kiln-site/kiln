@@ -1,4 +1,7 @@
-import { kilnGitRepositorySlug } from "@workspace/contracts"
+import {
+  DEFAULT_KILN_GIT_REPO,
+  kilnGitRepositorySlug,
+} from "@workspace/contracts"
 import { otlpTarget } from "@workspace/telemetry"
 import { Clock, Effect, Fiber, Metric, Option } from "effect"
 
@@ -85,6 +88,10 @@ declare global {
   var kilnInstallationUsageBricks: ReadonlySet<string> | undefined
 }
 
+// Kiln's catalog is the distribution's repository's. One an operator points
+// Hearth at with KILN_GIT_REPO isn't Kiln's, so its Bricks are all custom.
+const usesKilnsCatalog = () => kilnGitRepository() === DEFAULT_KILN_GIT_REPO
+
 /**
  * Names each instance's Brick by its ID only when it's one of Kiln's own
  * catalog, so nothing a person named is exported, and keeps the most used.
@@ -94,8 +101,10 @@ function brickCounts(
   official: ReadonlyMap<string, string>
 ): Map<string, { kind: string; brick: string; count: number }> {
   const repository = kilnGitRepositorySlug(kilnGitRepository())
+  const kilnsOwn = usesKilnsCatalog()
   const officialIds = new Set(official.values())
   const label = (brick: InstalledBrick) => {
+    if (!kilnsOwn) return customBrick
     // Where its recipe came from decides, as it decides a Brick is
     // verified; a game server's Relay reports only its ID.
     if (brick.source !== null) {
@@ -145,9 +154,9 @@ const recordUsage = Effect.gen(function* () {
     user: null,
   })
   // Kiln's catalog is only needed to name what instances came from; with
-  // none, nothing is loaded for it.
+  // none, or another repository's catalog, nothing is loaded for it.
   const official =
-    usage.bricks.length === 0
+    usage.bricks.length === 0 || !usesKilnsCatalog()
       ? new Map<string, string>()
       : yield* promiseEffect(officialBricks)
   const now = yield* Clock.currentTimeMillis

@@ -118,7 +118,7 @@ const yes = (value: number | string) => Number(value) > 0
 /**
  * Reads the installation's shape. Every count is one indexed lookup or a
  * scan of a table with a row per person, Relay or instance; none reads
- * logs, activity or backups beyond the first that completed.
+ * logs, activity or backups beyond the first available.
  */
 export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
   function* () {
@@ -141,8 +141,7 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
                EXISTS (SELECT 1 FROM ${table("user")} WHERE role = 'admin')
                  AS admin_created,
                EXISTS (SELECT 1 FROM ${table("backup")}
-                 WHERE status IN ('available', 'deleting', 'deleted')
-                   AND completed_at IS NOT NULL) AS first_backup_completed,
+                 WHERE status = 'available') AS first_backup_completed,
                EXISTS (SELECT 1 FROM ${table("schedule")} AS schedule
                  JOIN ${table("schedule_action")} AS action
                    ON action.schedule_id = schedule.id
@@ -259,6 +258,9 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
         // creation may yet fail: a game server once its Relay reported it,
         // an App, database or tunnel once its record was saved.
         first_instance_created: hostedKinds.some((kind) => instances[kind] > 0),
+        // A backup that's available, which only one with a complete copy
+        // is: a failed one has completed too, and once deleted the two look
+        // alike, so one deleted before a pass saw it isn't counted.
         first_backup_completed: yes(row.first_backup_completed),
       },
       installedAt: row.installed_at === null ? null : Number(row.installed_at),

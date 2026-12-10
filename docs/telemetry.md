@@ -170,10 +170,12 @@ work for it, and the Relay's are kept or dropped together.
     and `two_factor`;
   - `hearth.installation.bricks`, instances per Brick (by `kind` and
     `brick`). Only Bricks from Kiln's own catalog are named; others count as
-    `custom` or `unknown`, and Bricks past the top 25 as `other`;
+    `custom` or `unknown`, and Bricks past the top 25 as `other`. With
+    `KILN_GIT_REPO` set to another repository, every Brick counts as `custom`;
   - `hearth.installation.milestone`, 1 or 0 for each `milestone`:
     `admin_created`, `relay_connected`, `second_relay_joined`,
-    `first_instance_created`, and `first_backup_completed`. Hearth saves
+    `first_instance_created`, and `first_backup_completed` (a backup
+    available with a complete copy; a failed one never counts). Hearth saves
     each one it sees reached, so it stays 1 even once what showed it, such
     as the second Relay, is removed;
   - `hearth.installation.age_days`, days since the installation first
