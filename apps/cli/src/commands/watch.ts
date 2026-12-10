@@ -211,6 +211,33 @@ const partly = (target: AwaitedState, status: CliInstanceStatus) =>
     ? `, with ${status.containers.running} of ${status.containers.total} containers running`
     : ""
 
+/**
+ * A deadline from now: how long of `limit` is left, and `effect` run within
+ * what's left, failing as `late` says when it isn't done in time.
+ */
+export const deadline = (limit: Duration.Duration) =>
+  Effect.map(Clock.currentTimeMillis, (startedAt) => {
+    const remaining = Effect.map(Clock.currentTimeMillis, (now) =>
+      Duration.millis(
+        Math.max(Duration.toMillis(limit) - (now - startedAt), 0)
+      )
+    )
+    const within = <A, E, R>(
+      effect: Effect.Effect<A, E, R>,
+      late: () => CliCommandError
+    ) =>
+      Effect.flatMap(remaining, (left) =>
+        Effect.flatMap(
+          Effect.timeoutOption(effect, left),
+          Option.match({
+            onSome: (value) => Effect.succeed(value),
+            onNone: () => Effect.fail(late()),
+          })
+        )
+      )
+    return { remaining, within }
+  })
+
 /** How long a wait lasts unless `--timeout` says. */
 export const DEFAULT_WAIT = Duration.minutes(10)
 
@@ -240,12 +267,17 @@ export const wait = (kind?: InstanceKind) =>
     },
     asking(({ id, state, timeout }) =>
       Effect.gen(function* () {
-        yield* expectKind(id, kind, "wait")
-        const waited = yield* awaitState(
-          id,
-          state,
-          Option.getOrElse(timeout, () => DEFAULT_WAIT)
+        const limit = Option.getOrElse(timeout, () => DEFAULT_WAIT)
+        const { remaining, within } = yield* deadline(limit)
+        yield* within(expectKind(id, kind, "wait"), () =>
+          commandError({
+            code: "timeout",
+            exitCode: exitCodes.timeout,
+            message: `Hearth said nothing of ${id} within ${Duration.format(limit)}.`,
+            retryable: true,
+          })
         )
+        const waited = yield* awaitState(id, state, yield* remaining)
         return answer(
           waited.status,
           () => waitedLines(state, waited),

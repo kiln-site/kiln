@@ -310,18 +310,24 @@ export const consoleCommand = (kind?: "server") =>
               Option.isSome(input.quietFor) ||
               Option.isSome(input.timeout)
             const pattern = until === null ? null : yield* untilPattern(until)
-            yield* expectKind(input.id, kind, "console")
             if (waits) {
-              return consoleReply(input.id, command, {
-                // A line to wait for is waited for however quiet it gets,
-                // unless --quiet-for says otherwise.
-                quietFor: Option.getOrElse(input.quietFor, () =>
-                  pattern === null ? QUIET_FOR : null
-                ),
-                timeout: Option.getOrElse(input.timeout, () => REPLY_TIMEOUT),
-                until: pattern,
-              })
+              // It checks the kind within its --timeout.
+              return consoleReply(
+                input.id,
+                command,
+                {
+                  // A line to wait for is waited for however quiet it gets,
+                  // unless --quiet-for says otherwise.
+                  quietFor: Option.getOrElse(input.quietFor, () =>
+                    pattern === null ? QUIET_FOR : null
+                  ),
+                  timeout: Option.getOrElse(input.timeout, () => REPLY_TIMEOUT),
+                  until: pattern,
+                },
+                kind
+              )
             }
+            yield* expectKind(input.id, kind, "console")
             const { api } = yield* Hearth
             const sent = yield* api.servers.console({
               params: { id: input.id },

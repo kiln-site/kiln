@@ -3,7 +3,7 @@ import {
   type CliInstanceChange,
   type CliInstanceStatus,
 } from "@workspace/contracts"
-import { Clock, Duration, Effect, Option, Stdio, Stream } from "effect"
+import { Duration, Effect, Option, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
@@ -17,6 +17,7 @@ import { promptPasswordEffect } from "../password.js"
 import { expectKind } from "./instances.js"
 import {
   awaitState,
+  deadline,
   DEFAULT_WAIT,
   instanceStatuses,
   waitedLines,
@@ -132,52 +133,38 @@ export const power = (kind?: InstanceKind) =>
         }
         // The wait's time starts now, and covers asking for the change.
         const limit = Option.getOrElse(timeout, () => DEFAULT_WAIT)
-        const startedAt = yield* Clock.currentTimeMillis
-        const remaining = Effect.map(Clock.currentTimeMillis, (now) =>
-          Duration.millis(Math.max(Duration.toMillis(limit) - (now - startedAt), 0))
-        )
-        yield* expectKind(id, kind, "power")
-        // What it was doing before, so that what it does after can be
-        // told from what Hearth last heard before the change. One Hearth
-        // doesn't say in time isn't changed at all.
-        const before = wait
-          ? Option.getOrNull(
-              Option.flatten(
-                yield* Stream.runHead(instanceStatuses(id)).pipe(
-                  Effect.timeoutOption(yield* remaining)
-                )
-              )
-            )
-          : null
-        if (wait && before === null) {
-          return yield* commandError({
+        const { remaining, within } = yield* deadline(limit)
+        // Nothing is asked of one Hearth says nothing of in time.
+        const unasked = () =>
+          commandError({
             code: "timeout",
             exitCode: exitCodes.timeout,
             message: `Hearth said nothing of ${id} within ${Duration.format(limit)}, so it wasn't asked to ${action}.`,
             retryable: true,
           })
-        }
+        const checked = expectKind(id, kind, "power")
+        yield* wait ? within(checked, unasked) : checked
+        // What it was doing before, so that what it does after can be
+        // told from what Hearth last heard before the change.
+        const before = wait
+          ? Option.getOrNull(
+              yield* within(Stream.runHead(instanceStatuses(id)), unasked)
+            )
+          : null
         const { api } = yield* Hearth
         const asked = api.instances
           .power({ params: { id }, payload: { action } })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
+        // One asked for and not answered in time may still happen, so it
+        // isn't one to simply ask for again.
         const change = wait
-          ? yield* Effect.flatMap(
-              Effect.flatMap(remaining, (left) =>
-                Effect.timeoutOption(asked, left)
-              ),
-              Option.match({
-                onSome: Effect.succeed,
-                onNone: () =>
-                  Effect.fail(
-                    commandError({
-                      code: "timeout",
-                      exitCode: exitCodes.timeout,
-                      message: `Hearth didn't answer the ${action} of ${id} within ${Duration.format(limit)}.`,
-                      detail: `It may still ${action} it; see \`kiln info ${id}\`.`,
-                      retryable: true,
-                    })
-                  ),
+          ? yield* within(asked, () =>
+              commandError({
+                code: "timeout",
+                exitCode: exitCodes.timeout,
+                message: `Hearth didn't answer the ${action} of ${id} within ${Duration.format(limit)}.`,
+                detail: `It may still ${action} it; see \`kiln info ${id}\`.`,
+                retryable: false,
               })
             )
           : yield* asked
@@ -222,7 +209,9 @@ const afterPower =
     before.startedAt === null ||
     action === "stop" ||
     action === "kill" ||
-    (action === "start" && before.state === "running") ||
+    // A start finds a run already under way, as one starting, enough.
+    (action === "start" &&
+      (before.state === "running" || before.state === "starting")) ||
     status.startedAt !== before.startedAt
 
 /** `kiln deploy <id>`, and `kiln <kind> deploy`. */

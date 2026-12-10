@@ -60,6 +60,8 @@ const streamed = () => {
 type Reply =
   | { readonly status: number; readonly body: unknown }
   | { readonly stream: ReadableStream<Uint8Array> }
+  // Hearth never answers.
+  | { readonly stalls: true }
 
 /** Runs `kiln <args>` against Hearth answering each request with `answer`. */
 const kiln = (
@@ -69,6 +71,7 @@ const kiln = (
   Effect.gen(function* () {
     const http = HttpClient.make((request) => {
       const reply = answer(request)
+      if ("stalls" in reply) return Effect.never
       return Effect.succeed(
         HttpClientResponse.fromWeb(
           request,
@@ -276,6 +279,68 @@ describe("kiln power --wait", () => {
       const printed = JSON.parse(result.stdout)
       assert.strictEqual(printed.status.state, "running")
       assert.strictEqual(printed.status.startedAt, after)
+    })
+  )
+})
+
+describe("a wait's --timeout", () => {
+  // Telling what the instance is comes first, and counts: nothing is asked
+  // of one Hearth says nothing of in time.
+  it.effect("covers telling what the instance is, and nothing is sent once it passes", () =>
+    Effect.gen(function* () {
+      for (const args of [
+        ["server", "wait", ID, "--timeout", "1s"],
+        ["server", "power", ID, "start", "--wait", "--timeout", "1s"],
+        ["server", "console", ID, "list", "--wait", "--timeout", "1s"],
+      ]) {
+        const methods: Array<string> = []
+        const result = yield* kilnOverTime(args, (request) => {
+          methods.push(request.method)
+          return { stalls: true }
+        })
+        assert.strictEqual(result.exitCode, 6, `${args.join(" ")}: ${result.stderr}`)
+        assert.notInclude(methods, "POST", args.join(" "))
+      }
+    })
+  )
+})
+
+describe("kiln power start --wait", () => {
+  // A start that finds a run already under way waits for that one.
+  it.effect("takes a run that was already starting", () =>
+    Effect.gen(function* () {
+      const started = "2026-12-09T10:00:00.000Z"
+      let watches = 0
+      const result = yield* kiln(
+        ["power", ID, "start", "--wait", "--json"],
+        (request) => {
+          if (pathOf(request) === `/instances/${ID}/power`) {
+            return {
+              status: 200,
+              body: {
+                kind: "server",
+                id: ID,
+                name: "Survival",
+                state: "starting",
+                desiredState: "running",
+              },
+            }
+          }
+          watches += 1
+          const answer = streamed()
+          answer.send(
+            ...(watches === 1
+              ? [status({ state: "starting", startedAt: started })]
+              : [
+                  status({ state: "starting", startedAt: started }),
+                  status({ startedAt: started }),
+                ])
+          )
+          return { stream: answer.body }
+        }
+      )
+      assert.strictEqual(result.exitCode, 0, result.stderr)
+      assert.strictEqual(JSON.parse(result.stdout).status.state, "running")
     })
   )
 })

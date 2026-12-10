@@ -4,7 +4,9 @@ import { Clock, Duration, Effect, Option, Sink, Stream } from "effect"
 import { Hearth } from "../api.js"
 import { commandError, exitCodes } from "../errors.js"
 import { Json } from "../globals.js"
+import type { InstanceKind } from "../kinds.js"
 import { answer, line, lines } from "../output.js"
+import { expectKind } from "./instances.js"
 
 // `kiln console <id> <command> --wait`: a command sent to a game server's
 // console, and the lines it prints after. The console is followed before
@@ -32,7 +34,8 @@ type Ended = "match" | "quiet" | "timeout" | "closed"
 export const consoleReply = (
   id: string,
   command: string,
-  options: ConsoleReplyOptions
+  options: ConsoleReplyOptions,
+  kind?: InstanceKind
 ) =>
   Stream.unwrap(
     Effect.gen(function* () {
@@ -46,17 +49,20 @@ export const consoleReply = (
           Math.max(Duration.toMillis(options.timeout) - (now - startedAt), 0)
         )
       )
-      const late = (message: string, detail?: string) =>
+      // One sent and not answered in time may have run, so it isn't one to
+      // simply send again.
+      const late = (message: string, sent?: string) =>
         commandError({
           code: "timeout",
           exitCode: exitCodes.timeout,
           message,
-          ...(detail ? { detail } : {}),
-          retryable: true,
+          ...(sent ? { detail: sent } : {}),
+          retryable: sent === undefined,
         })
       // Its first event comes once the Relay has let the CLI in, carrying
       // the console's latest line, which came before the command.
       const opened = yield* Effect.gen(function* () {
+        yield* expectKind(id, kind, "console")
         const events = yield* api.logs.stream({
           params: { id },
           query: { limit: 1 },
