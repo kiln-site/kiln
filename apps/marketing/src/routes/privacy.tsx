@@ -22,7 +22,7 @@ export const Route = createFileRoute("/privacy")({
 
 function PrivacyRoute() {
   return (
-    <LegalPage title="Privacy Policy" updated="December 9, 2026">
+    <LegalPage title="Privacy Policy" updated="December 10, 2026">
       <LegalSection title="What Hearth handles">
         <p>
           Hearth processes the information needed to authenticate users and
@@ -54,6 +54,11 @@ function PrivacyRoute() {
           operate the deployment. This can include the database, email
           delivery, hosting infrastructure, and the Relay or node operator
           configured for your panel.
+        </p>
+        <p>
+          QuartzDev does not sell or rent your data, including telemetry and
+          website analytics, and does not share it with advertisers or data
+          brokers.
         </p>
         <p>
           If you choose to share a log, Hearth sends the selected or latest log
@@ -117,8 +122,8 @@ function PrivacyRoute() {
           <code className="font-mono">OTEL_SDK_DISABLED=true</code> to stop it,
           or point{" "}
           <code className="font-mono">OTEL_EXPORTER_OTLP_ENDPOINT</code> at your
-          own collector to send it there instead. Telemetry is kept for 90
-          days. Kiln built from source, and other distributions of it, send
+          own collector to send it there instead. We keep telemetry only as
+          long as it helps us fix and improve Kiln. Kiln built from source, and other distributions of it, send
           nothing to QuartzDev unless configured to. See the{" "}
           <a href="https://github.com/kiln-site/kiln/blob/main/docs/telemetry.md">
             telemetry reference

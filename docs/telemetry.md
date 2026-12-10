@@ -223,7 +223,9 @@ that matters for your installation.
 
 ## How long it's kept
 
-QuartzDev keeps metrics, logs, and traces for 90 days.
+QuartzDev keeps metrics, logs, and traces only as long as they help fix and
+improve Kiln, and doesn't sell telemetry or share it with advertisers or data
+brokers.
 
 ## Forks and self-built images
 
