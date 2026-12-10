@@ -3,11 +3,11 @@ import {
   type CliInstanceChange,
   type CliInstanceStatus,
 } from "@workspace/contracts"
-import { Effect, Option, Stdio, Stream } from "effect"
+import { Clock, Duration, Effect, Option, Stdio, Stream } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { commandError, usageError } from "../errors.js"
+import { commandError, exitCodes, usageError } from "../errors.js"
 import { Json } from "../globals.js"
 import { limitFlags, limitsPatch, readStdin, storageFlag } from "../inputs.js"
 import { aNoun, type InstanceKind } from "../kinds.js"
@@ -131,11 +131,29 @@ export const power = (kind?: InstanceKind) =>
           return yield* usageError("--timeout goes with --wait.")
         }
         yield* expectKind(id, kind, "power")
+        // The wait's time starts now, before what it was doing is read.
+        const limit = Option.getOrElse(timeout, () => DEFAULT_WAIT)
+        const startedAt = yield* Clock.currentTimeMillis
         // What it was doing before, so that what it does after can be
-        // told from what Hearth last heard before the change.
+        // told from what Hearth last heard before the change. One Hearth
+        // doesn't say in time isn't changed at all.
         const before = wait
-          ? Option.getOrNull(yield* Stream.runHead(instanceStatuses(id)))
+          ? Option.getOrNull(
+              Option.flatten(
+                yield* Stream.runHead(instanceStatuses(id)).pipe(
+                  Effect.timeoutOption(limit)
+                )
+              )
+            )
           : null
+        if (wait && before === null) {
+          return yield* commandError({
+            code: "timeout",
+            exitCode: exitCodes.timeout,
+            message: `Hearth said nothing of ${id} within ${Duration.format(limit)}, so it wasn't asked to ${action}.`,
+            retryable: true,
+          })
+        }
         const { api } = yield* Hearth
         const change = yield* api.instances
           .power({ params: { id }, payload: { action } })
@@ -150,10 +168,11 @@ export const power = (kind?: InstanceKind) =>
         }
         const target =
           action === "start" || action === "restart" ? "running" : "stopped"
+        const elapsed = (yield* Clock.currentTimeMillis) - startedAt
         const waited = yield* awaitState(
           id,
           target,
-          Option.getOrElse(timeout, () => DEFAULT_WAIT),
+          Duration.millis(Math.max(Duration.toMillis(limit) - elapsed, 0)),
           afterPower(action, before)
         )
         return answer(
