@@ -125,12 +125,21 @@ export const accessKey = (
 /** A person's account and what they may do. */
 export const userKey = (id: string) => `user:${id}`
 
+// A value people choose, as a lane key may carry it.
+const hashed = (value: string) =>
+  createHash("sha256").update(value).digest("hex").slice(0, 32)
+
 /**
  * An address someone is invited at, before or without an account. Hashed:
  * lane keys reach spans and logs, an address mustn't.
  */
-export const emailKey = (email: string) =>
-  `email:${createHash("sha256").update(email).digest("hex").slice(0, 32)}`
+export const emailKey = (email: string) => `email:${hashed(email)}`
+
+/**
+ * A domain managed outside Kiln, by its normalized name. Hashed, as an
+ * address is: lane keys reach spans and logs, a domain mustn't.
+ */
+export const domainKey = (domain: string) => `domain:${hashed(domain)}`
 
 /**
  * A part of something with a key of its own, such as a game server's DNS

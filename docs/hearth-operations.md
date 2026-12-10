@@ -219,6 +219,7 @@ request is answered once.
 | `user:<id>#cli-credential:<id>`     | One of its linked CLIs, unlinking it                   |
 | `cli-device:<id>`                   | A CLI's request to be linked, by its ID, not its code  |
 | `email:<hash>`                      | Access for an address, before or without an account    |
+| `domain:<hash>`                     | A domain managed outside Kiln: adding or removing it   |
 | `relay:<id>`                        | A Relay; removing or pairing it takes it whole         |
 | `relay:<id>#settings`               | Its name, pausing and connection settings              |
 | `relay:<id>#proxy`                  | Its proxy                                              |

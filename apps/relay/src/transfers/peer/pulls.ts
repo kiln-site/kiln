@@ -25,7 +25,7 @@ import {
 
 import type { RelayIdentity } from "../../effect/identity.js"
 import type { OperationLanes } from "../../operation-lanes.js"
-import { fetchArtifactRange, PeerFetchError } from "./client.js"
+import { fetchArtifactRange, PeerFetchError, withCode } from "./client.js"
 import {
   ensureTransferDirectory,
   readTransferRecords,
@@ -375,9 +375,11 @@ export class TransferPulls {
           ),
         catch: (cause) =>
           new PeerFetchError({
-            reason: `The transfer stopped after ${received} bytes`,
+            reason: withCode(
+              `The transfer stopped after ${received} bytes`,
+              cause
+            ),
             retryable: true,
-            cause,
           }),
       })
       yield* this.#update(transferId, { receivedBytes: received })

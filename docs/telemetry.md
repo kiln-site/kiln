@@ -248,8 +248,8 @@ its commit, not its repository.
 Error messages, stack traces, and span attributes come from the code that
 failed and can sometimes include an identifier, such as a path or an
 address in an error from Docker or the network. Spans of database queries
-carry the configured database host and database name (normally Kiln's own
-database container). Kiln works to keep personal
+name the database as `database` and `kiln`, never its configured host or
+database name. Kiln works to keep personal
 data out of them; turn telemetry off, or send it to your own backend, if
 that matters for your installation.
 
