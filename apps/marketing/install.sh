@@ -1337,6 +1337,7 @@ web_ports_owner() {
 # Stops before starting anything when a port the Relay publishes is taken,
 # naming what has it, rather than failing halfway through.
 check_ports() {
+  telemetry_step="port-check"
   if [ "$mode" = "node" ] && [ "$proxy" = "traefik" ]; then
     owner=$(web_ports_owner)
     [ -z "$owner" ] ||
@@ -2266,6 +2267,7 @@ if [ "$mode" = "node" ] && [ "$proxy" = "traefik" ] && [ -z "$stored" ]; then
     *)
       if ! relay_feature ip-certificates; then
         log "this Relay release can't get a certificate for an address"
+        telemetry_step="port-check"
         owner=$(port_owner 4100)
         [ -z "$owner" ] ||
           fail "Port 4100 is in use by $owner, and a Relay needs it for Kiln to reach it."

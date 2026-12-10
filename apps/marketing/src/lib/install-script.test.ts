@@ -37,4 +37,15 @@ describe("GET /install", () => {
     vi.stubEnv("KILN_SITE_URL", 'javascript:"$(id)"')
     expect(destination(await served())).toBe("")
   })
+
+  // The rest of the site falls back to kiln.site; the installer's stats
+  // must not, or a fork that doesn't set it sends kiln.site its installs.
+  it("sends them nowhere when the site's URL is unset or malformed", async () => {
+    vi.stubEnv("KILN_SITE_URL", undefined)
+    expect(destination(await served())).toBe("")
+    vi.stubEnv("KILN_SITE_URL", "")
+    expect(destination(await served())).toBe("")
+    vi.stubEnv("KILN_SITE_URL", "not a url")
+    expect(destination(await served())).toBe("")
+  })
 })

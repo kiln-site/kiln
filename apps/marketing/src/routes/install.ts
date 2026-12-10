@@ -22,11 +22,14 @@ const versioned = commit
 
 // The script sends its install stats to the site that serves it, and names
 // no site itself: a fork's site gets its own installs' stats, and a copy
-// from anywhere else sends none. Only an http(s) origin goes in, so nothing
-// in it can break out of the script's quotes; anything else leaves the
-// script sending nothing.
-function served(siteUrl: string): string {
-  const site = URL.canParse(siteUrl) ? new URL(siteUrl) : null
+// from anywhere else sends none. Only a deployment that sets `KILN_SITE_URL`
+// to an http(s) origin fills one in, never `siteUrl()`'s kiln.site default,
+// so a fork that leaves it unset sends nothing rather than kiln.site its
+// stats. Only an origin goes in, so nothing in it can break out of the
+// script's quotes.
+function served(): string {
+  const configured = process.env.KILN_SITE_URL?.trim() ?? ""
+  const site = URL.canParse(configured) ? new URL(configured) : null
   if (site?.protocol !== "https:" && site?.protocol !== "http:") {
     return versioned
   }
@@ -40,12 +43,10 @@ export const Route = createFileRoute("/install")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const [{ recordInstallDownload }, { siteUrl }] = await Promise.all([
-          import("~/lib/install-telemetry.server"),
-          import("~/lib/site-config"),
-        ])
+        const { recordInstallDownload } =
+          await import("~/lib/install-telemetry.server")
         recordInstallDownload(request)
-        return new Response(served(siteUrl()), { headers: INSTALL_HEADERS })
+        return new Response(served(), { headers: INSTALL_HEADERS })
       },
     },
   },

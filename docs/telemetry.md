@@ -212,7 +212,8 @@ one, only when Kiln generated it (a random UUID), never one set with
 `KILN_INSTALLATION_ID`. kiln.site counts them as `marketing.install.events`
 by event, step, mode, OS, architecture and proxy, and logs each one with its
 options, without reading or storing the client's IP address or headers. The
-script names no destination itself: the site serving it fills in its own, so
+script names no destination itself: the site serving it fills in its own
+when its deployment sets `KILN_SITE_URL`, so
 a fork's site gets its own installs' events and a copy from anywhere else
 sends nothing unless `KILN_TELEMETRY_URL` names a destination.
 

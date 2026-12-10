@@ -315,9 +315,13 @@ and logs are exported over OTLP like Hearth's (`packages/telemetry`),
 configured by `OTEL_*` variables on the marketing app at runtime; without
 `OTEL_EXPORTER_OTLP_ENDPOINT` nothing is exported. The served script carries
 the site's commit (`SOURCE_COMMIT` at build) as its version, and sends its
-events to the serving site's own `/api/telemetry/install`, from
-`KILN_SITE_URL`; the copy in the repository names no destination and sends
-nothing. To try the installer's events locally, run the script the dev site
+events to the serving site's own `/api/telemetry/install`, only when
+`KILN_SITE_URL` is set to an http(s) address. Unlike canonical links, this
+doesn't fall back to `https://kiln.site`: a deployment without `KILN_SITE_URL`,
+or with one that isn't a URL, serves a script that sends nothing, so
+kiln.site's own deployment must set `KILN_SITE_URL=https://kiln.site` to get
+its installs' events. The copy in the repository names no destination and
+sends nothing. To try the installer's events locally, run the script the dev site
 serves with `KILN_SITE_URL=http://localhost:3100`, or any copy with
 `KILN_TELEMETRY_URL=http://localhost:3100/api/telemetry/install`.
 

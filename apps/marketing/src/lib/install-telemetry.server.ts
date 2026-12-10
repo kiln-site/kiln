@@ -11,13 +11,15 @@ import { Effect, ManagedRuntime, Metric, Schema } from "effect"
  */
 
 // The installer's steps, named after the lines it shows (install.sh's
-// `telemetry_step_id`). `preflight` is before the first step, `setup` after
-// the last, reading Hearth's setup link.
+// `telemetry_step_for`). `preflight` is before the first step,
+// `port-check` while it checks the ports a Relay or Kiln needs are free, and
+// `setup` after the last, reading Hearth's setup link.
 const InstallStep = Schema.Literals([
   "preflight",
   "docker-install",
   "docker-start",
   "docker-check",
+  "port-check",
   "download",
   "relay-refresh",
   "relay-switch",
