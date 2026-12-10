@@ -4,8 +4,10 @@ import { Clock, Effect, Fiber, Metric, Option } from "effect"
 
 import { verifiedBrickPath } from "@/components/brick-trust"
 import {
+  type InstallationMilestone,
   type InstalledBrick,
   readInstallationUsageEffect,
+  recordInstallationMilestonesEffect,
 } from "@/effect/installation-usage"
 import { promiseEffect } from "@/effect/promise"
 import {
@@ -17,6 +19,8 @@ import { emailDeliveryConfig, kilnGitRepository } from "@/lib/environment"
 import { countWorkerPass } from "@/lib/polling-worker"
 import { relayConnected } from "@/lib/relay-connection"
 import { startedEnvironment } from "@/lib/settings"
+import { exclusive, hearthKey, partKey } from "@/operations/lanes"
+import { operation, runOperation } from "@/operations/operation"
 import { officialBricks } from "@/server/brick-catalogs.server"
 
 // The shape of this installation, for Kiln's maintainers: how many of each
@@ -36,10 +40,14 @@ const users = Metric.gauge("hearth.installation.users", {
   description: "People with an account",
   attributes: { unit: "{user}" },
 })
-const activeUsers = Metric.gauge("hearth.installation.users.active", {
-  description: "People signed in within the last 30 days",
-  attributes: { unit: "{user}" },
-})
+const usersWithSession = Metric.gauge(
+  "hearth.installation.users.with_session",
+  {
+    description:
+      "People with a session used in the last 30 days; signing out ends one",
+    attributes: { unit: "{user}" },
+  }
+)
 const feature = Metric.gauge("hearth.installation.feature", {
   description: "Whether the installation uses a feature: 1 or 0, by feature",
 })
@@ -50,7 +58,7 @@ const bricks = Metric.gauge("hearth.installation.bricks", {
 })
 const milestone = Metric.gauge("hearth.installation.milestone", {
   description:
-    "Whether the installation's setup has reached a step: 1 or 0, by milestone",
+    "Whether the installation's setup has ever reached a step: 1 or 0, by milestone",
 })
 const ageDays = Metric.gauge("hearth.installation.age_days", {
   description: "Days since Hearth first started on this database",
@@ -120,9 +128,28 @@ function brickCounts(
   return counted
 }
 
+// Keeps every milestone ever reached, so one stays reached once the thing
+// that showed it is gone.
+const recordMilestones = operation<
+  Readonly<Record<InstallationMilestone, boolean>>
+>()({
+  name: "installation.milestones.record",
+  doing: "Recording the installation's setup milestones",
+  locks: () => [exclusive(partKey(hearthKey, "milestones"))],
+  run: ({ input }) => recordInstallationMilestonesEffect(input),
+})
+
 const recordUsage = Effect.gen(function* () {
   const usage = yield* readInstallationUsageEffect()
-  const official = yield* promiseEffect(officialBricks)
+  const milestones = yield* runOperation(recordMilestones, usage.milestones, {
+    user: null,
+  })
+  // Kiln's catalog is only needed to name what instances came from; with
+  // none, nothing is loaded for it.
+  const official =
+    usage.bricks.length === 0
+      ? new Map<string, string>()
+      : yield* promiseEffect(officialBricks)
   const now = yield* Clock.currentTimeMillis
   const connected = usage.relays.filter(relayConnected).length
   const updates = [
@@ -138,7 +165,7 @@ const recordUsage = Effect.gen(function* () {
       Metric.update(Metric.withAttributes(instances, { kind }), count)
     ),
     Metric.update(users, usage.users),
-    Metric.update(activeUsers, usage.activeUsers),
+    Metric.update(usersWithSession, usage.usersWithSession),
     ...Object.entries({
       ...usage.features,
       email_delivery: emailDeliveryConfig() !== null,
@@ -148,7 +175,7 @@ const recordUsage = Effect.gen(function* () {
         used ? 1 : 0
       )
     ),
-    ...Object.entries(usage.milestones).map(([name, reached]) =>
+    ...Object.entries(milestones).map(([name, reached]) =>
       Metric.update(
         Metric.withAttributes(milestone, { milestone: name }),
         reached ? 1 : 0

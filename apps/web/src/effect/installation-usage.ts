@@ -1,5 +1,5 @@
 import type { RowDataPacket } from "mysql2/promise"
-import { Clock, Effect } from "effect"
+import { Clock, Effect, Predicate } from "effect"
 
 import {
   hostedKinds,
@@ -24,9 +24,17 @@ export interface InstallationUsage {
   readonly relays: ReadonlyArray<string>
   readonly instances: Readonly<Record<HostedKind, number>>
   readonly users: number
-  /** People signed in within the last 30 days. */
-  readonly activeUsers: number
+  /**
+   * People with a session used in the last 30 days. Hearth keeps no record
+   * of a sign-in beyond its session, so one who signed out isn't counted.
+   */
+  readonly usersWithSession: number
   readonly features: Readonly<Record<InstallationFeature, boolean>>
+  /**
+   * The milestones what's there now shows were reached. One can stop
+   * showing, as when a Relay is removed; `recordInstallationMilestonesEffect`
+   * keeps every one ever seen.
+   */
   readonly milestones: Readonly<Record<InstallationMilestone, boolean>>
   /** When Hearth first started on this database, in epoch milliseconds. */
   readonly installedAt: number | null
@@ -61,20 +69,21 @@ export type InstallationFeature =
   | "two_factor"
 
 /** The steps of setting Kiln up, each reached once it has ever happened. */
-export type InstallationMilestone =
-  | "admin_created"
-  | "relay_connected"
-  | "second_relay_joined"
-  | "first_instance_created"
-  | "first_backup_completed"
+export const installationMilestones = [
+  "admin_created",
+  "relay_connected",
+  "second_relay_joined",
+  "first_instance_created",
+  "first_backup_completed",
+] as const
+export type InstallationMilestone = (typeof installationMilestones)[number]
 
 interface SummaryRow extends RowDataPacket {
   apps: number | string
   tunnels: number | string
   users: number | string
-  active_users: number | string
+  users_with_session: number | string
   admin_created: number | string
-  first_instance_created: number | string
   first_backup_completed: number | string
   backups_scheduled: number | string
   schedules: number | string
@@ -128,12 +137,9 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
                (SELECT COUNT(*) FROM ${table("user")}) AS users,
                (SELECT COUNT(DISTINCT userId) FROM ${table("session")}
                  WHERE updatedAt >= UTC_TIMESTAMP(3) - INTERVAL 30 DAY)
-                 AS active_users,
+                 AS users_with_session,
                EXISTS (SELECT 1 FROM ${table("user")} WHERE role = 'admin')
                  AS admin_created,
-               EXISTS (SELECT 1 FROM ${table("instance_id")}
-                 WHERE kind IN (${hostedKinds.map(() => "?").join(", ")}))
-                 AS first_instance_created,
                EXISTS (SELECT 1 FROM ${table("backup")}
                  WHERE status IN ('available', 'deleting', 'deleted')
                    AND completed_at IS NOT NULL) AS first_backup_completed,
@@ -172,7 +178,7 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
                  WHERE twoFactorEnabled = 1) AS two_factor,
                (SELECT created_at FROM ${table("setting")} WHERE id = ?)
                  AS installed_at`,
-            [...hostedKinds, now, installationSettingId]
+            [now, installationSettingId]
           ),
           database.queryRows<RelayRow>(
             "installation_usage_relays",
@@ -218,16 +224,17 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
     const connectedOnce = relays.filter((relay) => yes(relay.connected_once))
     // The summary always has its one row; a failed read fails the pass.
     const row = summary!
+    const instances = {
+      server: total(serverBricks),
+      app: Number(row.apps),
+      database: total(databaseBricks),
+      tunnel: Number(row.tunnels),
+    } satisfies Record<HostedKind, number>
     return {
       relays: relays.map((relay) => relay.id),
-      instances: {
-        server: total(serverBricks),
-        app: Number(row.apps),
-        database: total(databaseBricks),
-        tunnel: Number(row.tunnels),
-      },
+      instances,
       users: Number(row.users),
-      activeUsers: Number(row.active_users),
+      usersWithSession: Number(row.users_with_session),
       features: {
         backups_scheduled: yes(row.backups_scheduled),
         backup_storage_s3: yes(row.backup_storage_s3),
@@ -248,7 +255,10 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
         admin_created: yes(row.admin_created),
         relay_connected: connectedOnce.length > 0,
         second_relay_joined: connectedOnce.length > 1,
-        first_instance_created: yes(row.first_instance_created),
+        // An instance that was made, not an ID reserved for one whose
+        // creation may yet fail: a game server once its Relay reported it,
+        // an App, database or tunnel once its record was saved.
+        first_instance_created: hostedKinds.some((kind) => instances[kind] > 0),
         first_backup_completed: yes(row.first_backup_completed),
       },
       installedAt: row.installed_at === null ? null : Number(row.installed_at),
@@ -265,3 +275,58 @@ export const readInstallationUsageEffect = Effect.fn("Installation.usage.read")(
     } satisfies InstallationUsage
   }
 )
+
+// One installation-wide row, so its fixed ID keeps it unique.
+const milestonesSettingId = "00000000-0000-4000-8000-000000000009"
+const milestonesSettingKey = "kiln.installation.milestones"
+
+/**
+ * Saves the milestones `observed` shows were reached beside those saved
+ * before, each with when it was first seen, and answers every one reached.
+ * A milestone once reached stays reached, whatever is removed later. Run
+ * one at a time (its operation's lane), since it reads then writes.
+ */
+export const recordInstallationMilestonesEffect = Effect.fn(
+  "Installation.milestones.record"
+)(function* (observed: Readonly<Record<InstallationMilestone, boolean>>) {
+  const database = yield* Database
+  const now = yield* Clock.currentTimeMillis
+  const [row] = yield* database.queryRows<
+    RowDataPacket & { setting_value: unknown }
+  >(
+    "installation.milestones.read",
+    `SELECT setting_value FROM ${databaseTable("setting")} WHERE id = ?`,
+    [milestonesSettingId]
+  )
+  const raw = row?.setting_value
+  const saved: unknown = typeof raw === "string" ? JSON.parse(raw) : raw
+  const reachedAt: Record<string, number> = {}
+  for (const name of installationMilestones) {
+    const at = Predicate.hasProperty(saved, name) ? saved[name] : undefined
+    if (typeof at === "number") reachedAt[name] = at
+  }
+  const added = installationMilestones.filter(
+    (name) => observed[name] && reachedAt[name] === undefined
+  )
+  if (added.length > 0) {
+    for (const name of added) reachedAt[name] = now
+    yield* database.execute(
+      "installation.milestones.save",
+      `INSERT INTO ${databaseTable("setting")}
+         (id, user_id, setting_key, setting_value, created_at, updated_at)
+       VALUES (?, NULL, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value),
+                               updated_at = VALUES(updated_at)`,
+      [
+        milestonesSettingId,
+        milestonesSettingKey,
+        JSON.stringify(reachedAt),
+        now,
+        now,
+      ]
+    )
+  }
+  return Object.fromEntries(
+    installationMilestones.map((name) => [name, reachedAt[name] !== undefined])
+  ) as Record<InstallationMilestone, boolean>
+})
