@@ -24,22 +24,12 @@ const survivalId = "a".repeat(12)
 const creativeId = "b".repeat(12)
 const GIBIBYTE = 1024 ** 3
 
-const pool = {
-  allocatedBytes: 0,
-  allocatedRunningBytes: 0,
-  allocatedStoppedBytes: 0,
-  assignableBytes: 0,
-  poolBytes: 0,
-  reservedBytes: 0,
-  totalBytes: 0,
-}
+const pool = { allocatedBytes: 0, assignableBytes: 0, poolBytes: 0 }
 
 // The Relay is the only network boundary: it counts its node.
-const relay = vi.hoisted(() => ({ asked: [] as Array<string> }))
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayRpc: async (_relay: unknown, operation: string) => {
-    relay.asked.push(operation)
     if (operation !== "relay.capacity.read") {
       throw new Error(`Unexpected Relay operation ${operation}`)
     }
@@ -50,8 +40,6 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         id,
         kind: "instance",
         limits: { ...NO_RESOURCE_LIMITS, memoryBytes: GIBIBYTE },
-        pendingLimits: null,
-        running: false,
       })),
       memory: pool,
     } satisfies RelayCapacity
@@ -96,7 +84,6 @@ const grant = (
   })
 
 const seed = Effect.gen(function* () {
-  relay.asked = []
   yield* resetDatabase
   yield* insertRelay(relayId)
   yield* insertRelay(otherRelayId)
@@ -157,7 +144,6 @@ describeMysql("a Relay's capacity", () => {
         )
 
         assert.isNull(yield* capacity())
-        assert.deepStrictEqual(relay.asked, [])
       })
     )
   })

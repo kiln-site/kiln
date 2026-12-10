@@ -126,10 +126,6 @@ export interface ResourceAllocation {
   readonly id: string
   /** The limits that count against the node. */
   readonly limits: ResourceLimits
-  /** Whether its container runs now. A stopped one still counts. */
-  readonly running: boolean
-  /** A game server's limits saved for its next restart, if any. */
-  readonly pendingLimits?: ResourceLimits | null
 }
 
 /** One entry the node counts: a source's, or a reservation in its place. */
@@ -257,10 +253,7 @@ export class ResourceAllocations {
     )
   }
 
-  /**
-   * How the node's capacity stands, counted as every limit is checked:
-   * what limits may assign, what they hold, and what is left.
-   */
+  /** The node's capacity, counted as every limit is checked. */
   async capacity(nodeDiskBytes: number): Promise<RelayCapacity> {
     return relayCapacity({
       cores: availableParallelism(),
@@ -271,8 +264,7 @@ export class ResourceAllocations {
     })
   }
 
-  // Every entry that counts against the node. An instance holding a
-  // reservation counts that in place of what its containers report.
+  // An instance's reservation counts in place of what its containers report.
   async #counted(): Promise<ReadonlyArray<CountedAllocation>> {
     const key = (entryKind: string, entryId: string) =>
       `${entryKind}:${entryId}`
@@ -291,20 +283,7 @@ export class ResourceAllocations {
     const reported = lists.flat()
     return [
       ...reported.filter((entry) => !reserved.has(key(entry.kind, entry.id))),
-      ...[...reserved.values()].map((reservation) => {
-        const own = reported.filter(
-          (entry) =>
-            entry.kind === reservation.kind && entry.id === reservation.id
-        )
-        return {
-          id: reservation.id,
-          kind: reservation.kind,
-          limits: reservation.limits,
-          pendingLimits: own.find((entry) => entry.pendingLimits)
-            ?.pendingLimits,
-          running: own.some((entry) => entry.running),
-        }
-      }),
+      ...reserved.values(),
     ]
   }
 }
@@ -318,22 +297,13 @@ function relayCapacity(input: {
   readonly reservedMemoryBytes: number
 }): RelayCapacity {
   const { entries } = input
-  const total = (
-    key: ResourceLimitKey,
-    which: (entry: CountedAllocation) => boolean = () => true
-  ) =>
+  const total = (key: ResourceLimitKey) =>
     sumLimit(
-      entries.filter(which).map((entry) => entry.limits),
+      entries.map((entry) => entry.limits),
       key
     )
-  const running = (entry: CountedAllocation) => entry.running
-  const stopped = (entry: CountedAllocation) => !entry.running
   const memoryPoolBytes = Math.max(
     input.memoryBytes - input.reservedMemoryBytes,
-    0
-  )
-  const diskPoolBytes = relayDiskAllocationAvailableBytes(
-    input.nodeDiskBytes,
     0
   )
   // An App counts each container; it's listed once, with their sum.
@@ -347,8 +317,6 @@ function relayCapacity(input: {
       id: entry.id,
       kind: type,
       limits: listed ? addedLimits(listed.limits, entry.limits) : entry.limits,
-      pendingLimits: listed?.pendingLimits ?? entry.pendingLimits ?? null,
-      running: (listed?.running ?? false) || entry.running,
     })
   }
   return {
@@ -359,25 +327,17 @@ function relayCapacity(input: {
     },
     disk: {
       allocatedBytes: total("diskBytes"),
-      allocatedRunningBytes: total("diskBytes", running),
-      allocatedStoppedBytes: total("diskBytes", stopped),
       assignableBytes: relayDiskAllocationAvailableBytes(
         input.nodeDiskBytes,
         total("diskBytes")
       ),
-      poolBytes: diskPoolBytes,
-      reservedBytes: input.nodeDiskBytes - diskPoolBytes,
-      totalBytes: input.nodeDiskBytes,
+      poolBytes: relayDiskAllocationAvailableBytes(input.nodeDiskBytes, 0),
     },
     instances: [...instances.values()],
     memory: {
       allocatedBytes: total("memoryBytes"),
-      allocatedRunningBytes: total("memoryBytes", running),
-      allocatedStoppedBytes: total("memoryBytes", stopped),
       assignableBytes: Math.max(memoryPoolBytes - total("memoryBytes"), 0),
       poolBytes: memoryPoolBytes,
-      reservedBytes: input.memoryBytes - memoryPoolBytes,
-      totalBytes: input.memoryBytes,
     },
   }
 }

@@ -40,7 +40,6 @@ const list = Command.make(
   )
 ).pipe(Command.withDescription("List the Relays you can see"))
 
-// The JSON answer always has every instance; text lists them on request.
 const instancesFlag = Flag.Boolean("instances").pipe(
   Flag.withDescription(
     "List each instance's limits that count against the node's capacity"
@@ -59,11 +58,7 @@ const info = Command.make(
       return answer(found, (value) => describe(value, instances))
     })
   )
-).pipe(
-  Command.withDescription(
-    "Show a Relay, its node's usage, and the memory, disk and CPU limits can still assign"
-  )
-)
+).pipe(Command.withDescription("Show a Relay and its node's capacity"))
 
 // As the Files page's Mount host files button: the Relay restarts with its
 // host's filesystem mounted, and puts itself back if that fails.
@@ -119,26 +114,17 @@ function describe(
   )
 }
 
-// What limits can still be given, as the Relay counts it when it refuses
-// one: memory and disk limits are reserved, so a stopped instance holds
-// its own, and CPU is shared.
 function describeCapacity(
   capacity: CliRelayCapacity,
   instances: boolean
 ): string {
   const { cpu, disk, memory } = capacity
-  const pending = capacity.instances.filter(
-    (instance) => instance.pendingLimits !== null
-  )
   return (
     lines([
       "",
-      `Assignable memory: ${formatBytes(memory.assignableBytes)} ${pool(memory)}`,
-      `Allocated memory: ${allocated(memory)}`,
-      `Assignable disk: ${formatBytes(disk.assignableBytes)} ${pool(disk)}`,
-      `Allocated disk: ${allocated(disk)}`,
+      `Memory limits: ${formatBytes(memory.assignableBytes)} assignable of ${formatBytes(memory.poolBytes)}, ${formatBytes(memory.allocatedBytes)} allocated`,
+      `Disk limits: ${formatBytes(disk.assignableBytes)} assignable of ${formatBytes(disk.poolBytes)}, ${formatBytes(disk.allocatedBytes)} allocated`,
       `CPU limits: up to ${cores(cpu.limitMillis)} each, ${cores(cpu.allocatedMillis)} allocated (shared, not reserved)`,
-      "Stopped instances keep their memory and disk reserved; an instance with no limit reserves none.",
       ...(instances
         ? []
         : ["Run with --instances to list what holds the allocation."]),
@@ -147,7 +133,7 @@ function describeCapacity(
       ? line() +
         tableOr(
           "No instances hold any of it.",
-          ["KIND", "NAME", "STATE", "MEMORY", "CPU", "DISK", "ID"],
+          ["KIND", "NAME", "MEMORY", "CPU", "DISK", "ID"],
           [...capacity.instances]
             .sort(
               (left, right) =>
@@ -156,29 +142,14 @@ function describeCapacity(
             .map((instance) => [
               instance.kind,
               instance.name,
-              instance.running ? "running" : "stopped",
               limit(instance.limits.memoryBytes, formatBytes),
               limit(instance.limits.cpuMillis, cores),
               limit(instance.limits.diskBytes, formatBytes),
               instance.id,
             ])
-        ) +
-        lines(
-          pending.map(
-            ({ id, name, pendingLimits }) =>
-              `${name} (${id}) takes new limits when it next starts: ${limitsText(pendingLimits)}.`
-          )
         )
       : "")
   )
-}
-
-function pool(value: CliRelayCapacity["memory"]): string {
-  return `(of a ${formatBytes(value.poolBytes)} pool: ${formatBytes(value.totalBytes)} less ${formatBytes(value.reservedBytes)} held back)`
-}
-
-function allocated(value: CliRelayCapacity["memory"]): string {
-  return `${formatBytes(value.allocatedBytes)} (${formatBytes(value.allocatedRunningBytes)} running, ${formatBytes(value.allocatedStoppedBytes)} stopped)`
 }
 
 function cores(millis: number): string {
@@ -188,18 +159,6 @@ function cores(millis: number): string {
 
 function limit(value: number | null, format: (value: number) => string) {
   return value === null ? "none" : format(value)
-}
-
-function limitsText(
-  limits: CliRelayCapacity["instances"][number]["pendingLimits"]
-): string {
-  return limits
-    ? [
-        `memory ${limit(limits.memoryBytes, formatBytes)}`,
-        `CPU ${limit(limits.cpuMillis, cores)}`,
-        `disk ${limit(limits.diskBytes, formatBytes)}`,
-      ].join(", ")
-    : ""
 }
 
 function usage(value: { totalBytes: number; usedBytes: number | null }) {

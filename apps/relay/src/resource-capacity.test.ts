@@ -47,10 +47,6 @@ describe("the node's capacity", () => {
       running: true,
     })
     const before = await capacity(harness)
-    expect(before.memory.allocatedStoppedBytes).toBeGreaterThan(0)
-    expect(before.memory.assignableBytes).toBe(
-      before.memory.poolBytes - before.memory.allocatedBytes
-    )
 
     // What it can be given is all that's assignable, and not a byte more.
     const most =
@@ -68,15 +64,5 @@ describe("the node's capacity", () => {
 
     // Its new limit is held from here, though it applies at its restart.
     expect((await capacity(harness)).memory.assignableBytes).toBe(0)
-    expect(
-      (await capacity(harness)).instances.find(
-        (instance) => instance.id === raised.id
-      )
-    ).toMatchObject({
-      kind: "instance",
-      limits: { memoryBytes: most },
-      pendingLimits: { memoryBytes: most },
-      running: true,
-    })
   })
 })

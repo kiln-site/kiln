@@ -29,7 +29,7 @@ import {
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
-import { Duration, Effect, Layer, Schema, Stream } from "effect"
+import { Effect, Layer, Schema, Stream } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { z } from "zod"
 
@@ -207,9 +207,6 @@ import { cliPrincipal } from "./middleware.server"
 
 const person = Effect.map(cliPrincipal, ({ user }) => user)
 
-// How long `relay info` waits on a Relay to count its capacity.
-const relayCapacityWait = Duration.seconds(5)
-
 // The person, and how a Relay is told the CLI asked for them.
 const asker = Effect.map(cliPrincipal, (principal): Asker => ({
   person: principal.user,
@@ -321,15 +318,11 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
           })
         }
         const { node } = overview
-        // Only a Relay that's connected can count it. One that can't say
-        // soon leaves it unknown rather than holding up, or failing, the
-        // rest of what's shown.
         const capacity =
           overview.status === "connected"
             ? yield* promiseEffect(() =>
                 relayCapacityFor(user, params.relayId)
               ).pipe(
-                Effect.timeout(relayCapacityWait),
                 Effect.tapError((cause) =>
                   Effect.logWarning(
                     "A Relay's capacity couldn't be read",

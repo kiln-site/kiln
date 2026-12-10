@@ -276,23 +276,9 @@ export class DatabaseDriver {
     this.#config = config
     this.#docker = docker
     this.#engine = new DockerEngine(config.dockerSocket)
-    // Running as Docker says, an unhealthy one included, which its
-    // observed state calls failed.
-    docker.allocations.register(DATABASE_KIND, async () => {
-      const [containers, diskLimits] = await Promise.all([
-        this.#discover(),
-        this.#diskLimits(),
-      ])
-      return Promise.all(
-        containers.map(async (container) => {
-          const { id, limits } = await this.#toManagedDatabase(
-            container,
-            diskLimits
-          )
-          return { id, limits, running: container.State.Running }
-        })
-      )
-    })
+    docker.allocations.register(DATABASE_KIND, async () =>
+      (await this.#existing()).map(({ id, limits }) => ({ id, limits }))
+    )
     // A database connected to another joins that one's network with its
     // own container.
     connections.useMembers("database", async (id) => {

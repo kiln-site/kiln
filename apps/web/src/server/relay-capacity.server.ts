@@ -15,13 +15,7 @@ import {
   requiredRelay,
 } from "@/server/managed-database-access"
 
-/**
- * What a Relay's node can still assign to limits, and what holds the rest,
- * as the Relay counts it when it checks a limit: one request to it. Only
- * people who may read the node get it, as its limits dialogs show it. Only
- * the instances a person may read are listed; the rest still count in the
- * totals, and nothing else of them is shown.
- */
+/** A Relay's capacity, listing only instances the person may read; null if they may not read the node. */
 export async function relayCapacityFor(
   user: AuthenticatedUser,
   relayId: string
@@ -32,7 +26,7 @@ export async function relayCapacityFor(
     : await listUserGrants(user.id, relay.id)
   if (!canReadRelayNode(user, relay.id, grants)) return null
   const [capacity, servers, apps, databases] = await Promise.all([
-    databaseRpc(relay, "relay.capacity.read", {}, 30_000).then((value) =>
+    databaseRpc(relay, "relay.capacity.read", {}, 5_000).then((value) =>
       relayCapacitySchema.parse(value)
     ),
     runAppEffect("relays.capacity.servers", readInfraServerDirectory(user)),
@@ -60,9 +54,7 @@ export async function relayCapacityFor(
               kind,
               id: instance.id,
               name,
-              running: instance.running,
               limits: instance.limits,
-              pendingLimits: instance.pendingLimits,
             },
           ]
     }),

@@ -64,19 +64,9 @@ const CliUsage = Schema.Struct({
   usedBytes: Bytes,
 })
 
-/**
- * Memory or disk as the Relay counts it for limits: limits are reserved, so
- * each counts against the pool whether its instance runs or not.
- */
 const CliReservedCapacity = Schema.Struct({
-  totalBytes: Schema.Number,
-  // Held back for Kiln and the OS; no limit may assign it.
-  reservedBytes: Schema.Number,
   poolBytes: Schema.Number,
   allocatedBytes: Schema.Number,
-  allocatedRunningBytes: Schema.Number,
-  allocatedStoppedBytes: Schema.Number,
-  // What a new instance or a raised limit can still be given.
   assignableBytes: Schema.Number,
 })
 
@@ -91,25 +81,18 @@ const CliCapacityLimits = Schema.Struct({
 export const CliRelayCapacity = Schema.Struct({
   memory: CliReservedCapacity,
   disk: CliReservedCapacity,
-  // CPU is shared: one limit may take up to `limitMillis`, however many
-  // others hold.
   cpu: Schema.Struct({
     cores: Schema.Number,
     limitMillis: Schema.Number,
     allocatedMillis: Schema.Number,
   }),
+  // Only the instances the caller may read.
   instances: Schema.Array(
     Schema.Struct({
       kind: ResourceKind,
-      // Only the instances the caller may read; the rest count in the
-      // totals alone.
       id: InstanceId,
       name: Name,
-      running: Schema.Boolean,
-      // What counts: the larger of its limits and `pendingLimits`.
       limits: CliCapacityLimits,
-      // A game server's limits saved for its next start or restart.
-      pendingLimits: Schema.NullOr(CliCapacityLimits),
     })
   ),
 })
@@ -131,8 +114,7 @@ export const CliRelayInfo = Schema.Struct({
       uptimeSeconds: Schema.NullOr(Schema.Number),
     })
   ),
-  // Asked of the Relay; null while it's away, and for a caller who may not
-  // read the Relay itself.
+  // Null while the Relay is away, or for a caller who may not read it.
   capacity: Schema.NullOr(CliRelayCapacity),
 })
 export type CliRelayInfo = typeof CliRelayInfo.Type
