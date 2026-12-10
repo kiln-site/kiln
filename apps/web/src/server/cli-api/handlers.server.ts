@@ -170,11 +170,11 @@ import {
 } from "@/server/instance-verbs.server"
 import {
   addInstanceDomainFor,
+  cliDomain,
   instanceDomains,
   primaryInstanceDomainFor,
   removeInstanceDomainFor,
   updateInstanceDomainFor,
-  type InstanceDomain,
 } from "@/server/instance-domains.server"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
@@ -457,10 +457,10 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
       )
     )
     .handle("info", ({ params, query }) =>
-      person.pipe(
-        Effect.flatMap((user) =>
-          readInstanceInfo(user, params.id, {
-            storage: query.storage !== "skip",
+      asker.pipe(
+        Effect.flatMap((who) =>
+          readInstanceInfo(who, params.id, {
+            details: query.details !== "skip",
           })
         ),
         refusals
@@ -775,8 +775,8 @@ const appConfigOf = (app: { appId: string; relayId: string }) =>
 
 type AppConfigRead = Awaited<ReturnType<typeof getAppConfigHandler>>
 
-// And whether it runs a Compose file, its own or its repository's, which
-// says its services' commands, checks and ports itself.
+// And its repository, and whether it runs a Compose file, its own or its
+// repository's, which says its services' commands, checks and ports itself.
 const appConfigShown = (app: { appId: string; relayId: string }) =>
   Effect.flatMap(person, (user) =>
     promiseEffect(async () => {
@@ -787,6 +787,7 @@ const appConfigShown = (app: { appId: string; relayId: string }) =>
           : null
       return {
         ...read,
+        source,
         runsCompose:
           read.config.sourceType === "compose" || source?.build === "compose",
       }
@@ -800,8 +801,13 @@ const appConfigAnswer = ({
   config,
   kilnFile,
   runsCompose,
-}: AppConfigRead & { runsCompose: boolean }): CliAppConfig => ({
+  source,
+}: AppConfigRead & {
+  runsCompose: boolean
+  source: CliAppConfig["source"]
+}): CliAppConfig => ({
   sourceType: config.sourceType,
+  source,
   image: config.image,
   command: config.command,
   healthCheck: config.healthcheck?.command ?? null,
@@ -2119,30 +2125,6 @@ const withDomains = (id: string) =>
           lacks(target, (subject) => `${subject} has no domains of its own`)
         )
   })
-
-const cliDomain = (domain: InstanceDomain) => ({
-  hostname: domain.hostname,
-  use: domain.use,
-  primary: domain.primary,
-  status: domain.status,
-  targetPort: domain.targetPort,
-  port: domain.port,
-  service: domain.service,
-  path: domain.path,
-  error: domain.error,
-  proxied: domain.proxied,
-  name: domain.route?.name ?? null,
-  www: domain.route?.www ?? null,
-  httpsRedirect: domain.route?.httpsRedirect ?? null,
-  stripPrefix: domain.route?.stripPrefix ?? null,
-  redirect: domain.route?.redirect
-    ? {
-        to: domain.route.redirect.to,
-        permanent: domain.route.redirect.permanent,
-        preservePath: domain.route.redirect.preservePath,
-      }
-    : null,
-})
 
 // Where a domain to change, remove or star answers: its hostname, and its path
 // where several web routes answer on it.

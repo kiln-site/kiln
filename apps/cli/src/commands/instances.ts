@@ -2,6 +2,7 @@ import {
   CPU_LIMIT_MILLIS_PER_CORE,
   CliListKind,
   isInstanceId,
+  type CliDomain,
   type CliInstanceInfo,
   type CliInstanceRow,
 } from "@workspace/contracts"
@@ -125,7 +126,7 @@ export const expectKind = Effect.fn("cli.instances.expectKind")(function* (
   // Only its kind: nothing more of its Relay holds up the verb.
   const found = yield* api.instances.info({
     params: { id },
-    query: { storage: "skip" },
+    query: { details: "skip" },
   })
   if (found.kind !== kind) return yield* wrongKind(found, kind, verb)
 })
@@ -150,6 +151,7 @@ function describe(info: CliInstanceInfo): string {
         `Brick: ${info.brickId ?? info.brickSource ?? "unknown"}`,
         `Connect: ${info.connectAddress}`,
         ...(info.publicAddress ? [`Public: ${info.publicAddress}`] : []),
+        ...domainLines(info.domains),
         ...limitLines(info.limits),
         ...(info.resources
           ? [
@@ -170,27 +172,15 @@ function describe(info: CliInstanceInfo): string {
         ...groupLine(info.group),
         `State: ${info.state ?? "unknown"}`,
         `Created: ${info.createdAt}`,
-        ...(info.deployment
-          ? [
-              `Deployment: ${info.deployment.state}, started ${info.deployment.startedAt}${
-                info.deployment.finishedAt
-                  ? `, finished ${info.deployment.finishedAt}`
-                  : ""
-              }`,
-            ]
-          : []),
+        ...deploymentLines(info),
         ...(info.containers
           ? [
               `Containers: ${info.containers.running} of ${info.containers.total} running`,
             ]
           : []),
-        ...(info.source
-          ? [
-              `Source: ${info.source.repository}, branch ${info.source.branch}`,
-              `Builds: ${info.source.build === "compose" ? "Compose file" : "Dockerfile"} ${info.source.path}`,
-              `Deploy on push: ${info.source.autoDeploy ? "on" : "off"}`,
-            ]
-          : []),
+        ...(info.source ? sourceLines(info.source) : []),
+        ...domainLines(info.domains),
+        ...serviceLimitLines(info.serviceLimits),
         ...volumeLines(info.volumes),
       ])
     case "database":
@@ -203,6 +193,7 @@ function describe(info: CliInstanceInfo): string {
         `Image: ${info.image}`,
         `Database: ${info.databaseName}`,
         `Created: ${info.createdAt}`,
+        ...domainLines(info.domains),
         ...(info.limits ? limitLines(info.limits) : []),
         ...(info.diskUsedBytes === null
           ? []
@@ -243,11 +234,91 @@ function groupLine(
   return group ? [`Group: ${group.name} (${group.id})`] : []
 }
 
+type AppInfo = Extract<CliInstanceInfo, { kind: "app" }>
+
+// Includes one Hearth started or queued that its Relay doesn't report yet.
+function deploymentLines({
+  deployment,
+  pendingDeployment,
+}: AppInfo): Array<string> {
+  const reported =
+    pendingDeployment?.started && deployment?.state !== "running"
+      ? "starting"
+      : deployment
+        ? `${deployment.state}, started ${deployment.startedAt}${
+            deployment.finishedAt ? `, finished ${deployment.finishedAt}` : ""
+          }`
+        : null
+  return [
+    ...(reported ? [`Deployment: ${reported}`] : []),
+    ...(pendingDeployment?.queued
+      ? [reported ? "Next deployment: queued" : "Deployment: queued"]
+      : []),
+  ]
+}
+
+/** The repository an App deploys from, and what it builds there. */
+export function sourceLines(
+  source: NonNullable<AppInfo["source"]>
+): Array<string> {
+  return [
+    `Source: ${source.repository}, branch ${source.branch}`,
+    `Builds: ${source.build === "compose" ? "Compose file" : "Dockerfile"} at ${source.path}`,
+    `Deploy on push: ${source.autoDeploy ? "on" : "off"}`,
+  ]
+}
+
+// The rest of each domain is `kiln domains list`'s.
+function domainLines(domains: ReadonlyArray<CliDomain> | null): Array<string> {
+  if (domains === null) return ["Domains: unknown"]
+  if (domains.length === 0) return ["Domains: none"]
+  return ["Domains:", ...domains.map((domain) => `  ${domainLine(domain)}`)]
+}
+
+// "ingest.example.com → collector:4318 (primary)".
+function domainLine(domain: CliDomain): string {
+  const at = `${domain.hostname}${domain.path ?? ""}`
+  const where = domain.redirect
+    ? ` → ${domain.redirect.to}`
+    : domain.use === "database" && domain.port !== null
+      ? `:${domain.port}`
+      : domain.targetPort !== null
+        ? ` → ${domain.service ? `${domain.service}:` : "port "}${domain.targetPort}`
+        : ""
+  const notes = [
+    ...(domain.primary ? ["primary"] : []),
+    ...(domain.redirect ? ["redirect"] : []),
+    ...(domain.use === "join" ? ["join"] : []),
+    ...(domain.use === "unrouted" ? ["unrouted"] : []),
+    ...(domain.status === "pending" ||
+    domain.status === "error" ||
+    domain.status === "removing"
+      ? [`DNS ${domain.status}`]
+      : []),
+  ]
+  return `${at}${where}${notes.length > 0 ? ` (${notes.join(", ")})` : ""}`
+}
+
+// Each of an App's services' memory and CPU limits, as Hearth saved them.
+function serviceLimitLines(limits: AppInfo["serviceLimits"]): Array<string> {
+  const services = Object.entries(limits)
+  if (services.length === 0) return ["Limits: none"]
+  return [
+    "Limits:",
+    ...services.map(
+      ([service, { cpuMillis, memoryBytes }]) =>
+        `  ${service}: memory ${memoryBytes === null ? "no limit" : formatBytes(memoryBytes)}, CPU ${cpuLimit(cpuMillis, "no limit")}`
+    ),
+  ]
+}
+
+function cpuLimit(millis: number | null, none: string): string {
+  return millis === null ? none : `${millis / CPU_LIMIT_MILLIS_PER_CORE} cores`
+}
+
 // The volumes an App uses, each with its size; what it mounts, and where,
 // is `kiln mounts list`'s.
-function volumeLines(
-  volumes: Extract<CliInstanceInfo, { kind: "app" }>["volumes"]
-): Array<string> {
+function volumeLines(volumes: AppInfo["volumes"]): Array<string> {
   if (volumes === null) return ["Volumes: unknown, as its Relay couldn't say"]
   if (volumes.length === 0) return ["Volumes: none"]
   return [
@@ -268,11 +339,7 @@ function limitLines(limits: {
     value === null ? "No limit" : formatBytes(value)
   return [
     `Memory limit: ${bytes(limits.memoryBytes)}`,
-    `CPU limit: ${
-      limits.cpuMillis === null
-        ? "No limit"
-        : `${limits.cpuMillis / CPU_LIMIT_MILLIS_PER_CORE} cores`
-    }`,
+    `CPU limit: ${cpuLimit(limits.cpuMillis, "No limit")}`,
     `Disk limit: ${bytes(limits.diskBytes)}`,
   ]
 }

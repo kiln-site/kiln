@@ -4,6 +4,7 @@ import { assert, layer } from "@effect/vitest"
 import {
   relayAppSchema,
   relayInstanceSchema,
+  relayInstanceWebRouteStateSchema,
   relayManagedDatabaseSchema,
   relaySnapshotSchema,
   tunnelSchema,
@@ -134,6 +135,23 @@ const database = relayManagedDatabaseSchema.parse({
   observedState: "running",
   status: "running",
   supportsImportExport: true,
+})
+
+// The game server's web routes, as its Relay answers them.
+const serverRoutes = relayInstanceWebRouteStateSchema.parse({
+  edgeConnected: true,
+  message: "Ready",
+  proxyConnected: true,
+  requiresRestart: false,
+  routes: [
+    {
+      hostname: "map.example.test",
+      id: randomUUID(),
+      path: null,
+      targetPort: 8123,
+    },
+  ],
+  status: "ready",
 })
 
 // The Relay is the only external boundary: one that is connected, pushed
@@ -357,6 +375,7 @@ const seed = Effect.gen(function* () {
       }
     ) => {
       if (operation === "relay.snapshot") return snapshot
+      if (operation === "instance.network.routes.read") return serverRoutes
       if (operation === "tunnel.list") {
         return (listedGateways[_relay.id] ?? []).map(gateway)
       }
@@ -437,6 +456,32 @@ describeMysql("what the CLI API lets a caller read", () => {
           })
           assert.strictEqual(shown.status, 200)
           assert.strictEqual(shown.body?.kind, "server")
+        })
+    )
+
+    it.effect(
+      "shows an instance's domains only to whoever may read its network",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+
+          const admin = yield* askCliApi(`/instances/${serverId}`, {
+            token: tokens.admin,
+          })
+          assert.strictEqual(admin.status, 200, admin.text)
+          const domains = admin.body?.domains as Array<{ hostname: string }>
+          assert.deepStrictEqual(
+            domains.map(({ hostname }) => hostname),
+            ["map.example.test"]
+          )
+
+          // One who may not read its network still sees the rest.
+          const reader = yield* askCliApi(`/instances/${serverId}`, {
+            token: tokens["server-reader"],
+          })
+          assert.strictEqual(reader.status, 200, reader.text)
+          assert.strictEqual(reader.body?.domains, null)
+          assert.notInclude(reader.text, "map.example.test")
         })
     )
 
