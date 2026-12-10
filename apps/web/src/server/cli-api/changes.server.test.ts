@@ -2285,6 +2285,9 @@ describeMysql("what the CLI API lets a caller change", () => {
             [`/instances/${serverId}/sftp`, "GET", undefined],
             [`/instances/${serverId}/startup`, "PATCH", { variables: {} }],
             [`/instances/${serverId}/console`, "POST", { command: "list" }],
+            // Its console, which `console --wait` follows first.
+            [`/instances/${serverId}/logs`, "GET", undefined],
+            [`/instances/${serverId}/logs/stream`, "GET", undefined],
           ] as const) {
             const refused = yield* askCliApi(path, {
               ...(body === undefined ? {} : { body }),
