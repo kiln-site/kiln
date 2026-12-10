@@ -22,6 +22,7 @@ import { Route as SponsorRouteImport } from './routes/sponsor'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as TwitterRouteImport } from './routes/twitter'
 import { Route as XRouteImport } from './routes/x'
+import { Route as ApiTelemetryInstallRouteImport } from './routes/api.telemetry.install'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -88,6 +89,11 @@ const XRoute = XRouteImport.update({
   path: '/x',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiTelemetryInstallRoute = ApiTelemetryInstallRouteImport.update({
+  id: '/api/telemetry/install',
+  path: '/api/telemetry/install',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -103,6 +109,7 @@ export interface FileRoutesByFullPath {
   '/terms': typeof TermsRoute
   '/twitter': typeof TwitterRoute
   '/x': typeof XRoute
+  '/api/telemetry/install': typeof ApiTelemetryInstallRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -118,6 +125,7 @@ export interface FileRoutesByTo {
   '/terms': typeof TermsRoute
   '/twitter': typeof TwitterRoute
   '/x': typeof XRoute
+  '/api/telemetry/install': typeof ApiTelemetryInstallRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -134,6 +142,7 @@ export interface FileRoutesById {
   '/terms': typeof TermsRoute
   '/twitter': typeof TwitterRoute
   '/x': typeof XRoute
+  '/api/telemetry/install': typeof ApiTelemetryInstallRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -151,6 +160,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/twitter'
     | '/x'
+    | '/api/telemetry/install'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -166,6 +176,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/twitter'
     | '/x'
+    | '/api/telemetry/install'
   id:
     | '__root__'
     | '/'
@@ -181,6 +192,7 @@ export interface FileRouteTypes {
     | '/terms'
     | '/twitter'
     | '/x'
+    | '/api/telemetry/install'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -197,6 +209,7 @@ export interface RootRouteChildren {
   TermsRoute: typeof TermsRoute
   TwitterRoute: typeof TwitterRoute
   XRoute: typeof XRoute
+  ApiTelemetryInstallRoute: typeof ApiTelemetryInstallRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -292,6 +305,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof XRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/telemetry/install': {
+      id: '/api/telemetry/install'
+      path: '/api/telemetry/install'
+      fullPath: '/api/telemetry/install'
+      preLoaderRoute: typeof ApiTelemetryInstallRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -309,6 +329,7 @@ const rootRouteChildren: RootRouteChildren = {
   TermsRoute: TermsRoute,
   TwitterRoute: TwitterRoute,
   XRoute: XRoute,
+  ApiTelemetryInstallRoute: ApiTelemetryInstallRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

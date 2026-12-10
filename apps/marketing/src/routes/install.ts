@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import script from "../../install.sh?raw"
+import source from "../../install.sh?raw"
 
 // `curl -fsSL https://kiln.site/install | sh` installs Kiln (see
 // docs/self-hosting.md). The script is bundled at build time, so kiln.site
@@ -12,10 +12,23 @@ const INSTALL_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 } as const
 
+// The script reports the commit it came from with its install stats.
+const commit = /^[0-9a-f]{12}/u.exec(
+  String(import.meta.env.VITE_KILN_SOURCE_SHA ?? "")
+)?.[0]
+const script = commit
+  ? source.replace('script_version="dev"', `script_version="${commit}"`)
+  : source
+
 export const Route = createFileRoute("/install")({
   server: {
     handlers: {
-      GET: () => new Response(script, { headers: INSTALL_HEADERS }),
+      GET: async ({ request }) => {
+        const { recordInstallDownload } =
+          await import("~/lib/install-telemetry.server")
+        recordInstallDownload(request)
+        return new Response(script, { headers: INSTALL_HEADERS })
+      },
     },
   },
 })

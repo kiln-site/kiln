@@ -69,10 +69,16 @@ is when it can't), then prints the installation's status and setup link.
 `--env` and `--data-volume` change nothing then, and it says so: to change a
 setting, recreate the container.
 
-The installer and Kiln send telemetry to QuartzDev by default.
-`--no-telemetry` stops the installer's own, and `--env DO_NOT_TRACK=1` stops
-Kiln's on that machine; see [Telemetry](telemetry.md) for what's sent and the
-other ways to stop it.
+The installer and Kiln send anonymous telemetry to QuartzDev by default. As
+it runs, the installer reports each step it finishes or fails at, the
+operating system and architecture, and which options were chosen, so Kiln can
+see where installs fail. It never sends names, addresses, domains, paths, or
+anything typed in, the install log keeps a copy of each event, and sending
+never slows or stops the install. `--no-telemetry`, `DO_NOT_TRACK=1`, or
+`KILN_TELEMETRY=0` stops the installer's own; `--env DO_NOT_TRACK=1` also
+stops Kiln's on that machine. A fork's copy of the script sends nothing unless
+`KILN_TELEMETRY_URL` says where. See [Telemetry](telemetry.md) for everything
+that's sent and the other ways to stop it.
 
 The script runs one container, `kiln-relay`, on the `kiln-relay-data`
 volume, with the machine's filesystem mounted at `/host` so the Relay's
