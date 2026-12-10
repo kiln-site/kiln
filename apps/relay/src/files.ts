@@ -1032,23 +1032,47 @@ export class FilesystemDriver {
             "A folder cannot be moved into itself"
           )
         }
-        // Moves may target folders that do not exist yet; create them in place.
+        const sourceSegments = input.path
+          .replace(/\/+$/u, "")
+          .split("/")
+          .filter((segment) => segment && segment !== ".")
         yield* Effect.scoped(
-          openParentPath(root, segments.slice(0, -1), "mutation").pipe(
-            Effect.flatMap((parentHandle) => {
-              const destination = resolve(
-                fileDescriptorPath(parentHandle),
-                name
+          Effect.gen(function* () {
+            // It's moved from its folder, opened again from the top without
+            // following links and held open, as a delete is, so a folder
+            // above it replaced since, as by a link, can't lead it out.
+            const sourceParent = yield* openParentPath(
+              root,
+              sourceSegments.slice(0, -1),
+              "mutation",
+              { create: false }
+            )
+            const from = resolve(
+              fileDescriptorPath(sourceParent),
+              sourceSegments.at(-1)!
+            )
+            const now = yield* filesystemOperation("mutation.statSource", () =>
+              lstat(from)
+            )
+            if (now.isSymbolicLink()) {
+              return yield* filesystemFailure(
+                "unsupported_file",
+                "mutation",
+                "Symbolic links cannot be changed with file actions"
               )
-              return requireMissingDestination(destination).pipe(
-                Effect.andThen(
-                  filesystemOperation("mutation.rename", () =>
-                    rename(source.absolute, destination)
-                  )
-                )
-              )
-            })
-          )
+            }
+            // Moves may target folders that do not exist yet; create them in place.
+            const parentHandle = yield* openParentPath(
+              root,
+              segments.slice(0, -1),
+              "mutation"
+            )
+            const destination = resolve(fileDescriptorPath(parentHandle), name)
+            yield* requireMissingDestination(destination)
+            yield* filesystemOperation("mutation.rename", () =>
+              rename(from, destination)
+            )
+          })
         )
       }
 

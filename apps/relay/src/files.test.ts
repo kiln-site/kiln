@@ -281,6 +281,51 @@ describeLinux("Relay direct file transfers", () => {
     )
   )
 
+  it.effect("moves inside the root, from its folder as it is now", () =>
+    withSetup(({ directory, driver, instance, root }) =>
+      Effect.gen(function* () {
+        yield* fromPromise(() =>
+          writeFile(resolve(root, "world", "level.dat"), "level")
+        )
+        yield* driver.mutate(instance, {
+          operation: "rename",
+          path: "world/level.dat",
+          destination: "backup/level.dat",
+        })
+        yield* driver.mutate(instance, {
+          operation: "rename",
+          path: "backup",
+          destination: "kept",
+        })
+        assert.strictEqual(
+          yield* fromPromise(() =>
+            readFile(resolve(root, "kept", "level.dat"), "utf8")
+          ),
+          "level"
+        )
+
+        // Nothing is moved out through a link in its place.
+        const outside = resolve(directory, "outside")
+        yield* fromPromise(async () => {
+          await mkdir(outside)
+          await writeFile(resolve(outside, "secret.txt"), "secret")
+          await symlink(outside, resolve(root, "out"))
+        })
+        const refused = yield* driver
+          .mutate(instance, {
+            operation: "rename",
+            path: "out/secret.txt",
+            destination: "secret.txt",
+          })
+          .pipe(Effect.flip)
+        assert.instanceOf(refused, RelayFilesystemError)
+        assert.deepEqual(yield* fromPromise(() => readdir(outside)), [
+          "secret.txt",
+        ])
+      })
+    )
+  )
+
   it.effect(
     "deletes a folder that isn't empty only when asked to, and then nothing else",
     () =>
