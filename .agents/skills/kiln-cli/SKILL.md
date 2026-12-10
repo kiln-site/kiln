@@ -155,6 +155,8 @@ not authenticated, 4 forbidden, 5 Hearth (or a Relay's SFTP) unreachable or
 not answering in time, 6 timed out (a command that waits, such as
 `kiln wait`, gave up first), 130 interrupted. A request that timed
 out may still be taking effect: read the instance before retrying a change.
+So may a change whose connection broke after it was sent (`network_error`,
+not retryable); one that never connected is retryable.
 An answer that isn't Hearth's, such as a proxy's error page, is
 `http_<status>`, retryable for 502, 503 and 504. Hearth's CLI API itself never
 answers 502 or 504, which a CDN in front of it would replace with its own page.

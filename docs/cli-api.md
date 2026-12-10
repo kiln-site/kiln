@@ -609,8 +609,8 @@ takes both:
   replacing an App's published ports as a whole list (they change one at a
   time, through its ports), detaching an App from its Brick, and creating
   a tunnel.
-- Saving a file creates it when nothing is at its path yet, in a folder
-  that must already be there (`files.save`, as the editor saves).
+- Saving a file creates it when nothing is at its path yet, and the
+  folders above it that aren't there (`files.save`, as the editor saves).
 - Deleting a backup takes its ID typed again; deleting an instance takes its
   name and the account password, and a final backup only when asked, with
   where it goes. A final backup that can't be taken (an App's, a database
@@ -672,8 +672,9 @@ as its Relay last measured it, and an App's volumes (`appVolumesFor`), read
 at once with what else it answers. A Relay that can't list them within a
 few seconds, or doesn't know yet which volumes its Apps name, leaves an
 App's volumes unknown, not its `info` refused or slowed. A verb that only
-checks an instance's kind first asks with `?storage=skip`, which leaves
-an App's volumes out, so it never waits on them.
+checks an instance's kind first asks with `?details=skip`, which leaves
+out an App's volumes and any instance's domains, so it never waits on
+them.
 
 ## Mounts
 
