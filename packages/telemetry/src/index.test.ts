@@ -66,4 +66,36 @@ describe("telemetry resource", () => {
       ).toBe(false)
     }
   })
+
+  it("never exports an installation ID an operator chose, but keeps a generated one", async () => {
+    const export_ = async (installationId: string) => {
+      const bodies = fakeCollector()
+      await Effect.runPromise(
+        Effect.logInfo("started").pipe(
+          Effect.provide(
+            layer(
+              { serviceName: "relay", releaseBuild: true, installationId },
+              { OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.invalid" },
+              {}
+            )
+          )
+        )
+      )
+      expect(bodies).toHaveLength(1)
+      return Buffer.from(bodies[0]!)
+    }
+    const text = (value: string) => Buffer.from(value)
+
+    const configured = await export_("acme-prod.example.com")
+    expect(configured.includes(text("acme-prod.example.com"))).toBe(false)
+    expect(configured.includes(text("acme-prod"))).toBe(false)
+    // Still one installation: the same ID reports the same pseudonym.
+    const again = await export_("acme-prod.example.com")
+    const pseudonym = /sha256:[0-9a-f]{32}/u.exec(configured.toString("latin1"))
+    expect(pseudonym).not.toBeNull()
+    expect(again.includes(text(pseudonym![0]))).toBe(true)
+
+    const generated = "9b2f6c1e-4d7a-4f3b-8a21-5c6d7e8f9a0b"
+    expect((await export_(generated)).includes(text(generated))).toBe(true)
+  })
 })

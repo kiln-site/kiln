@@ -44,6 +44,8 @@ export interface TelemetryResource {
   readonly serviceVersion?: string | undefined
   /** Built for a release, such as a published image's build. */
   readonly releaseBuild: boolean
+  /** Reported as `kiln.installation_id`, through `telemetryInstallationId`. */
+  readonly installationId?: string | null | undefined
   readonly attributes?: Record<string, unknown> | undefined
 }
 
@@ -105,6 +107,13 @@ export const layer = (
                 ...runtimeAttributes(),
                 "deployment.environment.name": environmentName,
                 ...resource.attributes,
+                ...(resource.installationId
+                  ? {
+                      "kiln.installation_id": telemetryInstallationId(
+                        resource.installationId
+                      ),
+                    }
+                  : {}),
               },
             },
             loggerMergeWithExisting: true,
@@ -124,6 +133,26 @@ export const layer = (
       return Layer.empty
     })
   )
+
+// What Hearth's `randomUUID()` and a platform Relay's generate.
+const generatedInstallationId = Schema.is(Schema.String.check(Schema.isUUID(4)))
+
+/**
+ * The installation ID telemetry reports: one Kiln generated as it is, and
+ * one an operator chose with KILN_INSTALLATION_ID, which may name them or
+ * their host, as a one-way pseudonym that still links one installation's
+ * signals. `node:crypto` is loaded on first use so browsers can import this
+ * module.
+ */
+export function telemetryInstallationId(installationId: string): string {
+  if (generatedInstallationId(installationId)) return installationId
+  const digest = process
+    .getBuiltinModule("node:crypto")
+    .createHash("sha256")
+    .update(installationId)
+    .digest("hex")
+  return `sha256:${digest.slice(0, 32)}`
+}
 
 /**
  * The `deployment.environment.name` signals report, for those forwarded from

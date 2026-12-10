@@ -589,11 +589,9 @@ ray's end. Hearth reads them from the request and the Relay from Hearth's
 answer, each on its own; they usually match, but the session ID is what lines
 the two sides up. A ray isn't guaranteed unique, so search by time as well. The
 colo is where Cloudflare took the connection, which isn't necessarily what
-closed it. Hearth's logs of such a session also carry
-`network.peer.address`, the address its socket is connected to, and
-`client.address`, the first `X-Forwarded-For` address, which whoever is in
-front of Hearth sets and Hearth doesn't verify. Each is null when there's
-none, as on a connection Hearth opened.
+closed it. Neither side logs the other's address or the Relay's endpoint:
+logs are exported, and [telemetry](telemetry.md#what-isnt-sent) sends no
+addresses.
 
 | Log                                                               | From   | Says                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -741,7 +741,6 @@ function authenticateSocket(
       "kiln.relay.connection_id": connectionId,
       "kiln.relay.control.opener": dial ? "relay" : "hearth",
       "kiln.relay.session_id": challenge.sessionId,
-      "network.peer.address": peerAddress ?? null,
     }
   }
 

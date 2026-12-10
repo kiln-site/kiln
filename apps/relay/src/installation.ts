@@ -138,7 +138,7 @@ export const adoptInstallationId = Effect.fn("Relay.installation.adopt")(
     if (installationId === config.installationId) return
     if (config.installationId !== null) {
       yield* Effect.logWarning(
-        `Hearth's installation ID ${installationId} differs from this Relay's; keeping ${config.installationId}`
+        "Hearth's installation ID differs from this Relay's; keeping this Relay's"
       )
       return
     }
@@ -150,7 +150,7 @@ export const adoptInstallationId = Effect.fn("Relay.installation.adopt")(
     }
     yield* state.setMetadata(INSTALLATION_ID_METADATA_KEY, installationId)
     config.installationId = installationId
-    yield* Effect.logInfo(`Saved installation ID ${installationId} from Hearth`)
+    yield* Effect.logInfo("Saved the installation ID from Hearth")
   },
   (effect) => adoption.withPermit(effect)
 )
@@ -229,8 +229,8 @@ export const replaceInstallationId = Effect.fn("Relay.installation.replace")(
     config.installationId = input.installationId
     yield* Effect.logInfo(
       previous
-        ? `Hearth replaced this Relay's installation ID ${previous} with ${input.installationId}`
-        : `Saved installation ID ${input.installationId} from Hearth`
+        ? "Hearth replaced this Relay's installation ID"
+        : "Saved the installation ID from Hearth"
     )
     return { installationId: input.installationId }
   },

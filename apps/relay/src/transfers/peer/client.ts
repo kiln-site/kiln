@@ -63,7 +63,6 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
     yield* Effect.annotateCurrentSpan({
       "kiln.transfer.id": input.transferId,
       "kiln.transfer.offset": input.offset,
-      "url.full": input.endpoint.url,
     })
     const url = yield* Effect.try({
       try: () =>
@@ -84,6 +83,8 @@ export const fetchArtifactRange = Effect.fn("RelayTransfer.fetchRange")(
         retryable: false,
       })
     }
+    // Only the scheme: the address names the source Relay's host.
+    yield* Effect.annotateCurrentSpan("url.scheme", url.protocol.slice(0, -1))
     const traceparent = yield* currentTraceparent
     if (traceparent) url.searchParams.set("traceparent", traceparent)
     const range = `bytes=${input.offset}-`

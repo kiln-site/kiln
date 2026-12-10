@@ -920,7 +920,9 @@ const ensureService = Effect.fnUntraced(function* (
           ...service,
           image: existing.Config.Image,
         })
-        yield* Effect.logInfo(`Recreated ${service.name} with its new settings`)
+        yield* Effect.logInfo(
+          `Recreated ${serviceRole(service)} with its new settings`
+        )
         return null
       }
       if (!existing.State.Running && !existing.State.Restarting) {
@@ -938,9 +940,14 @@ function createAndStart(engine: DockerEngine, spec: ContainerSpec) {
     Effect.tap((created) =>
       engine.startContainer(created.Id, { timeout: 120_000 })
     ),
-    Effect.tap(() => Effect.logInfo(`Started ${spec.name}`))
+    Effect.tap(() => Effect.logInfo(`Started ${serviceRole(spec)}`))
   )
 }
+
+// The service's fixed role, for logs: its container name carries the
+// operator's resource namespace.
+const serviceRole = (spec: ContainerSpec) =>
+  spec.labels?.[PLATFORM_ROLE_LABEL] ?? "a platform service"
 
 const stopForMaintenance = Effect.fnUntraced(function* (
   engine: DockerEngine,
@@ -2237,7 +2244,7 @@ export const startPlatform = Effect.fn("Relay.platform.start")(function* (
         return created
       })
     )
-    yield* Effect.logInfo(`Installing Kiln ${state.installationId}`)
+    yield* Effect.logInfo("Installing Kiln")
   } else if (input.saveInputs) {
     const next = withPlatformInputs(state, inputs, config)
     if (next !== state) {

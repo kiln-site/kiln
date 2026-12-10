@@ -92,8 +92,12 @@ as it forwards them.
 - `kiln.installation_id`, a random ID made once per installation
   (`apps/web/src/effect/installation.ts`). A Relay reports the one Hearth
   gives it from its next start. It links signals from one installation and
-  says nothing about who runs it. An ID set with `KILN_INSTALLATION_ID` is
-  sent as it is, so don't put a name or address in it;
+  says nothing about who runs it. An ID set with `KILN_INSTALLATION_ID`,
+  which may name its owner or host, is never sent as it is: unless it's a
+  random UUID itself, it's sent as `sha256:` and the first 32 hex digits of
+  its SHA-256 hash, a one-way pseudonym that still links the installation's
+  signals (`telemetryInstallationId` in `packages/telemetry`). A guessable ID
+  can still be confirmed by hashing a guess, so a random one is best;
 - `deployment.environment.name`: `production` for released images,
   `development` for a stack run from source, and `test` under the test
   runner. A value in `OTEL_RESOURCE_ATTRIBUTES` wins, so set it there to label
@@ -115,7 +119,9 @@ as it forwards them.
 
 Unexpected errors are error logs carrying `exception.type`,
 `exception.message`, `exception.stacktrace`, and an `error.fingerprint` that
-groups occurrences, with `kiln.operation` naming what failed. Expected
+groups occurrences, with `kiln.operation` naming what failed. A browser's
+also carry `kiln.page.route`, the route template of the page it happened on,
+such as `/_app/server/$serverId/files`, never the page's path. Expected
 outcomes, such as a failed sign-in, aren't reported.
 
 ### Traces
@@ -124,7 +130,9 @@ Spans of Kiln's operations: server functions, Relay requests, operations and
 their lanes, backups, transfers, and the browser actions that start them,
 with their durations, outcomes, and IDs. A share is kept, 5% by default
 (`OTEL_TRACES_SAMPLER_ARG`), decided per trace, so a browser action, Hearth's
-work for it, and the Relay's are kept or dropped together.
+work for it, and the Relay's are kept or dropped together. Browsers' traces
+are kept at the same share: Hearth decides by trace ID as it forwards them,
+and tells the page the share so the Relay's half matches.
 
 ### Metrics
 
@@ -230,7 +238,12 @@ Kiln doesn't intentionally send names, email addresses, hostnames, domains,
 IP addresses, file paths, environment or setting values, names people choose
 (apart from a Relay's name, `kiln.relay.name`), custom Brick names, file
 contents, console output, or other free text. What it adds itself is counts,
-enums, versions, booleans, IDs, and sizes in buckets.
+enums, versions, booleans, IDs, and sizes in buckets. Logs name a Relay
+connection by its Relay and session IDs, never an address; a platform
+service by its role (`hearth`, `database`, or `cache`), never its container
+name; and a page by its route, never its path. A Relay transfer's span
+names the source's scheme, not its address, and an App deployment's names
+its commit, not its repository.
 
 Error messages, stack traces, and span attributes come from the code that
 failed and can sometimes include an identifier, such as a path or an

@@ -123,11 +123,9 @@ export function handleRelayControlUpgrade(
   }
   // Which way the connection came in, for its session's logs: through
   // Cloudflare, which data centre and request.
-  const ingress: RelayControlIngress = {
-    ...cloudflareRayAttributes(request.headers["cf-ray"]),
-    "client.address": clientAddress,
-    "network.peer.address": peerAddress,
-  }
+  const ingress: RelayControlIngress = cloudflareRayAttributes(
+    request.headers["cf-ray"]
+  )
   server.handleUpgrade(request, socket, head, (webSocket) =>
     greet(webSocket, ingress)
   )

@@ -46,6 +46,19 @@ interface BrowserTelemetry {
 const noopSpan: BrowserSpan = { setAttribute: () => {}, end: () => {} }
 const spans = new WeakMap<BrowserSpan, Tracer.Span>()
 let telemetry: BrowserTelemetry | undefined
+// The route template of the page shown, such as
+// `/_app/server/$serverId/files`, once the router has hydrated.
+let currentRoute: () => string | undefined = () => undefined
+
+/**
+ * Names the page an error happened on by its route, never its path, which
+ * holds IDs and, on Files pages, a file's path.
+ */
+export function trackBrowserRoute(router: {
+  readonly state: { readonly matches: ReadonlyArray<{ routeId: string }> }
+}): void {
+  currentRoute = () => router.state.matches.at(-1)?.routeId
+}
 
 export function runBrowserEffect<A, E>(
   effect: Effect.Effect<A, E>,
@@ -123,7 +136,7 @@ export function reportBrowserError(
   telemetry?.runtime.runFork(
     logExceptionDetails(describeException(cause), {
       ...context,
-      attributes: { ...context?.attributes, "url.path": location.pathname },
+      attributes: { ...context?.attributes, "kiln.page.route": currentRoute() },
     })
   )
 }

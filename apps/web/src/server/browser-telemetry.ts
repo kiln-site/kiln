@@ -1,4 +1,8 @@
-import { deploymentEnvironment, otlpTarget } from "@workspace/telemetry"
+import {
+  deploymentEnvironment,
+  otlpTarget,
+  telemetryInstallationId,
+} from "@workspace/telemetry"
 import type { OtlpTarget } from "@workspace/telemetry"
 import { Effect, Option } from "effect"
 import { z } from "zod"
@@ -124,7 +128,7 @@ export async function forwardBrowserTelemetry(
         ? [
             {
               key: "kiln.installation_id",
-              value: { stringValue: installationId },
+              value: { stringValue: telemetryInstallationId(installationId) },
             },
           ]
         : []),
@@ -192,11 +196,13 @@ export async function forwardBrowserTelemetry(
   return status(204)
 }
 
-/** The share of browser traces Hearth forwards. */
-export function browserTraceSampleRatio(_target: OtlpTarget): number {
-  // Temporarily keeps every browser trace to baseline instance page opens in
-  // production; restore `_target.sampleRatio` once that is done.
-  return 1
+/**
+ * The share of browser traces Hearth forwards: the one it keeps of its own
+ * (`OTEL_TRACES_SAMPLER_ARG`), so a browser action and the work it starts
+ * are sampled alike.
+ */
+export function browserTraceSampleRatio(target: OtlpTarget): number {
+  return target.sampleRatio
 }
 
 function status(code: number): Response {
