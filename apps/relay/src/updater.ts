@@ -17,6 +17,8 @@ const docker = new DockerEngine("/var/run/docker.sock")
 interface UpdateOperation {
   batchId?: string
   component: "hearth" | "relay"
+  // Counted once it finishes (system-updates.ts); kept as it was written.
+  countable?: boolean
   error: string | null
   phase?: string
   finishedAt: string | null
@@ -24,6 +26,8 @@ interface UpdateOperation {
   installationId?: string
   previousImage: string
   requestedImage: string
+  // The target was put back as it was after its replacement failed.
+  rolledBack?: boolean
   startedAt: string
   status: "failed" | "running" | "succeeded"
   targetContainer: string
@@ -88,6 +92,11 @@ const runRecordedOperationEffect = Effect.fn(
         ...operation,
         error: cause.message,
         finishedAt: new Date().toISOString(),
+        // The replacement failed and its rollback put everything back
+        // (update-container.ts); earlier failures changed nothing.
+        ...(cause.phase === "replace" && cause.rollbackFailures.length === 0
+          ? { rolledBack: true }
+          : {}),
         status: "failed",
       }).pipe(
         Effect.andThen(
@@ -175,7 +184,7 @@ function readOperationEffect(id: string) {
       Effect.try({
         try: () => {
           const decoded: unknown = JSON.parse(text)
-          if (!isUpdateOperation(decoded)) {
+          if (!isUpdateOperation(decoded) || decoded.id !== id) {
             throw new Error("Invalid update operation")
           }
           return decoded
@@ -280,6 +289,7 @@ function isUpdateOperation(value: unknown): value is UpdateOperation {
     isRecord(value) &&
     optionalString(value.batchId) &&
     (value.component === "hearth" || value.component === "relay") &&
+    (value.countable === undefined || typeof value.countable === "boolean") &&
     (value.error === null || typeof value.error === "string") &&
     optionalString(value.phase) &&
     (value.finishedAt === null || typeof value.finishedAt === "string") &&
@@ -287,6 +297,7 @@ function isUpdateOperation(value: unknown): value is UpdateOperation {
     optionalString(value.installationId) &&
     typeof value.previousImage === "string" &&
     typeof value.requestedImage === "string" &&
+    (value.rolledBack === undefined || typeof value.rolledBack === "boolean") &&
     typeof value.startedAt === "string" &&
     (value.status === "failed" ||
       value.status === "running" ||

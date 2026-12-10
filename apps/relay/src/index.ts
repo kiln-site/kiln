@@ -238,6 +238,7 @@ import { restoreForHearth, restorePlatform } from "./platform-restore.js"
 import { readRestoreOutcome } from "./restore-outcome.js"
 import { FilesystemDriver, type FileRoot } from "./files.js"
 import { HostFiles } from "./host-files.js"
+import { reportHostInfo } from "./host-info.js"
 import { HostPackages } from "./host-packages.js"
 import { SecurityInventory } from "./security-inventory.js"
 import {
@@ -1877,6 +1878,16 @@ const containerEventsFiber = forkRelayEffect(
   "relay.container.events",
   watchContainerEvents(() => config.nodeId, relayEngine, config)
 )
+// What kind of machine the node is, for its metrics.
+const hostInfoFiber = forkRelayEffect(
+  "relay.host.info",
+  reportHostInfo(
+    () => config.nodeId,
+    relayEngine,
+    config,
+    systemUpdates.ownUpdateChannel()
+  )
+)
 let startingSftpServer: Awaited<ReturnType<typeof attachSftpServer>> | null =
   null
 let healthServer: HttpServer | null = null
@@ -1925,6 +1936,7 @@ const sftpServer = await Effect.runPromise(
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
         containerEventsFiber.interruptUnsafe()
+        hostInfoFiber.interruptUnsafe()
         workloadSliceFiber.interruptUnsafe()
         operationPruneFiber.interruptUnsafe()
         backupFiber.interruptUnsafe()
@@ -2295,6 +2307,7 @@ function shutdownRelay(signal: NodeJS.Signals): Promise<void> {
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
         containerEventsFiber.interruptUnsafe()
+        hostInfoFiber.interruptUnsafe()
         workloadSliceFiber.interruptUnsafe()
         operationPruneFiber.interruptUnsafe()
         tlsRefreshFiber.interruptUnsafe()

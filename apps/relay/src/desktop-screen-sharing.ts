@@ -15,6 +15,7 @@ import { DockerEngine } from "./docker-engine.js"
 import { carryScaledScreen } from "./desktop-screen-scaling.js"
 import { DesktopVideo } from "./desktop-video.js"
 import { recoverPromise } from "./effect/promise.js"
+import { dockerRunsOnMac } from "./host-info.js"
 import type { HostShell } from "./host-shell.js"
 import type { OperationLanes } from "./operation-lanes.js"
 import { MAC_HOST_SCRIPT, parseMacHost } from "./mac-host.js"
@@ -151,21 +152,4 @@ export class ScreenSharingDesktop implements DesktopBackend {
       })
     })
   }
-}
-
-// Docker reports the VM it runs in, and says what runs it. Only the Mac's
-// Docker runs on a Mac: OrbStack is Mac-only, and Docker Desktop's label names
-// its socket under the Mac's /Users.
-function dockerRunsOnMac(info: {
-  readonly Labels?: ReadonlyArray<string> | null
-  readonly OperatingSystem?: string
-}): boolean {
-  const name = info.OperatingSystem?.trim()
-  if (name === "OrbStack") return true
-  return (
-    name === "Docker Desktop" &&
-    (info.Labels ?? []).some((label) =>
-      label.startsWith("com.docker.desktop.address=unix:///Users/")
-    )
-  )
 }

@@ -229,7 +229,14 @@ interface Exchange {
 export class DockerEngine {
   constructor(readonly socketPath: string) {}
 
-  version(): Effect.Effect<{ readonly Version: string }, DockerEngineError> {
+  version(): Effect.Effect<
+    {
+      readonly Version: string
+      // Podman's compatible API names itself here, as "Podman Engine".
+      readonly Components?: ReadonlyArray<{ readonly Name?: string }> | null
+    },
+    DockerEngineError
+  > {
     return this.#json({ method: "GET", path: "/version" })
   }
 
@@ -240,7 +247,14 @@ export class DockerEngine {
       readonly CgroupVersion?: string
       readonly KernelVersion?: string
       readonly Labels?: ReadonlyArray<string> | null
+      // The host's memory in bytes and its CPUs, or its VM's under Docker
+      // Desktop and the like.
+      readonly MemTotal?: number
+      readonly NCPU?: number
+      // The host's /etc/os-release PRETTY_NAME and VERSION_ID.
       readonly OperatingSystem?: string
+      readonly OSType?: string
+      readonly OSVersion?: string
       readonly SecurityOptions?: ReadonlyArray<string> | null
       readonly ServerVersion?: string
     },

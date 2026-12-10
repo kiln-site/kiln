@@ -524,6 +524,28 @@ kernel 4.20 or later with it enabled (Debian also needs `psi=1` on the kernel
 command line); without it the pressure metric is absent. Counters start from
 the Relay's first sample, so a restart loses at most one interval.
 
+### Host info
+
+`relay.host.info` says what kind of machine the node is, so Kiln's
+maintainers know what to support. It reads 1, and its attributes carry the
+rest. The Relay reports it when it starts, again every hour, and a minute
+after a start Docker didn't answer. Docker answers for the host, which a
+Relay in a container can't see for itself, and the telemetry layer is built
+before the Relay asks Docker anything, so these are a gauge's attributes,
+not resource attributes. When one changes while the Relay runs, the series
+it replaces reads 0.
+
+| Attribute                                                                             | Meaning                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `os.type`, `host.arch`                                                                | The kernel containers run on (`linux`, `windows`) and the CPU architecture, in OpenTelemetry's values (`amd64`, `arm64`, ...).                                          |
+| `os.name`, `os.version`                                                               | The host's distribution, by its os-release ID (`ubuntu`, `debian`, ..., `other`), and its version ID. Absent under Docker Desktop and OrbStack, whose VM it would name. |
+| `relay.host.platform`                                                                 | The machine under Docker: `linux`, `macos`, `windows`, or `unknown`.                                                                                                    |
+| `relay.host.kernel.version`, `relay.host.cgroup.version`                              | The kernel's major and minor version, and cgroup v1 or v2.                                                                                                              |
+| `relay.host.docker.version`, `relay.host.docker.flavor`, `relay.host.docker.rootless` | Docker's version; `docker_desktop`, `orbstack`, `rancher_desktop`, `podman`, `wsl2` (an engine inside WSL2), or `engine`; and whether it runs rootless.                 |
+| `relay.host.cpu.count`, `relay.host.memory.size`                                      | CPUs (`1`, `2-3`, `4-7`, ... `64+`) and memory in GiB (`<2`, `2-4`, `4-8`, ... `64+`), as Docker sees them.                                                             |
+| `relay.mode`, `relay.host.files_mounted`                                              | `node` or `platform`, and whether the host's files are mounted (see [Host access](#host-access)).                                                                       |
+| `relay.update.channel`                                                                | The tag the Relay's own container follows: `latest`, `latest-nightly`, `pinned` (this distribution's image at a version or digest), `external`, or `unknown`.           |
+
 ## Hearth's process metrics
 
 With the same `OTEL_METRICS_EXPORTER=otlp`, Hearth reports its own process
