@@ -463,9 +463,10 @@ kiln limits <app-id> --service web --memory 1GiB
 `kiln power <id> <action> --wait [--timeout 10m]` waits until it took
 effect: `start` and `restart` until a run that started after the request is
 running, `stop` and `kill` until stopped. It exits as `kiln wait` does
-(below), and `--json` adds the reached `status` to the answer. `--timeout`
-counts from the start: if Hearth can't say what the instance is doing
-before it runs out, the action isn't sent and it exits 6. Prefer it to
+(below), and `--json` adds the reached `status` to the answer. `--timeout` counts from the start, asking for the change included: if
+Hearth can't say what the instance is doing before it runs out, the action
+isn't sent, and if it doesn't answer the request in time, it exits 6 saying
+the action may still happen. Prefer it to
 `power` followed by `wait`, which can return at once on the state from
 before the request.
 
@@ -556,7 +557,7 @@ such as `10:42:07  starting: Waiting for readiness`, and `--json` prints each
 status as one JSON line. A status is `{ kind, id, name, state, reason,
 desiredState?, startedAt?, readyAt?, deployment?, containers? }`; `state` is
 null while its Relay can't say. Both work for every kind but a tunnel
-(follow a gateway).
+(follow a gateway); a gateway is read from its own Relay.
 
 ## Create a game server
 
@@ -590,7 +591,8 @@ Limits more than the Relay can assign are refused up front
 `kiln relay info <relay-id>` first. Provisioning goes on after `create`
 answers: `kiln wait <id>` tells whether it came up, exiting 1 with the
 reason if it failed. A game server whose creation failed can only be
-deleted: every other change answers `creation_failed`, naming the
+deleted: `power`, `deploy`, `rename`, `limits`, `server startup`,
+`console`, `logs`, `files` and SFTP answer `creation_failed`, naming the
 `kiln delete <id> --confirm <name> --no-backup` command, which asks for the
 account password.
 
@@ -1204,15 +1206,17 @@ kiln files chmod <id> 755 start.sh
   without `--recursive` (`-r`). Every path is checked first, so one missing
   path or non-empty folder deletes nothing. The files' top folder (`.`) is
   always refused. It needs `instance.files.delete`; `mkdir` and `move`
-  need `instance.files.write` (`relay.files.write` for a Relay's volume),
-  and `chmod` needs `instance.sftp.connect` and `instance.files.chmod`.
+  need `instance.files.write`, and `chmod` needs `instance.sftp.connect` and `instance.files.chmod`.
 - `mkdir` makes the folders above it too, and an existing folder is fine.
 - `move` also renames. `<to>` must not exist yet; one ending in `/` moves
   the file into that folder under its own name. Folders it goes in are made.
 - `chmod` takes an octal mode (`755`, `0644`) for one or more paths, not
   recursively, and only for a game server (over SFTP).
-- `delete`, `mkdir` and `move` take `--volume` as `list` does, and paths
-  stay relative to the volume. An App's volume is refused (`conflict`,
+- `delete`, `mkdir` and `move` take `--volume` for one of an App's volumes,
+  by the App's ID, and paths stay relative to the volume. A Relay's volume
+  is only read here: changing one through its Relay's ID is refused
+  (`invalid_request`), so name it among an App that uses it. An App's volume
+  is refused (`conflict`,
   retryable) until its Relay knows which volumes the App uses, as just
   after it reconnects. Each answers with what it did, and `--json`
   with the paths (`{ paths }`, `{ path }`, `{ from, to }`, `{ mode, paths }`).
@@ -1289,7 +1293,9 @@ so make the pattern specific to the reply.
   (default 2s).
 - `--until <regex>`: stop at the first matching line, which is printed. With
   it, quiet doesn't end the wait unless `--quiet-for` is given too.
-- `--timeout <duration>`: stop regardless (default 30s).
+- `--timeout <duration>`: stop regardless (default 30s), counting from
+  before the console opens: one that doesn't open in time exits 6 without
+  sending the command.
 
 Any of these turns waiting on. Durations are `500ms`, `30s`, `5m`, `1h`, or
 seconds alone, up to 24h. `--json` answers once at the end, `{ command,

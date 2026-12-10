@@ -158,7 +158,10 @@ Deleting, moving and making folders (`POST /instances/:id/files/delete`,
 `/files/move` and `/files/folders`) name a volume in their JSON body
 instead, beside what they change, as in
 `{ "paths": ["cache"], "recursive": true, "volume": "data" }`; writing a
-file stays with an instance's own files. A volume named among an App's is
+file stays with an instance's own files. Only an App's volume is changed,
+opened as the volume itself under the App's volume lanes; a Relay's opens in
+its host files, which a link left in the volume could lead out of, so it is
+read and never changed here. A volume named among an App's is
 refused (`409`, retryable) while its Relay doesn't yet know which volumes
 the App uses, so a name can't land on another volume. The files' top
 folder, which in a volume is the volume itself, is refused to every
