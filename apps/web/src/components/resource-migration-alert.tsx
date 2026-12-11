@@ -151,7 +151,7 @@ function FailedMigration({
           {sentence(migration.error ?? "It stopped for an unknown reason")}{" "}
           {migration.step === "finish"
             ? `Its copy, ${migration.destination.name}, was already made on ${there} and is kept: check it before trying again, or delete it.`
-            : `Kiln removes what it made on ${there} and leaves this ${subject} as it was, running again if it was. Anything it couldn't undo is named above.`}
+            : `Kiln removes what it made on ${there} and leaves this ${subject} as it was, running again if it was.`}
         </p>
         {canRetry ? (
           <div className="mt-3 flex flex-wrap gap-2">

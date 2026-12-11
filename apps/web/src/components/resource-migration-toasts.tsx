@@ -15,11 +15,9 @@ const dismissedStorageKey = "kiln.resourceMigrationToasts.dismissed"
 
 /**
  * A progress toast for each of the person's game server copies while it
- * runs, which they can close or use to cancel it. One watched here to its
- * end turns into how it ended: a failure stays, with its reason, until it's
- * closed. How a copy ended also arrives as a notification, and a failure
- * stays on the copied resource's Info page, so a closed toast or tab misses
- * nothing.
+ * runs, which they can close or use to cancel it. How a copy ended arrives
+ * as a notification, and a failure stays, with its reason, on the copied
+ * resource's Info page, so a closed toast or tab misses nothing.
  */
 export const ResourceMigrationToasts = React.memo(
   function ResourceMigrationToasts() {
@@ -51,9 +49,7 @@ export const ResourceMigrationToasts = React.memo(
         const running =
           migration.state === "running" || migration.state === "cancelling"
         if (!running || closed.has(migration.id)) {
-          if (!shown.current.delete(migration.id)) continue
-          if (running) dismissToast(toastId)
-          else showEnded(toastId, migration)
+          if (shown.current.delete(migration.id)) dismissToast(toastId)
           continue
         }
         shown.current.add(migration.id)
@@ -82,40 +78,6 @@ export const ResourceMigrationToasts = React.memo(
     return null
   }
 )
-
-// The toast of a copy that ended while it was shown, in its place.
-function showEnded(toastId: string, migration: ResourceMigrationView) {
-  const name = migration.source.name
-  const moving = migration.mode === "migrate"
-  switch (migration.state) {
-    case "failed":
-      // In the progress toast's place, which its Cancel mustn't outlive.
-      showToast({
-        action: undefined,
-        description: migration.error ?? "It stopped for an unknown reason.",
-        dismissible: true,
-        duration: Number.POSITIVE_INFINITY,
-        id: toastId,
-        message: moving
-          ? `Couldn't move ${name}`
-          : `Couldn't duplicate ${name}`,
-        type: "error",
-      })
-      return
-    case "completed":
-      showToast({
-        action: undefined,
-        description: undefined,
-        duration: 6_000,
-        id: toastId,
-        message: moving ? `Moved ${name}` : `Duplicated ${name}`,
-        type: "success",
-      })
-      return
-    default:
-      dismissToast(toastId)
-  }
-}
 
 function migrationToastId(id: string) {
   return `resource-migration:${id}`
