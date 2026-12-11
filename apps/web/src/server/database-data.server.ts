@@ -1,5 +1,7 @@
 import { databaseEngineSupportsBrowsing } from "@workspace/contracts"
 
+import { InvalidRequestError } from "@/effect/errors"
+
 import { sendsCredentials } from "@/server/database-dumps.server"
 import {
   authorizedDatabase,
@@ -59,7 +61,10 @@ async function managedDatabaseDataRequest(
   const relay = await requiredRelay(data.relayId)
   const credential = await requiredCredential(data.relayId, data.databaseId)
   if (!databaseEngineSupportsBrowsing(credential.engine)) {
-    throw new Error("This database engine can't be browsed as tables")
+    throw new InvalidRequestError({
+      message:
+        "Only MySQL, MariaDB and PostgreSQL databases can be browsed or queried as tables",
+    })
   }
   return databaseRpc(
     relay,

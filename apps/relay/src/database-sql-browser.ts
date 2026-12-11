@@ -623,6 +623,9 @@ interface Dialect {
   // Matches a column's text form against a LIKE pattern, case-insensitively.
   searchCondition(column: string, placeholder: string): string
   begin(readOnly: boolean): string
+  // Makes every later transaction on the connection read-only, including
+  // the one MySQL starts after DDL or a COMMIT ends the first.
+  readOnlySession: string
 }
 
 const postgresDialect: Dialect = {
@@ -632,6 +635,7 @@ const postgresDialect: Dialect = {
   searchCondition: (column, placeholder) =>
     `${column}::text ILIKE ${placeholder}`,
   begin: (readOnly) => (readOnly ? "BEGIN READ ONLY" : "BEGIN"),
+  readOnlySession: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
 }
 
 const mysqlDialect: Dialect = {
@@ -642,6 +646,7 @@ const mysqlDialect: Dialect = {
     `CAST(${column} AS CHAR) LIKE ${placeholder}`,
   begin: (readOnly) =>
     readOnly ? "START TRANSACTION READ ONLY" : "START TRANSACTION",
+  readOnlySession: "SET SESSION TRANSACTION READ ONLY",
 }
 
 const mariadbDialect: Dialect = { ...mysqlDialect, engine: "mariadb" }
@@ -898,6 +903,10 @@ async function query(
   writable: boolean
 ): Promise<DatabaseQueryResult> {
   const started = performance.now()
+  // A read-only run stays read-only past its own transaction: MySQL and
+  // MariaDB commit at once on DDL, and SQL can end the transaction itself.
+  // The connection is this run's alone.
+  if (!writable) await session.execute(session.dialect.readOnlySession)
   // Each run is one transaction.
   await session.execute(session.dialect.begin(!writable))
   const result = await session.script(input.sql, input.maxRows)

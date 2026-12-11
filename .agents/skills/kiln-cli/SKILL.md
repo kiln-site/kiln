@@ -1572,15 +1572,15 @@ kiln database query <database-id> --json "SELECT COUNT(*) AS n FROM users"
 
 The SQL is the argument, or `--file <path>` (`-` for standard input), not
 both, up to 100,000 characters. Several statements separated by semicolons
-run in order as one transaction. Without `--write` it is a read-only
-transaction, rolled back after, as the console runs with Allow writes off:
-the database refuses a change, and the hint says to pass `--write`. With
-`--write` it is committed when every statement succeeds, and rolled back
-when one fails. Don't put your own `BEGIN`, `START TRANSACTION`, `COMMIT` or
-`ROLLBACK` in it, which ends that transaction early; MySQL and
-MariaDB commit at once on DDL (`CREATE`, `ALTER`, `DROP TABLE`) even
-without `--write`. A run stops after 25 seconds. Redis and Valkey can't be
-queried.
+run in order as one transaction. Without `--write` the connection is
+read-only and the transaction is rolled back after, as the console runs with
+Allow writes off: the database refuses any change, DDL (`CREATE`, `ALTER`,
+`DROP TABLE`) included, and the hint says to pass `--write`. With `--write`
+it is committed when every statement succeeds, and rolled back when one
+fails; there, don't put your own `BEGIN`, `START TRANSACTION`, `COMMIT` or
+`ROLLBACK` in it, which ends that transaction early, and MySQL and MariaDB
+commit DDL at once, so a later failure doesn't undo it. A run stops after
+25 seconds. Redis and Valkey can't be queried (`invalid_request`).
 
 A person sees a table of the last statement's rows, at most 1,000 (`NULL`
 for null, `<blob 12 B>` for bytes), then a line with the row count, the
@@ -1596,7 +1596,7 @@ write in a read-only run, its own message is the error, verbatim
 (`invalid_request`, exit 1), and nothing was committed. A database that
 isn't running is `conflict`, as is a run that timed out. It needs the
 database's `database.data.write` (Edit database tables) even without
-`--write`, since SQL can leave a read-only transaction, and a full-access
+`--write`, since SQL can switch its own connection back to writing, and a full-access
 credential: a CLI linked read-only is refused (`forbidden`) before
 anything is sent. An ID of another kind is refused (`invalid_request`).
 There is no interactive shell; run one statement or script per command.
