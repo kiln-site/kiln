@@ -4,10 +4,13 @@
  * person asking (docker-cleanup.ts). An image any container uses, even a
  * stopped one or a person's own, is never removed.
  */
+import { Result } from "effect"
+
 import type {
   DockerContainerSummary,
   DockerImageSummary,
 } from "./docker-engine.js"
+import { parseImageReference } from "./docker-reference.js"
 import type {
   RelayAppDeploymentImage,
   RelayDockerImageRecord,
@@ -242,7 +245,17 @@ function matches(
 }
 
 function tagged(image: DockerImageSummary): boolean {
-  return (image.RepoTags ?? []).some((tag) => tag !== "<none>:<none>")
+  // Only a digest without a tag can be ignored. Keep unrecognized
+  // references and bare names (implicit :latest) on the safe side.
+  return (image.RepoTags ?? []).some((reference) => {
+    if (reference === "<none>:<none>") return false
+    const parsed = Result.try(() => parseImageReference(reference))
+    return (
+      Result.isFailure(parsed) ||
+      parsed.success.digest === undefined ||
+      parsed.success.tag !== undefined
+    )
+  })
 }
 
 /** What removing an image would free, leaving out layers others share. */
