@@ -172,7 +172,7 @@ export interface DockerImageSummary {
   readonly Labels?: Readonly<Record<string, string>> | null
   // Seconds since the epoch.
   readonly Created?: number
-  // Tags pointing at it; none, or `<none>:<none>`, once every tag moved on.
+  // Docker may also list digest-only pulls here, even after every tag moved on.
   readonly RepoTags?: ReadonlyArray<string> | null
   readonly RepoDigests?: ReadonlyArray<string> | null
   readonly Size?: number
