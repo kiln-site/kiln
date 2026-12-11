@@ -7,6 +7,7 @@ import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth } from "../api.js"
+import { commandError, exitCodes } from "../errors.js"
 import { noun } from "../kinds.js"
 import { answer, line, table, tableOr } from "../output.js"
 
@@ -117,21 +118,57 @@ const sourcesList = Command.make(
 
 const isSourceId = Schema.is(CliSourceId)
 
+// The source a command reads through when it names none: as Hearth picks
+// for `kiln apps create --repo`, the caller's own one that can read
+// repositories. With none, or several, the person names one.
+const onlyUsableSource = Effect.gen(function* () {
+  const { api } = yield* Hearth
+  const { sources: listed } = yield* api.sources.list()
+  const usable = listed.filter((source) => source.usable && source.mine)
+  const [only] = usable
+  if (only && usable.length === 1) return only.id
+  if (only === undefined) {
+    return yield* commandError({
+      code: "not_found",
+      message: "No GitHub source of yours can read repositories.",
+      hint: "Add one under Sources in Hearth, or name another's with its ID from `kiln sources list`.",
+    })
+  }
+  return yield* commandError({
+    code: "invalid_arguments",
+    exitCode: exitCodes.usage,
+    message: `${usable.length} GitHub sources of yours can read repositories; name the one to read through.`,
+    hint: [
+      "Run one of:",
+      ...usable.map(
+        (source) =>
+          `  kiln sources repos ${source.id}  (${source.account ?? "-"})`
+      ),
+    ].join("\n"),
+  })
+})
+
 const repositories = Command.make(
   "repos",
   {
     id: Argument.String("source-id").pipe(
-      Argument.withDescription("The source's ID"),
+      Argument.withDescription(
+        "The source's ID; your one usable source when left out"
+      ),
       Argument.filter(
         isSourceId,
         () => "a source's ID. Run `kiln sources list` to find it"
-      )
+      ),
+      Argument.optional
     ),
   },
   asking(({ id }) =>
     Effect.gen(function* () {
       const { api } = yield* Hearth
-      const found = yield* api.sources.repositories({ params: { id } })
+      const source = Option.isSome(id) ? id.value : yield* onlyUsableSource
+      const found = yield* api.sources.repositories({
+        params: { id: source },
+      })
       return answer(found, ({ repositories }) =>
         tableOr(
           "No repositories found.",

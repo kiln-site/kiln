@@ -1133,11 +1133,15 @@ export const CliBricks = Schema.Struct({
   bricks: Schema.Array(CliInstallableBrick),
 })
 
-/** A GitHub source, and whether it can read repositories now. */
+/**
+ * A GitHub source, whether it can read repositories now, and whether it is
+ * the caller's own: only one's own is used when a command names none.
+ */
 export const CliSource = Schema.Struct({
   id: Schema.String,
   account: Schema.NullOr(Schema.String),
   usable: Schema.Boolean,
+  mine: Schema.Boolean,
 })
 
 export const CliSources = Schema.Struct({ sources: Schema.Array(CliSource) })

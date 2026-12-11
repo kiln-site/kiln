@@ -992,15 +992,18 @@ const sources = HttpApiBuilder.group(CliApi, "sources", (handlers) =>
     .handle("list", () =>
       person.pipe(
         Effect.flatMap((user) =>
-          promiseEffect(() => getGitHubSourcesHandler(user))
+          promiseEffect(() => getGitHubSourcesHandler(user)).pipe(
+            Effect.map(({ sources: listed }) => ({
+              sources: listed.map(({ id, installation, ownerId }) => ({
+                id,
+                account: installation?.accountLogin ?? null,
+                usable: installation !== null && !installation.suspended,
+                // Whose it is, as a command that names no source picks.
+                mine: ownerId === user.id,
+              })),
+            }))
+          )
         ),
-        Effect.map(({ sources: listed }) => ({
-          sources: listed.map(({ id, installation }) => ({
-            id,
-            account: installation?.accountLogin ?? null,
-            usable: installation !== null && !installation.suspended,
-          })),
-        })),
         refusals
       )
     )
