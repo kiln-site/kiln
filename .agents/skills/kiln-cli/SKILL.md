@@ -1382,7 +1382,8 @@ again: fix the cause, then retry from the domain's status on its Network
 page in Hearth. When Let's Encrypt doesn't know Traefik's account
 (`accountDoesNotExist`), that retry restarts the Relay's Traefik, which
 registers a new account; the Relay never restarts it by itself, and its
-routes drop for a few seconds. OPTIONS shows a redirect's URL (`→ https://…`) and,
+routes, Hearth too when it's reached through that Traefik, drop for about ten
+seconds. OPTIONS shows a redirect's URL (`→ https://…`) and,
 written as the flags that set them, only the options that differ from a
 new route's: `label="…"`, `www=…`, `no-https-redirect`, `no-strip-prefix`
 (on a route with a path), `temporary`, `no-keep-path`. A redirect shows no

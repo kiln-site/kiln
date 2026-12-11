@@ -25,7 +25,7 @@ export function certificatePresentation(
   }
   if (certificate.waitingFor === "certificate" && certificate.failed) {
     const retry = certificate.accountRefused
-      ? "\nClick to restart its Relay's proxy, which registers a new account. The Relay's routes drop for a few seconds."
+      ? "\nClick to restart its Relay's proxy, which registers a new account. Everything the proxy serves, this panel too if it's reached through it, drops for about ten seconds."
       : "\nClick to retry."
     return {
       detail: `No certificate yet.${certificate.error ? `\n${certificate.error}` : ""}${canCheck ? retry : ""}`,
@@ -47,7 +47,20 @@ export function certificatePresentation(
 export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
   const { relayId, resourceId, resourceType } = resource
   const { isPending, mutate } = useMutation({
-    mutationFn: (hostname: string) =>
+    // One refused for its account restarts the Relay's proxy, which may be
+    // what this request reaches Hearth through: it's said before it's sent,
+    // since the answer may never come.
+    onMutate: ({ accountRefused, hostname }) => {
+      if (accountRefused) {
+        showToast({
+          description:
+            "It registers a new account and asks again. What it serves drops for about ten seconds.",
+          message: `Restarting the proxy for ${hostname}`,
+          type: "info",
+        })
+      }
+    },
+    mutationFn: ({ hostname }: { accountRefused: boolean; hostname: string }) =>
       checkWebCertificate({
         data:
           resourceType === "app"
@@ -56,13 +69,23 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
               ? { hostname, relayId, resourceId, resourceType }
               : { hostname, relayId, resourceId, resourceType },
       }),
-    onError: (cause, hostname) =>
-      showToast({
-        description: cause instanceof Error ? cause.message : String(cause),
-        message: `Couldn't check ${hostname}`,
-        type: "error",
-      }),
-    onSuccess: ({ asked, certificate, restarted }, hostname) =>
+    onError: (cause, { accountRefused, hostname }) =>
+      showToast(
+        accountRefused
+          ? {
+              description:
+                "Restarting the proxy can cut this request off. Its status shows whether it worked in a minute.",
+              message: `No answer about ${hostname} yet`,
+              type: "info",
+            }
+          : {
+              description:
+                cause instanceof Error ? cause.message : String(cause),
+              message: `Couldn't check ${hostname}`,
+              type: "error",
+            }
+      ),
+    onSuccess: ({ asked, certificate }, { hostname }) =>
       showToast(
         certificate === null
           ? { message: `${hostname} has its certificate`, type: "success" }
@@ -70,12 +93,6 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
             ? { message: `${hostname} doesn't resolve yet`, type: "warning" }
             : asked
               ? {
-                  ...(restarted
-                    ? {
-                        description:
-                          "Restarted its Relay's proxy, which registers a new account.",
-                      }
-                    : {}),
                   message: `Asked Let's Encrypt for ${hostname}'s certificate`,
                   type: "info",
                 }
@@ -87,7 +104,12 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
                 }
       ),
   })
-  return { check: mutate, checking: isPending }
+  const check = React.useCallback(
+    (hostname: string, accountRefused: boolean) =>
+      mutate({ accountRefused, hostname }),
+    [mutate]
+  )
+  return { check, checking: isPending }
 }
 
 /** The status of one hostname's certificate, which checks again when clicked. */
@@ -107,7 +129,9 @@ export const CertificateStatus = React.memo(function CertificateStatus({
     <StatusIndicator
       busy={checking}
       status={certificatePresentation(certificate, canChange)}
-      onActivate={canChange ? () => check(hostname) : undefined}
+      onActivate={
+        canChange ? () => check(hostname, certificate.accountRefused) : undefined
+      }
     />
   )
 })

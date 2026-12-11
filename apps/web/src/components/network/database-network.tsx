@@ -307,7 +307,8 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
   const checkRow = React.useCallback(
     (rowId: string) => {
       const found = latest.current.checks.get(rowId)
-      if (found?.kind === "certificate") checkCertificate(found.hostname)
+      if (found?.kind === "certificate")
+        checkCertificate(found.hostname, found.accountRefused)
       else if (found?.kind === "adopt") setAdopting(found.hostname)
     },
     [checkCertificate]
