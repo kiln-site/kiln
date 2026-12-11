@@ -10,8 +10,9 @@ it("removes old Kiln images listed by digest in RepoTags while preserving pins a
     Labels: { "io.kiln.component": "relay" },
     RepoTags,
   })
-  const owned = [
-    image("old", pull("a")),
+  // Docker lists the same pull in both fields. The update named it by digest.
+  const old = { ...image("old", pull("a")), RepoDigests: [pull("a")] }
+  const namedById = [
     image("rollback", pull("b")),
     image("mixed", pull("c"), `${repo}:stable`),
     image("pinned", `${repo}:nightly@sha256:${"d".repeat(64)}`),
@@ -24,10 +25,10 @@ it("removes old Kiln images listed by digest in RepoTags while preserving pins a
       containers: [],
       deployments: [],
       desktopImageId: null,
-      images: [...owned, image("foreign", pull("e"))],
+      images: [old, ...namedById, image("foreign", pull("e"))],
       kilnUpdates: {
         kept: new Set(["rollback"]),
-        named: new Set(owned.map((image) => image.Id)),
+        named: new Set([pull("a"), ...namedById.map((image) => image.Id)]),
       },
       now: 0,
       ownsApp: () => null,
