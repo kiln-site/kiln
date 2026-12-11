@@ -399,6 +399,8 @@ permissions of its own follow.
   a Relay sees the tunnels with a gateway there, with that gateway and what
   it connects on that Relay (`getTunnels`). For a non-admin, Hearth contacts
   only those Relays and the ones hosting the viewer's own gateways.
+  The list reports Relays already known to be unreachable immediately
+  while Hearth retries them in the background.
 - A connection reads live gateways on the tunnel's existing Relays and
   the member's Relay. An unavailable one blocks the change. Other Relays'
   recorded gateway subnets stay reserved without waiting for those Relays.

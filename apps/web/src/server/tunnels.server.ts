@@ -80,7 +80,7 @@ import {
   requiredTunnelBrick,
 } from "@/server/tunnel-bricks.server"
 import { invalidateRelayCache, relayCachePolicy } from "@/lib/relay-client"
-import { relayRpc } from "@/lib/relay-connection"
+import { relayConnectionFailing, relayRpc } from "@/lib/relay-connection"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { startTunnelDeletion } from "@/lib/tunnel-deletion.server"
 import { writeTunnelDns } from "@/lib/tunnel-dns.server"
@@ -1425,6 +1425,30 @@ async function loadTunnelsOn(
   }
 }
 
+// The connection manager retries failed dials in the background. Let an
+// initial connection finish, but don't hold a page open for a reconnect.
+// Operations that need a complete, fresh inventory still use loadTunnels.
+async function listTunnelsOn(relays: ReadonlyArray<PersistedRelay>) {
+  const ready: Array<PersistedRelay> = []
+  const away: TunnelsResult["unavailableRelays"] = []
+  for (const relay of relays) {
+    if (relayConnectionFailing(relay.id)) {
+      away.push({
+        id: relay.id,
+        name: relay.name,
+        message: "Relay is reconnecting",
+      })
+    } else {
+      ready.push(relay)
+    }
+  }
+  const result = await loadTunnelsOn(ready)
+  return {
+    ...result,
+    unavailableRelays: [...result.unavailableRelays, ...away],
+  }
+}
+
 /**
  * The tunnels the viewer sees, and what they may do with each. A platform
  * administrator sees and changes them all, and the owner of one sees and
@@ -1435,7 +1459,11 @@ async function loadTunnelsOn(
 export async function readTunnels(
   user: AuthenticatedUser
 ): Promise<TunnelsResult> {
-  if (isPlatformAdmin(user)) return loadTunnels()
+  if (isPlatformAdmin(user)) {
+    return listTunnelsOn(
+      (await listPersistedRelays()).filter((relay) => relay.enabled)
+    )
+  }
   const [grants, relays, gateways] = await Promise.all([
     listUserGrants(user.id),
     listPersistedRelays(),
@@ -1458,7 +1486,7 @@ export async function readTunnels(
       .filter((gateway) => gateway.ownerId === user.id)
       .map(({ relayId }) => relayId)
   )
-  const result = await loadTunnelsOn(
+  const result = await listTunnelsOn(
     relays.filter(
       ({ enabled, id }) => enabled && (owned.has(id) || relayPermissions(id))
     )

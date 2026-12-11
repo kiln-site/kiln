@@ -29,6 +29,7 @@ import {
 // keeps a device for each gateway logged in with a key it made.
 const fake = vi.hoisted(() => ({
   away: new Set<string>(),
+  reconnecting: new Set<string>(),
   devices: new Set<string>(),
   failDns: false,
   // A new gateway logs in, then its Relay gives up and removes the rest.
@@ -46,6 +47,7 @@ const gatewaysOn = (relayId: string) => {
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
+  relayConnectionFailing: (id: string) => fake.reconnecting.has(id),
   relayRpc: async (
     relay: { id: string },
     operation: string,
@@ -258,6 +260,7 @@ const creative = "d".repeat(12)
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   fake.away.clear()
+  fake.reconnecting.clear()
   fake.devices.clear()
   fake.failDns = false
   fake.failNewApply = false
@@ -489,6 +492,26 @@ describeMysql("a tunnel's gateways", () => {
           const refused = yield* connect(creative)
           assert.include(refused ?? "", "already assigned")
           assert.strictEqual(gatewaysOn(relayOne).size, 0)
+        })
+    )
+
+    it.effect(
+      "shows a reconnecting Relay as unavailable until its connection returns",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          fake.reconnecting.add(relayOne)
+          const partial = yield* Effect.promise(() => readTunnels(admin))
+          assert.deepEqual(
+            partial.unavailableRelays.map(({ id }) => id),
+            [relayOne]
+          )
+          assert.deepEqual(partial.tunnels[0]?.gateways, [])
+          fake.reconnecting.clear()
+          const recovered = yield* Effect.promise(() => readTunnels(admin))
+          assert.deepEqual(recovered.unavailableRelays, [])
+          assert.lengthOf(recovered.tunnels[0]!.gateways, 1)
         })
     )
 
