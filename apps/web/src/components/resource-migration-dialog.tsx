@@ -161,11 +161,14 @@ const GIBIBYTE = 1024 ** 3
  * above the buttons, only what bites standing out.
  */
 export function ResourceMigrationDialog({
+  initialDestinationId,
   initialMode,
   onOpenChange,
   open,
   resource,
 }: {
+  /** The Relay to offer first, such as the one a failed copy went to. */
+  initialDestinationId?: string
   initialMode: ResourceMigrationMode
   onOpenChange: (open: boolean) => void
   open: boolean
@@ -213,6 +216,7 @@ export function ResourceMigrationDialog({
         </div>
         {preview.data ? (
           <MigrationForm
+            initialDestinationId={initialDestinationId}
             mode={mode}
             preview={preview.data}
             resource={resource}
@@ -237,11 +241,13 @@ export function ResourceMigrationDialog({
 }
 
 function MigrationForm({
+  initialDestinationId,
   mode,
   onDone,
   preview,
   resource,
 }: {
+  initialDestinationId: string | undefined
   mode: ResourceMigrationMode
   onDone: () => void
   preview: ResourceMigrationPreview
@@ -295,12 +301,16 @@ function MigrationForm({
   // moves the choice under the person.
   const [relayId, setRelayId] = React.useState<string | null>(
     () =>
+      destinations.find(
+        (destination) => destination.id === initialDestinationId
+      )?.id ??
       defaultDestination(
         destinations,
         mode,
         (destination) =>
           !destination.problems.length && !roomProblemsFor(destination).length
-      )?.id ?? null
+      )?.id ??
+      null
   )
   const selected =
     destinations.find((destination) => destination.id === relayId) ??

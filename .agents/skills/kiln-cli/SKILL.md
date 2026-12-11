@@ -463,6 +463,12 @@ branch, the file it builds and whether each push deploys), a database (its
 engine, limits and its data volume's size once its Relay has measured it),
 a tunnel (its domains and gateways), or a gateway.
 
+Every kind shows its page in Hearth as `Panel: <url>`, and `--json` answers
+it as `panelUrl`: the profile's Hearth URL with `/server/<id>`, `/app/<id>`,
+`/db/<id>` or `/tunnel/<id>` (a gateway's tunnel). Hearth also opens any
+instance's page from `<hearth>/<id>` or a guessed path such as
+`<hearth>/apps/<id>`.
+
 A game server, an App or a database also lists its domains, one line each,
 such as `play.example.com (primary, join)`; `kiln domains list` has the
 detail. `--json` answers `domains` null when they couldn't be read. A game

@@ -1,9 +1,9 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Option, Result, Schema } from "effect"
 
 import { dismissToast, showToast } from "@workspace/ui/components/sonner"
 
+import { readDismissedIds, saveDismissedIds } from "@/lib/dismissed-ids"
 import { formatBytes } from "@/lib/format-bytes"
 import { resourceMigrationsQueryOptions } from "@/lib/resource-migration-queries"
 import type { ResourceMigrationView } from "@/lib/resource-migrations.server"
@@ -13,32 +13,11 @@ import { cancelResourceMigration } from "@/server/resource-migrations"
 // ended still arrives as a notification.
 const dismissedStorageKey = "kiln.resourceMigrationToasts.dismissed"
 
-const DismissedIds = Schema.fromJsonString(Schema.Array(Schema.String))
-
-function readDismissed(): Set<string> {
-  const stored = Result.try(() =>
-    window.localStorage.getItem(dismissedStorageKey)
-  )
-  const ids = Result.isSuccess(stored)
-    ? Schema.decodeUnknownOption(DismissedIds)(stored.success ?? "[]")
-    : Option.none()
-  return new Set(Option.getOrElse(ids, () => []))
-}
-
-function saveDismissed(ids: ReadonlySet<string>) {
-  // Storage may be full or off; the toast just comes back next load.
-  Result.try(() =>
-    window.localStorage.setItem(
-      dismissedStorageKey,
-      JSON.stringify([...ids].slice(-50))
-    )
-  )
-}
-
 /**
  * A progress toast for each of the person's game server copies while it
  * runs, which they can close or use to cancel it. How a copy ended arrives
- * as a notification, so a closed toast or tab misses nothing.
+ * as a notification, and a failure stays, with its reason, on the copied
+ * resource's Info page, so a closed toast or tab misses nothing.
  */
 export const ResourceMigrationToasts = React.memo(
   function ResourceMigrationToasts() {
@@ -63,7 +42,7 @@ export const ResourceMigrationToasts = React.memo(
 
     React.useEffect(() => {
       if (!data) return
-      dismissed.current ??= readDismissed()
+      dismissed.current ??= readDismissedIds(dismissedStorageKey)
       const closed = dismissed.current
       for (const migration of data) {
         const toastId = migrationToastId(migration.id)
@@ -89,7 +68,7 @@ export const ResourceMigrationToasts = React.memo(
           onDismiss: () => {
             closed.add(migration.id)
             shown.current.delete(migration.id)
-            saveDismissed(closed)
+            saveDismissedIds(dismissedStorageKey, closed)
           },
           type: "loading",
         })

@@ -17,8 +17,10 @@ import { createAppRecordEffect } from "@/effect/managed-apps"
 import { RelayUnavailableError } from "@/effect/errors"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
 import { handleCliApiRequest } from "@/server/cli-api/serve.server"
+import { instancePageEffect } from "@/server/instance-reads.server"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -456,6 +458,53 @@ describeMysql("what the CLI API lets a caller read", () => {
           })
           assert.strictEqual(shown.status, 200)
           assert.strictEqual(shown.body?.kind, "server")
+        })
+    )
+
+    it.effect(
+      "opens an instance's page from its ID only for whoever may read it",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const as = (id: string, role: "admin" | "user" = "user") =>
+            ({
+              email: `${id}@example.test`,
+              emailVerified: true,
+              emailVerifiedAt: "2026-01-01T00:00:00.000Z",
+              id,
+              isDevelopmentBypass: false,
+              name: id,
+              role,
+              status: "enabled",
+              twoFactorEnabled: false,
+            }) satisfies AuthenticatedUser
+          const page = instancePageEffect
+
+          const admin = as("admin", "admin")
+          assert.strictEqual(
+            yield* page(admin, serverId),
+            `/server/${serverId}`
+          )
+          assert.strictEqual(yield* page(admin, appId), `/app/${appId}`)
+          assert.strictEqual(
+            yield* page(admin, databaseId),
+            `/db/${databaseId}`
+          )
+          assert.strictEqual(yield* page(admin, relayId), `/relay/${relayId}`)
+
+          // A guessed URL tells no one what an ID they can't see names.
+          const reader = as("server-reader")
+          assert.strictEqual(
+            yield* page(reader, serverId),
+            `/server/${serverId}`
+          )
+          for (const id of [appId, databaseId, "e".repeat(12)]) {
+            assert.isNull(yield* page(reader, id), id)
+          }
+          const outsider = as("outsider")
+          for (const id of [serverId, appId, databaseId, relayId]) {
+            assert.isNull(yield* page(outsider, id), id)
+          }
         })
     )
 

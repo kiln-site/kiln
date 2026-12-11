@@ -1,6 +1,7 @@
 import {
   CPU_LIMIT_MILLIS_PER_CORE,
   CliListKind,
+  instancePagePath,
   isInstanceId,
   type CliDomain,
   type CliInstanceInfo,
@@ -96,12 +97,15 @@ export const info = (kind?: InstanceKind) =>
     { id: instanceId },
     asking(({ id }) =>
       Effect.gen(function* () {
-        const { api } = yield* Hearth
+        const { api, session } = yield* Hearth
         const found = yield* api.instances.info({ params: { id }, query: {} })
         if (kind !== undefined && found.kind !== kind) {
           return yield* wrongKind(found, kind, "info")
         }
-        return answer(found, describe)
+        return answer(
+          { ...found, panelUrl: panelUrl(session.url, found) },
+          describe
+        )
       })
     )
   ).pipe(
@@ -131,11 +135,21 @@ export const expectKind = Effect.fn("cli.instances.expectKind")(function* (
   if (found.kind !== kind) return yield* wrongKind(found, kind, verb)
 })
 
-function describe(info: CliInstanceInfo): string {
+// Its page in Hearth, which a gateway shares with its tunnel.
+function panelUrl(hearth: string, info: CliInstanceInfo): string {
+  const path =
+    info.kind === "gateway"
+      ? instancePagePath("tunnel", info.tunnel.id)
+      : instancePagePath(info.kind, info.id)
+  return `${hearth.replace(/\/+$/u, "")}${path}`
+}
+
+function describe(info: CliInstanceInfo & { panelUrl: string }): string {
   const common = [
     `Name: ${info.name}`,
     `ID: ${info.id}`,
     `Kind: ${noun(info.kind)}`,
+    `Panel: ${info.panelUrl}`,
   ]
   switch (info.kind) {
     case "server":

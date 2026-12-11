@@ -17,6 +17,7 @@ import type {
   RelayNodeSummary,
 } from "@/lib/relay-selectors"
 import { ResourceDeletionAlert } from "@/components/resource-deletion-alert"
+import { ResourceMigrationAlert } from "@/components/resource-migration-alert"
 
 // The game server's details, in the order every kind's Info page has: what
 // it is and the Brick it runs, its container with its usage and limits,
@@ -55,6 +56,19 @@ export function ServerInfoPage({
         kind="instance"
         relayId={instance.relayId}
         resourceId={instance.id}
+      />
+      <ResourceMigrationAlert
+        canRetry={permissions.copyServer && !provisioning}
+        relayConnected={relayConnected}
+        resource={{
+          brickId: instance.brickId,
+          brickSource: instance.brickSource,
+          id: instance.id,
+          implementation: instance.implementation,
+          kind: "instance",
+          name: instance.name,
+          relayId: instance.relayId,
+        }}
       />
       <ServerProvisioningSection instance={instance} />
       <ServerProfile
