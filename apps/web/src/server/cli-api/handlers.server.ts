@@ -515,25 +515,26 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
           })
         }
         // Only what was given goes in, so a change someone saved since
-        // `before` was read stands.
+        // `before` was read stands. Both are checked before either is saved.
         const moved =
           (hostname !== undefined && hostname !== before.hostname) ||
           (port !== undefined && port !== before.port)
-        const saved = moved
-          ? yield* operationFor(
-              changeRelayConnectionOperation,
-              yield* validated(changeRelayConnectionSchema, {
-                id: before.id,
-                ...(hostname !== undefined && { hostname }),
-                ...(port !== undefined && { port }),
-              })
-            )
+        const connection = moved
+          ? yield* validated(changeRelayConnectionSchema, {
+              id: before.id,
+              ...(hostname !== undefined && { hostname }),
+              ...(port !== undefined && { port }),
+            })
           : null
-        if (name !== undefined && name !== before.name) {
-          yield* operationFor(
-            renameRelayOperation,
-            yield* validated(renameRelaySchema, { name, relayId: before.id })
-          ).pipe(
+        const rename =
+          name !== undefined && name !== before.name
+            ? yield* validated(renameRelaySchema, { name, relayId: before.id })
+            : null
+        const saved = connection
+          ? yield* operationFor(changeRelayConnectionOperation, connection)
+          : null
+        if (rename) {
+          yield* operationFor(renameRelayOperation, rename).pipe(
             Effect.catch((cause) =>
               saved ? renameAfterMove(cause, saved) : Effect.fail(cause)
             )
