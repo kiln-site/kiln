@@ -1591,7 +1591,6 @@ export class LifecycleDriver {
     return traefikServesWebRoutes(this.#config)
   }
 
-  /** Rewrites the bundled Traefik's routes. The caller holds the routes lock. */
   /**
    * Starts the bundled Traefik again, so it asks Let's Encrypt with an
    * account it can use, and for every certificate it lacks. The caller
@@ -1606,6 +1605,7 @@ export class LifecycleDriver {
     )
   }
 
+  /** Rewrites the bundled Traefik's routes. The caller holds the routes lock. */
   async refreshTraefikCertificates(): Promise<void> {
     if (!traefikServesWebRoutes(this.#config)) {
       // No bundled Traefik reads them; nothing is owed.
