@@ -1593,7 +1593,9 @@ and bytes as `{ "$blob": <base64 of the first bytes>, size, truncated }`;
 
 When the database refuses the SQL, as on a syntax error, a constraint or a
 write in a read-only run, its own message is the error, verbatim
-(`invalid_request`, exit 1), and nothing was committed. A database that
+(`invalid_request`, exit 1), and the transaction is rolled back; with
+`--write` on MySQL or MariaDB, DDL that ran before the failing statement
+stays committed. A database that
 isn't running is `conflict`, as is a run that timed out. It needs the
 database's `database.data.write` (Edit database tables) even without
 `--write`, since SQL can switch its own connection back to writing, and a full-access
