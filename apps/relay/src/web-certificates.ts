@@ -835,9 +835,11 @@ function traefikFailure(line: string): TraefikFailure | null {
   if (!parsed.success) return null
   const { domains, error: message } = parsed.data
   const problem = acmeProblem.exec(message)
+  // Traefik wraps the problem in `[domain: …]`, whose bracket ends the line.
+  const detail = problem?.[2]?.trim().replace(/\]+$/u, "").trim()
   const type = problem?.[1] ?? null
   const error = problem
-    ? `Let's Encrypt: ${problem[2]?.trim() || type} (${type})`
+    ? `Let's Encrypt: ${detail || type} (${type})`
     : message
   return {
     at,
