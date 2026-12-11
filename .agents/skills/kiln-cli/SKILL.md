@@ -9,6 +9,14 @@ Use the locally installed `kiln` command to operate Kiln and self-hosted Hearth
 servers. Run requested commands when the binary and authentication are already
 available; do not stop at providing command examples.
 
+Plural commands list and create (`kiln relays list`, `kiln apps create`);
+singular ones act on one by its ID (`kiln relay info <relay-id>`,
+`kiln app env list <id>`). `kiln info <id>` shows any game server, App,
+database or tunnel. A verb typed under the wrong one, or a guessed verb
+(`get`, `show`, `inspect`, `describe`, `status`), is a usage error naming
+the command meant: `kiln relays get` says ``Did you mean `kiln relay info
+<relay-id>`?``. No such guess is an alias: run the command it names.
+
 ## Safety and credentials
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
@@ -812,6 +820,10 @@ kiln app env unset <app-id> LOG_LEVEL OLD_FLAG
   is sent. None quotes what was given: a bad assignment, name or file line
   is named by its place, as the 2nd variable to set, the 1st name or line
   3 of the file.
+- Setting or removing a variable the App's Kiln file sets is refused
+  (exit 1, `conflict`), naming the file, the repository and branch it is
+  read from, and that the change is a commit there (or
+  `kiln app kiln-file unfollow <app-id>` to set it in Kiln instead).
 - `app.manage`, as the page's environment editor.
 
 ### What it runs

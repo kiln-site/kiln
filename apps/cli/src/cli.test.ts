@@ -733,6 +733,7 @@ describe("kiln's secrets", () => {
         [["limits", ID, "--memory", MARKER], "--memory"],
         [["list", "--limit", MARKER], "--limit"],
         [[MARKER], "command"],
+        [["relays", MARKER], "command"],
         // A secret where a variable goes, bare, or before a space or an
         // `=`: said by its place.
         [["app", "env", "set", ID, MARKER], "1st variable"],

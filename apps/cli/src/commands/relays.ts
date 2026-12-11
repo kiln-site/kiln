@@ -485,6 +485,6 @@ export const relays = Command.make("relays").pipe(
 )
 
 export const relay = Command.make("relay").pipe(
-  Command.withDescription("One Relay"),
+  Command.withDescription("Commands for one Relay"),
   Command.withSubcommands([info, update, mountHostFiles])
 )

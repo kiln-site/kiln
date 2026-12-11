@@ -1,10 +1,9 @@
 import { cliErrors, type CliError } from "@workspace/contracts"
 import { Duration, Predicate, Schema, SchemaIssue } from "effect"
-import { CliError as ParseError } from "effect/cli"
+import { type Command, CliError as ParseError } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
-// kinds.ts imports this module; read its exports only inside functions.
-import { instanceKinds, listKinds } from "./kinds.js"
+import { suggestCommand } from "./suggestions.js"
 
 /**
  * How the CLI exits, a format scripts depend on: keep each code's meaning.
@@ -75,9 +74,13 @@ export function usageError(message: string): CliCommandError {
  * A command-line error in the CLI's words, naming the argument or flag and
  * what it takes. Never the value given, nor effect/cli's own message, which
  * quotes it: a secret pasted in the wrong place would land on stderr, and
- * in CI logs.
+ * in CI logs. `root`, the command tree, finds the command an unknown one
+ * meant.
  */
-export function parseErrorMessage(error: ParseError.CliError): string {
+export function parseErrorMessage(
+  error: ParseError.CliError,
+  root?: Command.Command.Any
+): string {
   switch (error._tag) {
     case "InvalidValue": {
       const name =
@@ -103,8 +106,15 @@ export function parseErrorMessage(error: ParseError.CliError): string {
     case "UnrecognizedOption":
       return `Unknown flag${flagName(error.option)}${within(error.command)}.${suggesting(error.suggestions)}`
     case "UnknownSubcommand": {
-      const elsewhere = commandElsewhere(error.subcommand, error.parent ?? [])
-      return `Unknown command${within(error.parent)}.${elsewhere ? ` Did you mean \`${elsewhere}\`?` : suggesting(error.suggestions)}`
+      const parent = error.parent ?? []
+      const meant = root ? suggestCommand(root, parent, error.subcommand) : null
+      if (meant) {
+        return `Unknown command \`${meant.typed}\`. Did you mean \`${meant.command}\`?`
+      }
+      // effect/cli's suggestions are the CLI's own commands, near what was
+      // typed.
+      const near = error.suggestions.map((name) => [...parent, name].join(" "))
+      return `Unknown command${within(parent)}.${near.length > 0 ? ` Did you mean ${near.map((command) => `\`${command}\``).join(" or ")}?` : ""}`
     }
     case "MissingOption":
       return `--${error.option} is required.`
@@ -112,7 +122,9 @@ export function parseErrorMessage(error: ParseError.CliError): string {
       return `<${error.argument}> is required.`
     case "ShowHelp": {
       const [first] = error.errors
-      return first ? parseErrorMessage(first) : "Run `kiln help` for usage."
+      return first
+        ? parseErrorMessage(first, root)
+        : "Run `kiln help` for usage."
     }
     case "UserError":
       return error.userMessage ?? "The command failed."
@@ -133,66 +145,6 @@ const within = (command: ReadonlyArray<string> | undefined) =>
 
 const suggesting = (suggestions: ReadonlyArray<string>) =>
   suggestions.length > 0 ? ` Did you mean ${suggestions.join(" or ")}?` : ""
-
-// Commands people guess for one instance, and the command each is, after
-// `kiln` or a kind noun (`kiln server`). Only a word found here is shown:
-// it is the CLI's own, and quotes nothing else that was typed.
-const instanceGuesses: Record<string, string> = {
-  start: "power <id> start",
-  stop: "power <id> stop",
-  restart: "power <id> restart",
-  reboot: "power <id> restart",
-  kill: "power <id> kill",
-  rm: "delete <id>",
-  remove: "delete <id>",
-  destroy: "delete <id>",
-  status: "info <id>",
-  show: "info <id>",
-  inspect: "info <id>",
-  describe: "info <id>",
-  redeploy: "deploy <id>",
-  rebuild: "deploy <id>",
-  mv: "rename <id> <name>",
-  resize: "limits <id>",
-  tail: "logs <id> --follow",
-  exec: "console <id> <command>",
-  run: "console <id> <command>",
-  send: "console <id> <command>",
-  rcon: "console <id> <command>",
-}
-
-// Commands people guess after `kiln` alone.
-const topLevelGuesses: Record<string, string> = {
-  ls: "list",
-  ps: "list",
-  upload: "files upload <id> <source>",
-  download: "files download <id> <path>",
-  read: "files read <id> <path>",
-  cat: "files read <id> <path>",
-  write: "files write <id> <path>",
-  create: "servers create <relay-id> <brick> --name <name>",
-  new: "servers create <relay-id> <brick> --name <name>",
-}
-
-// Where a guessed command lives, as `kiln restart` is `kiln power`.
-function commandElsewhere(
-  typed: string,
-  parent: ReadonlyArray<string>
-): string | null {
-  const word = typed.toLowerCase()
-  const noun = parent[1]
-  if (noun === undefined && Object.hasOwn(topLevelGuesses, word)) {
-    return `kiln ${topLevelGuesses[word]}`
-  }
-  const underInstances =
-    noun === undefined ||
-    [...instanceKinds, ...Object.values(listKinds)].some(
-      (kind) => kind === noun
-    )
-  return underInstances && Object.hasOwn(instanceGuesses, word)
-    ? `kiln ${instanceGuesses[word]}`
-    : null
-}
 
 /**
  * Why a request to Hearth gave up: no answer within `timeout`. What it asked
