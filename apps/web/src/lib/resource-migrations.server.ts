@@ -362,6 +362,14 @@ export const listResourceMigrationsEffect = Effect.fn(
   return rows.map(migrationView)
 })
 
+/** One of the person's migrations, however long ago it ended; null if none. */
+export const findResourceMigrationEffect = Effect.fn("resourceMigrations.find")(
+  function* (userId: string, id: string) {
+    const row = yield* loadMigration(id)
+    return row?.requested_by === userId ? migrationView(row) : null
+  }
+)
+
 /**
  * Asks the person's running migration to stop, in one write its workflow
  * sees between steps and while it waits, then undoes it.

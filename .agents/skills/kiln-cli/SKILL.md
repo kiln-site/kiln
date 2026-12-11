@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, rename a Relay or change the hostname and port Hearth reaches it at, confirm a joining Relay its installer waits on, mount a Relay's host files, wait for or watch an instance, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, run SQL on a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands and read their answers, read and filter logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files (delete, move, make folders, chmod) including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, rename a Relay or change the hostname and port Hearth reaches it at, confirm a joining Relay its installer waits on, mount a Relay's host files, wait for or watch an instance, power, deploy, rename, limit, move to another Relay or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, run SQL on a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands and read their answers, read and filter logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files (delete, move, make folders, chmod) including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -19,7 +19,7 @@ the command meant: `kiln relays get` says ``Did you mean `kiln relay info
 
 ## Safety and credentials
 
-- Treat creating or deleting instances, renames, limits, deploys, Brick or
+- Treat creating or deleting instances, moves to another Relay, renames, limits, deploys, Brick or
   startup changes, adding, changing or removing ports, adding, removing or
   changing or starring domains, connecting or disconnecting a database, power actions,
   console commands, SQL run with `kiln database query --write`, file writes,
@@ -256,7 +256,7 @@ runs the instance itself. Don't pass a Relay ID with it, part of an ID, or the
 display name; anything but a full ID is refused before any request.
 
 Generic verbs take any instance's ID: `kiln info`, `power`, `deploy`,
-`rename`, `limits`, `delete`, `logs`, `console`, `files` and `ports`. The
+`rename`, `limits`, `move`, `delete`, `logs`, `console`, `files` and `ports`. The
 kind nouns are the same verbs with the kind checked: `kiln server info <id>`,
 `kiln app deploy <id>`, `kiln database limits <id> ...`, `kiln app ports
 list <id>`. An ID of another kind is refused (`not_found`), saying what it
@@ -571,6 +571,51 @@ deleted. A deletion that outlasts Hearth's wait goes on in the background:
 the CLI says so and exits 0, and the instance's page in Hearth shows how it
 ends. One that stops, such as when the final backup fails, deletes nothing
 and shows on that page, to try again or keep it.
+
+## Move to another Relay
+
+```sh
+kiln move <id> <relay-id>                # waits until it ends
+kiln move <id> <relay-id> --name "web 2" # the copy's name there
+kiln move <id> <relay-id> --no-wait      # starts it and returns
+kiln app move <id> <relay-id> --timeout 2h
+```
+
+`move` moves a game server, an App or a database to another Relay, as
+Hearth's Move dialog does with nothing in it changed: the Relay by its
+12-character ID (`kiln relays list`), the copy under the same name unless
+`--name` gives another. A move makes a copy with a **new ID**: it stops the
+old one, copies its data and hands the copy the old one's domains, access,
+linked backups, schedules and activity, each where the caller may. An App's
+copy is deployed there first when the old one runs and uses no database;
+otherwise it isn't, and a `Note:` says to deploy it (`kiln deploy <new-id>`)
+once its settings are checked, such as which database it connects to.
+The old one stays where it was, stopped, with its ID; delete it with
+`kiln delete` once the copy works. A move never deletes it.
+
+Hearth checks everything before anything stops: an unknown Relay
+(`not_found`), the Relay it is on already, a Relay the caller can't create
+it on (`forbidden`), a name taken there, a Relay without room for its limits
+or data, or one the data can't be sent to are refused (exit 1, or 4), and
+nothing changes. A tunnel or a Relay's ID is refused: neither moves.
+
+It waits by default, drawing each step on a terminal (creating the copy,
+stopping the old one, copying its data with its progress, starting it,
+handing over), then prints `Moved web to new. Its new ID is
+c5e7a19d03f2.` and where the old one stays, then any `Note:` the dialog
+would show (a database's copy has its own password and hostname, what
+connects to it stays on the old Relay, domains whose DNS you keep yourself,
+schedules that stay). A move that fails or is cancelled exits 1
+(`move_failed` or `move_cancelled`) with Hearth's reason on stderr, and the
+hint says what it left: one that stopped before handing anything over is
+undone (the partial copy removed, the old one started again if it was
+running); one that stopped while handing over keeps its copy with what it
+was given. `--timeout` stops only the waiting, exiting 6; the move goes on
+in the background, and so it does when the CLI is interrupted. `--no-wait`
+returns once it starts, with the new ID it will have. `--json` prints the
+move as it ended (`state`, `step`, `source`, `destination`, `error`,
+`notes`). Moving takes what moving takes in Hearth: copying the instance,
+creating its kind on the new Relay, and stopping it.
 
 ## Wait for or watch an instance
 

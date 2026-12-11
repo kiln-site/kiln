@@ -16,6 +16,7 @@ import { deleteResource, keepResource } from "@/lib/resource-deletion.server"
 import type { ResourceMigrationOptions } from "@/lib/resource-migration-input"
 import {
   cancelResourceMigrationEffect,
+  findResourceMigrationEffect,
   resourceMigration,
   startResourceMigrationEffect,
 } from "@/lib/resource-migrations.server"
@@ -870,6 +871,10 @@ describeMysql("Server migrations", () => {
           assert.deepStrictEqual([...relay.pulls.values()], ["pulling"])
           assert.deepStrictEqual([...relay.artifacts], [])
           assert.strictEqual(serverState(oldRelay, survival), "stopped")
+          // Read by its ID, as the CLI follows it, by whoever asked alone.
+          const followed = yield* findResourceMigrationEffect(mover.id, id)
+          assert.strictEqual(followed?.state, "completed")
+          assert.isNull(yield* findResourceMigrationEffect("someone-else", id))
         }),
       180_000
     )

@@ -1,9 +1,15 @@
 // The migration server functions in ./resource-migrations authenticate the
 // caller and hand the signed-in user to these handlers.
-import type { ResourceLimits } from "@workspace/contracts"
+import { nounLabel, type ResourceLimits } from "@workspace/contracts"
 import type { z } from "zod"
 
 import { listResourceAddressesEffect } from "@/effect/addresses"
+import {
+  InvalidRequestError,
+  PermissionDeniedError,
+  ResourceNotFoundError,
+  StateConflictError,
+} from "@/effect/errors"
 import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -273,12 +279,18 @@ export async function startResourceMigrationHandler(
 ): Promise<{ id: string }> {
   const { description, kind, relay } = await authorizeSource(user, data)
   if (description.provisioning) {
-    throw new Error(`Wait for this ${kind.noun} to finish being created first`)
+    throw new StateConflictError({
+      message: `Wait for this ${kind.noun} to finish being created first`,
+    })
   }
-  if (description.unbuildable) throw new Error(description.unbuildable)
+  if (description.unbuildable) {
+    throw new StateConflictError({ message: description.unbuildable })
+  }
   const destination = await activeRelay(data.destinationRelayId)
   if (data.mode === "migrate" && destination.id === relay.id) {
-    throw new Error(`Choose another Relay to move this ${kind.noun} to`)
+    throw new InvalidRequestError({
+      message: `Choose another Relay to move this ${kind.noun} to`,
+    })
   }
   // A move always stops what can be stopped: the copy must be the last of
   // it. Only what its kind has is handed over.
@@ -315,9 +327,9 @@ export async function startResourceMigrationHandler(
       network: true,
     })
     if (webRoutes === null) {
-      throw new Error(
-        `${relay.name} couldn't say which domains ${description.name} has`
-      )
+      throw new StateConflictError({
+        message: `${relay.name} couldn't say which domains ${description.name} has`,
+      })
     }
   }
   // A backup first goes where they chose: the copy holds that while it runs.
@@ -355,12 +367,14 @@ export async function startResourceMigrationHandler(
   )
   const problems = await transferProblems(relay, destination, roots)
   if (problems.length) {
-    throw new Error(problems.map((problem) => problem.message).join(". "))
+    throw new StateConflictError({
+      message: problems.map((problem) => problem.message).join(". "),
+    })
   }
   if ((await kind.takenNames(destination, user.id)).includes(data.name)) {
-    throw new Error(
-      `${destination.name} already has ${/^[aeiou]/iu.test(kind.noun) ? "an" : "a"} ${kind.noun} named ${data.name}`
-    )
+    throw new StateConflictError({
+      message: `${destination.name} already has ${aNoun(kind.noun)} named ${data.name}`,
+    })
   }
   const room = await checkMigrationRoom({
     backup: options.backup,
@@ -373,7 +387,9 @@ export async function startResourceMigrationHandler(
     subject: user.id,
   })
   if (room.length) {
-    throw new Error(room.map((problem) => problem.message).join(". "))
+    throw new StateConflictError({
+      message: room.map((problem) => problem.message).join(". "),
+    })
   }
   const id = await runAppEffect(
     "resourceMigrations.start",
@@ -389,6 +405,146 @@ export async function startResourceMigrationHandler(
     })
   )
   return { id }
+}
+
+/**
+ * Moves a resource to another Relay as the Move dialog does when nothing in
+ * it is changed: under its own name unless given another, with everything
+ * it can carry that the person may carry, deployed there if it runs here.
+ * Refuses what the dialog wouldn't start. Answers the move's ID and what
+ * the dialog would have said to know first.
+ */
+export async function startResourceMoveHandler(
+  user: AuthenticatedUser,
+  data: z.infer<typeof resourceReferenceSchema> & {
+    readonly destinationRelayId: string
+    readonly name?: string | undefined
+  }
+): Promise<{ id: string; notes: Array<string> }> {
+  const reference = { id: data.id, kind: data.kind, relayId: data.relayId }
+  const preview = await previewResourceMigrationHandler(user, reference)
+  const { allowed, noun, offers, source } = preview
+  const destination = preview.destinations.find(
+    (candidate) => candidate.id === data.destinationRelayId
+  )
+  if (!destination) {
+    // Not found, paused, or not one they may create on.
+    const relay = await activeRelay(data.destinationRelayId, () =>
+      ResourceNotFoundError.make({
+        message: `Relay ${data.destinationRelayId} not found`,
+        resource: "relay",
+      })
+    )
+    throw new PermissionDeniedError({
+      message: `You can't create ${aNoun(noun)} on ${relay.name}`,
+    })
+  }
+  if (destination.current) {
+    throw new InvalidRequestError({
+      message: `${source.name} is already on ${destination.name}. Choose another Relay to move it to`,
+    })
+  }
+  if (offers.power && !allowed.stop) {
+    throw new PermissionDeniedError({
+      message: `Moving ${source.name} stops it, which you may not do`,
+    })
+  }
+  const handsOverNames =
+    offers.handOvers.includes("routes") || offers.handOvers.includes("domains")
+  // Not the same as having none: a move now would leave them behind.
+  if (handsOverNames && allowed.network && preview.webRoutes === null) {
+    throw new StateConflictError({
+      message: `${source.relayName} couldn't say which domains ${source.name} has. Try again`,
+    })
+  }
+  const name = data.name ?? source.name.slice(0, offers.nameLimit)
+  if (name.length > offers.nameLimit) {
+    throw new InvalidRequestError({
+      message: `${nounLabel(noun)} names are at most ${offers.nameLimit} characters`,
+    })
+  }
+  const gameNames = preview.domains.managed ? preview.domains.names : []
+  const webNames = preview.webRoutes ?? []
+  const hasNames = gameNames.length + webNames.length > 0
+  const moveNames = handsOverNames && allowed.network && hasNames
+  const copyAccess =
+    offers.handOvers.includes("access") &&
+    preview.access > 0 &&
+    allowed.copyAccess
+  const linkBackups =
+    offers.handOvers.includes("backups") &&
+    allowed.linkBackups &&
+    preview.backups.anywhere > 0
+  const deployCopy = offers.deploy && source.deploys
+  const { id } = await startResourceMigrationHandler(user, {
+    ...reference,
+    destinationRelayId: destination.id,
+    mode: "migrate",
+    name,
+    options: {
+      backup: null,
+      copyAccess,
+      deleteSource: null,
+      deployCopy,
+      keepActivity: offers.activity,
+      limits: null,
+      linkBackups,
+      moveDomain: moveNames && gameNames.length > 0,
+      moveWebRoutes: moveNames && webNames.length > 0,
+      stopSource: true,
+    },
+  })
+  // What the dialog says to know first, and what it can't carry.
+  const manual = new Set(preview.manualDns)
+  const staying = destination.schedulesStaying
+  const notes = [
+    ...(handsOverNames && hasNames && !allowed.network
+      ? [
+          "Its domains stay with the old one: moving them needs permission to change its network.",
+        ]
+      : []),
+    ...(moveNames
+      ? webNames
+          .filter((name) => manual.has(name))
+          .map(
+            (name) =>
+              `Point ${name} at ${destination.name} yourself: Kiln doesn't keep its DNS.`
+          )
+      : []),
+    ...(offers.handOvers.includes("access") &&
+    preview.access > 0 &&
+    !allowed.copyAccess
+      ? ["Who has access to it isn't copied: you can't see who has access."]
+      : []),
+    ...(offers.deploy && !deployCopy
+      ? [
+          "The copy isn't deployed: deploy it once you've checked its settings. Domains that move with it don't answer until then.",
+        ]
+      : []),
+    ...(staying.length > 0
+      ? [
+          staying.length === 1
+            ? "A schedule still runs on the old one, since you can't edit it for the copy."
+            : `${staying.length} schedules still run on the old one, since you can't edit them for the copy.`,
+        ]
+      : []),
+    ...(destination.nodeArch &&
+    source.nodeArch &&
+    destination.nodeArch !== source.nodeArch
+      ? [
+          `${destination.name} runs ${destination.nodeArch}; its image must support it.`,
+        ]
+      : []),
+    ...preview.warnings.migrate.map((note) =>
+      typeof note === "string" ? note : note.text
+    ),
+  ]
+  return { id, notes }
+}
+
+// "a game server", "an App".
+function aNoun(noun: string) {
+  return `${/^[aeiou]/iu.test(noun) ? "an" : "a"} ${noun}`
 }
 
 /** Whether domains moved with it to a Relay would work there. */
@@ -483,7 +639,10 @@ async function authorizeSource(
   }
   const description = await kind.describe(relay, data.id, user.id)
   if (!description) {
-    throw new Error(`This ${kind.noun} isn't on this Relay`)
+    throw new ResourceNotFoundError({
+      message: `This ${kind.noun} isn't on this Relay`,
+      resource: kind.kind,
+    })
   }
   return { authorization, description, kind, relay }
 }
