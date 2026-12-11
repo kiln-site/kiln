@@ -240,12 +240,16 @@ shell_word() {
 }
 
 # The options as given, to show the command again with one added. An --env
-# value, often a secret, stands as <value>.
+# value, often a secret, stands as <value>, and the --join link, which
+# carries the join secret, as <join link>: this lands in ssh, CI and
+# cloud-init logs.
 options_given=""
 previous=""
 for word in "$@"; do
   if [ "$previous" = "--env" ]; then
     case "$word" in *=*) word="${word%%=*}=<value>" ;; esac
+  elif [ "$previous" = "--join" ]; then
+    word="<join link>"
   fi
   options_given="$options_given $(shell_word "$word")"
   previous=$word
