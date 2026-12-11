@@ -326,10 +326,18 @@ export const startResourceMigrationEffect = Effect.fn(
     requestedBy: input.actor.id,
     source: input.source,
   }
-  yield* startDurableOperation(resourceMigration, migration, {
-    actorId: input.actor.id,
-    authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
-  })
+  const operationId = yield* startDurableOperation(
+    resourceMigration,
+    migration,
+    {
+      actorId: input.actor.id,
+      authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
+    }
+  )
+  // Recorded before its ID is answered, so whoever asked can read it at
+  // once: its workflow starts off this fiber and records it again, as its
+  // first step, which finds it there.
+  yield* recordMigration(migration, operationId)
   return migration.migrationId
 })
 
