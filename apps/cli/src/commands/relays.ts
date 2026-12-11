@@ -151,6 +151,10 @@ const update = Command.make(
       Flag.withDescription(
         "The hostname or IP address Hearth reaches it at, as after a new public IP"
       ),
+      Flag.filter(
+        (value) => !/[/\s]/u.test(value),
+        () => "a hostname or IP address alone, without https:// or a path"
+      ),
       Flag.optional
     ),
     port: Flag.Int("port").pipe(
@@ -211,15 +215,12 @@ function describeUpdate({ address, before, relay }: CliRelayUpdated): string {
     ...(moved
       ? [`  Address: ${hostPort(before.address)} -> ${hostPort(address)}`]
       : []),
+    // Its status may be its own connection to Hearth, which says nothing
+    // of the new address.
     ...(moved
-      ? [
-          relay.status === "connected"
-            ? `Hearth reaches it at ${hostPort(address)} from now on. It's connected.`
-            : relay.status === "paused"
-              ? `It's paused; Hearth connects to it at ${hostPort(address)} once it's resumed.`
-              : `Hearth can't reach it at ${hostPort(address)} yet and keeps trying. Check with \`kiln relay info ${relay.id}\`.`,
-        ]
-      : [`Status: ${relay.status}`]),
+      ? [`Hearth reaches it at ${hostPort(address)} from now on.`]
+      : []),
+    `Status: ${relay.status}`,
   ])
 }
 

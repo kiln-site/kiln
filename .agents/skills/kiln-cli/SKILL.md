@@ -305,9 +305,10 @@ kiln relay update <relay-id> --name prod-eu-1
 ```
 
 Give any of `--name`, `--hostname` (a hostname or IP address, no scheme) and
-`--port`; the rest stay as they are. It prints what changed and whether
-Hearth reaches the Relay at the new address; Hearth reconnects there by
-itself. The address is saved first, since the Relay takes a new name itself
+`--port`; the rest stay as they are. It prints what changed and the
+Relay's status; Hearth reconnects at the new address by itself. A Relay
+that connects to Hearth itself can show `connected` whatever its address,
+so check the address is right with `kiln relay info`. The address is saved first, since the Relay takes a new name itself
 and can't while Hearth looks for it at its old address: a rename that fails
 says the address was still saved. It takes `relay.configure` (Relay owners
 and admins). `kiln rename` doesn't take a Relay's ID; use this.
