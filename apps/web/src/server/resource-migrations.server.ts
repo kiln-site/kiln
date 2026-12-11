@@ -428,15 +428,11 @@ export async function startResourceMoveHandler(
     (candidate) => candidate.id === data.destinationRelayId
   )
   if (!destination) {
-    // Not found, paused, or not one they may create on.
-    const relay = await activeRelay(data.destinationRelayId, () =>
-      ResourceNotFoundError.make({
-        message: `Relay ${data.destinationRelayId} not found`,
-        resource: "relay",
-      })
-    )
-    throw new PermissionDeniedError({
-      message: `You can't create ${aNoun(noun)} on ${relay.name}`,
+    // Not found, paused, or not one they may create on. One answer for all
+    // three, so the endpoint can't be used to learn which Relays exist.
+    throw new ResourceNotFoundError({
+      message: `Relay ${data.destinationRelayId} isn't one you can move ${aNoun(noun)} to. Run \`kiln relays list\` to see the Relays you can use`,
+      resource: "relay",
     })
   }
   if (destination.current) {
