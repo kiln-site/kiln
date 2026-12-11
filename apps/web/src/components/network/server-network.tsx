@@ -242,6 +242,7 @@ function ServerNetwork({
     primary: false,
   })
   const tunnels = useTunnelRoutes({
+    canConnect: canWrite,
     canPrimary: true,
     canRename: permissions.tunnelRename,
     members,
@@ -704,7 +705,6 @@ function ServerNetwork({
             onDisconnect={disconnectDatabase}
           />
           <TunnelsRailCard
-            canConnect={canWrite}
             member={instance}
             routes={tunnels}
             onAddIn={addInTunnel}

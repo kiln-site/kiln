@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { LoaderCircle, Plus, Unplug } from "lucide-react"
 
@@ -29,7 +30,7 @@ import {
 } from "@/components/instance-picker"
 import { ServerKindIcon } from "@/components/instance-kind-icon"
 import {
-  useCanRenameTunnelMember,
+  canChangeTunnelMember,
   useTunnelConnection,
   type TunnelBinding,
   type TunnelOverview,
@@ -40,6 +41,7 @@ import {
   useTunnelMemberDirectory,
   type TunnelMemberListing,
 } from "@/components/tunnel/tunnel-members"
+import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 
 // What a tunnel connects: each game server, App service and database, the
 // Relay it's on, its address on the gateway there, and its names. Connecting
@@ -118,7 +120,11 @@ const ConnectedRow = React.memo(function ConnectedRow({
   tunnel: TunnelOverview
   onDisconnect: (member: TunnelMemberListing) => void
 }) {
-  const canRename = useCanRenameTunnelMember(binding) && !tunnel.cleanup
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+  const canRename =
+    canChangeTunnelMember(capabilities, binding, "rename") && !tunnel.cleanup
+  const canDisconnect =
+    canWrite && canChangeTunnelMember(capabilities, binding, "connect")
   return (
     <li className="grid gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto] sm:items-center">
       <MemberLink member={member}>
@@ -147,7 +153,7 @@ const ConnectedRow = React.memo(function ConnectedRow({
         memberName={member.name}
         tunnel={tunnel}
       />
-      {canWrite ? (
+      {canDisconnect ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -284,6 +290,7 @@ export const TunnelConnectPicker = React.memo(function TunnelConnectPicker({
   const [open, setOpen] = React.useState(false)
   const directory = useTunnelMemberDirectory()
   const connection = useTunnelConnection()
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
   const gatewayRelays = React.useMemo(
     () => new Set(tunnel.gateways.map(({ relayId }) => relayId)),
     [tunnel.gateways]
@@ -295,7 +302,11 @@ export const TunnelConnectPicker = React.memo(function TunnelConnectPicker({
       )
     )
     return [...directory.joinable.entries()]
-      .filter(([key]) => !connected.has(key))
+      .filter(
+        ([key, member]) =>
+          !connected.has(key) &&
+          canChangeTunnelMember(capabilities, member, "connect")
+      )
       .map(([key, member]): InstancePickerItem => ({
         identity: member.identity,
         key,
@@ -306,7 +317,7 @@ export const TunnelConnectPicker = React.memo(function TunnelConnectPicker({
         searchText: `${member.identity.id} ${member.relayName}`,
       }))
       .sort((left, right) => left.name.localeCompare(right.name))
-  }, [directory.joinable, gatewayRelays, tunnel.bindings])
+  }, [capabilities, directory.joinable, gatewayRelays, tunnel.bindings])
   const connect = React.useCallback(
     (option: InstancePickerItem) => {
       const member = directory.joinable.get(option.key)

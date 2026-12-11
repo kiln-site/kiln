@@ -100,10 +100,13 @@ export function tunnelLabel(name: string, service: string | null): string {
 }
 
 export function useTunnelRoutes({
+  canConnect,
   canPrimary,
   canRename,
   members,
 }: {
+  /** Whether the person may change the instance's network. */
+  canConnect: boolean
   /** Whether its kind of instance has a primary address. */
   canPrimary: boolean
   /** Whether the viewer may rename it in tunnels (`instance.tunnel.rename`). */
@@ -160,7 +163,7 @@ export function useTunnelRoutes({
           canMakePrimary: configure,
           primary: canPrimary ? name.primary : null,
           proxied: null,
-          remove: (name.generated ? manage : configure)
+          remove: (name.generated ? manage && canConnect : configure)
             ? name.generated
               ? {
                   disconnects: true,
@@ -175,7 +178,7 @@ export function useTunnelRoutes({
           type: tunnel.name,
         }
       }),
-    [canPrimary, canRename, routes, several]
+    [canConnect, canPrimary, canRename, routes, several]
   )
   const find = React.useCallback(
     (rowId: string) =>
@@ -190,6 +193,7 @@ export function useTunnelRoutes({
     [data.tunnels]
   )
   return {
+    canConnect,
     error,
     find,
     loading: isPending,
@@ -476,21 +480,18 @@ const TunnelPicker = React.memo(function TunnelPicker({
 
 /** The tunnels the instance is in, in the rail, and connecting to another. */
 export const TunnelsRailCard = React.memo(function TunnelsRailCard({
-  canConnect,
   member,
   routes,
   onAddIn,
   onDisconnect,
 }: {
-  /** Whether the person may change the instance's network. */
-  canConnect: boolean
   /** Where it runs, for what connecting there takes. */
   member: Pick<TunnelMemberRef, "relayId" | "relayName">
   routes: TunnelRoutes
   onAddIn: (tunnel: TunnelOverview) => void
   onDisconnect: (membership: TunnelMembership) => void
 }) {
-  const { manageable, memberships, visible } = routes
+  const { canConnect, manageable, memberships, visible } = routes
   const { data: canCreate = false } = useQuery({
     ...accessCapabilitiesQueryOptions(),
     select: (capabilities) => capabilities.canCreateTunnels,
@@ -540,7 +541,7 @@ export const TunnelsRailCard = React.memo(function TunnelsRailCard({
           <RailItem
             key={`${tunnel.id}:${one.memberId}`}
             action={
-              tunnel.access.manage ? (
+              canConnect && tunnel.access.manage ? (
                 <RailIconButton
                   label={`Disconnect from ${tunnel.name}`}
                   onClick={() => onDisconnect(membership)}

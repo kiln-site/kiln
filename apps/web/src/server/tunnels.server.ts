@@ -653,8 +653,14 @@ async function saveTunnelHandler(
       relay.enabled && (!("connection" in change) || required.has(relay.id))
   )
   const relayById = new Map(relays.map((relay) => [relay.id, relay]))
-  if (required.size > relayById.size) {
-    throw new Error("A Relay this tunnel needs is unavailable")
+  for (const relayId of required) {
+    if (relayById.has(relayId)) continue
+    const paused = fleet.find((relay) => relay.id === relayId)
+    throw new Error(
+      paused
+        ? `${paused.name} is paused. Resume it before changing this tunnel's connections.`
+        : `This tunnel needs Relay ${relayId}, which is no longer available.`
+    )
   }
   const currentResult = await loadGateways(relays)
   requireCompleteGatewayList(currentResult.unavailableRelays)
