@@ -18,11 +18,13 @@ import { namedBrick } from "@/server/visible-bricks.server"
 
 /** Every database Brick a database may be created from. */
 export async function databaseBricks(): Promise<Array<Brick>> {
-  const catalog = await defaultBrickCatalog()
-  return (catalog?.bricks ?? []).filter(
+  return databaseBricksOf(await defaultBrickCatalog())
+}
+
+const databaseBricksOf = (catalog: { bricks: ReadonlyArray<Brick> } | null) =>
+  (catalog?.bricks ?? []).filter(
     (brick) => databaseBrickProblem(brick) === null
   )
-}
 
 /**
  * The database Brick a reference names, as its Relay takes it, its source,
@@ -33,10 +35,16 @@ export async function requiredDatabaseBrick(reference: string): Promise<{
   engine: DatabaseEngine
   source: string
 }> {
-  const brick = namedBrick(await databaseBricks(), reference, (it) => it)
+  const catalog = await defaultBrickCatalog()
+  if (!catalog) {
+    throw new InvalidRequestError({
+      message: "Kiln's Brick catalog can't be read right now; try again",
+    })
+  }
+  const brick = namedBrick(databaseBricksOf(catalog), reference, (it) => it)
   if (!brick) {
     throw new InvalidRequestError({
-      message: "This isn't one of Kiln's database Bricks",
+      message: `${reference} isn't one of Kiln's database Bricks`,
     })
   }
   const { iconSvg: _iconSvg, source, ...definition } = brick

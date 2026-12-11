@@ -116,9 +116,12 @@ export async function installableBricks(
 
 /**
  * The Brick a reference names among the ones a kind is created from: by
- * its source, or else by its ID, which must then be one source's. Each
- * kind keeps its own candidates; every kind names one this way. Null when
- * none is named.
+ * its source, or by the Brick that source is a revision of, or else by its
+ * ID, which must then be one source's. An instance keeps the source it was
+ * made from, which names the commit its catalog was read at then, so the
+ * same Brick read at a later commit is still the one it names. Each kind
+ * keeps its own candidates; every kind names one this way. Null when none
+ * is named.
  */
 export function namedBrick<Candidate>(
   candidates: ReadonlyArray<Candidate>,
@@ -129,6 +132,11 @@ export function namedBrick<Candidate>(
     (candidate) => brickOf(candidate).source === reference
   )
   if (bySource) return bySource
+  const lineage = brickSourceLineage(reference)
+  const byLineage = candidates.find(
+    (candidate) => brickSourceLineage(brickOf(candidate).source) === lineage
+  )
+  if (byLineage) return byLineage
   const byId = candidates.filter(
     (candidate) => brickOf(candidate).metadata.id === reference
   )
