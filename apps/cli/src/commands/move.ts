@@ -123,7 +123,13 @@ function movedLines(move: CliMoveStarted) {
         ]
       : [
           `Moved ${source.name} to ${destination.relay.name}. Its new ID is ${destination.id}.`,
-          `The ${old} stays on ${source.relay.name}, stopped. Delete it with \`kiln delete ${source.id}\` once the new one works.`,
+          // A database is copied while it runs.
+          ...(move.kind === "database"
+            ? [
+                `It holds what was in the old one when the copy started; anything written to the old one after that isn't in it.`,
+              ]
+            : []),
+          `The ${old} stays on ${source.relay.name}, stopped. Delete it with \`kiln delete ${source.id}\` once the new one works${move.kind === "database" ? " and has everything" : ""}.`,
         ]
   )
 }
@@ -237,6 +243,13 @@ export const move = (kind?: InstanceKind) =>
     )
   ).pipe(
     Command.withDescription(
-      `Move ${kind ? aNoun(kind) : "a game server, App or database"} to another Relay, as a copy with a new ID; waits until it ends`
+      [
+        `Move ${kind ? aNoun(kind) : "a game server, App or database"} to another Relay, as a copy with a new ID; waits until it ends.`,
+        ...(kind === undefined || kind === "database"
+          ? [
+              "A database is copied while it runs, so stop what writes to it before you move it.",
+            ]
+          : []),
+      ].join(" ")
     )
   )

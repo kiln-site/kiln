@@ -581,6 +581,10 @@ kiln move <id> <relay-id> --no-wait      # starts it and returns
 kiln app move <id> <relay-id> --timeout 2h
 ```
 
+A database is copied while it runs, so **stop what writes to it before
+moving it** (stop the App that uses it, say): what's written to the old one
+after its copy starts isn't carried.
+
 `move` moves a game server, an App or a database to another Relay, as
 Hearth's Move dialog does with nothing in it changed: the Relay by its
 12-character ID (`kiln relays list`), the copy under the same name unless
