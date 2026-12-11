@@ -1578,8 +1578,10 @@ Allow writes off: the database refuses any change, DDL (`CREATE`, `ALTER`,
 `DROP TABLE`) included, and the hint says to pass `--write`. With `--write`
 it is committed when every statement succeeds, and rolled back when one
 fails; there, don't put your own `BEGIN`, `START TRANSACTION`, `COMMIT` or
-`ROLLBACK` in it, which ends that transaction early, and MySQL and MariaDB
-commit DDL at once, so a later failure doesn't undo it. A run stops after
+`ROLLBACK` in it, which ends that transaction early, and on MySQL and
+MariaDB DDL commits at once, with every statement before it, so a script that
+fails after DDL leaves what ran up to it committed: check before running it
+again. A run stops after
 25 seconds. Redis and Valkey can't be queried (`invalid_request`).
 
 A person sees a table of the last statement's rows, at most 1,000 (`NULL`
@@ -1594,8 +1596,8 @@ and bytes as `{ "$blob": <base64 of the first bytes>, size, truncated }`;
 When the database refuses the SQL, as on a syntax error, a constraint or a
 write in a read-only run, its own message is the error, verbatim
 (`invalid_request`, exit 1), and the transaction is rolled back; with
-`--write` on MySQL or MariaDB, DDL that ran before the failing statement
-stays committed. A database that
+`--write` on MySQL or MariaDB, what ran up to the last DDL before the
+failing statement stays committed. A database that
 isn't running is `conflict`, as is a run that timed out. It needs the
 database's `database.data.write` (Edit database tables) even without
 `--write`, since SQL can switch its own connection back to writing, and a full-access
