@@ -231,6 +231,26 @@ add_flag_setting() {
   add_setting "$name" "$value"
 }
 
+# One word as a shell reads it back: quoted unless it's plainly one word.
+shell_word() {
+  case "$1" in
+    "" | *[!A-Za-z0-9_./:=@%+,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# The options as given, to show the command again with one added. An --env
+# value, often a secret, stands as <value>.
+options_given=""
+previous=""
+for word in "$@"; do
+  if [ "$previous" = "--env" ]; then
+    case "$word" in *=*) word="${word%%=*}=<value>" ;; esac
+  fi
+  options_given="$options_given $(shell_word "$word")"
+  previous=$word
+done
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --url) url="${2:?--url needs a value}"; shift 2 ;;
@@ -949,6 +969,27 @@ plan_docker() {
       fail "Start Docker, then run this again."
     need_root
   fi
+}
+
+# Stops before anything starts when Docker must be installed and there's no
+# terminal to ask, as over ssh without -t: installing it needs consent,
+# which --yes gives. Shows the command again with --yes added, from the site
+# that served this.
+refuse_unasked_docker() {
+  [ "$assume_yes" -eq 0 ] && [ "$install_docker_allowed" -eq 1 ] || return 0
+  ! command -v docker >/dev/null 2>&1 || return 0
+  [ "$(uname -s)" != "Darwin" ] && [ -n "$(docker_installer)" ] || return 0
+  ! has_terminal || return 0
+  site=${telemetry_site_url%/api/telemetry/install}
+  log "kiln: no terminal to ask before installing Docker"
+  printf '\n  %s%s Kiln needs Docker, and there'"'"'s no terminal here to ask before installing it.%s\n' "$red" "$cross" "$reset" >&2
+  printf '  Run this again with --yes to install it:\n\n' >&2
+  printf '    curl -fsSL %s/install | sh -s --%s --yes\n\n' "${site:-https://kiln.site}" "$options_given" >&2
+  if [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then
+    printf '  Installing Docker needs root: run it as root, or where sudo asks no password.\n' >&2
+  fi
+  printf '  Or run it from a terminal (ssh -t) to be asked.\n\n' >&2
+  exit 1
 }
 
 # ------------------------------------------------------------------- Kiln
@@ -2118,6 +2159,7 @@ if [ "$mode" = "cli" ]; then
   install_cli
   exit 0
 fi
+refuse_unasked_docker
 if [ "$mode" = "node" ]; then logo "Add this machine"; else logo "Install"; fi
 telemetry_begin
 
