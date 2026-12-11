@@ -30,3 +30,16 @@ export function publicBrickSource(
   url.hash = ""
   return url.href
 }
+
+/**
+ * A Brick's source as it is shown beside its ID, in `kiln info` or a
+ * database's directory: an HTTPS URL without the credentials, query or
+ * fragment it can carry, and never a path on a disk. Null otherwise: a
+ * Brick read from there is named by its ID alone.
+ */
+export function httpsBrickSource(
+  source: string | null | undefined
+): string | null {
+  const shown = publicBrickSource(source ?? undefined)
+  return shown && URL.parse(shown)?.protocol === "https:" ? shown : null
+}

@@ -1,6 +1,8 @@
 import {
+  brickIdSchema,
   databaseBrickProblem,
   databaseEngineSchema,
+  httpsBrickSource,
   type Brick,
   type BrickRecipe,
   type DatabaseEngine,
@@ -43,8 +45,13 @@ export async function requiredDatabaseBrick(reference: string): Promise<{
   }
   const brick = namedBrick(databaseBricksOf(catalog), reference, (it) => it)
   if (!brick) {
+    // A stored source can carry a token or a path, so it is named only as
+    // it may be shown.
+    const named = brickIdSchema.safeParse(reference).success
+      ? reference
+      : httpsBrickSource(reference)
     throw new InvalidRequestError({
-      message: `${reference} isn't one of Kiln's database Bricks`,
+      message: `${named ?? "This"} isn't one of Kiln's database Bricks`,
     })
   }
   const { iconSvg: _iconSvg, source, ...definition } = brick

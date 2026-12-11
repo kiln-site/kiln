@@ -1,5 +1,6 @@
 import {
   formatRelayInstanceStateReason,
+  httpsBrickSource,
   instanceKind,
   type InstanceInventoryRequest,
   type InstanceInventoryResult,
@@ -99,12 +100,6 @@ export const observeApp = (
 // What it is doing, or null when its Relay is away or didn't say.
 const stateOf = (result: InstanceInventoryResult | undefined) =>
   result && "value" in result ? result.value.observation.runtime : null
-
-// A Brick's source as the CLI shows it: an HTTPS URL, already without its
-// credentials, query or fragment, and never a path on the Relay's disk. A
-// Brick read from there is named by its ID alone.
-const httpsBrickSource = (source: string | undefined) =>
-  source && URL.parse(source)?.protocol === "https:" ? source : null
 
 /**
  * The instances a person can see, of every kind or `kind` alone, on every
@@ -486,7 +481,8 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         createdAt: database.createdAt,
         group,
         brickId: database.brickId,
-        brickSource: httpsBrickSource(database.brickSource ?? undefined),
+        // The directory shows it as it may be shown.
+        brickSource: database.brickSource,
         engine: database.engine,
         image: database.image,
         databaseName: database.databaseName,

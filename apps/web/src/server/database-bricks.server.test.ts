@@ -55,4 +55,12 @@ describe("requiredDatabaseBrick", () => {
       )
     ).rejects.toThrow()
   })
+
+  it("names a source it can't find without its token", async () => {
+    const refused = requiredDatabaseBrick(
+      "https://bricks.example.com/mysql.yml?token=secret"
+    )
+    await expect(refused).rejects.toThrow("https://bricks.example.com/")
+    await expect(refused).rejects.not.toThrow("secret")
+  })
 })
