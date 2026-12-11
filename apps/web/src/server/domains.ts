@@ -332,6 +332,11 @@ export interface WebHostnameOverview {
  * keeps its own certificates.
  */
 export interface WebHostnameCertificate {
+  /**
+   * Let's Encrypt refused its Relay's Traefik's account, so a check restarts
+   * that Traefik, which registers a new one.
+   */
+  accountRefused: boolean
   /** Why its Relay's Traefik last failed to get it; null when it didn't say. */
   error: string | null
   /** A check or a request already failed, so the Relay is retrying. */
@@ -346,6 +351,8 @@ export interface WebCertificateCheck {
   asked: boolean
   /** What it still waits for; null once it has a certificate. */
   certificate: WebHostnameCertificate | null
+  /** Whether its Relay restarted Traefik to ask, for a refused account. */
+  restarted: boolean
 }
 
 /** A game server's or app's web hostnames, for its network page. */

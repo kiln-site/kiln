@@ -504,6 +504,8 @@ export function relayControlDeadlineMs(
   // Proxy writes can pull and start edge containers.
   if (operation === "relay.proxy.write") return 240_000
   if (operation === "relay.proxy.trial") return 240_000
+  // Restarts Traefik for an account Let's Encrypt refused.
+  if (operation === "relay.certificates.check") return 90_000
   if (operation === "relay.host.files.mount") return 60_000
   // Docker counts every image's layers to answer.
   if (operation === "relay.docker.storage") return 90_000

@@ -24,8 +24,11 @@ export function certificatePresentation(
     }
   }
   if (certificate.waitingFor === "certificate" && certificate.failed) {
+    const retry = certificate.accountRefused
+      ? "\nClick to restart its Relay's proxy, which registers a new account. The Relay's routes drop for a few seconds."
+      : "\nClick to retry."
     return {
-      detail: `No certificate yet.${certificate.error ? `\n${certificate.error}` : ""}${canCheck ? "\nClick to retry." : ""}`,
+      detail: `No certificate yet.${certificate.error ? `\n${certificate.error}` : ""}${canCheck ? retry : ""}`,
       label: "Unverified",
       tone: "danger",
     }
@@ -59,7 +62,7 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
         message: `Couldn't check ${hostname}`,
         type: "error",
       }),
-    onSuccess: ({ asked, certificate }, hostname) =>
+    onSuccess: ({ asked, certificate, restarted }, hostname) =>
       showToast(
         certificate === null
           ? { message: `${hostname} has its certificate`, type: "success" }
@@ -67,6 +70,12 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
             ? { message: `${hostname} doesn't resolve yet`, type: "warning" }
             : asked
               ? {
+                  ...(restarted
+                    ? {
+                        description:
+                          "Restarted its Relay's proxy, which registers a new account.",
+                      }
+                    : {}),
                   message: `Asked Let's Encrypt for ${hostname}'s certificate`,
                   type: "info",
                 }

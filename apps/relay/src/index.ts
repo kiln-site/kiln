@@ -2951,6 +2951,7 @@ async function executeControlRequest(
           lifecycle.certificates
             .pending()
             .find((pending) => pending.hostname === name) ?? null,
+        restarted: checked.restart,
       })
     }
     case "relay.certificates.release":
@@ -4876,8 +4877,8 @@ async function applyCertificateCheck(result: CertificateCheck): Promise<void> {
   if (result.changed || result.rewrite) await snapshotHub.refresh()
   // A public database's certificate may have just come.
   if (result.changed) publicDatabases.nudge()
-  // Last, so a restart that fails leaves the snapshot saying why, and the
-  // refusal owing another try.
+  // Only for a check by hand. Last, so a restart that fails fails the check
+  // and leaves the refusal for the next.
   if (result.restart) {
     await traceRelayPromise("relay.certificates.restartTraefik", () =>
       lifecycle.restartTraefik()
