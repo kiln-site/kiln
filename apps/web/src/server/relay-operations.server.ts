@@ -27,6 +27,14 @@ export const updateRelaySchema = z
   .extend(relayConnectionSettingsSchema.shape)
   .extend({ controlDial: z.enum(["hearth", "relay"]).optional() })
 
+// What changing a Relay's connection takes: Edit connection sends the whole
+// address, the CLI only what it changes. What's left out stays as the row
+// has it when the change is saved, not as anyone read it before.
+export const changeRelayConnectionSchema = z
+  .object({ id: relayFingerprintSchema })
+  .extend(relayConnectionSettingsSchema.partial().shape)
+  .extend({ controlDial: z.enum(["hearth", "relay"]).optional() })
+
 export const renameRelaySchema = z.object({
   name: relayNameSchema,
   relayId: relayFingerprintSchema,
@@ -84,7 +92,7 @@ export const relayAudit = (relayId: string) => ({
 
 /** Changes where Hearth reaches a Relay, as Edit connection does. */
 export const changeRelayConnectionOperation = operation<
-  z.infer<typeof updateRelaySchema>
+  z.infer<typeof changeRelayConnectionSchema>
 >()({
   name: "relay.connection.update",
   doing: "Changing this Relay's settings",

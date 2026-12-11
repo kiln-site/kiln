@@ -208,10 +208,10 @@ import {
 } from "@/server/relay-join.server"
 import {
   changeRelayConnectionOperation,
+  changeRelayConnectionSchema,
   confirmRelayJoinOperation,
   renameRelayOperation,
   renameRelaySchema,
-  updateRelaySchema,
 } from "@/server/relay-operations.server"
 import {
   appVolumesFor,
@@ -502,39 +502,40 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
       Effect.gen(function* () {
         const before = (yield* visibleRelay(params.relayId)).relay
         const name = payload.name?.trim()
-        const address = {
-          hostname: payload.hostname?.trim() ?? before.hostname,
-          port: payload.port ?? before.port,
-        }
+        const hostname = payload.hostname?.trim()
+        const { port } = payload
         if (
           name === undefined &&
-          payload.hostname === undefined &&
-          payload.port === undefined
+          hostname === undefined &&
+          port === undefined
         ) {
           return yield* new CliInvalid({
             message: "Say what changes: a name, a hostname or a port.",
             retryable: false,
           })
         }
+        // Only what was given goes in, so a change someone saved since
+        // `before` was read stands.
         const moved =
-          address.hostname !== before.hostname || address.port !== before.port
-        if (moved) {
-          yield* operationFor(
-            changeRelayConnectionOperation,
-            yield* validated(updateRelaySchema, {
-              id: before.id,
-              ...address,
-              useTls: before.useTls,
-            })
-          )
-        }
+          (hostname !== undefined && hostname !== before.hostname) ||
+          (port !== undefined && port !== before.port)
+        const saved = moved
+          ? yield* operationFor(
+              changeRelayConnectionOperation,
+              yield* validated(changeRelayConnectionSchema, {
+                id: before.id,
+                ...(hostname !== undefined && { hostname }),
+                ...(port !== undefined && { port }),
+              })
+            )
+          : null
         if (name !== undefined && name !== before.name) {
           yield* operationFor(
             renameRelayOperation,
             yield* validated(renameRelaySchema, { name, relayId: before.id })
           ).pipe(
             Effect.catch((cause) =>
-              moved ? renameAfterMove(cause, address) : Effect.fail(cause)
+              saved ? renameAfterMove(cause, saved) : Effect.fail(cause)
             )
           )
         }

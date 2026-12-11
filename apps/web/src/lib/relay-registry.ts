@@ -1091,26 +1091,29 @@ export function persistPairedRelayEffect(input: {
   })
 }
 
+// Each setting not given is left as it was, in the same statement, so two
+// changes to different settings both stand.
 export async function updatePersistedRelay(input: {
-  // Which side opens the control connection; left as it was when not given.
-  controlDial?: RelayControlDirection
-  hostname: string
+  // Which side opens the control connection.
+  controlDial?: RelayControlDirection | undefined
+  hostname?: string | undefined
   id: string
-  port: number
-  useTls: boolean
+  port?: number | undefined
+  useTls?: boolean | undefined
 }): Promise<PersistedRelay> {
   const before = await loadPersistedRelay(input.id)
   const [result] = await databasePool.execute<
     import("mysql2/promise").ResultSetHeader
   >(
     `UPDATE ${databaseTable("relay")}
-        SET hostname = ?, port = ?, use_tls = ?,
+        SET hostname = COALESCE(?, hostname), port = COALESCE(?, port),
+            use_tls = COALESCE(?, use_tls),
             control_dial = COALESCE(?, control_dial), updated_at = ?
       WHERE id = ?`,
     [
-      input.hostname,
-      input.port,
-      input.useTls,
+      input.hostname ?? null,
+      input.port ?? null,
+      input.useTls ?? null,
       input.controlDial ?? null,
       Date.now(),
       input.id,
