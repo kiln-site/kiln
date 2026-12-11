@@ -422,8 +422,8 @@ function describeJoin(join: CliRelayJoin): string {
         ]
       : []),
     "",
-    "Not confirmed yet. If the fingerprint is the one its installer printed, add it:",
-    `  kiln relays confirm ${join.id} --fingerprint ${relay.fingerprint}`,
+    "Not confirmed yet. Compare the fingerprint above with the one its installer printed, then confirm with the installer's:",
+    `  kiln relays confirm ${join.id} --fingerprint <fingerprint from the installer>`,
   ])
 }
 
