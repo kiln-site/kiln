@@ -14,10 +14,10 @@ import {
   canAccessAppPermission,
   canAccessDatabasePermission,
   canAccessInstancePermission,
+  type NavigationAccessCapabilities,
 } from "@/lib/navigation-destinations"
 import type { AccessPermission } from "@/lib/permissions"
 import {
-  accessCapabilitiesQueryOptions,
   queryKeys,
   tunnelsQueryOptions,
   tunnelBricksQueryOptions,
@@ -285,38 +285,35 @@ export function useTunnelSave() {
   })
 }
 
-/**
- * Whether the viewer may rename a member in tunnels: whoever holds
- * `instance.tunnel.rename` on the game server, App or database itself.
- */
-export function useCanRenameTunnelMember(member: {
-  memberId: string
-  relayId: string
-}): boolean {
-  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
+/** The member's own permissions, in addition to managing the tunnel. */
+export function canChangeTunnelMember(
+  capabilities: NavigationAccessCapabilities | undefined,
+  member: Pick<TunnelMemberRef, "memberId" | "relayId">,
+  action: "connect" | "rename"
+): boolean {
   if (!capabilities) return false
   const { memberId, relayId } = member
   const app = appTailscaleMember(memberId)
   const databaseId = databaseTailscaleMember(memberId)
-  const permission = "instance.tunnel.rename"
+  const rename = action === "rename"
   if (app) {
     return canAccessAppPermission(
       capabilities,
       { id: app.appId, relayId },
-      permission
+      rename ? "instance.tunnel.rename" : "app.manage"
     )
   }
   if (databaseId) {
     return canAccessDatabasePermission(
       capabilities,
       { id: databaseId, relayId },
-      permission
+      rename ? "instance.tunnel.rename" : "database.network.write"
     )
   }
   return canAccessInstancePermission(
     capabilities,
     { id: instanceTailscaleMember(memberId) ?? "", relayId },
-    permission
+    rename ? "instance.tunnel.rename" : "instance.network.write"
   )
 }
 

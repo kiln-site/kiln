@@ -378,9 +378,11 @@ permissions of its own follow.
 
 ### Who may do what
 
-- A tunnel has an owner, as any instance does. Its owner and platform
-  administrators change it (its name, TLDs and login), delete it, and
-  connect to it (`requireTunnelManager`). Its own permissions
+- Platform administrators and Relay Creators can create tunnels
+  (`platform.tunnels.create`). The creator owns the tunnel. Its owner
+  and platform administrators can connect instances to it
+  (`requireTunnelManager`). Settings, deletion, aliases and primary
+  addresses still require a platform administrator. Per-tunnel permissions
   (`tunnel.read`, `tunnel.create`, `tunnel.manage`, `tunnel.delete`) come
   with the permission model (step 14), with sharing a tunnel with others
   who connect their own instances.
@@ -395,7 +397,13 @@ permissions of its own follow.
   reaches everything there (`requireGatewayPermission`). Acting on a whole
   tunnel acts on each gateway the viewer may. Anyone who reads instances on
   a Relay sees the tunnels with a gateway there, with that gateway and what
-  it connects on that Relay (`getTunnels`).
+  it connects on that Relay (`getTunnels`). For a non-admin, Hearth contacts
+  only those Relays and the ones hosting the viewer's own gateways.
+  The list reports Relays already known to be unreachable immediately
+  while Hearth retries them in the background.
+- A connection reads live gateways on the tunnel's existing Relays and
+  the member's Relay. An unavailable one blocks the change. Other Relays'
+  recorded gateway subnets stay reserved without waiting for those Relays.
 - In Hearth a tunnel holds `tunnel:<id>`, whole to create or delete it, and
   `#settings` to connect, rename, change its TLDs or login, or rewrite its
   DNS; acting on all its gateways holds `#gateways`, and one gateway

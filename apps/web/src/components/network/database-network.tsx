@@ -202,6 +202,7 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
     [database.name, database.relayName, id, relayId]
   )
   const tunnels = useTunnelRoutes({
+    canConnect,
     canPrimary: false,
     canRename: available && permissions.includes("instance.tunnel.rename"),
     members,
@@ -428,7 +429,6 @@ function DatabaseNetwork({ database }: { database: ManagedDatabase }) {
             })}
           </RailCard>
           <TunnelsRailCard
-            canConnect={canConnect}
             member={database}
             routes={tunnels}
             onAddIn={addInTunnel}

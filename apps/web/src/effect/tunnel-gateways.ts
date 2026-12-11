@@ -123,6 +123,21 @@ export const reconcileGatewaysEffect = Effect.fn(
   )
 })
 
+// A connection needs live state from this tunnel's Relays. For the rest
+// of the fleet it only needs to keep their gateway subnets reserved.
+export const gatewayPlacementsEffect = Effect.fn("gateways.placements")(
+  function* () {
+    const database = yield* Database
+    return yield* database.queryRows<
+      RowDataPacket & { relay_id: string; tunnel_id: string; subnet: string }
+    >(
+      "gateways.placements",
+      `SELECT relay_id, tunnel_id, JSON_UNQUOTE(JSON_EXTRACT(state, '$.subnet')) AS subnet
+         FROM ${databaseTable("tunnel_gateway")}`
+    )
+  }
+)
+
 export const requestTunnelCleanupEffect = Effect.fn("tailscaleCleanup.request")(
   function* (
     networkId: string,

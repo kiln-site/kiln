@@ -28,6 +28,7 @@ import {
   removeTunnelSchema,
   renameTunnelMemberOperation,
   requireCompleteGatewayList,
+  requireTunnelCreator,
   requireTailscaleAdministrator,
   saveTunnelOperation,
   saveTunnelSchema,
@@ -61,7 +62,7 @@ export const getTunnelBricks = createServerFn({ method: "GET" }).handler(
 export const createTunnel = createServerFn({ method: "POST" })
   .validator(createTunnelSchema)
   .handler(async ({ data }) => {
-    const user = await requireEligibleResourceUser()
+    const user = requireTunnelCreator(await requireEligibleResourceUser())
     return runOperationPromise(
       createTunnelOperation,
       { ...data, id: await reserveInstanceId("tunnel") },

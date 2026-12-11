@@ -222,6 +222,7 @@ function AppNetwork({ app }: { app: App }) {
     primary: true,
   })
   const tunnels = useTunnelRoutes({
+    canConnect: canManage && members.length > 0,
     canPrimary: true,
     canRename: available && app.permissions.includes("instance.tunnel.rename"),
     members,
@@ -615,7 +616,6 @@ function AppNetwork({ app }: { app: App }) {
             onDisconnect={disconnectDatabase}
           />
           <TunnelsRailCard
-            canConnect={canManage && members.length > 0}
             member={app}
             routes={tunnels}
             onAddIn={addInTunnel}

@@ -18,6 +18,8 @@ import {
 
 import {
   connectTunnelOperation,
+  createTunnelOperation,
+  readTunnels,
   renameTunnelMemberOperation,
 } from "./tunnels.server"
 
@@ -26,6 +28,8 @@ import {
 // what each connects, and undoes a gateway it couldn't make itself. Tailscale
 // keeps a device for each gateway logged in with a key it made.
 const fake = vi.hoisted(() => ({
+  away: new Set<string>(),
+  reconnecting: new Set<string>(),
   devices: new Set<string>(),
   failDns: false,
   // A new gateway logs in, then its Relay gives up and removes the rest.
@@ -43,11 +47,13 @@ const gatewaysOn = (relayId: string) => {
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
+  relayConnectionFailing: (id: string) => fake.reconnecting.has(id),
   relayRpc: async (
     relay: { id: string },
     operation: string,
     payload: Record<string, unknown>
   ) => {
+    if (fake.away.has(relay.id)) throw new Error("Relay offline")
     const gateways = gatewaysOn(relay.id)
     switch (operation) {
       case "relay.snapshot":
@@ -177,6 +183,11 @@ vi.mock("@/effect/tailscale-api", async (importOriginal) => {
   const { Effect } = await import("effect")
   return {
     ...(await importOriginal<typeof import("@/effect/tailscale-api")>()),
+    verifyTailscaleOAuthCredentialEffect: (
+      clientId: string,
+      _secret: string,
+      tags: string[]
+    ) => Effect.succeed({ clientId, scopes: [], tags }),
     createTailscaleNodeAuthKeyEffect: () =>
       Effect.succeed("tskey-auth-kTest1234CNTRL-abcdefghijklmnop"),
     removeTailscaleControlPlaneDeviceEffect: (
@@ -248,6 +259,8 @@ const creative = "d".repeat(12)
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  fake.away.clear()
+  fake.reconnecting.clear()
   fake.devices.clear()
   fake.failDns = false
   fake.failNewApply = false
@@ -315,6 +328,193 @@ const nameRows = selectRows<{
 
 describeMysql("a tunnel's gateways", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "lets a Relay Creator make a private tunnel and connect its first member while another Relay is away",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const creator = {
+            ...admin,
+            id: "creator",
+            role: "relay_creator",
+          } as const
+          yield* insertUser(creator.id, { role: creator.role })
+          yield* insertGrant({
+            id: "network",
+            userId: creator.id,
+            relayId: relayOne,
+            resourceType: "instance",
+            resourceId: survival,
+          })
+          yield* insertRows("access_selection", {
+            access_id: "network",
+            selection_kind: "permission",
+            selection_key: "instance.network.write",
+          })
+          fake.away.add(relayTwo)
+          const input = {
+            id: "b".repeat(12),
+            name: "Work",
+            domains: ["work"],
+            brick: "https://bricks.test/tailscale.yml",
+            clientId: "work-client",
+            clientSecret: "work-client-secret-0123456789",
+            tag: "tag:work",
+          }
+          const create = (user: AuthenticatedUser, domains = input.domains) =>
+            runOperationPromise(
+              createTunnelOperation,
+              { ...input, domains },
+              { user }
+            )
+          assert.isNotNull(
+            yield* outcome(() => create({ ...creator, role: "user" }))
+          )
+          const conflict = yield* outcome(() => create(creator, ["kiln"]))
+          assert.isNotNull(conflict)
+          assert.notInclude(conflict!, "Home")
+          const created = yield* Effect.promise(() => create(creator))
+          assert.deepEqual(
+            created.tunnels.map(({ id, ownerId }) => [id, ownerId]),
+            [[input.id, creator.id]]
+          )
+          assert.deepEqual(created.unavailableRelays, [])
+          assert.isTrue(created.tunnels[0]!.access.manage)
+          assert.isFalse(created.tunnels[0]!.access.configure)
+          const join = (id: string, member: string) =>
+            runOperationPromise(
+              connectTunnelOperation,
+              {
+                connected: true,
+                memberId: `instance:${member}`,
+                relayId: relayOne,
+                tunnelId: id,
+              },
+              { user: creator }
+            )
+          assert.isNotNull(yield* outcome(() => join(tunnelId, survival)))
+          assert.isNotNull(yield* outcome(() => join(input.id, creative)))
+          const connected = yield* Effect.promise(() =>
+            join(input.id, survival)
+          )
+          assert.deepEqual(
+            connected.tunnels.map(({ id }) => id),
+            [input.id]
+          )
+          assert.deepEqual(
+            connected.tunnels[0]?.gateways.map(({ relayId }) => relayId),
+            [relayOne]
+          )
+          assert.deepEqual(connected.unavailableRelays, [])
+          fake.away.add(relayOne)
+          const partial = yield* Effect.promise(() => readTunnels(creator))
+          assert.deepEqual(
+            partial.unavailableRelays.map(({ id }) => id),
+            [relayOne]
+          )
+          assert.isNotNull(yield* outcome(() => join(input.id, survival)))
+          const full = yield* Effect.promise(() => readTunnels(admin))
+          assert.lengthOf(full.tunnels, 2)
+          assert.lengthOf(full.unavailableRelays, 2)
+        })
+    )
+
+    it.effect(
+      "reads only granted gateways and leaves an unrelated Relay's deployments undiscovered",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          const [gateway] = [...gatewaysOn(relayOne).values()]
+          const otherId = "e".repeat(12)
+          gatewaysOn(relayTwo).set(otherId, {
+            ...gateway,
+            id: otherId,
+            bindings: [],
+          })
+          const reader = { ...admin, id: "reader", role: "user" } as const
+          yield* insertUser(reader.id)
+          yield* insertGrant({
+            id: "read",
+            userId: reader.id,
+            relayId: relayOne,
+            resourceType: "relay",
+            resourceId: relayOne,
+          })
+          yield* insertRows("access_selection", {
+            access_id: "read",
+            selection_kind: "permission",
+            selection_key: "instance.read",
+          })
+          const result = yield* Effect.promise(() => readTunnels(reader))
+          assert.lengthOf(result.tunnels, 1)
+          assert.isFalse(result.tunnels[0]!.access.manage)
+          assert.isNull(result.tunnels[0]!.integration)
+          assert.deepEqual(
+            result.tunnels[0]!.gateways.map(({ relayId }) => relayId),
+            [relayOne]
+          )
+          assert.deepEqual(
+            (yield* gatewayRows).map(({ relay_id }) => relay_id),
+            [relayOne]
+          )
+          const all = yield* Effect.promise(() => readTunnels(admin))
+          assert.lengthOf(all.tunnels[0]!.gateways, 2)
+        })
+    )
+
+    it.effect(
+      "keeps an offline gateway's subnet reserved for its own tunnel",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          const otherId = "e".repeat(12)
+          yield* insertRows("tunnel", {
+            id: otherId,
+            name: "Away",
+            owner_id: admin.id,
+            created_at: 1,
+            updated_at: 1,
+          })
+          yield* insertRows("tunnel_gateway", {
+            id: otherId,
+            tunnel_id: otherId,
+            relay_id: relayTwo,
+            owner_id: admin.id,
+            state: JSON.stringify({ subnet: `10.${fake.nextSubnet}.0.0/24` }),
+            cleanup_next_attempt_at: 1,
+            observed_at: 1,
+            updated_at: 1,
+          })
+          fake.away.add(relayTwo)
+          assert.isNull(yield* connect(survival, false))
+          const refused = yield* connect(creative)
+          assert.include(refused ?? "", "already assigned")
+          assert.strictEqual(gatewaysOn(relayOne).size, 0)
+        })
+    )
+
+    it.effect(
+      "shows a reconnecting Relay as unavailable until its connection returns",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          fake.reconnecting.add(relayOne)
+          const partial = yield* Effect.promise(() => readTunnels(admin))
+          assert.deepEqual(
+            partial.unavailableRelays.map(({ id }) => id),
+            [relayOne]
+          )
+          assert.deepEqual(partial.tunnels[0]?.gateways, [])
+          fake.reconnecting.clear()
+          const recovered = yield* Effect.promise(() => readTunnels(admin))
+          assert.deepEqual(recovered.unavailableRelays, [])
+          assert.lengthOf(recovered.tunnels[0]!.gateways, 1)
+        })
+    )
+
     // Its Relay removes what it made, but the device it logged in stays in
     // the tailnet unless Hearth takes it away.
     it.effect(
