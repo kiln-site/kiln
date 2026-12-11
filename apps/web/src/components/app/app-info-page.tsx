@@ -14,6 +14,7 @@ import { AppProfile } from "@/components/app/app-profile"
 import { AppWebRouteSettings } from "@/components/app/app-settings"
 import { AppVolumesSection } from "@/components/app/app-volumes-section"
 import { ResourceDeletionAlert } from "@/components/resource-deletion-alert"
+import { ResourceMigrationAlert } from "@/components/resource-migration-alert"
 import { ResourceMigrationSection } from "@/components/resource-migration-section"
 import { useAppWorkspace } from "@/components/app/app-workspace-context"
 import {
@@ -39,6 +40,11 @@ function AppInfoContent({ app }: { app: App }) {
   const [selection] = React.useState(createAppContainerSelection)
   const canManage =
     app.permissions.includes("app.manage") && appRelayAvailable(app)
+  // Copying it reads its settings, secrets among them, and its files.
+  const canCopy =
+    app.permissions.includes("app.manage") &&
+    app.permissions.includes("instance.files.read") &&
+    !app.provisioning
 
   return (
     <AppContainerSelectionContext.Provider value={selection}>
@@ -50,6 +56,16 @@ function AppInfoContent({ app }: { app: App }) {
           relayId={app.relayId}
           resourceId={app.id}
         />
+        <ResourceMigrationAlert
+          canRetry={canCopy}
+          relayConnected={appRelayAvailable(app)}
+          resource={{
+            id: app.id,
+            kind: "app",
+            name: app.name,
+            relayId: app.relayId,
+          }}
+        />
         <AppProfile app={app} canManage={canManage} />
         <AppContainerSection app={app} config={config.data?.config} />
         {config.data ? (
@@ -60,10 +76,7 @@ function AppInfoContent({ app }: { app: App }) {
           />
         ) : null}
         <AppWebRouteSettings app={app} canManage={canManage} />
-        {/* Copying it reads its settings, secrets among them, and its files. */}
-        {app.permissions.includes("app.manage") &&
-        app.permissions.includes("instance.files.read") &&
-        !app.provisioning ? (
+        {canCopy ? (
           <ResourceMigrationSection
             relayConnected={appRelayAvailable(app)}
             resource={{

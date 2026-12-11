@@ -33,6 +33,7 @@ import {
 } from "@/lib/navigation-destinations"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 import { ResourceDeletionAlert } from "@/components/resource-deletion-alert"
+import { ResourceMigrationAlert } from "@/components/resource-migration-alert"
 import { ResourceMigrationSection } from "@/components/resource-migration-section"
 
 // The database's details, in the order every kind's Info page has: what it
@@ -62,6 +63,16 @@ export function DatabaseInfoPage() {
         kind="database"
         relayId={database.relayId}
         resourceId={database.id}
+      />
+      <ResourceMigrationAlert
+        canRetry={canCopy && !database.provisioning}
+        relayConnected={available}
+        resource={{
+          id: database.id,
+          kind: "database",
+          name: database.name,
+          relayId: database.relayId,
+        }}
       />
       <DatabaseProfile
         canRename={can("database.delete") && database.hasCredentials}
