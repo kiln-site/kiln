@@ -4876,11 +4876,14 @@ async function applyCertificateCheck(result: CertificateCheck): Promise<void> {
   if (result.changed || result.rewrite) await snapshotHub.refresh()
   // A public database's certificate may have just come.
   if (result.changed) publicDatabases.nudge()
-  // Last, so a restart that fails leaves the snapshot saying why.
+  // Last, so a restart that fails leaves the snapshot saying why, and the
+  // refusal owing another try.
   if (result.restart) {
     await traceRelayPromise("relay.certificates.restartTraefik", () =>
       lifecycle.restartTraefik()
     )
+    lifecycle.certificates.restarted()
+    await snapshotHub.refresh()
   }
 }
 

@@ -48,6 +48,8 @@ describe("bundled Traefik certificates", () => {
   let certificates: WebCertificates
   // What Traefik logged, and when.
   let log: Array<{ at: number; line: string }>
+  // Whether Docker turns a restart away.
+  let restartFails: boolean
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
@@ -58,6 +60,7 @@ describe("bundled Traefik certificates", () => {
     await writeFile(webCertificateStorePath(config), "")
     answers = new Map()
     log = []
+    restartFails = false
     certificates = new WebCertificates({
       readLog: async (since, onLine) => {
         for (const { at, line } of log) if (at >= since) onLine(line)
@@ -88,6 +91,13 @@ describe("bundled Traefik certificates", () => {
       http: { routers: Record<string, { tls?: unknown }> }
     }
     return configuration.http.routers[routerName]?.tls
+  }
+
+  // A check as the Relay makes it, restarting Traefik when it's owed.
+  async function check() {
+    const result = await certificates.check()
+    if (result.restart && !restartFails) certificates.restarted()
+    return result
   }
 
   async function issue(...hostnames: Array<string>) {
@@ -203,7 +213,7 @@ describe("bundled Traefik certificates", () => {
     answers.set("shop.example.com", "found")
     answers.set("blog.example.com", "found")
     await certificates.track([route])
-    await certificates.check()
+    await check()
 
     let account = 4103721937
     // Traefik's order fails, and the Relay finds it failed.
@@ -211,14 +221,14 @@ describe("bundled Traefik certificates", () => {
       vi.setSystemTime(Date.now() + 30_000)
       accountMissing(hostname, (account += 1))
       vi.setSystemTime(Date.now() + 2 * minute)
-      return (await certificates.check()).restart
+      return (await check()).restart
     }
     // The Relay's checks over the next hour, and whether one restarted it.
     const anHourOfChecks = async () => {
       let restarted = false
       for (let passed = 0; passed < 60; passed += 1) {
         vi.setSystemTime(Date.now() + minute)
-        if ((await certificates.check()).restart) restarted = true
+        if ((await check()).restart) restarted = true
       }
       return restarted
     }
@@ -247,20 +257,73 @@ describe("bundled Traefik certificates", () => {
 
     // A certificate that comes shows Let's Encrypt knows the account again.
     await issue("shop.example.com")
-    await certificates.check()
+    await check()
     await certificates.track([route, blog])
-    await certificates.check()
+    await check()
     expect(await refused("blog.example.com")).toBe(true)
+  })
+
+  // Docker can turn a restart away, as while it's busy, and Traefik keeps
+  // the refused account until one goes through.
+  it("restarts Traefik again when a restart fails, without another refusal", async () => {
+    answers.set("shop.example.com", "found")
+    await certificates.track([route])
+    await check()
+    vi.setSystemTime(Date.now() + 30_000)
+    accountMissing("shop.example.com", 4103721939)
+    vi.setSystemTime(Date.now() + 2 * minute)
+
+    restartFails = true
+    expect((await check()).restart).toBe(true)
+    expect(certificates.pending()).toMatchObject([
+      { error: expect.stringContaining("(accountDoesNotExist)"), failed: true },
+    ])
+
+    restartFails = false
+    let restarted = false
+    for (let passed = 0; passed < 8 && !restarted; passed += 1) {
+      vi.setSystemTime(Date.now() + 15_000)
+      restarted = (await check()).restart
+    }
+    expect(restarted).toBe(true)
+    // The restarted Traefik asks again.
+    expect(certificates.pending()).toMatchObject([
+      { error: null, failed: false, waitingFor: "certificate" },
+    ])
+  })
+
+  // A name's earlier ask failed before it was removed and added again; that
+  // failure, read with another name's log, isn't the new ask's.
+  it("doesn't explain a hostname added again with an earlier ask's failure", async () => {
+    const blog = { ...route, hostname: "blog.example.com", id: "c00d4423" }
+    answers.set("shop.example.com", "found")
+    answers.set("blog.example.com", "found")
+    await certificates.track([route, blog])
+    await check()
+    vi.setSystemTime(Date.now() + 10_000)
+    accountMissing("blog.example.com", 4103721940)
+
+    vi.setSystemTime(Date.now() + 10_000)
+    await certificates.track([route])
+    await certificates.track([route, blog])
+    await check()
+
+    vi.setSystemTime(Date.now() + 2 * minute)
+    expect((await check()).restart).toBe(false)
+    expect(certificates.pending()).toMatchObject([
+      { error: null, failed: true, hostname: "blog.example.com" },
+      { error: null, failed: true, hostname: "shop.example.com" },
+    ])
   })
 
   // Traefik can log why an ask failed after the Relay first looks.
   it("says why a certificate failed when Traefik logs it late", async () => {
     answers.set("shop.example.com", "found")
     await certificates.track([route])
-    await certificates.check()
+    await check()
 
     vi.setSystemTime(Date.now() + 2 * minute)
-    await certificates.check()
+    await check()
     expect(certificates.pending()).toMatchObject([
       { error: null, failed: true },
     ])
@@ -270,7 +333,7 @@ describe("bundled Traefik certificates", () => {
     let restarted = false
     for (let passed = 0; passed < 4; passed += 1) {
       vi.setSystemTime(Date.now() + 15_000)
-      if ((await certificates.check()).restart) restarted = true
+      if ((await check()).restart) restarted = true
     }
     expect(restarted).toBe(true)
   })
