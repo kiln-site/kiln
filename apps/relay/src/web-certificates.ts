@@ -12,10 +12,11 @@
  * longer, so it's asked for again a few times while it's missing.
  *
  * Traefik says why an ask failed only in its logs, so a failed name carries
- * what Traefik last logged for it. One failed because Let's Encrypt doesn't
- * know Traefik's account, as it briefly may not one just registered, fails
- * that way until Traefik starts again, so Traefik is restarted, at most once
- * an hour.
+ * what Traefik last logged for it, read before the routes lane is taken. One
+ * failed because Let's Encrypt doesn't know Traefik's account, as it briefly
+ * may not one just registered, fails that way until Traefik starts again, so
+ * Traefik is restarted, an hour apart and twice at most until a certificate
+ * comes: an account Let's Encrypt keeps refusing needs someone.
  */
 import { X509Certificate } from "node:crypto"
 import { promises as dns } from "node:dns"
@@ -78,6 +79,11 @@ export interface NameLookups {
   readonly answers: ReadonlyMap<string, NameAnswer>
   /** Whether `apply` has anything to do. */
   readonly due: boolean
+  /**
+   * What Traefik logged for each name whose certificate failed, or is due
+   * to, and null for one it logged nothing for.
+   */
+  readonly failures: ReadonlyMap<string, TraefikFailure | null>
 }
 
 export interface CertificateCheck {
@@ -105,6 +111,8 @@ interface Pending {
   attempts: number
   /** Why Traefik's last ask failed, as it logged it. */
   error: string | null
+  /** Since it failed, Traefik's log was read for why. */
+  explained: boolean
   failed: boolean
   nextCheckAt: number
   owner: RelayPendingCertificate["owner"]
@@ -129,8 +137,9 @@ const asksPerHour = 4
 const settleTime = 15 * second
 const movedRetries = [45 * second, 2 * minute, 10 * minute]
 // A restart registers a new account where Traefik has no email to keep
-// one by, so it's rare.
+// one by, so it's rare, and stops while the refusals don't.
 const restartInterval = hour
+const restartsInARow = 2
 // What Let's Encrypt answers for an account it doesn't know.
 const accountMissing = "accountDoesNotExist"
 // Longer than any reason Let's Encrypt gives.
@@ -182,8 +191,10 @@ export class WebCertificates {
   readonly #resolve: (hostname: string) => Promise<NameAnswer>
   readonly #readLog: TraefikLogReader
   readonly #storePath: string
-  // When Traefik was last restarted for its account.
+  // When Traefik was last restarted for its account, and how many times
+  // since a certificate last came.
   #restartedAt = Number.NEGATIVE_INFINITY
+  #restarts = 0
   // Names with a certificate; null (all count) until acme.json reads.
   #issued: ReadonlySet<string> | null = null
   // Names that resolve, but not here yet.
@@ -259,6 +270,7 @@ export class WebCertificates {
         this.#pending.set(hostname, {
           attempts: 0,
           error: null,
+          explained: false,
           failed: false,
           nextCheckAt: now,
           owner,
@@ -366,7 +378,42 @@ export class WebCertificates {
         this.#askAgain(name, pending, now)
       ) ||
       (this.#pending.size > 0 && (await this.#storeChanged()))
-    return { answers, due }
+    // A check by hand holds the routes lock already, and only asks again.
+    const failures = byHand
+      ? new Map<string, TraefikFailure | null>()
+      : await this.#readFailures(now)
+    return { answers, due: due || failures.size > 0, failures }
+  }
+
+  // What Traefik logged for each name whose certificate failed, or is due
+  // to, since it was asked for. Changes nothing; a log that can't be read
+  // is read again next time.
+  async #readFailures(
+    now: number
+  ): Promise<Map<string, TraefikFailure | null>> {
+    const names = [...this.#pending].filter(
+      ([, pending]) =>
+        pending.waitingFor === "certificate" &&
+        (pending.failed ? !pending.explained : now - pending.since >= issueTime)
+    )
+    const failures = new Map<string, TraefikFailure | null>()
+    if (names.length === 0) return failures
+    const since = Math.min(...names.map(([, pending]) => pending.since))
+    const logged = new Map<string, TraefikFailure>()
+    const read = await recoverPromise(
+      async () => {
+        await this.#readLog(since, (line) => {
+          const failure = traefikFailure(line)
+          if (!failure) return
+          for (const domain of failure.domains) logged.set(domain, failure)
+        })
+        return true
+      },
+      () => false
+    )
+    if (!read) return failures
+    for (const [name] of names) failures.set(name, logged.get(name) ?? null)
+    return failures
   }
 
   /**
@@ -381,42 +428,41 @@ export class WebCertificates {
     const result = { asked: false, changed: false, restart: false }
     if (this.#pending.size > 0) {
       await this.#readStore()
-      const failed = this.#applyLookups(result, lookups.answers, hostname)
-      if (failed.length > 0) await this.#explain(result, failed)
+      this.#applyLookups(result, lookups.answers, hostname)
+      this.#explain(result, lookups.failures)
     }
     return { ...result, rewrite: this.#version !== this.#written }
   }
 
-  // Gives each name that just failed what Traefik logged for it since it
-  // asked, and restarts Traefik when Let's Encrypt refused its account.
-  async #explain(
+  // Gives each name that failed what Traefik logged for it, and restarts
+  // Traefik when Let's Encrypt refused its account.
+  #explain(
     result: { changed: boolean; restart: boolean },
-    failed: ReadonlyArray<string>
-  ): Promise<void> {
-    const since = Math.min(
-      ...failed.map((name) => this.#pending.get(name)?.since ?? Date.now())
-    )
-    const errors = new Map<string, TraefikFailure>()
-    await recoverPromise(
-      () =>
-        this.#readLog(since, (line) => {
-          const failure = traefikFailure(line)
-          if (!failure) return
-          for (const domain of failure.domains) errors.set(domain, failure)
-        }),
-      () => undefined
-    )
+    failures: NameLookups["failures"]
+  ): void {
     let refused = false
-    for (const name of failed) {
-      const failure = errors.get(name)
+    for (const [name, failure] of failures) {
       const pending = this.#pending.get(name)
-      if (!failure || !pending) continue
+      if (
+        pending?.waitingFor !== "certificate" ||
+        !pending.failed ||
+        pending.explained
+      ) {
+        continue
+      }
+      pending.explained = true
+      if (!failure) continue
       pending.error = failure.error
       result.changed = true
       if (failure.type === accountMissing) refused = true
     }
     const now = Date.now()
-    if (refused && now - this.#restartedAt >= restartInterval) {
+    if (
+      refused &&
+      this.#restarts < restartsInARow &&
+      now - this.#restartedAt >= restartInterval
+    ) {
+      this.#restarts += 1
       this.#restartedAt = now
       // A Traefik that starts asks for every certificate it lacks.
       this.#startOver(now)
@@ -472,13 +518,11 @@ export class WebCertificates {
     }
   }
 
-  // Returns the names whose certificate just failed to come.
   #applyLookups(
     result: { asked: boolean; changed: boolean },
     answers: ReadonlyMap<string, NameAnswer>,
     hostname: string | undefined
-  ): Array<string> {
-    const failed: Array<string> = []
+  ): void {
     const now = Date.now()
     const again = [...this.#pending].filter(
       ([name, pending]) =>
@@ -495,6 +539,8 @@ export class WebCertificates {
       if (this.#hasCertificate(name)) {
         this.#pending.delete(name)
         this.#moved.delete(name)
+        // Let's Encrypt knows Traefik's account again.
+        if (pending.waitingFor === "certificate") this.#restarts = 0
         result.changed = true
         if (pending.waitingFor === "dns") this.#version += 1
         continue
@@ -505,8 +551,8 @@ export class WebCertificates {
         now - pending.since >= issueTime
       ) {
         pending.failed = true
+        pending.explained = false
         result.changed = true
-        failed.push(name)
       }
       const answer = answers.get(name)
       if (answer === undefined) continue
@@ -541,10 +587,6 @@ export class WebCertificates {
       result.asked = true
       result.changed = true
     }
-    // Not one a lookup since found missing, which failed for its DNS.
-    return failed.filter(
-      (name) => this.#pending.get(name)?.waitingFor === "certificate"
-    )
   }
 
   /** Resolves once a hostname newly waits. */
@@ -665,47 +707,50 @@ export class WebCertificates {
   }
 }
 
-interface TraefikFailure {
+export interface TraefikFailure {
   readonly domains: ReadonlyArray<string>
   readonly error: string
   /** Let's Encrypt's error type, such as `accountDoesNotExist`. */
   readonly type: string | null
 }
 
-// Traefik's error for a certificate it couldn't get, as its console log
-// writes it after Docker's timestamp:
-//   <time> ERR [<caller> > ]Unable to obtain ACME certificate for domains
-//   error="..." ... domains=["a.example","www.a.example"] ...
-// Anchored at its level, so an access log line, which carries a visitor's
-// own text, is never taken for one.
-const failureLine =
-  /^(?:\S+ ){1,2}ERR (?:\S+ > )?Unable to obtain ACME certificate\b/u
-const failureDomains = /\bdomains=\[([^\]]*)\]/u
-const failureError = /\berror="((?:[^"\\]|\\.)*)"/u
+// Traefik's error for a certificate it couldn't get, one JSON object a line
+// of its log, after Docker's timestamp:
+//   <time> {"level":"error","error":"...","domains":["a.example"],...,
+//   "message":"Unable to obtain ACME certificate for domains"}
+// Only a whole object at Traefik's error level counts. The access log, on
+// the same output, is JSON at info level, where what visitors send is only
+// ever a value.
+const traefikFailureSchema = z.object({
+  domains: z.array(z.string()),
+  error: z.string(),
+  level: z.literal("error"),
+  message: z.enum([
+    "Unable to obtain ACME certificate for domains",
+    // For the default certificate, which Kiln doesn't ask for by name.
+    "Unable to obtain ACME certificate for domain",
+  ]),
+})
 // Its type, and its detail up to the end of the line: lego puts each
 // domain's problem on a line of its own.
 const acmeProblem = /urn:ietf:params:acme:error:(\w+)(?: :: (.*))?/u
 
 /** A certificate Traefik failed to get, from one line of its log. */
 function traefikFailure(line: string): TraefikFailure | null {
-  if (!failureLine.test(line)) return null
-  const listed = failureDomains.exec(line)?.[1]
-  const quoted = failureError.exec(line)?.[1]
-  if (listed === undefined || quoted === undefined) return null
-  const domains = listed
-    .split(",")
-    .map((domain) => domain.trim().replace(/^"|"$/gu, "").toLowerCase())
-    .filter((domain) => domain.length > 0)
-  const message = quoted.replace(/\\(.)/gu, (_, escaped: string) =>
-    escaped === "n" ? "\n" : escaped
+  const logged = line.slice(line.indexOf(" ") + 1)
+  if (!logged.startsWith("{")) return null
+  const parsed = traefikFailureSchema.safeParse(
+    Result.getOrNull(Result.try(() => JSON.parse(logged) as unknown))
   )
+  if (!parsed.success) return null
+  const { domains, error: message } = parsed.data
   const problem = acmeProblem.exec(message)
   const type = problem?.[1] ?? null
   const error = problem
     ? `Let's Encrypt: ${problem[2]?.trim() || type} (${type})`
     : message
   return {
-    domains,
+    domains: domains.map((domain) => domain.toLowerCase()),
     error: error.replace(/\s+/gu, " ").trim().slice(0, errorLength),
     type,
   }
