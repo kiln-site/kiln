@@ -212,7 +212,10 @@ caller may carry, and its copy deployed where the dialog would deploy it.
 What the dialog refuses to start, the move refuses before anything stops,
 as the start does: the Relay it is on, one the caller can't create it on,
 domains its Relay can't list. It answers the move as it stands, its Relays
-named, with the notes the dialog would show (`notes`). The move's progress
+named, with the notes the dialog would show (`notes`) and whether its copy
+starts empty (`emptyCopy`, a database Kiln can't dump), and is readable by
+its ID as soon as it's answered: the start records the move before its
+workflow does. The move's progress
 and end are read by its ID (`GET /migrations/:migrationId`), as the
 progress toast reads them: only the caller's own, and another's is not
 found. Run for a credential, a move is recorded as its person's, as from the

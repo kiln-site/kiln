@@ -605,7 +605,11 @@ handing over), then prints `Moved web to new. Its new ID is
 c5e7a19d03f2.` and where the old one stays, then any `Note:` the dialog
 would show (a database's copy has its own password and hostname, what
 connects to it stays on the old Relay, domains whose DNS you keep yourself,
-schedules that stay). A move that fails or is cancelled exits 1
+schedules that stay, and domains that stay with the old one when the caller
+may not change its network). A database whose engine Kiln can't dump
+(Redis, Valkey) is copied **empty**: the old one, stopped, still holds its
+only data, so the CLI says so and offers `kiln power <old-id> start`
+instead of `kiln delete`, and `--json` has `emptyCopy: true`. A move that fails or is cancelled exits 1
 (`move_failed` or `move_cancelled`) with Hearth's reason on stderr, and the
 hint says what it left: one that stopped before handing anything over is
 undone (the partial copy removed, the old one started again if it was
@@ -614,7 +618,7 @@ was given. `--timeout` stops only the waiting, exiting 6; the move goes on
 in the background, and so it does when the CLI is interrupted. `--no-wait`
 returns once it starts, with the new ID it will have. `--json` prints the
 move as it ended (`state`, `step`, `source`, `destination`, `error`,
-`notes`). Moving takes what moving takes in Hearth: copying the instance,
+`emptyCopy`, `notes`). Moving takes what moving takes in Hearth: copying the instance,
 creating its kind on the new Relay, and stopping it.
 
 ## Wait for or watch an instance

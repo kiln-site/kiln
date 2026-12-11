@@ -125,6 +125,11 @@ export interface ResourceMigrationPreview extends MigrationHandOverCounts {
   /** Its hostnames whose DNS Kiln doesn't keep. */
   readonly manualDns: ReadonlyArray<string>
   /**
+   * Whether a copy starts empty, its data left on it alone: a database
+   * whose engine Kiln can't dump.
+   */
+  readonly emptyCopy: boolean
+  /**
    * The schedules a move takes to the copy, or would: each by its name, or
    * null for one the person can't see.
    */
@@ -233,6 +238,7 @@ export async function previewResourceMigrationHandler(
   ])
   return {
     ...counts,
+    emptyCopy: kind.kind === "database" && roots.length === 0,
     manualDns,
     schedules: schedules.names,
     allowed,
@@ -411,8 +417,8 @@ export async function startResourceMigrationHandler(
  * Moves a resource to another Relay as the Move dialog does when nothing in
  * it is changed: under its own name unless given another, with everything
  * it can carry that the person may carry, deployed there if it runs here.
- * Refuses what the dialog wouldn't start. Answers the move's ID and what
- * the dialog would have said to know first.
+ * Refuses what the dialog wouldn't start. Answers the move's ID, whether
+ * its copy starts empty, and what the dialog would have said to know first.
  */
 export async function startResourceMoveHandler(
   user: AuthenticatedUser,
@@ -420,7 +426,7 @@ export async function startResourceMoveHandler(
     readonly destinationRelayId: string
     readonly name?: string | undefined
   }
-): Promise<{ id: string; notes: Array<string> }> {
+): Promise<{ id: string; emptyCopy: boolean; notes: Array<string> }> {
   const reference = { id: data.id, kind: data.kind, relayId: data.relayId }
   const preview = await previewResourceMigrationHandler(user, reference)
   const { allowed, noun, offers, source } = preview
@@ -461,8 +467,8 @@ export async function startResourceMoveHandler(
   }
   const gameNames = preview.domains.managed ? preview.domains.names : []
   const webNames = preview.webRoutes ?? []
-  const hasNames = gameNames.length + webNames.length > 0
-  const moveNames = handsOverNames && allowed.network && hasNames
+  const moveNames =
+    handsOverNames && allowed.network && gameNames.length + webNames.length > 0
   const copyAccess =
     offers.handOvers.includes("access") &&
     preview.access > 0 &&
@@ -494,9 +500,11 @@ export async function startResourceMoveHandler(
   const manual = new Set(preview.manualDns)
   const staying = destination.schedulesStaying
   const notes = [
-    ...(handsOverNames && hasNames && !allowed.network
+    // Said whether or not it has any: without that permission, its web
+    // routes can't be read to tell.
+    ...(handsOverNames && !allowed.network
       ? [
-          "Its domains stay with the old one: moving them needs permission to change its network.",
+          "Any domains it has stay with the old one: moving them needs permission to change its network.",
         ]
       : []),
     ...(moveNames
@@ -535,7 +543,7 @@ export async function startResourceMoveHandler(
       typeof note === "string" ? note : note.text
     ),
   ]
-  return { id, notes }
+  return { id, emptyCopy: preview.emptyCopy, notes }
 }
 
 // "a game server", "an App".

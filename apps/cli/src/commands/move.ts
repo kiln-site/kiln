@@ -106,13 +106,25 @@ function failureOf(move: CliMigration): CliCommandError {
   })
 }
 
-/** What a finished move left where, and what to do next. */
-function movedLines(move: CliMigration, notes: ReadonlyArray<string>) {
+/**
+ * What a finished move left where, and what to do next. A copy that
+ * started empty leaves the data on the old one alone, which is never to be
+ * deleted for it.
+ */
+function movedLines(move: CliMoveStarted) {
   const { destination, source } = move
+  const old = `old ${noun(move.kind)} (${source.id})`
   return lines([
-    `Moved ${source.name} to ${destination.relay.name}. Its new ID is ${destination.id}.`,
-    `The old ${noun(move.kind)} (${source.id}) stays on ${source.relay.name}, stopped. Delete it with \`kiln delete ${source.id}\` once the new one works.`,
-    ...notes.map((note) => `Note: ${note}`),
+    ...(move.emptyCopy
+      ? [
+          `Moved ${source.name} to ${destination.relay.name}, but its copy started empty: Kiln can't carry its data. Its new ID is ${destination.id}.`,
+          `Its data is still only on the ${old} on ${source.relay.name}, stopped. Keep it; start it again with \`kiln power ${source.id} start\` to use it.`,
+        ]
+      : [
+          `Moved ${source.name} to ${destination.relay.name}. Its new ID is ${destination.id}.`,
+          `The ${old} stays on ${source.relay.name}, stopped. Delete it with \`kiln delete ${source.id}\` once the new one works.`,
+        ]),
+    ...move.notes.map((note) => `Note: ${note}`),
   ])
 }
 
@@ -204,9 +216,13 @@ export const move = (kind?: InstanceKind) =>
             hint: `It goes on in the background; its new ID will be ${started.destination.id}.`,
           })
         }
-        const move = { ...waited.value, notes: started.notes }
+        const move = {
+          ...waited.value,
+          emptyCopy: started.emptyCopy,
+          notes: started.notes,
+        }
         return move.state === "completed"
-          ? answer(move, () => movedLines(move, started.notes))
+          ? answer(move, movedLines)
           : answer(move, () => "", failureOf(move))
       })
     )

@@ -412,13 +412,21 @@ describe("kiln move", () => {
   })
   // Hearth answers the move with how it starts, then each status asked for
   // in turn, the last one again once they run out.
-  const hearth = (statuses: ReadonlyArray<Reply>) => {
+  const hearth = (
+    statuses: ReadonlyArray<Reply>,
+    started: Record<string, unknown> = {}
+  ) => {
     let asked = 0
     return (request: HttpClientRequest.HttpClientRequest): Reply => {
       if (pathOf(request) === `/instances/${ID}/move`) {
         return {
           status: 200,
-          body: { ...migration({}), notes: ["The copy has its own password."] },
+          body: {
+            ...migration({}),
+            emptyCopy: false,
+            notes: ["The copy has its own password."],
+            ...started,
+          },
         }
       }
       assert.strictEqual(pathOf(request), `/migrations/${MIGRATION}`)
@@ -458,6 +466,28 @@ describe("kiln move", () => {
       assert.strictEqual(moved.destination.id, COPY)
       assert.deepStrictEqual(moved.notes, ["The copy has its own password."])
     })
+  )
+
+  // A database Kiln can't dump is copied empty: its data stays on the old
+  // one alone, which must not be offered up for deletion.
+  it.effect(
+    "never offers the only copy of a database's data for deletion",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* kilnOverTime(
+          ["move", ID, RELAY],
+          hearth(
+            [at({ kind: "database", state: "completed", step: "finish" })],
+            {
+              kind: "database",
+              emptyCopy: true,
+            }
+          )
+        )
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        assert.notInclude(result.stdout, "kiln delete")
+        assert.include(result.stdout, `kiln power ${ID} start`)
+      })
   )
 
   it.effect("exits 1 saying why a move failed and what it left", () =>

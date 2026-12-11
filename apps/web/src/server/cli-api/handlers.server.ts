@@ -887,7 +887,11 @@ const migrations = HttpApiBuilder.group(CliApi, "migrations", (handlers) =>
             name: payload.name,
           })
         )
-        return { ...(yield* migrationOf(started.id)), notes: started.notes }
+        return {
+          ...(yield* migrationOf(started.id)),
+          emptyCopy: started.emptyCopy,
+          notes: started.notes,
+        }
       }).pipe(refusals)
     )
     .handle("status", ({ params }) =>

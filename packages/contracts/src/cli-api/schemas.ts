@@ -1090,6 +1090,9 @@ export type CliMigration = typeof CliMigration.Type
 /** A move just started, with what to know of it, as the Move dialog says. */
 export const CliMoveStarted = Schema.Struct({
   ...CliMigration.fields,
+  // Its copy starts empty, its data left on the old one alone: a database
+  // whose engine Kiln can't dump.
+  emptyCopy: Schema.Boolean,
   notes: Schema.Array(Schema.String),
 })
 export type CliMoveStarted = typeof CliMoveStarted.Type
