@@ -1,4 +1,5 @@
 import {
+  httpsBrickSource,
   permissionRelayReach,
   type RelayControlOperation,
   type RelayManagedDatabase,
@@ -155,6 +156,7 @@ export async function readManagedDatabaseDirectory(user: AuthenticatedUser) {
         databaseName: record.databaseName,
         hostname: `database-${record.databaseId}`,
         brickId: record.brickId,
+        brickSource: httpsBrickSource(record.brickSource),
         image: record.image,
         internalPort: record.internalPort,
         hasCredentials: true,

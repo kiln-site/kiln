@@ -257,6 +257,16 @@ export const CliDomain = Schema.Struct({
 })
 export type CliDomain = typeof CliDomain.Type
 
+// The Brick an instance was made from, as it was then: its ID, and where
+// it was read from, which names the commit its catalog was read at.
+const BrickFields = {
+  brickId: Schema.NullOr(Schema.String),
+  // Only an HTTPS URL, without the credentials, query or fragment it can
+  // carry; null for a Brick read from the Relay's own disk, or for an
+  // instance made before Bricks.
+  brickSource: Schema.NullOr(Schema.String),
+}
+
 // The group it is in, or null for none.
 const GroupRef = Schema.NullOr(Schema.Struct({ id: InstanceId, name: Name }))
 
@@ -275,10 +285,7 @@ export const CliInstanceInfo = Schema.Union([
     implementation: Schema.String,
     version: Schema.String,
     javaVersion: Schema.String,
-    brickId: Schema.NullOr(Schema.String),
-    // Only an HTTPS URL, without the credentials, query or fragment it can
-    // carry; null for a Brick read from the Relay's own disk.
-    brickSource: Schema.NullOr(Schema.String),
+    ...BrickFields,
     connectAddress: Schema.String,
     publicAddress: Schema.NullOr(Schema.String),
     limits: CliLimits,
@@ -343,6 +350,7 @@ export const CliInstanceInfo = Schema.Union([
     state: State,
     group: GroupRef,
     createdAt: Timestamp,
+    ...BrickFields,
     engine: Schema.String,
     image: Schema.String,
     databaseName: Schema.String,

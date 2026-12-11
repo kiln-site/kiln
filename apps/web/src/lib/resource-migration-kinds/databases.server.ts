@@ -14,8 +14,10 @@ import type { RowDataPacket } from "mysql2/promise"
 import { z } from "zod"
 
 import { Database } from "@/effect/database"
+import { InvalidRequestError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect } from "@/effect/promise"
+import { runAppEffect } from "@/effect/runtime"
 import { databaseTable } from "@/lib/database-config"
 import { type PersistedRelay } from "@/lib/relay-registry"
 
@@ -52,7 +54,10 @@ export const databases: MigratedKind = {
   reserveId: (createKey) =>
     reserveInstanceIdEffect("database", `database.copy:${createKey}`),
   describe: async (relay, id, subject) => {
-    const database = await relayDatabase(relay, id, subject)
+    const [database, brick] = await Promise.all([
+      relayDatabase(relay, id, subject),
+      currentBrick({ id, relayId: relay.id }),
+    ])
     if (!database) return null
     const dumped = databaseEngineSupportsLogicalBackups(database.engine)
     const running = database.observedState !== "stopped"
@@ -62,9 +67,10 @@ export const databases: MigratedKind = {
       provisioning: Boolean(database.provisioning),
       running,
       unbuildable:
-        dumped && database.observedState !== "running"
+        brick?.problem ??
+        (dumped && database.observedState !== "running"
           ? "Start this database first: it has to run to be copied"
-          : null,
+          : null),
       usedBytes: database.diskUsedBytes ?? database.limits.diskBytes,
       usedFrom: database.diskUsedBytes === null ? "limit" : "running",
     }
@@ -138,7 +144,7 @@ export const databases: MigratedKind = {
         createDatabaseHandler(
           { user: actor },
           {
-            brick: record.brick_source,
+            brick: brickReference(record),
             ...(databaseEngineHasNamedDatabase(record.engine)
               ? { databaseName: record.database_name }
               : {}),
@@ -207,7 +213,10 @@ export const databases: MigratedKind = {
     webRoutes: [],
   }),
   warnings: async (relay, id, subject) => {
-    const database = await relayDatabase(relay, id, subject)
+    const [database, brick] = await Promise.all([
+      relayDatabase(relay, id, subject),
+      currentBrick({ id, relayId: relay.id }),
+    ])
     if (!database) return { duplicate: [], migrate: [] }
     const dumped = databaseEngineSupportsLogicalBackups(database.engine)
     const data = dumped
@@ -217,11 +226,19 @@ export const databases: MigratedKind = {
         )
     const login =
       "The copy has its own password and hostname. What uses it needs both."
+    // Its saved settings carry its version, which every database Brick
+    // takes as one.
+    const recipe = brick?.changed
+      ? [
+          "Its Brick has changed since it was made. The copy is made from the Brick as it is now, with the same version and settings.",
+        ]
+      : []
     const members = database.members.length
     return {
-      duplicate: [data, login],
+      duplicate: [data, ...recipe, login],
       migrate: [
         data,
+        ...recipe,
         ...(members > 0
           ? [
               warns(
@@ -266,6 +283,46 @@ async function relayDatabase(
   return item?.database ?? null
 }
 
+// The Brick its copy is made from. One made before Bricks has no source,
+// and its Brick's ID is its engine's.
+const brickReference = (record: {
+  brick_id: string
+  brick_source: string | null
+}) => record.brick_source ?? record.brick_id
+
+// The Brick its copy would be made from, read before anything starts:
+// why it can't be, when Kiln's catalog no longer holds it or can't be read,
+// and whether it has changed since this one was made from it. Null when
+// Hearth has no record of it.
+const currentBrick = (side: {
+  readonly id: string
+  readonly relayId: string
+}) =>
+  runAppEffect(
+    "resourceMigrations.database.brick",
+    Effect.gen(function* () {
+      const record = yield* databaseRecord(side)
+      if (!record) return null
+      return yield* promiseEffect(async () => {
+        const { requiredDatabaseBrick } =
+          await import("@/server/database-bricks.server")
+        const { source } = await requiredDatabaseBrick(brickReference(record))
+        return {
+          // One made before Bricks kept no source to compare.
+          changed:
+            record.brick_source !== null && source !== record.brick_source,
+          problem: null,
+        }
+      }).pipe(
+        Effect.catchIf(
+          (error): error is InvalidRequestError =>
+            error instanceof InvalidRequestError,
+          (error) => Effect.succeed({ changed: false, problem: error.message })
+        )
+      )
+    })
+  )
+
 // What Hearth keeps of a database that its copy is made with.
 const databaseRecord = Effect.fnUntraced(function* (side: {
   readonly id: string
@@ -274,14 +331,15 @@ const databaseRecord = Effect.fnUntraced(function* (side: {
   const database = yield* Database
   const [row] = yield* database.queryRows<
     RowDataPacket & {
-      brick_source: string
+      brick_id: string
+      brick_source: string | null
       database_name: string
       engine: DatabaseEngine
       username: string
     }
   >(
     "resourceMigrations.database",
-    `SELECT brick_source, database_name, engine, username
+    `SELECT brick_id, brick_source, database_name, engine, username
        FROM ${databaseTable("database")}
       WHERE relay_id = ? AND database_id = ? LIMIT 1`,
     [side.relayId, side.id]

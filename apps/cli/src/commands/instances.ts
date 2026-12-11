@@ -148,7 +148,7 @@ function describe(info: CliInstanceInfo): string {
         `Game: ${info.game}`,
         `Implementation: ${info.implementation} ${info.version}`,
         `Java: ${info.javaVersion}`,
-        `Brick: ${info.brickId ?? info.brickSource ?? "unknown"}`,
+        ...brickLines(info),
         `Connect: ${info.connectAddress}`,
         ...(info.publicAddress ? [`Public: ${info.publicAddress}`] : []),
         ...domainLines(info.domains),
@@ -189,6 +189,7 @@ function describe(info: CliInstanceInfo): string {
         `Relay: ${info.relay.name}`,
         ...groupLine(info.group),
         `State: ${info.state ?? "unknown"}`,
+        ...brickLines(info),
         `Engine: ${info.engine}`,
         `Image: ${info.image}`,
         `Database: ${info.databaseName}`,
@@ -225,6 +226,17 @@ function describe(info: CliInstanceInfo): string {
         `Tunnel: ${info.tunnel.name} (${info.tunnel.id})`,
       ])
   }
+}
+
+// The Brick it was made from, and where that was read from.
+function brickLines(brick: {
+  readonly brickId: string | null
+  readonly brickSource: string | null
+}): Array<string> {
+  return [
+    `Brick: ${brick.brickId ?? brick.brickSource ?? "unknown"}`,
+    ...(brick.brickSource ? [`Brick source: ${brick.brickSource}`] : []),
+  ]
 }
 
 // The group it is in, which `kiln group info` shows.

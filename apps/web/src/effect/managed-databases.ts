@@ -40,6 +40,7 @@ interface ManagedDatabaseIdRow extends RowDataPacket {
 
 interface ManagedDatabaseDirectoryRow extends RowDataPacket {
   brick_id: string
+  brick_source: string | null
   created_at: number
   database_name: string
   database_id: string
@@ -96,8 +97,8 @@ export const listManagedDatabaseDirectoryEffect = Effect.fn(
   const database = yield* Database
   const rows = yield* database.queryRows<ManagedDatabaseDirectoryRow>(
     "managed_databases_directory",
-    `SELECT database_id, relay_id, name, engine, brick_id, image,
-            internal_port, database_name, created_at
+    `SELECT database_id, relay_id, name, engine, brick_id, brick_source,
+            image, internal_port, database_name, created_at
        FROM ${databaseTable("database")}
       ORDER BY name ASC, created_at ASC`
   )
@@ -105,6 +106,8 @@ export const listManagedDatabaseDirectoryEffect = Effect.fn(
     const engine = databaseEngineSchema.parse(row.engine)
     return {
       brickId: row.brick_id,
+      // Unknown for one made before Bricks.
+      brickSource: row.brick_source,
       createdAt: new Date(row.created_at).toISOString(),
       databaseId: row.database_id,
       databaseName: row.database_name,

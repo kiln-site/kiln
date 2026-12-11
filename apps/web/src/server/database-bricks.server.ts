@@ -1,6 +1,9 @@
 import {
+  brickIdSchema,
+  brickSourceLineage,
   databaseBrickProblem,
   databaseEngineSchema,
+  httpsBrickSource,
   type Brick,
   type BrickRecipe,
   type DatabaseEngine,
@@ -18,11 +21,13 @@ import { namedBrick } from "@/server/visible-bricks.server"
 
 /** Every database Brick a database may be created from. */
 export async function databaseBricks(): Promise<Array<Brick>> {
-  const catalog = await defaultBrickCatalog()
-  return (catalog?.bricks ?? []).filter(
+  return databaseBricksOf(await defaultBrickCatalog())
+}
+
+const databaseBricksOf = (catalog: { bricks: ReadonlyArray<Brick> } | null) =>
+  (catalog?.bricks ?? []).filter(
     (brick) => databaseBrickProblem(brick) === null
   )
-}
 
 /**
  * The database Brick a reference names, as its Relay takes it, its source,
@@ -33,10 +38,30 @@ export async function requiredDatabaseBrick(reference: string): Promise<{
   engine: DatabaseEngine
   source: string
 }> {
-  const brick = namedBrick(await databaseBricks(), reference, (it) => it)
-  if (!brick) {
+  const catalog = await defaultBrickCatalog()
+  if (!catalog) {
     throw new InvalidRequestError({
-      message: "This isn't one of Kiln's database Bricks",
+      message: "Kiln's Brick catalog can't be read right now; try again",
+    })
+  }
+  const bricks = databaseBricksOf(catalog)
+  // A database keeps the source it was made from, which names the commit
+  // Kiln's catalog was read at then; the same Brick read at a later commit
+  // is still its Brick. Only Kiln's own make databases, so no other
+  // revision of one can be asked for.
+  const lineage = brickSourceLineage(reference)
+  const brick =
+    namedBrick(bricks, reference, (it) => it) ??
+    bricks.find((it) => brickSourceLineage(it.source) === lineage) ??
+    null
+  if (!brick) {
+    // A stored source can carry a token or a path, so it is named only as
+    // it may be shown.
+    const named = brickIdSchema.safeParse(reference).success
+      ? reference
+      : httpsBrickSource(reference)
+    throw new InvalidRequestError({
+      message: `${named ?? "This"} isn't one of Kiln's database Bricks`,
     })
   }
   const { iconSvg: _iconSvg, source, ...definition } = brick
