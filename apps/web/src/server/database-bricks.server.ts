@@ -1,5 +1,6 @@
 import {
   brickIdSchema,
+  brickSourceLineage,
   databaseBrickProblem,
   databaseEngineSchema,
   httpsBrickSource,
@@ -43,7 +44,16 @@ export async function requiredDatabaseBrick(reference: string): Promise<{
       message: "Kiln's Brick catalog can't be read right now; try again",
     })
   }
-  const brick = namedBrick(databaseBricksOf(catalog), reference, (it) => it)
+  const bricks = databaseBricksOf(catalog)
+  // A database keeps the source it was made from, which names the commit
+  // Kiln's catalog was read at then; the same Brick read at a later commit
+  // is still its Brick. Only Kiln's own make databases, so no other
+  // revision of one can be asked for.
+  const lineage = brickSourceLineage(reference)
+  const brick =
+    namedBrick(bricks, reference, (it) => it) ??
+    bricks.find((it) => brickSourceLineage(it.source) === lineage) ??
+    null
   if (!brick) {
     // A stored source can carry a token or a path, so it is named only as
     // it may be shown.
