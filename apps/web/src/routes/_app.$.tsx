@@ -7,10 +7,10 @@ import { findInstancePage } from "@/server/instances"
 // A URL Hearth has no page for, unless it names an instance by its ID, as
 // one built from an ID the CLI printed does: `/<id>`, or a guessed word
 // before it, such as `/apps/<id>` or `/databases/<id>/logs`. Those open the
-// instance's own pages, with whatever followed the ID; anything else, or an
-// ID the person may not see, is not found.
+// instance's own pages, with whatever followed the ID and the same query and
+// hash; anything else, or an ID the person may not see, is not found.
 export const Route = createFileRoute("/_app/$")({
-  beforeLoad: async ({ params }) => {
+  beforeLoad: async ({ location, params }) => {
     const named = namedInstance(params._splat ?? "")
     const page = named
       ? await recoverPromise(
@@ -19,7 +19,11 @@ export const Route = createFileRoute("/_app/$")({
         )
       : null
     if (named && page) {
-      throw redirect({ href: `${page}${named.rest}`, replace: true })
+      const hash = location.hash ? `#${location.hash}` : ""
+      throw redirect({
+        href: `${page}${named.rest}${location.searchStr}${hash}`,
+        replace: true,
+      })
     }
     throw notFound({ routeId: "/_app" })
   },
