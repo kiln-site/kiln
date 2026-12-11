@@ -332,6 +332,8 @@ export interface WebHostnameOverview {
  * keeps its own certificates.
  */
 export interface WebHostnameCertificate {
+  /** Why its Relay's Traefik last failed to get it; null when it didn't say. */
+  error: string | null
   /** A check or a request already failed, so the Relay is retrying. */
   failed: boolean
   /** `dns`: its name doesn't resolve yet. */

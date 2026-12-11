@@ -40,7 +40,11 @@ export function pendingWebCertificate(
 }
 
 export function certificateState(
-  pending: Pick<RelayPendingCertificate, "failed" | "waitingFor">
+  pending: Pick<RelayPendingCertificate, "error" | "failed" | "waitingFor">
 ): WebHostnameCertificate {
-  return { failed: pending.failed, waitingFor: pending.waitingFor }
+  return {
+    error: pending.error,
+    failed: pending.failed,
+    waitingFor: pending.waitingFor,
+  }
 }

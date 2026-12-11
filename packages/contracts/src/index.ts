@@ -2127,6 +2127,8 @@ export type RelayProxyConfiguration = z.infer<
 
 /** A web route hostname the bundled Traefik has no certificate for yet. */
 export const relayPendingCertificateSchema = z.object({
+  /** Why Traefik's last ask failed, as it logged it; null when it didn't say. */
+  error: z.string().max(500).nullable(),
   /** Its name didn't resolve, or Traefik asked over two minutes ago. */
   failed: z.boolean(),
   hostname: z.string().min(1).max(253),

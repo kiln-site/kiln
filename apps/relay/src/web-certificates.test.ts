@@ -43,6 +43,8 @@ describe("bundled Traefik certificates", () => {
   let config: RelayConfig
   let answers: Map<string, NameAnswer>
   let certificates: WebCertificates
+  // What Traefik logged, and when.
+  let log: Array<{ at: number; line: string }>
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
@@ -52,7 +54,11 @@ describe("bundled Traefik certificates", () => {
     await mkdir(dirname(webCertificateStorePath(config)), { recursive: true })
     await writeFile(webCertificateStorePath(config), "")
     answers = new Map()
+    log = []
     certificates = new WebCertificates({
+      readLog: async (since, onLine) => {
+        for (const { at, line } of log) if (at >= since) onLine(line)
+      },
       resolve: async (hostname) => answers.get(hostname) ?? "missing",
       storePath: webCertificateStorePath(config),
     })
@@ -98,6 +104,19 @@ describe("bundled Traefik certificates", () => {
     )
   }
 
+  // Traefik's console log, as Docker hands it over.
+  function logged(line: string) {
+    const at = Date.now()
+    const time = new Date(at).toISOString()
+    log.push({ at, line: `${time} ${time.replace(/\.\d+Z$/u, "Z")} ${line}` })
+  }
+
+  function failedOrder(hostname: string, problem: string) {
+    logged(
+      `ERR Unable to obtain ACME certificate for domains error="unable to generate a certificate for the domains [${hostname}]: acme: error: 400 :: POST :: https://acme-v02.api.letsencrypt.org/acme/new-order :: urn:ietf:params:acme:error:${problem}" ACME CA=https://acme-v02.api.letsencrypt.org/directory domains=["${hostname}"] providerName=kiln.acme routerName=${routerName}-https@file`
+    )
+  }
+
   it("asks for a new hostname's certificate only once its name resolves", async () => {
     await certificates.track([route])
     // Before its record exists, Traefik serves its default certificate and
@@ -107,6 +126,7 @@ describe("bundled Traefik certificates", () => {
     expect(routerTls()).toEqual({})
     expect(certificates.pending()).toEqual([
       {
+        error: null,
         failed: true,
         hostname: "shop.example.com",
         owner: { id: "a".repeat(12), kind: "server" },
@@ -153,5 +173,56 @@ describe("bundled Traefik certificates", () => {
       configurations.add(traefik())
     }
     expect(configurations.size).toBe(4)
+  })
+
+  // Let's Encrypt can briefly not know an account just registered, and a
+  // Traefik refused once keeps asking with it until it starts again.
+  it("restarts Traefik once an hour when Let's Encrypt doesn't know its account", async () => {
+    answers.set("shop.example.com", "found")
+    await certificates.track([route])
+    await certificates.check()
+
+    vi.setSystemTime(Date.now() + 30_000)
+    failedOrder(
+      "shop.example.com",
+      'accountDoesNotExist :: Account \\"https://acme-v02.api.letsencrypt.org/acme/acct/4103721937\\" not found'
+    )
+    vi.setSystemTime(Date.now() + 2 * minute)
+    expect(await certificates.check()).toMatchObject({ restart: true })
+    // The restarted Traefik asks again.
+    expect(certificates.pending()).toMatchObject([
+      { error: null, failed: false, waitingFor: "certificate" },
+    ])
+
+    vi.setSystemTime(Date.now() + 30_000)
+    failedOrder(
+      "shop.example.com",
+      'accountDoesNotExist :: Account \\"https://acme-v02.api.letsencrypt.org/acme/acct/4103721938\\" not found'
+    )
+    vi.setSystemTime(Date.now() + 2 * minute)
+    expect(await certificates.check()).toMatchObject({ restart: false })
+    expect(certificates.pending()).toMatchObject([
+      {
+        error: expect.stringContaining('acct/4103721938" not found'),
+        failed: true,
+      },
+    ])
+  })
+
+  // A visitor's request line and user agent reach Traefik's access log.
+  it("says why a certificate failed only from Traefik's own errors", async () => {
+    answers.set("shop.example.com", "found")
+    await certificates.track([route])
+    await certificates.check()
+
+    vi.setSystemTime(Date.now() + 30_000)
+    logged(
+      `203.0.113.9 - - [10/Dec/2026:00:25:51 +0000] "GET / HTTP/1.1" 404 19 "-" "x ERR Unable to obtain ACME certificate for domains error=\\"urn:ietf:params:acme:error:accountDoesNotExist\\" domains=[\\"shop.example.com\\"]" 1 "-" "-" 0ms`
+    )
+    vi.setSystemTime(Date.now() + 2 * minute)
+    expect(await certificates.check()).toMatchObject({ restart: false })
+    expect(certificates.pending()).toMatchObject([
+      { error: null, failed: true },
+    ])
   })
 })
