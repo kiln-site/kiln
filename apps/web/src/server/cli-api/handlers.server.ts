@@ -210,6 +210,7 @@ import {
   changeRelayConnectionOperation,
   changeRelayConnectionSchema,
   confirmRelayJoinOperation,
+  relayAdministration,
   renameRelayOperation,
   renameRelaySchema,
 } from "@/server/relay-operations.server"
@@ -530,6 +531,10 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
           name !== undefined && name !== before.name
             ? yield* validated(renameRelaySchema, { name, relayId: before.id })
             : null
+        // Nothing to change still takes what changing it would.
+        if (!connection && !rename) {
+          yield* relayAdministration(yield* person, before.id)
+        }
         const saved = connection
           ? yield* operationFor(changeRelayConnectionOperation, connection)
           : null
