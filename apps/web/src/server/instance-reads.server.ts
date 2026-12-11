@@ -485,6 +485,8 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         state: stateOf(detail),
         createdAt: database.createdAt,
         group,
+        brickId: database.brickId,
+        brickSource: httpsBrickSource(database.brickSource ?? undefined),
         engine: database.engine,
         image: database.image,
         databaseName: database.databaseName,

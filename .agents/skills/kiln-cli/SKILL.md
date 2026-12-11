@@ -422,6 +422,13 @@ server, an App or a database in a group shows `Group: <name> (<group-id>)`, and
 `unknown` when its Relay can't say; `kiln mounts list <app-id>` shows where
 each is mounted, and `kiln volumes info` one volume.
 
+A game server or a database shows the Brick it was made from: `Brick: <id>`
+and `Brick source: <url>`, the URL it was read from, which names the commit
+Kiln's catalog was at then; `--json` answers them as `brickId` and
+`brickSource` (null for one read from the Relay's disk, or a database made
+before Bricks). The same Brick at a later commit of its catalog is still that
+Brick, so a move or a version change finds it.
+
 The response omits Brick variables, container identifiers, internal paths,
 and secrets. For custom Brick sources, credentials, query parameters, and
 fragments are removed from the displayed URL.
