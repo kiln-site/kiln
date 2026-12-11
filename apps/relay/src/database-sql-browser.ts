@@ -20,7 +20,7 @@ import type {
   RelayManagedDatabase,
 } from "@workspace/contracts"
 import { databaseEngineSupportsBrowsing } from "@workspace/contracts"
-import { Effect, Exit, Result } from "effect"
+import { Effect, Exit, Predicate, Result } from "effect"
 import mysql from "mysql2"
 import pg from "pg"
 
@@ -83,7 +83,11 @@ export function browseManagedDatabase(
   }
   if (!container || database.observedState !== "running") {
     return Effect.fail(
-      browserError("not_running", "Start the database to browse its tables")
+      browserError(
+        "not_running",
+        "Start the database to browse its tables",
+        "state_conflict"
+      )
     )
   }
   const port = database.internalPort
@@ -122,7 +126,8 @@ export function browseManagedDatabase(
         Effect.fail(
           browserError(
             "timeout",
-            `This took longer than ${OPERATION_TIMEOUT}, so it was stopped.`
+            `This took longer than ${OPERATION_TIMEOUT}, so it was stopped.`,
+            "operation_refused"
           )
         ),
     }),
@@ -618,6 +623,9 @@ interface Dialect {
   // Matches a column's text form against a LIKE pattern, case-insensitively.
   searchCondition(column: string, placeholder: string): string
   begin(readOnly: boolean): string
+  // Makes every later transaction on the connection read-only, including
+  // the one MySQL starts after DDL or a COMMIT ends the first.
+  readOnlySession: string
 }
 
 const postgresDialect: Dialect = {
@@ -627,6 +635,7 @@ const postgresDialect: Dialect = {
   searchCondition: (column, placeholder) =>
     `${column}::text ILIKE ${placeholder}`,
   begin: (readOnly) => (readOnly ? "BEGIN READ ONLY" : "BEGIN"),
+  readOnlySession: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
 }
 
 const mysqlDialect: Dialect = {
@@ -637,6 +646,7 @@ const mysqlDialect: Dialect = {
     `CAST(${column} AS CHAR) LIKE ${placeholder}`,
   begin: (readOnly) =>
     readOnly ? "START TRANSACTION READ ONLY" : "START TRANSACTION",
+  readOnlySession: "SET SESSION TRANSACTION READ ONLY",
 }
 
 const mariadbDialect: Dialect = { ...mysqlDialect, engine: "mariadb" }
@@ -893,6 +903,10 @@ async function query(
   writable: boolean
 ): Promise<DatabaseQueryResult> {
   const started = performance.now()
+  // A read-only run stays read-only past its own transaction: MySQL and
+  // MariaDB commit at once on DDL, and SQL can end the transaction itself.
+  // The connection is this run's alone.
+  if (!writable) await session.execute(session.dialect.readOnlySession)
   // Each run is one transaction.
   await session.execute(session.dialect.begin(!writable))
   const result = await session.script(input.sql, input.maxRows)
@@ -1322,8 +1336,16 @@ function escapeLike(value: string) {
   return value.replace(/[\\%_]/gu, (match) => `\\${match}`)
 }
 
-function browserError(code: string, reason: string) {
-  return RelayDatabaseBrowserError.make({ code, reason })
+function browserError(
+  code: string,
+  reason: string,
+  refusal?: RelayDatabaseBrowserError["refusal"]
+) {
+  return RelayDatabaseBrowserError.make({
+    code,
+    reason,
+    ...(refusal === undefined ? {} : { refusal }),
+  })
 }
 
 function attempt<TResult>(operation: string, run: () => Promise<TResult>) {
@@ -1338,7 +1360,25 @@ function attempt<TResult>(operation: string, run: () => Promise<TResult>) {
               cause instanceof Error
                 ? cause.message
                 : "The database operation failed",
+            // The database refusing SQL someone wrote answers them, in its
+            // words, as its own console would.
+            ...(operation === "query" && rejectedByDatabase(cause)
+              ? { refusal: "invalid_input" as const }
+              : {}),
             cause,
           }),
   })
+}
+
+// An error the database server sent about a statement, rather than one of
+// the connection or the Relay: Postgres's errors carry their severity, and
+// MySQL's and MariaDB's their SQLSTATE, neither of which a connection that
+// failed has.
+function rejectedByDatabase(cause: unknown): boolean {
+  if (cause instanceof pg.DatabaseError) return true
+  return (
+    Predicate.hasProperty(cause, "sqlState") &&
+    Predicate.isString(cause.sqlState) &&
+    !(Predicate.hasProperty(cause, "fatal") && cause.fatal === true)
+  )
 }

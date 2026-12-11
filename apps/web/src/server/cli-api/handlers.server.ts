@@ -12,7 +12,10 @@ import {
   appEnvironmentVariables,
   appFileRootId,
   appVolumeFileRootId,
+  DATABASE_BROWSER_MAX_QUERY_ROWS,
   databaseFileRootId,
+  databaseQueryInputSchema,
+  databaseQueryResultSchema,
   relayFileRootId,
   relaySubject,
   aNoun,
@@ -117,6 +120,7 @@ import {
   importDatabase,
   importDatabaseInputSchema,
 } from "@/server/database-dumps.server"
+import { changeDatabaseData } from "@/server/database-data.server"
 import { createDatabaseInputSchema } from "@/server/databases"
 import {
   changeFiles,
@@ -1356,6 +1360,36 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
           id: database.id,
           bytes: uploaded.size,
           sha256: uploaded.sha256,
+        }
+      }).pipe(refusals)
+    )
+    // The viewer's console: the same operation, permission and audit, and
+    // the database's own words when it refuses the SQL.
+    .handle("query", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const database = yield* databaseOf(
+          params.id,
+          "only a database runs SQL"
+        )
+        const request = yield* validated(databaseQueryInputSchema, {
+          action: "query",
+          maxRows: DATABASE_BROWSER_MAX_QUERY_ROWS,
+          sql: payload.sql,
+        })
+        const answer = yield* operationFor(changeDatabaseData, {
+          databaseId: database.id,
+          readOnly: !payload.write,
+          relayId: database.relayId,
+          request,
+        })
+        const result = databaseQueryResultSchema.parse(answer)
+        return {
+          id: database.id,
+          columns: result.columns,
+          rows: result.rows,
+          truncated: result.truncated,
+          changes: result.changes,
+          durationMs: result.durationMs,
         }
       }).pipe(refusals)
     )

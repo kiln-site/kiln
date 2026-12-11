@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto"
 import { createServerFn } from "@tanstack/react-start"
 import {
   databaseConnectionMemberSchema,
-  databaseEngineSupportsBrowsing,
   brickSourceSchema,
   brickVariableValuesSchema,
   databaseMutateInputSchema,
@@ -42,10 +41,13 @@ import {
 } from "@/server/database-public.server"
 import { createDatabaseFor } from "@/server/database-create.server"
 import {
+  changeDatabaseData,
+  readDatabaseData,
+} from "@/server/database-data.server"
+import {
   exportDatabase,
   importDatabase,
   importDatabaseInputSchema,
-  sendsCredentials,
 } from "@/server/database-dumps.server"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
@@ -344,26 +346,6 @@ export const getManagedDatabaseRows = createServerFn({ method: "POST" })
     )
   )
 
-const changeDatabaseData = resourceOperation({
-  kind: "database",
-  id: (input: {
-    databaseId: string
-    readOnly?: boolean
-    relayId: string
-    request: unknown
-  }) => input.databaseId,
-  name: "database.data.write",
-  lock: "shared",
-  alsoLocks: sendsCredentials,
-  doing: "Changing this database's data",
-  permission: () => "database.data.write",
-  run: (_user, data, subject) =>
-    managedDatabaseDataRequest(subject, data, "database.data.write", {
-      ...(data.readOnly !== undefined && { readOnly: data.readOnly }),
-      request: data.request,
-    }),
-})
-
 // Running SQL needs write access even with `readOnly`: arbitrary SQL can
 // leave a read-only transaction, so that flag only guards against mistakes.
 export const runManagedDatabaseQuery = createServerFn({ method: "POST" })
@@ -385,45 +367,6 @@ export const mutateManagedDatabase = createServerFn({ method: "POST" })
       })
     )
   )
-
-async function readDatabaseData(
-  data: { databaseId: string; relayId: string },
-  payload: { request: unknown }
-): Promise<unknown> {
-  const { user } = await authorizedDatabase(data, "database.data.read")
-  return managedDatabaseDataRequest(
-    user.id,
-    data,
-    "database.data.read",
-    payload
-  )
-}
-
-async function managedDatabaseDataRequest(
-  subject: string,
-  data: { databaseId: string; relayId: string },
-  permission: "database.data.read" | "database.data.write",
-  payload: { readOnly?: boolean; request: unknown }
-): Promise<unknown> {
-  const relay = await requiredRelay(data.relayId)
-  const credential = await requiredCredential(data.relayId, data.databaseId)
-  if (!databaseEngineSupportsBrowsing(credential.engine)) {
-    throw new Error("This database engine can't be browsed as tables")
-  }
-  return databaseRpc(
-    relay,
-    permission,
-    {
-      ...payload,
-      databaseId: data.databaseId,
-      password: credential.password,
-      username: credential.username,
-    },
-    // The Relay stops database work after 25s; leave room for its reply.
-    30_000,
-    subject
-  )
-}
 
 function publishDatabaseCredentialChange(
   relayId: string,

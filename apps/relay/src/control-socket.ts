@@ -54,6 +54,7 @@ import type {
 import {
   BrickRecipeError,
   ProvisioningConflictError,
+  RelayDatabaseBrowserError,
   RelayFilesystemError,
   RelayNotFoundError,
   RelayRefusalError,
@@ -2419,6 +2420,11 @@ function controlFailureFor(
       message: cause.message,
       retryable: false,
     }
+  }
+  // The database's own answer to SQL someone ran, such as a syntax error,
+  // or a reason the Relay wrote for them: theirs to read, not a failure.
+  if (cause instanceof RelayDatabaseBrowserError && cause.refusal) {
+    return { code: cause.refusal, message: cause.reason, retryable: false }
   }
   if (cause instanceof InstallationReplaceError) {
     return { code: cause.code, message: cause.message, retryable: false }
