@@ -682,6 +682,41 @@ describe("kiln's secrets", () => {
       })
   )
 
+  // An administrator sees everyone's sources, and another person's is used
+  // only when named, as `apps create --repo` does.
+  it.effect(
+    "reads through only the caller's own source when none is named",
+    () =>
+      Effect.gen(function* () {
+        const theirs = "0f8e2c7a-5b1d-4e3f-9a6c-2d4b8e1f7a30"
+        const mine = "7c1d4e2b-3a5f-4b6c-8d9e-0f1a2b3c4d5e"
+        const sources = (listed: ReadonlyArray<unknown>) =>
+          kiln(["sources", "repos", "--json", ...auth], (request) =>
+            request.url.endsWith("/sources")
+              ? { status: 200, body: { sources: listed } }
+              : { status: 200, body: { repositories: [] } }
+          )
+        const others = yield* sources([
+          { id: theirs, account: "other", usable: true, mine: false },
+        ])
+        assert.strictEqual(others.exitCode, 1)
+        assert.strictEqual(JSON.parse(others.stderr).error.code, "not_found")
+        assert.isFalse(
+          others.requests.some((request) => request.url.includes(theirs))
+        )
+        const own = yield* sources([
+          { id: theirs, account: "other", usable: true, mine: false },
+          { id: mine, account: "me", usable: true, mine: true },
+        ])
+        assert.strictEqual(own.exitCode, 0)
+        assert.isTrue(
+          own.requests.some((request) =>
+            request.url.endsWith(`/sources/${mine}/repositories`)
+          )
+        )
+      })
+  )
+
   it.effect("names what is wrong with a command line without echoing it", () =>
     Effect.gen(function* () {
       const envFile = join(directory, "variables.env")
@@ -698,6 +733,7 @@ describe("kiln's secrets", () => {
         [["limits", ID, "--memory", MARKER], "--memory"],
         [["list", "--limit", MARKER], "--limit"],
         [[MARKER], "command"],
+        [["relays", MARKER], "command"],
         // A secret where a variable goes, bare, or before a space or an
         // `=`: said by its place.
         [["app", "env", "set", ID, MARKER], "1st variable"],

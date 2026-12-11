@@ -200,7 +200,7 @@ kiln server brick <server-id> fabric --game-version 1.21.11
 kiln server console <server-id> "say deploy complete"
 kiln bricks list --kind app
 kiln sources list
-kiln sources repos <source-id>
+kiln sources repos [<source-id>]
 kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres

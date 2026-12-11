@@ -353,7 +353,7 @@ export const groups = Command.make("groups").pipe(
 )
 
 export const group = Command.make("group").pipe(
-  Command.withDescription("One group"),
+  Command.withDescription("Commands for one group"),
   Command.withSubcommands([
     info,
     create,

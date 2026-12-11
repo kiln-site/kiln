@@ -100,7 +100,9 @@ const kindLists = (Object.keys(listKinds) as Array<keyof typeof listKinds>).map(
 const settings = { version: cliVersion }
 
 export const kiln = Command.make("kiln").pipe(
-  Command.withDescription("Manage Kiln and self-hosted Hearth instances."),
+  Command.withDescription(
+    "Manage your Kiln: its game servers, Apps, databases and tunnels, and the Relays that run them. `kiln list` lists all but Relays, and `kiln info <id>` shows any one of them by its ID. Plural commands list and create (`kiln relays list`); singular ones act on one by its ID (`kiln relay info <relay-id>`)."
+  ),
   Command.withSubcommands([
     { group: "Account", commands: [...accountCommands, profile] },
     {
@@ -205,18 +207,21 @@ function exitWith(cause: Cause.Cause<unknown>, json: boolean) {
       json
         ? reportError(
             others.length === 0
-              ? usageError(parseErrorMessage(first))
+              ? usageError(parseErrorMessage(first, kiln))
               : commandError({
                   code: "invalid_arguments",
                   exitCode: exitCodes.usage,
-                  message: parseErrorMessage(first),
-                  detail: others.map(parseErrorMessage).join(" "),
+                  message: parseErrorMessage(first, kiln),
+                  detail: others
+                    .map((each) => parseErrorMessage(each, kiln))
+                    .join(" "),
                 }),
             json
           )
         : Effect.forEach(
             error.errors,
-            (each) => reportError(usageError(parseErrorMessage(each)), json),
+            (each) =>
+              reportError(usageError(parseErrorMessage(each, kiln)), json),
             { discard: true }
           ),
       exitCodes.usage as number

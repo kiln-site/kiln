@@ -1,6 +1,7 @@
 import {
   type CliAppConfig,
   CliAppVariableName,
+  type CliConflict,
   CliGitHubRepository,
   CliSourceId,
   MAXIMUM_APP_DOCKERFILE_LENGTH,
@@ -16,7 +17,7 @@ import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
-import { usageError } from "../errors.js"
+import { commandError, usageError } from "../errors.js"
 import { readText } from "../inputs.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
@@ -101,6 +102,39 @@ const joined = (names: ReadonlyArray<string>) =>
   names.length <= 1
     ? (names[0] ?? "")
     : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+
+// Hearth refuses changing a variable the App's Kiln file sets, as the next
+// deployment would put it back. Said with where the file is and that the
+// change is a commit there; any other refusal stands as Hearth said it.
+const unlessKilnFileSets =
+  (id: string, names: ReadonlyArray<string>) => (refused: CliConflict) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const found = yield* Effect.all(
+        [
+          api.apps.environment({ params: { id } }),
+          api.apps.config({ params: { id } }),
+        ],
+        { concurrency: "unbounded" }
+      ).pipe(Effect.catch(() => Effect.succeed(null)))
+      const [environment, config] = found ?? []
+      const filed = environment?.variables.find(
+        (variable) => variable.kilnFile && names.includes(variable.name)
+      )
+      const file = config?.kilnFile?.path
+      if (filed === undefined || file === undefined) {
+        return yield* Effect.fail(refused)
+      }
+      const source = config?.source ?? null
+      return yield* commandError({
+        code: "conflict",
+        message: `${filed.name} is set by ${file}${source ? ` in ${source.repository}, branch ${source.branch}` : " in its repository"}, the Kiln file this App follows.`,
+        hint: `Change it in ${file} and commit it${source ? ` to ${source.branch}` : ""}; ${source?.autoDeploy ? "the push deploys it" : `then run \`kiln deploy ${id}\``}. To set it here instead, stop following the file: \`kiln app kiln-file unfollow ${id}\`.`,
+        ...(refused.requestId === undefined
+          ? {}
+          : { requestId: refused.requestId }),
+      })
+    })
 
 const envList = Command.make(
   "list",
@@ -212,13 +246,20 @@ const envSet = Command.make(
         )
       }
       const { api } = yield* Hearth
-      const changed = yield* api.apps.changeEnvironment({
-        params: { id: input.id },
-        payload: {
-          set: [...set].map(([name, value]) => ({ name, value })),
-          unset: [],
-        },
-      })
+      const changed = yield* api.apps
+        .changeEnvironment({
+          params: { id: input.id },
+          payload: {
+            set: [...set].map(([name, value]) => ({ name, value })),
+            unset: [],
+          },
+        })
+        .pipe(
+          Effect.catchTag(
+            "CliConflict",
+            unlessKilnFileSets(input.id, [...set.keys()])
+          )
+        )
       return answer(changed, ({ set: written, unchanged }) =>
         lines([
           ...(written.length > 0 ? [`Set ${joined(written)}.`] : []),
@@ -261,10 +302,12 @@ const envUnset = Command.make(
         )
       }
       const { api } = yield* Hearth
-      const changed = yield* api.apps.changeEnvironment({
-        params: { id },
-        payload: { set: [], unset: names },
-      })
+      const changed = yield* api.apps
+        .changeEnvironment({
+          params: { id },
+          payload: { set: [], unset: names },
+        })
+        .pipe(Effect.catchTag("CliConflict", unlessKilnFileSets(id, names)))
       return answer(changed, ({ notSet, removed }) =>
         lines([
           ...(removed.length > 0 ? [`Removed ${joined(removed)}.`] : []),

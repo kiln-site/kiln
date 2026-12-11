@@ -107,7 +107,7 @@ export const info = (kind?: InstanceKind) =>
   ).pipe(
     Command.withDescription(
       kind === undefined
-        ? "Show an instance, whatever its kind"
+        ? "Show any game server, App, database or tunnel by its ID (a Relay: kiln relay info)"
         : `Show ${aNoun(kind)}`
     )
   )
