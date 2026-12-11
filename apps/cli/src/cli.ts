@@ -13,6 +13,7 @@ import {
   connections,
   disconnect,
   importDump,
+  query,
 } from "./commands/databases.js"
 import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
@@ -68,7 +69,7 @@ const verbs = (kind: InstanceKind) => [
     ? [ports(kind), mounts(true), env, config, source, autoDeploy, kilnFile]
     : []),
   ...(kind === "database"
-    ? [connections, connect, disconnect, importDump]
+    ? [connections, connect, disconnect, importDump, query]
     : []),
 ]
 

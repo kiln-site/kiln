@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import { APP_ENVIRONMENT_NAME_PATTERN } from "../app-environment.js"
 import { brickInputKeyPattern, brickNamePattern } from "../brick-recipe.js"
 import { cliAccessModes } from "../cli.js"
+import { DATABASE_BROWSER_MAX_QUERY_LENGTH } from "../database-browser.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
@@ -1413,6 +1414,51 @@ export const CliDatabaseImported = Schema.Struct({
   sha256: Schema.String,
 })
 export type CliDatabaseImported = typeof CliDatabaseImported.Type
+
+/**
+ * SQL to run against a database, as its viewer's console runs it: one
+ * transaction, committed only with `write`, rolled back otherwise.
+ */
+export const CliDatabaseQueryRequest = Schema.Struct({
+  sql: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(DATABASE_BROWSER_MAX_QUERY_LENGTH)
+  ),
+  write: Schema.Boolean,
+})
+
+// A value as the database answered it. JSON has no 64-bit integers or
+// bytes, so those are tagged: a blob is its first bytes, base64.
+const CliDatabaseValue = Schema.Union([
+  Schema.Null,
+  Schema.Boolean,
+  Schema.Number,
+  Schema.String,
+  Schema.Struct({ $bigint: Schema.String }),
+  Schema.Struct({
+    $blob: Schema.String,
+    size: Schema.Number,
+    truncated: Schema.Boolean,
+  }),
+])
+
+/**
+ * What SQL answered: the last statement's rows, at most 1,000 of them
+ * (`truncated` when there were more), and the rows the statements changed,
+ * or null when none reported a count. Its values are the database's own
+ * data, which whoever may run SQL on it may read.
+ */
+export const CliDatabaseQueryResult = Schema.Struct({
+  id: InstanceId,
+  columns: Schema.Array(
+    Schema.Struct({ name: Schema.String, type: Schema.NullOr(Schema.String) })
+  ),
+  rows: Schema.Array(Schema.Array(CliDatabaseValue)),
+  truncated: Schema.Boolean,
+  changes: Schema.NullOr(Schema.Number),
+  durationMs: Schema.Number,
+})
+export type CliDatabaseQueryResult = typeof CliDatabaseQueryResult.Type
 
 /**
  * A game server's startup: another Brick, which starts from its defaults

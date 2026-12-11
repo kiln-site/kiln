@@ -3,14 +3,17 @@ import { stat } from "node:fs/promises"
 import { basename } from "node:path"
 
 import {
+  DATABASE_BROWSER_MAX_QUERY_LENGTH,
+  DATABASE_BROWSER_MAX_QUERY_ROWS,
   DATABASE_DUMP_HEAD_BYTES,
   databaseDumpRefusal,
   isInstanceId,
   type CliDatabaseConnections,
+  type CliDatabaseQueryResult,
 } from "@workspace/contracts"
 import * as NodeStream from "@effect/platform-node/NodeStream"
-import { Duration, Effect, Sink, Stdio, Stream } from "effect"
-import { Argument, Command } from "effect/cli"
+import { Duration, Effect, Option, Sink, Stdio, Stream } from "effect"
+import { Argument, Command, Flag } from "effect/cli"
 
 import {
   AnswersWhenDone,
@@ -27,12 +30,14 @@ import {
   usageError,
 } from "../errors.js"
 import { Json } from "../globals.js"
+import { readText } from "../inputs.js"
 import { noun } from "../kinds.js"
 import {
   answer,
   formatBytes,
   line,
   lines,
+  table,
   tableOr,
   writeErr,
 } from "../output.js"
@@ -40,8 +45,8 @@ import { instanceId } from "../params.js"
 
 // What only a database has: the game servers, Apps and other databases on
 // its Relay that it is connected to, changed from the database's side as
-// its Network page changes them, and a dump imported into it as its
-// Settings page imports one.
+// its Network page changes them, a dump imported into it as its Settings
+// page imports one, and SQL run on it as its viewer's console runs it.
 
 type Connections = typeof CliDatabaseConnections.Type
 type Connection = Connections["connections"][number]
@@ -308,6 +313,165 @@ export const importDump = Command.make(
       command:
         "mysqldump --single-transaction shop | kiln database import <database-id> -",
       description: "Copy a database into Kiln without saving a file",
+    },
+  ])
+)
+
+type QueryResult = CliDatabaseQueryResult
+type QueryValue = QueryResult["rows"][number][number]
+
+// A value as a cell shows it; --json keeps it as the database answered.
+const cell = (value: QueryValue): string => {
+  if (value === null) return "NULL"
+  if (typeof value !== "object") return String(value)
+  if ("$bigint" in value) return value.$bigint
+  return `<blob ${formatBytes(value.size)}>`
+}
+
+const plural = (count: number, one: string, many: string) =>
+  `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`
+
+const queried = (result: QueryResult, write: boolean) => {
+  const how = `${result.durationMs} ms, ${write ? "committed" : "read-only, rolled back"}`
+  const changed =
+    result.changes === null
+      ? null
+      : `${plural(result.changes, "row", "rows")} changed`
+  if (result.columns.length === 0) {
+    return line(`${changed ?? "Done"} (${how}).`)
+  }
+  const shown = plural(result.rows.length, "row", "rows")
+  return [
+    result.rows.length === 0
+      ? line("The query returned no rows.")
+      : table(
+          result.columns.map(({ name }) => name),
+          result.rows.map((row) => row.map(cell))
+        ),
+    line(
+      `${result.truncated ? `First ${shown}; there were more` : shown}${changed ? `, ${changed}` : ""} (${how}).`
+    ),
+  ].join("")
+}
+
+// The SQL to run: the argument, or a file or standard input.
+const sqlOf = Effect.fn("cli.database.sql")(function* (
+  given: Option.Option<string>,
+  file: Option.Option<string>
+) {
+  if (Option.isSome(given) && Option.isSome(file)) {
+    return yield* usageError(
+      "Give the SQL as an argument or with --file, not both."
+    )
+  }
+  const tooLarge = `SQL is limited to ${DATABASE_BROWSER_MAX_QUERY_LENGTH.toLocaleString("en-US")} characters.`
+  const sql = Option.isSome(given)
+    ? given.value
+    : Option.isSome(file)
+      ? // A character takes at most 4 bytes; its length is checked below.
+        yield* readText(
+          file.value,
+          DATABASE_BROWSER_MAX_QUERY_LENGTH * 4,
+          tooLarge
+        )
+      : yield* usageError(
+          "Give the SQL to run, or --file with a file of it (- for standard input)."
+        )
+  if (sql.trim() === "") return yield* usageError("The SQL is empty.")
+  if (sql.length > DATABASE_BROWSER_MAX_QUERY_LENGTH) {
+    return yield* usageError(tooLarge)
+  }
+  return sql
+})
+
+// Hearth waits up to 30 seconds for the database's turn, and the Relay
+// stops SQL that runs past 25.
+const queryRequest = Duration.minutes(2)
+
+// The database's refusal of a write in a read-only run: say how to allow it.
+const readOnlyHint = (cause: unknown) => {
+  const error = toCommandError(cause)
+  if (
+    error.code !== "invalid_request" ||
+    !/read[ -]only/iu.test(error.message)
+  ) {
+    return error
+  }
+  return commandError({
+    code: error.code,
+    exitCode: error.exitCode,
+    message: error.message,
+    ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+    ...(error.detail === undefined ? {} : { detail: error.detail }),
+    hint: "SQL runs in a read-only transaction unless you pass --write.",
+  })
+}
+
+/** `kiln database query <id> [sql]`. */
+export const query = Command.make(
+  "query",
+  {
+    id: instanceId,
+    sql: Argument.String("sql").pipe(
+      Argument.withDescription(
+        "The SQL to run; quote it for the shell, or use --file"
+      ),
+      Argument.optional
+    ),
+    file: Flag.String("file").pipe(
+      Flag.withDescription("Read the SQL from a file, or - for standard input"),
+      Flag.optional
+    ),
+    write: Flag.Boolean("write").pipe(
+      Flag.withDescription(
+        "Commit what the SQL changes; without it, the run is read-only and rolled back"
+      ),
+      Flag.withoutNegation,
+      Flag.withDefault(false)
+    ),
+  },
+  asking((input) =>
+    Effect.gen(function* () {
+      const sql = yield* sqlOf(input.sql, input.file)
+      const { api } = yield* Hearth
+      const result = yield* api.databases
+        .query({
+          params: { id: input.id },
+          payload: { sql, write: input.write },
+        })
+        .pipe(
+          Effect.provideService(RequestTimeout, queryRequest),
+          Effect.mapError((cause) =>
+            input.write ? cause : readOnlyHint(cause)
+          )
+        )
+      return answer(result, (data) => queried(data, input.write))
+    })
+  )
+).pipe(
+  Command.withShortDescription("Run SQL on a database"),
+  Command.withDescription(
+    `Run SQL on a MySQL, MariaDB or PostgreSQL database through Kiln, as its viewer's SQL console does, and print what it returns: a table of the last statement's rows, at most ${DATABASE_BROWSER_MAX_QUERY_ROWS.toLocaleString("en-US")} of them, and how many rows the statements changed. Several statements, separated by semicolons, run in order as one transaction. Without --write it is a read-only transaction that is rolled back, so the database refuses changes; with --write it is committed if every statement succeeds, and rolled back if one fails. Don't put your own BEGIN, START TRANSACTION, COMMIT or ROLLBACK in it, which would end Kiln's transaction early, and keep in mind that MySQL and MariaDB commit at once on DDL such as CREATE or ALTER TABLE. A run stops after 25 seconds. The database's own error is printed as it gave it, and the command exits non-zero. SQL comes from the argument, or from a file or standard input with --file. It takes the database's Edit database tables permission, even without --write, and a CLI linked with read-only access may not run it. Each run is recorded in Activity.`
+  ),
+  Command.withExamples([
+    {
+      command:
+        'kiln database query <database-id> "SELECT id, email FROM users LIMIT 5"',
+      description: "Read some rows",
+    },
+    {
+      command:
+        "kiln database query <database-id> --write \"UPDATE orders SET status = 'paid' WHERE id = 42\"",
+      description: "Change data, committed as one transaction",
+    },
+    {
+      command: "kiln database query <database-id> --write --file - < fix.sql",
+      description: "Run a script from standard input",
+    },
+    {
+      command:
+        'kiln database query <database-id> --json "SELECT COUNT(*) FROM users"',
+      description: "Answer as JSON, values as the database gave them",
     },
   ])
 )
