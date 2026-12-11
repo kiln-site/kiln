@@ -190,11 +190,20 @@ export class RelayFilesystemError extends Schema.TaggedError<RelayFilesystemErro
   }
 }
 
+/**
+ * Browsing or changing a database failed. With `refusal`, its reason is
+ * written for whoever asked, as the database's own answer to the SQL they
+ * ran, and is passed on with that control code; without, it is the Relay's
+ * failure.
+ */
 export class RelayDatabaseBrowserError extends Schema.TaggedError<RelayDatabaseBrowserError>()(
   "RelayDatabaseBrowserError",
   {
     code: Schema.String,
     reason: Schema.String,
+    refusal: Schema.optional(
+      Schema.Literals(["invalid_input", "operation_refused", "state_conflict"])
+    ),
     cause: Schema.optional(Schema.Defect()),
   }
 ) {

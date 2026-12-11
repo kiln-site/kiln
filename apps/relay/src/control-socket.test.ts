@@ -11,7 +11,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Duplex } from "node:stream"
+import { PassThrough, type Duplex } from "node:stream"
 import { pathToFileURL } from "node:url"
 import { Deferred, Effect, Exit, Fiber, ManagedRuntime } from "effect"
 import { WebSocket, WebSocketServer } from "ws"
@@ -69,6 +69,8 @@ import {
 import type { ControlSocketOptions } from "./control-socket.js"
 import { BrickCatalog, resolveBrick } from "./bricks.js"
 import { FilesystemDriver } from "./files.js"
+import { browseManagedDatabase } from "./database-sql-browser.js"
+import type { DockerExecProcess } from "./docker-engine.js"
 import { fingerprint } from "./effect/identity.js"
 import { makeRelayStateLayer, RelayStateStore } from "./effect/state.js"
 import type { RelayClientRole } from "./effect/state.js"
@@ -595,6 +597,10 @@ describe("Relay control socket", () => {
         }),
       "the system's own failure": () =>
         Effect.runPromise(files.read(testInstance(), "file.txt/child")),
+      "the database refusing SQL someone ran": () =>
+        Effect.runPromise(runSql(postgresRefusing("SELEC"), "SELEC 1")),
+      "a database that can't be reached": () =>
+        Effect.runPromise(runSql(unreachableDatabase, "SELECT 1")),
     }
     const relay = await startRelay({
       execute: async (request) => {
@@ -633,10 +639,16 @@ describe("Relay control socket", () => {
       message:
         "Memory limit exceeds the node's assignable capacity (2.0 GiB available)",
     })
+    // The database's own answer to the SQL, as its console would give it.
+    expect(await answered("the database refusing SQL someone ran")).toEqual({
+      code: "invalid_input",
+      message: 'syntax error at or near "SELEC"',
+    })
     for (const failure of [
       "a Brick that doesn't parse",
       "a Brick source that doesn't answer",
       "the system's own failure",
+      "a database that can't be reached",
     ]) {
       expect((await answered(failure)).code).toBe("operation_failed")
     }
@@ -1209,5 +1221,112 @@ function messageInbox(socket: WebSocket) {
           resolve(value)
         })
       }),
+  }
+}
+
+// SQL run on a running Postgres database through `databases`, as the
+// viewer's console runs it.
+function runSql(
+  databases: Parameters<typeof browseManagedDatabase>[0],
+  sql: string
+) {
+  return browseManagedDatabase(
+    databases,
+    {
+      containerId: "postgres-container",
+      databaseName: "shop",
+      engine: "postgres",
+      internalPort: 5432,
+      observedState: "running",
+    },
+    { password: "db-password", username: "shop" },
+    { action: "query", maxRows: 10, sql },
+    { canWrite: true, readOnly: true }
+  )
+}
+
+// The pipe into a database's container, as Docker's exec gives it.
+function execProcess(
+  stdout: PassThrough,
+  stdin: PassThrough,
+  exitCode: Effect.Effect<number>
+) {
+  return {
+    exitCode,
+    kill: () => stdout.end(),
+    stderr: new PassThrough(),
+    stdin,
+    stdout,
+  } as unknown as DockerExecProcess
+}
+
+// A container whose pipe can't reach the database, saying where it tried.
+const unreachableDatabase = {
+  process: () => {
+    const stdout = new PassThrough()
+    const process = execProcess(stdout, new PassThrough(), Effect.succeed(1))
+    process.stderr.end("connect to 172.18.0.5:5432 failed: Connection refused")
+    stdout.end()
+    return Promise.resolve(process)
+  },
+}
+
+// A Postgres server, as far as a client sees it, that runs every statement
+// but refuses one holding `refused` as a syntax error.
+function postgresRefusing(refused: string) {
+  return {
+    process: () => {
+      const stdin = new PassThrough()
+      const stdout = new PassThrough()
+      const message = (type: string, body: Buffer) => {
+        const length = Buffer.alloc(4)
+        length.writeInt32BE(body.length + 4)
+        stdout.write(Buffer.concat([Buffer.from(type), length, body]))
+      }
+      const text = (...parts: Array<string>) =>
+        Buffer.from(parts.map((part) => `${part}\0`).join(""))
+      let buffered = Buffer.alloc(0)
+      let started = false
+      stdin.on("data", (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk])
+        for (;;) {
+          // The startup message alone has no type byte.
+          const offset = started ? 1 : 0
+          if (buffered.length < offset + 4) return
+          const length = buffered.readInt32BE(offset)
+          if (buffered.length < offset + length) return
+          const type = started ? buffered.toString("utf8", 0, 1) : ""
+          const body = buffered.subarray(offset + 4, offset + length)
+          buffered = buffered.subarray(offset + length)
+          if (!started) {
+            started = true
+            message("R", Buffer.alloc(4))
+            message("Z", Buffer.from("I"))
+          } else if (type === "Q") {
+            if (body.toString("utf8").includes(refused)) {
+              message(
+                "E",
+                Buffer.concat([
+                  text("SERROR", "VERROR", "C42601"),
+                  text(`Msyntax error at or near "${refused}"`, ""),
+                ])
+              )
+            } else {
+              message("C", text("OK"))
+            }
+            message("Z", Buffer.from("T"))
+          } else if (type === "X") {
+            stdout.end()
+          }
+        }
+      })
+      return Promise.resolve(
+        execProcess(
+          stdout,
+          stdin,
+          Effect.promise(() => once(stdout, "end")).pipe(Effect.as(0))
+        )
+      )
+    },
   }
 }

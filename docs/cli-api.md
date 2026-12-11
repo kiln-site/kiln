@@ -66,7 +66,11 @@ CLI is shown to what its caller may see, and each does only its part:
   in use or a database that must be started first), and
   names a Brick in them by its ID or its name, never by a path on its disk; a parser's
   diagnostic, or a remote's or the system's own text, is its failure
-  (`operation_failed`). Any other Relay failure, whose text may name its paths or
+  (`operation_failed`). The one remote whose words are passed on is a
+  database refusing SQL someone ran with write access to it, as a syntax
+  error (`invalid_input`, `refusal` on its database browser errors): it
+  is the answer they asked for, and tells them nothing that SQL couldn't.
+  A connection to it that fails stays a failure. Any other Relay failure, whose text may name its paths or
   infrastructure, is reported to telemetry and answered as the Relay's with
   a generic message and the Relay request's ID as `detail`; anything else is
   `CliUnexpected`.
