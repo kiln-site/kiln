@@ -11,7 +11,8 @@ import { instanceKinds, listKinds } from "./kinds.js"
 // read from the command tree itself. Only a word the CLI knows is ever said
 // back: a secret pasted where a command goes must not reach stderr.
 
-// Words people use for showing one thing; each is `info` where there is one.
+// Words people use for showing one thing; each is `info` where there is
+// one, or else `list`.
 const showWords = new Set([
   "info",
   "get",
@@ -104,6 +105,10 @@ export function suggestCommand(
     }
     if (other && elsewhere.includes("info")) {
       return found(usage(root, [rootName, other, "info"]))
+    }
+    // A group of things with no one to show, as `kiln domains`, lists them.
+    if (here.includes("list")) {
+      return found(usage(root, [rootName, group, "list"]))
     }
   }
   const ofInstances = [...instanceKinds, ...Object.values(listKinds)].some(
