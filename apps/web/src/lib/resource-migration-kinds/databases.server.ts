@@ -54,9 +54,9 @@ export const databases: MigratedKind = {
   reserveId: (createKey) =>
     reserveInstanceIdEffect("database", `database.copy:${createKey}`),
   describe: async (relay, id, subject) => {
-    const [database, brickProblem] = await Promise.all([
+    const [database, brick] = await Promise.all([
       relayDatabase(relay, id, subject),
-      unbuildableBrick({ id, relayId: relay.id }),
+      currentBrick({ id, relayId: relay.id }),
     ])
     if (!database) return null
     const dumped = databaseEngineSupportsLogicalBackups(database.engine)
@@ -67,7 +67,7 @@ export const databases: MigratedKind = {
       provisioning: Boolean(database.provisioning),
       running,
       unbuildable:
-        brickProblem ??
+        brick?.problem ??
         (dumped && database.observedState !== "running"
           ? "Start this database first: it has to run to be copied"
           : null),
@@ -213,7 +213,10 @@ export const databases: MigratedKind = {
     webRoutes: [],
   }),
   warnings: async (relay, id, subject) => {
-    const database = await relayDatabase(relay, id, subject)
+    const [database, brick] = await Promise.all([
+      relayDatabase(relay, id, subject),
+      currentBrick({ id, relayId: relay.id }),
+    ])
     if (!database) return { duplicate: [], migrate: [] }
     const dumped = databaseEngineSupportsLogicalBackups(database.engine)
     const data = dumped
@@ -223,11 +226,19 @@ export const databases: MigratedKind = {
         )
     const login =
       "The copy has its own password and hostname. What uses it needs both."
+    // Its saved settings carry its version, which every database Brick
+    // takes as one.
+    const recipe = brick?.changed
+      ? [
+          "Its Brick has changed since it was made. The copy is made from the Brick as it is now, with the same version and settings.",
+        ]
+      : []
     const members = database.members.length
     return {
-      duplicate: [data, login],
+      duplicate: [data, ...recipe, login],
       migrate: [
         data,
+        ...recipe,
         ...(members > 0
           ? [
               warns(
@@ -279,9 +290,11 @@ const brickReference = (record: {
   brick_source: string | null
 }) => record.brick_source ?? record.brick_id
 
-// Why its copy can't be made from its Brick, read before anything starts:
-// Kiln's catalog no longer holds it, or can't be read.
-const unbuildableBrick = (side: {
+// The Brick its copy would be made from, read before anything starts:
+// why it can't be, when Kiln's catalog no longer holds it or can't be read,
+// and whether it has changed since this one was made from it. Null when
+// Hearth has no record of it.
+const currentBrick = (side: {
   readonly id: string
   readonly relayId: string
 }) =>
@@ -293,13 +306,18 @@ const unbuildableBrick = (side: {
       return yield* promiseEffect(async () => {
         const { requiredDatabaseBrick } =
           await import("@/server/database-bricks.server")
-        await requiredDatabaseBrick(brickReference(record))
-        return null
+        const { source } = await requiredDatabaseBrick(brickReference(record))
+        return {
+          // One made before Bricks kept no source to compare.
+          changed:
+            record.brick_source !== null && source !== record.brick_source,
+          problem: null,
+        }
       }).pipe(
         Effect.catchIf(
           (error): error is InvalidRequestError =>
             error instanceof InvalidRequestError,
-          (error) => Effect.succeed(error.message)
+          (error) => Effect.succeed({ changed: false, problem: error.message })
         )
       )
     })
