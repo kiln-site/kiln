@@ -1145,6 +1145,8 @@ export class LifecycleDriver {
         "Switching proxy TLS termination on or off changes Relay's private listener protocol. Set KILN_RELAY_PROXY, remove /data/proxy.json once, and restart Relay."
       )
     }
+    // A trial's Traefik answers on the Relay's own network too.
+    const trial = this.#proxyTrial !== null
     this.#proxyTrial = null
     await this.#writeProxySettings(settings)
     this.hydrateProxySettings(settings)
@@ -1152,7 +1154,11 @@ export class LifecycleDriver {
     if (settings.mode === "traefik") {
       const diagnostics = await this.proxyDiagnostics(settings)
       if (diagnostics.status !== "blocked") {
-        await this.#ensureTraefik(settings, routes, true)
+        // Saving settings that change nothing Traefik starts with leaves it
+        // running: a new Traefik without an ACME email registers a new
+        // account, which Let's Encrypt can briefly not know, and then fails
+        // every certificate until it starts again.
+        await this.#ensureTraefik(settings, routes, trial)
       }
     } else if (this.#config.platformEdge) {
       await this.#ensurePlatformTraefik(settings, routes)
@@ -1586,6 +1592,20 @@ export class LifecycleDriver {
   }
 
   /** Rewrites the bundled Traefik's routes. The caller holds the routes lock. */
+  /**
+   * Starts the bundled Traefik again, so it asks Let's Encrypt with an
+   * account it can use, and for every certificate it lacks. The caller
+   * holds the routes lock.
+   */
+  async restartTraefik(): Promise<void> {
+    if (!traefikServesWebRoutes(this.#config)) return
+    await runLifecycle(
+      this.#engine.restartContainer(this.#resources.traefikContainer, {
+        timeout: 60_000,
+      })
+    )
+  }
+
   async refreshTraefikCertificates(): Promise<void> {
     if (!traefikServesWebRoutes(this.#config)) {
       // No bundled Traefik reads them; nothing is owed.
