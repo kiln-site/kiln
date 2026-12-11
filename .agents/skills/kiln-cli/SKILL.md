@@ -595,15 +595,17 @@ The old one stays where it was, stopped, with its ID; delete it with
 
 Hearth checks everything before anything stops: an unknown Relay
 (`not_found`), the Relay it is on already, a Relay the caller can't create
-it on (`forbidden`), a name taken there, a Relay without room for its limits
+it on (`not_found`, as an unknown or paused Relay is), a name taken there, a Relay without room for its limits
 or data, or one the data can't be sent to are refused (exit 1, or 4), and
 nothing changes. A tunnel or a Relay's ID is refused: neither moves.
 
 It waits by default, drawing each step on a terminal (creating the copy,
 stopping the old one, copying its data with its progress, starting it,
 handing over), then prints `Moved web to new. Its new ID is
-c5e7a19d03f2.` and where the old one stays, then any `Note:` the dialog
-would show (a database's copy has its own password and hostname, what
+c5e7a19d03f2.` and where the old one stays. Any `Note:` the dialog would
+show is printed on stderr as the move starts, before it is waited for (a
+database's copy holds only what was in it when the copy started, so stop
+what writes to it first; a database's copy has its own password and hostname, what
 connects to it stays on the old Relay, domains whose DNS you keep yourself,
 schedules that stay, and domains that stay with the old one when the caller
 may not change its network). A database whose engine Kiln can't dump

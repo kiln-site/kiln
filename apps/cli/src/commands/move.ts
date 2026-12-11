@@ -11,6 +11,7 @@ import {
   toCommandError,
   usageError,
 } from "../errors.js"
+import { Json } from "../globals.js"
 import { aNoun, noun, type InstanceKind } from "../kinds.js"
 import { answer, formatBytes, lines, withSteps, type Step } from "../output.js"
 import { instanceId, instanceName, relayId } from "../params.js"
@@ -109,13 +110,13 @@ function failureOf(move: CliMigration): CliCommandError {
 /**
  * What a finished move left where, and what to do next. A copy that
  * started empty leaves the data on the old one alone, which is never to be
- * deleted for it.
+ * deleted for it. Its notes were said as it started.
  */
 function movedLines(move: CliMoveStarted) {
   const { destination, source } = move
   const old = `old ${noun(move.kind)} (${source.id})`
-  return lines([
-    ...(move.emptyCopy
+  return lines(
+    move.emptyCopy
       ? [
           `Moved ${source.name} to ${destination.relay.name}, but its copy started empty: Kiln can't carry its data. Its new ID is ${destination.id}.`,
           `Its data is still only on the ${old} on ${source.relay.name}, stopped. Keep it; start it again with \`kiln power ${source.id} start\` to use it.`,
@@ -123,9 +124,8 @@ function movedLines(move: CliMoveStarted) {
       : [
           `Moved ${source.name} to ${destination.relay.name}. Its new ID is ${destination.id}.`,
           `The ${old} stays on ${source.relay.name}, stopped. Delete it with \`kiln delete ${source.id}\` once the new one works.`,
-        ]),
-    ...move.notes.map((note) => `Note: ${note}`),
-  ])
+        ]
+  )
 }
 
 function startedLines(move: CliMoveStarted) {
@@ -203,6 +203,15 @@ export const move = (kind?: InstanceKind) =>
           })
           .pipe(Effect.provideService(RequestTimeout, longRequest))
         if (noWait) return answer(started, startedLines)
+        // What the dialog would say first, such as to stop what writes to a
+        // database, is said before the move goes on, not once it's done.
+        if (!(yield* Json) && started.notes.length > 0) {
+          yield* Effect.sync(() =>
+            process.stderr.write(
+              lines(started.notes.map((note) => `Note: ${note}`))
+            )
+          )
+        }
         const waited = yield* Option.match(timeout, {
           onNone: () => followed(started).pipe(Effect.map(Option.some)),
           onSome: (limit) =>
