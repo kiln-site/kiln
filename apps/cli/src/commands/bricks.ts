@@ -138,12 +138,13 @@ const onlyUsableSource = Effect.gen(function* () {
     code: "invalid_arguments",
     exitCode: exitCodes.usage,
     message: `${usable.length} GitHub sources of yours can read repositories; name the one to read through.`,
+    // Each command on a line of its own, so it pastes into any shell.
     hint: [
-      "Run one of:",
-      ...usable.map(
-        (source) =>
-          `  kiln sources repos ${source.id}${source.account ? `  # ${source.account}` : ""}`
-      ),
+      "Run the one for the account to read through:",
+      ...usable.flatMap((source) => [
+        `  ${source.account ?? "Unnamed account"}:`,
+        `    kiln sources repos ${source.id}`,
+      ]),
     ].join("\n"),
   })
 })
