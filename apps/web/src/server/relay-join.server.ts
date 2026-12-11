@@ -22,6 +22,7 @@ import {
   relayJoinSavedHeader,
   type RelayJoinEnvelope,
   RelayJoinAnnouncementSchema,
+  type RelayJoinState,
   type RelayJoinStatus,
   RelayOperationLookupSchema,
   relayInstallationSchema,
@@ -160,15 +161,6 @@ const watchJoin = (joinId: string) =>
           Effect.raceFirst(Deferred.await(changed), Effect.sleep(ms))
     )
   )
-
-export type RelayJoinState =
-  | "waiting"
-  | "announced"
-  | "confirming"
-  | "needs_review"
-  | "paired"
-  | "expired"
-  | "revoked"
 
 type RelayJoinProgress = "pairing" | "saved" | "connected" | "installation"
 

@@ -7,6 +7,11 @@ import { DATABASE_BROWSER_MAX_QUERY_LENGTH } from "../database-browser.js"
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "../git-repository.js"
 import { InstanceId } from "../instance-id.js"
 import { ResourceKind } from "../instance-kind.js"
+import {
+  relayFingerprintPattern,
+  relayJoinIdPattern,
+  relayJoinStates,
+} from "../relay-join.js"
 import { RELAY_VOLUME_NAME_MAX_LENGTH } from "../relay-volume-name.js"
 import {
   MAXIMUM_INSTANCE_NAME_LENGTH,
@@ -99,9 +104,16 @@ export const CliRelayCapacity = Schema.Struct({
 })
 export type CliRelayCapacity = typeof CliRelayCapacity.Type
 
+/** Where Hearth reaches a Relay, as its Edit connection dialog sets it. */
+const CliRelayAddress = Schema.Struct({
+  hostname: Schema.String,
+  port: Schema.Number,
+})
+
 /** A Relay and its node, as its connection last reported it. */
 export const CliRelayInfo = Schema.Struct({
   relay: CliRelay,
+  address: CliRelayAddress,
   // Null while Hearth has no live connection to it.
   node: Schema.NullOr(
     Schema.Struct({
@@ -128,6 +140,85 @@ export const CliRelayHostFiles = Schema.Struct({
   status: Schema.Literals(["mounting", "ready"]),
 })
 export type CliRelayHostFiles = typeof CliRelayHostFiles.Type
+
+/**
+ * What `PATCH /relays/:relayId` changes, as Edit connection does: its
+ * name, and the hostname and port Hearth reaches it at. Anything left out
+ * stays as it is.
+ */
+export const CliRelayUpdateRequest = Schema.Struct({
+  name: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
+  ),
+  hostname: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253))
+  ),
+  port: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
+  ),
+})
+export type CliRelayUpdateRequest = typeof CliRelayUpdateRequest.Type
+
+/** A Relay after a change, and how it stood before. */
+export const CliRelayUpdated = Schema.Struct({
+  relay: CliRelay,
+  address: CliRelayAddress,
+  before: Schema.Struct({ name: Name, address: CliRelayAddress }),
+})
+export type CliRelayUpdated = typeof CliRelayUpdated.Type
+
+/** A join's ID, as the installer's confirm link carries it. */
+export const CliRelayJoinId = Schema.String.check(
+  Schema.isPattern(relayJoinIdPattern)
+)
+
+/**
+ * A join the caller opened in Hearth's Add Relay dialog, and the Relay that
+ * answered it, for them to check against what its installer printed.
+ */
+export const CliRelayJoin = Schema.Struct({
+  id: CliRelayJoinId,
+  state: Schema.Literals(relayJoinStates),
+  // Milliseconds since the epoch.
+  expiresAt: Schema.Number,
+  // Null until a Relay answers it.
+  relay: Schema.NullOr(
+    Schema.Struct({
+      fingerprint: Schema.String,
+      // What it is called once added: its own name, or the one Hearth
+      // already has for it.
+      name: Name,
+      // The host and port it gives for Hearth to reach it.
+      address: Schema.String,
+      build: Schema.String,
+      // The Relay Hearth already has under this fingerprint, which
+      // confirming reconnects.
+      existing: Schema.NullOr(Schema.Struct({ id: InstanceId, name: Name })),
+      // Another Relay at its address, which has to go first.
+      addressTakenBy: Schema.NullOr(
+        Schema.Struct({ id: InstanceId, name: Name })
+      ),
+    })
+  ),
+  // The Relay it added, once it has.
+  pairedRelayId: Schema.NullOr(InstanceId),
+  // Why adding it stopped, in Hearth's words.
+  error: Schema.NullOr(Schema.String),
+})
+export type CliRelayJoin = typeof CliRelayJoin.Type
+
+/**
+ * Confirms the Relay that answered a join, as Hearth's Add Relay button
+ * does. `fingerprint` is the one its installer printed, and must be the
+ * answering Relay's.
+ */
+export const CliRelayJoinConfirmRequest = Schema.Struct({
+  fingerprint: Schema.String.check(Schema.isPattern(relayFingerprintPattern)),
+  name: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))
+  ),
+})
+export type CliRelayJoinConfirmRequest = typeof CliRelayJoinConfirmRequest.Type
 
 /** The kinds `GET /instances` lists; a tunnel lists its gateways with it. */
 export const CliListKind = Schema.Literals([

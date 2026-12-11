@@ -134,7 +134,11 @@ ports 80 and 443 are free, else port 4100.
 
 Once the Relay announces itself, the installer prints a link to confirm it
 in Hearth, which opens the dialog on that Relay, and its fingerprint, which
-the dialog shows too. Confirming takes an optional name; left blank, the
+the dialog shows too. Whoever opened the dialog can confirm it from the
+CLI instead, with the command the installer prints beside them:
+`kiln relays confirm <join-id> --fingerprint <fingerprint>`, which adds it
+only if the Relay that answered has that fingerprint. Confirming takes an
+optional name; left blank, the
 Relay gets the next free default name (K100, then K101, and so on). The
 machine must be able to reach Hearth at `KILN_URL`. Hearth needn't be able
 to reach the machine: when it can't, the dialog says so, and the Relay

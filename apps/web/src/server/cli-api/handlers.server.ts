@@ -50,7 +50,11 @@ import {
 import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
 import { PermissionDeniedError, RelayUnavailableError } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
-import { requireRelayPermissionEffect } from "@/lib/access-control"
+import {
+  isPlatformAdmin,
+  isRelayCreator,
+  requireRelayPermissionEffect,
+} from "@/lib/access-control"
 import type { InstancePort } from "@/lib/instance-verbs/kind.server"
 import type {
   InstanceDeployAnswer,
@@ -198,6 +202,18 @@ import { logFilter } from "@/server/cli-api/log-filter.server"
 import { refuseFailedCreation } from "@/server/failed-creation.server"
 import { mountRelayHostFilesOperation } from "@/server/relay-host-files.server"
 import {
+  RelayJoinFailure,
+  relayJoinViewEffect,
+  type RelayJoinView,
+} from "@/server/relay-join.server"
+import {
+  changeRelayConnectionOperation,
+  confirmRelayJoinOperation,
+  renameRelayOperation,
+  renameRelaySchema,
+  updateRelaySchema,
+} from "@/server/relay-operations.server"
+import {
   appVolumesFor,
   createVolume,
   deleteVolumeFor,
@@ -309,6 +325,118 @@ const relaySummary = ({ node, relay, status }: RelayOverview) => ({
   arch: node?.arch ?? relay.nodeArch,
 })
 
+// A Relay the caller can see; any other is not found, as one that doesn't
+// exist is.
+const visibleRelay = (relayId: string) =>
+  Effect.gen(function* () {
+    const user = yield* person
+    const [overview] = yield* promiseEffect(() =>
+      readRelayOverviews(user, relayId)
+    )
+    if (!overview) {
+      return yield* new CliNotFound({
+        message: "Relay not found.",
+        retryable: false,
+      })
+    }
+    return overview
+  })
+
+const addressOf = ({ hostname, port }: RelayOverview["relay"]) => ({
+  hostname,
+  port,
+})
+
+// A rename that failed once the Relay's new address was saved, which still
+// stands: the Relay takes its new name itself, so can't while it's away.
+const renameAfterMove = (
+  cause: unknown,
+  { hostname, port }: { readonly hostname: string; readonly port: number }
+) => {
+  const refusal = cliRefusal(cause)
+  if (!refusal) return Effect.die(cause)
+  const fields = {
+    message: `Saved its address as ${hostname}:${port}, but couldn't rename it: ${refusal.message}`,
+    retryable: refusal.retryable,
+    ...(refusal.detail ? { detail: refusal.detail } : {}),
+  }
+  return Effect.fail(
+    refusal._tag === "CliRelayUnavailable"
+      ? new CliRelayUnavailable(fields)
+      : new CliConflict(fields)
+  )
+}
+
+// Someone who may add Relays, as joins are only theirs.
+const relayAdder = Effect.flatMap(person, (user) =>
+  isPlatformAdmin(user) || isRelayCreator(user)
+    ? Effect.succeed(user)
+    : Effect.fail(
+        new CliForbidden({
+          message:
+            "Adding a Relay takes Relay creator or platform administrator access.",
+          retryable: false,
+        })
+      )
+)
+
+// A join's refusals in Hearth's words, as its dialog shows them. One of
+// someone else's is not found, as one that doesn't exist is.
+const joinRefusals = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.catchIf(
+    effect,
+    (cause): cause is Extract<E, RelayJoinFailure> =>
+      cause instanceof RelayJoinFailure,
+    (cause) =>
+      Effect.fail(
+        cause.message === "Join not found"
+          ? new CliNotFound({
+              message:
+                "No join of yours has that ID. Confirm it as whoever opened Add Relay in Hearth.",
+              retryable: false,
+            })
+          : new CliConflict({ message: cause.message, retryable: false })
+      )
+  )
+
+const cliJoin = (view: RelayJoinView) => {
+  const announced = view.announcement
+  return {
+    id: view.id,
+    state: view.state,
+    expiresAt: view.expiresAt,
+    relay: announced
+      ? {
+          fingerprint: announced.relayFingerprint,
+          name: announced.defaultName,
+          address: new URL(announced.controlEndpoint).host,
+          build: announced.relayBuild,
+          existing: announced.existingRelay,
+          addressTakenBy: announced.addressTakenBy,
+        }
+      : null,
+    pairedRelayId: view.pairedRelayId,
+    error: view.error,
+  }
+}
+
+// Which installation ID the Relay goes on with, as the Add Relay dialog
+// chooses before anyone changes it: its own, when it has one other than
+// this Kiln's, otherwise this Kiln's.
+const joinInstallation = (view: RelayJoinView): "keep" | "use" => {
+  const announced = view.announcement
+  const reviewed = view.observedInstallation ?? announced?.installation
+  const differs =
+    reviewed?.id != null &&
+    view.hearthInstallationId !== null &&
+    reviewed.id !== view.hearthInstallationId
+  const fixed =
+    reviewed !== undefined &&
+    (reviewed.fixed || announced?.installation.replace === false)
+  if (differs && fixed) return "keep"
+  return view.intent?.installation ?? (differs ? "keep" : "use")
+}
+
 const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
   handlers
     .handle("list", () =>
@@ -321,15 +449,7 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
     .handle("info", ({ params }) =>
       Effect.gen(function* () {
         const user = yield* person
-        const [overview] = yield* promiseEffect(() =>
-          readRelayOverviews(user, params.relayId)
-        )
-        if (!overview) {
-          return yield* new CliNotFound({
-            message: "Relay not found.",
-            retryable: false,
-          })
-        }
+        const overview = yield* visibleRelay(params.relayId)
         const { node } = overview
         const capacity =
           overview.status === "connected"
@@ -347,6 +467,7 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
             : null
         return {
           relay: relaySummary(overview),
+          address: addressOf(overview.relay),
           capacity,
           node: node
             ? {
@@ -373,6 +494,98 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
       operationFor(mountRelayHostFilesOperation, {
         relayId: params.relayId,
       }).pipe(refusals)
+    )
+    // The Edit connection dialog's changes, its address first: a Relay
+    // takes its new name itself, which it can't while Hearth reaches for it
+    // where it no longer is.
+    .handle("update", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const before = (yield* visibleRelay(params.relayId)).relay
+        const name = payload.name?.trim()
+        const address = {
+          hostname: payload.hostname?.trim() ?? before.hostname,
+          port: payload.port ?? before.port,
+        }
+        if (
+          name === undefined &&
+          payload.hostname === undefined &&
+          payload.port === undefined
+        ) {
+          return yield* new CliInvalid({
+            message: "Say what changes: a name, a hostname or a port.",
+            retryable: false,
+          })
+        }
+        const moved =
+          address.hostname !== before.hostname || address.port !== before.port
+        if (moved) {
+          yield* operationFor(
+            changeRelayConnectionOperation,
+            yield* validated(updateRelaySchema, {
+              id: before.id,
+              ...address,
+              useTls: before.useTls,
+            })
+          )
+        }
+        if (name !== undefined && name !== before.name) {
+          yield* operationFor(
+            renameRelayOperation,
+            yield* validated(renameRelaySchema, { name, relayId: before.id })
+          ).pipe(
+            Effect.catch((cause) =>
+              moved ? renameAfterMove(cause, address) : Effect.fail(cause)
+            )
+          )
+        }
+        const after = yield* visibleRelay(params.relayId)
+        return {
+          relay: relaySummary(after),
+          address: addressOf(after.relay),
+          before: { name: before.name, address: addressOf(before) },
+        }
+      }).pipe(refusals)
+    )
+    .handle("join", ({ params }) =>
+      relayAdder.pipe(
+        Effect.flatMap((user) => relayJoinViewEffect(user.id, params.joinId)),
+        Effect.map(cliJoin),
+        joinRefusals,
+        refusals
+      )
+    )
+    // As the Add Relay button, for the Relay the caller checked: the
+    // fingerprint its installer printed must be the answering Relay's, and
+    // the announcement confirmed is the one that was checked.
+    .handle("confirmJoin", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const user = yield* relayAdder
+        const view = yield* relayJoinViewEffect(user.id, params.joinId)
+        const announced = view.announcement
+        if (!announced) {
+          return yield* new CliConflict({
+            message:
+              view.state === "waiting"
+                ? "No Relay has answered this join yet. Run the installer with its link first."
+                : "This join can't be confirmed any more.",
+            retryable: view.state === "waiting",
+          })
+        }
+        if (announced.relayFingerprint !== payload.fingerprint) {
+          return yield* new CliConflict({
+            message:
+              "The Relay that answered this join has another fingerprint. Don't confirm it unless it's the one its installer printed.",
+            retryable: false,
+          })
+        }
+        const confirmed = yield* operationFor(confirmRelayJoinOperation, {
+          envelopeDigest: announced.envelopeDigest,
+          installation: joinInstallation(view),
+          joinId: view.id,
+          name: payload.name?.trim() || (view.intent?.name ?? null),
+        })
+        return cliJoin(confirmed)
+      }).pipe(joinRefusals, refusals)
     )
 )
 

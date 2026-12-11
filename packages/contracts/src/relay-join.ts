@@ -62,6 +62,8 @@ export function relayJoinConfirmUrl(
 }
 
 export const relayJoinIdPattern = JOIN_ID
+// A Relay's fingerprint, which the installer prints for someone to check.
+export const relayFingerprintPattern = FINGERPRINT
 
 // HMAC labels: a join's ID, and its invitation's pairing token, are each
 // derived from its code, so none of them is the code itself.
@@ -182,6 +184,22 @@ export const relayJoinStatuses = [
 ] as const
 
 export type RelayJoinStatus = (typeof relayJoinStatuses)[number]
+
+// Where a join stands in Hearth, which its Relay hears as a status above.
+export const relayJoinStates = [
+  // Waiting for a Relay to announce itself.
+  "waiting",
+  // A Relay did, and waits for someone to confirm it.
+  "announced",
+  "confirming",
+  // Its installation ID changed while it was being added: choose again.
+  "needs_review",
+  "paired",
+  "expired",
+  "revoked",
+] as const
+
+export type RelayJoinState = (typeof relayJoinStates)[number]
 
 export const RelayJoinResponseSchema = Schema.Struct({
   // While it's pending: the Hearth client that may pair, by key

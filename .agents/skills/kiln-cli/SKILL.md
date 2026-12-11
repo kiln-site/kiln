@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, mount a Relay's host files, wait for or watch an instance, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, run SQL on a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands and read their answers, read and filter logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files (delete, move, make folders, chmod) including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
+description: Use the Kiln CLI to authenticate, add, switch and remove profiles (one signed-in account each), list and inspect game servers, Apps, databases, tunnels and Relays, rename a Relay or change the hostname and port Hearth reaches it at, confirm a joining Relay its installer waits on, mount a Relay's host files, wait for or watch an instance, power, deploy, rename, limit or delete any instance by its ID, create game servers, Apps and databases from Bricks, list Bricks and GitHub sources, change a game server's Brick and startup settings, change an App's environment variables (by name), image, start command, health check, Compose file or Dockerfile, GitHub source and Kiln file, list, add, change or remove a game server's or an App's ports, list, add, change, remove or star an instance's domains (Cloudflare proxy and web route options included), list, inspect, create, rename or delete a Relay's volumes or list an App's, list, add, change or remove what an App mounts, connect game servers, Apps and databases to a database, run SQL on a database, list, inspect, create, change, split, rename or delete groups of instances, send console commands and read their answers, read and filter logs and activity, list backups by instance, volume, kind, status or text, back up game servers, databases, Kiln, volumes or Apps, sync, restore, download, or delete backups, and manage instance files (delete, move, make folders, chmod) including Relay-side HTTPS downloads. Use when a user asks to run, test, or troubleshoot `kiln` commands or mentions Kiln CLI instance IDs, Bricks, ports, domains, volumes, mounts, groups, backups, startup settings, remote paths, or file transfers.
 ---
 
 # Kiln CLI
@@ -279,7 +279,8 @@ kiln relay info <relay-id> --instances
 ```
 
 The account must have Relay-level read access. An instance-only grant does not
-grant access to node metadata.
+grant access to node metadata. `Address` is the hostname and port Hearth
+reaches the Relay at.
 
 Besides live usage, it shows the node's capacity for limits:
 
@@ -293,6 +294,44 @@ Besides live usage, it shows the node's capacity for limits:
 read. `--json` answers `capacity`, null when the Relay can't report it.
 Before creating an instance or raising a limit, read the assignable memory
 rather than guessing from usage.
+
+Rename a Relay, or point Hearth at its new address, as its Edit connection
+dialog in Hearth does, such as after the machine gets a new public IP:
+
+```sh
+kiln relay update <relay-id> --hostname 203.0.113.7
+kiln relay update <relay-id> --port 4100
+kiln relay update <relay-id> --name prod-eu-1
+```
+
+Give any of `--name`, `--hostname` (a hostname or IP address, no scheme) and
+`--port`; the rest stay as they are. It prints what changed and whether
+Hearth reaches the Relay at the new address; Hearth reconnects there by
+itself. The address is saved first, since the Relay takes a new name itself
+and can't while Hearth looks for it at its old address: a rename that fails
+says the address was still saved. It takes `relay.configure` (Relay owners
+and admins). `kiln rename` doesn't take a Relay's ID; use this.
+
+A Relay installed with `--join` waits for someone to confirm it. Its
+installer prints a confirm link and the Relay's fingerprint, and the command
+to confirm it from here, for the account that opened Add Relay in Hearth:
+
+```sh
+kiln relays confirm '<confirm-link-or-join-id>'
+kiln relays confirm <join-id> --fingerprint <fingerprint> [--name <name>]
+```
+
+Without `--fingerprint` it only shows the Relay that answered: its name,
+address, build and fingerprint. With it, it adds the Relay only if the
+fingerprint is that Relay's, exactly as the installer printed it, then
+waits up to two minutes while Hearth adds it and prints its Relay ID; the
+installer finishes on its own. Never pass a fingerprint that didn't come
+from the installer's output: it is what proves the Relay is the one on the
+machine. Only the account that opened the join can see or confirm it
+(another gets `not_found`); it takes Relay creator or platform administrator
+access and a full-access CLI link. A link for another Hearth than the
+profile's is refused before anything is sent. A join lasts 30 minutes;
+after that, open Add Relay again for a new command.
 
 Reading a Relay's volumes' files needs its host's filesystem mounted. Mount
 it as the Relay Files page's Mount host files button does:
