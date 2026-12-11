@@ -142,7 +142,7 @@ const onlyUsableSource = Effect.gen(function* () {
       "Run one of:",
       ...usable.map(
         (source) =>
-          `  kiln sources repos ${source.id}  (${source.account ?? "-"})`
+          `  kiln sources repos ${source.id}${source.account ? `  # ${source.account}` : ""}`
       ),
     ].join("\n"),
   })
