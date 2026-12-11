@@ -99,6 +99,11 @@ import {
   CliPowerRequest,
   CliRelayHostFiles,
   CliRelayInfo,
+  CliRelayJoin,
+  CliRelayJoinConfirmRequest,
+  CliRelayJoinId,
+  CliRelayUpdated,
+  CliRelayUpdateRequest,
   CliRelays,
   CliRenameRequest,
   CliRenamed,
@@ -160,6 +165,25 @@ export class CliRelaysApi extends HttpApiGroup.make("relays").add(
   HttpApiEndpoint.post("mountHostFiles", "/relays/:relayId/host-files", {
     params: { relayId: InstanceId },
     success: CliRelayHostFiles,
+  }).middleware(CliChanges),
+  // Renames it, or changes where Hearth reaches it, as its Edit connection
+  // dialog does.
+  HttpApiEndpoint.patch("update", "/relays/:relayId", {
+    params: { relayId: InstanceId },
+    payload: CliRelayUpdateRequest,
+    success: CliRelayUpdated,
+  }).middleware(CliChanges),
+  // A join the caller opened in Hearth's Add Relay dialog, and the Relay
+  // that answered it.
+  HttpApiEndpoint.get("join", "/relays/joins/:joinId", {
+    params: { joinId: CliRelayJoinId },
+    success: CliRelayJoin,
+  }),
+  // Adds the Relay that answered it, as the dialog's Add Relay button does.
+  HttpApiEndpoint.post("confirmJoin", "/relays/joins/:joinId/confirm", {
+    params: { joinId: CliRelayJoinId },
+    payload: CliRelayJoinConfirmRequest,
+    success: CliRelayJoin,
   }).middleware(CliChanges)
 ) {}
 

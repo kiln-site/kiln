@@ -1277,6 +1277,7 @@ join_hearth() {
     say "  Confirm this Relay in Hearth:"
     say "  $arrow $bold$confirm_url$reset"
     [ -z "$fingerprint" ] || say "  ${dim}Fingerprint $fingerprint$reset"
+    [ -z "$fingerprint" ] || say "  ${dim}Or run: kiln relays confirm ${confirm_url##*join=} --fingerprint $fingerprint$reset"
     say ""
     step "Waiting for confirmation" wait_confirmed
   fi

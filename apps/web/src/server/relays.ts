@@ -1,10 +1,7 @@
 import { createServerFn } from "@tanstack/react-start"
 import { Effect } from "effect"
 import {
-  relayConnectionSettingsSchema,
   relayIdSchema as relayFingerprintSchema,
-  relayJoinIdPattern,
-  relayNameSchema,
   relayFileRootId,
   relayHostAccessSchema,
   relayProxyBrowserMetadataSchema,
@@ -29,18 +26,26 @@ import {
   type AccessPermission,
 } from "@workspace/contracts"
 import { runAppEffect } from "@/effect/runtime"
-import type { AuthenticatedUser } from "@/lib/auth-session"
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
 import { publishRelayProxyChange } from "@/lib/relay-proxy-realtime.server"
 import type { PersistedRelay } from "@/lib/relay-registry"
-import { exclusive, partKey, relayKey, shared } from "@/operations/lanes"
-import {
-  inLanes,
-  operation,
-  runOperationPromise,
-  signedIn,
-} from "@/operations/operation"
+import { exclusive, relayKey, shared } from "@/operations/lanes"
+import { inLanes, operation, runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "@/server/auth"
+import {
+  changeRelayConnectionOperation,
+  confirmRelayJoinSchema,
+  confirmRelayJoinOperation,
+  relayAdministration,
+  relayAudit,
+  relayCreator,
+  relayJoinIdSchema,
+  relayJoins,
+  relayPart,
+  renameRelayOperation,
+  renameRelaySchema,
+  updateRelaySchema,
+} from "@/server/relay-operations.server"
 import { removeRelayThenCleanup } from "@/server/relay-removal"
 import { managedRelays } from "@/server/relay-snapshots.server"
 
@@ -65,13 +70,6 @@ const relayRoleSchema = z.enum(["custom", "full_access", "read_only"])
 const createRelaySchema = z.object({
   installation: z.enum(["keep", "use"]),
   pairingUri: z.string().trim().min(64).max(32_768),
-})
-const updateRelaySchema = relayIdSchema
-  .extend(relayConnectionSettingsSchema.shape)
-  .extend({ controlDial: z.enum(["hearth", "relay"]).optional() })
-const renameRelaySchema = z.object({
-  name: relayNameSchema,
-  relayId: relayFingerprintSchema,
 })
 const pairingRoleSchema = z.object({
   relayId: relayFingerprintSchema,
@@ -123,46 +121,6 @@ async function requireRelayAdministrator(
 ) {
   return (await authorizeRelayAdministration(relayId, permission)).user
 }
-
-// The person an operation runs for, who may add Relays.
-const relayCreator = (user: AuthenticatedUser | null) =>
-  signedIn(user).pipe(
-    Effect.filterOrFail(
-      (person) => isPlatformAdmin(person) || isRelayCreator(person),
-      () => new Error("Relay creator or platform administrator access required")
-    )
-  )
-
-// The person an operation runs for and their authority on the Relay,
-// resolved once so later checks stay local to the set.
-const relayAdministration = (
-  user: AuthenticatedUser | null,
-  relayId: string,
-  permission: AccessPermission = "relay.configure"
-) =>
-  signedIn(user).pipe(
-    Effect.flatMap((person) =>
-      promiseEffect(async () => {
-        const authorization = await resolveScopeAuthorization({
-          scope: relayScope(relayId),
-          user: person,
-        })
-        authorization.require(permission)
-        return { authorization, user: person }
-      })
-    )
-  )
-
-// One part of a Relay, for an operation's locks: its `settings` (name,
-// pausing, connection), `proxy`, `tailscale`, or `connections`.
-const relayPart = (relayId: string, part: string) =>
-  partKey(relayKey(relayId), part)
-
-const relayAudit = (relayId: string) => ({
-  id: relayId,
-  kind: "relay",
-  relayId,
-})
 
 async function enabledRelay(relayId: string): Promise<PersistedRelay> {
   const { activeRelay } = await import("@/lib/relay-registry")
@@ -228,23 +186,10 @@ function attachRelayOwners(
   )
 }
 
-const changeRelayConnection = operation<z.infer<typeof updateRelaySchema>>()({
-  name: "relay.connection.update",
-  doing: "Changing this Relay's settings",
-  authorize: ({ input, user }) => relayAdministration(user, input.id),
-  locks: ({ input }) => [exclusive(relayPart(input.id, "settings"))],
-  run: ({ input }) =>
-    promiseEffect(async () => {
-      const { updatePersistedRelay } = await import("@/lib/relay-registry")
-      return updatePersistedRelay(input)
-    }),
-  audit: ({ input }) => relayAudit(input.id),
-})
-
 export const updateRelay = createServerFn({ method: "POST" })
   .validator(updateRelaySchema)
   .handler(async ({ data }) =>
-    runOperationPromise(changeRelayConnection, data, {
+    runOperationPromise(changeRelayConnectionOperation, data, {
       user: await requireEligibleResourceUser(),
     })
   )
@@ -345,18 +290,6 @@ export const removeRelay = createServerFn({ method: "POST" })
     )
   })
 
-const relayJoinIdSchema = z.object({
-  joinId: z.string().regex(relayJoinIdPattern),
-})
-const confirmRelayJoinSchema = relayJoinIdSchema.extend({
-  envelopeDigest: z.string().regex(/^[\da-f]{64}$/u),
-  installation: z.enum(["keep", "use"]),
-  name: z.string().trim().max(120).nullable(),
-})
-
-const relayJoins = () =>
-  promiseEffect(() => import("@/server/relay-join.server"))
-
 // A join is its person's alone until a Relay answers it, so opening or
 // refreshing one changes nothing anyone else holds.
 const openJoin = operation<
@@ -415,46 +348,10 @@ export const refreshRelayJoin = createServerFn({ method: "POST" })
     })
   )
 
-// Adds the Relay that answered the join, or replaces the credentials of one
-// Hearth already has.
-const confirmJoin = operation<z.infer<typeof confirmRelayJoinSchema>>()({
-  name: "relay.join.confirm",
-  doing: "Pairing this Relay",
-  authorize: ({ input, user }) =>
-    Effect.gen(function* () {
-      const person = yield* relayCreator(user)
-      const { relayJoinViewEffect } = yield* relayJoins()
-      const join = yield* relayJoinViewEffect(person.id, input.joinId)
-      const existing = join.announcement?.existingRelay
-      if (existing) yield* relayAdministration(person, existing.id)
-      return {
-        relayId: join.announcement?.relayFingerprint ?? null,
-        user: person,
-      }
-    }),
-  locks: ({ context }) =>
-    context.relayId ? [exclusive(relayKey(context.relayId))] : [],
-  run: ({ context: { user }, input }) =>
-    relayJoins().pipe(
-      Effect.flatMap(({ confirmRelayJoinEffect }) =>
-        confirmRelayJoinEffect({
-          canManageAnyRelay: isPlatformAdmin(user),
-          envelopeDigest: input.envelopeDigest,
-          installation: input.installation,
-          joinId: input.joinId,
-          name: input.name,
-          userId: user.id,
-        })
-      )
-    ),
-  audit: ({ context }) =>
-    context.relayId ? relayAudit(context.relayId) : null,
-})
-
 export const confirmRelayJoin = createServerFn({ method: "POST" })
   .validator(confirmRelayJoinSchema)
   .handler(async ({ data }) =>
-    runOperationPromise(confirmJoin, data, {
+    runOperationPromise(confirmRelayJoinOperation, data, {
       user: await requireEligibleResourceUser(),
     })
   )
@@ -590,23 +487,10 @@ export const revokeHearthClient = createServerFn({ method: "POST" })
     })
   )
 
-const changeRelayName = operation<z.infer<typeof renameRelaySchema>>()({
-  name: "relay.rename",
-  doing: "Changing this Relay's settings",
-  authorize: ({ input, user }) => relayAdministration(user, input.relayId),
-  locks: ({ input }) => [exclusive(relayPart(input.relayId, "settings"))],
-  run: ({ context: { user }, input }) =>
-    promiseEffect(async () => {
-      const { renamePersistedRelay } = await import("@/lib/relay-registry")
-      return renamePersistedRelay(input, user.id)
-    }),
-  audit: ({ input }) => relayAudit(input.relayId),
-})
-
 export const renameRelay = createServerFn({ method: "POST" })
   .validator(renameRelaySchema)
   .handler(async ({ data }) =>
-    runOperationPromise(changeRelayName, data, {
+    runOperationPromise(renameRelayOperation, data, {
       user: await requireEligibleResourceUser(),
     })
   )
