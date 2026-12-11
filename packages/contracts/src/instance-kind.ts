@@ -144,3 +144,20 @@ export function brickInstanceKind<
     kind === "game-server" ? "server" : kind
   ) as Kind extends "game-server" ? "server" : Kind
 }
+
+/**
+ * Where an instance's pages are in Hearth, under its own URL: `/app/<id>`,
+ * `/db/<id>`, `/server/<id>`, `/relay/<id>`, `/tunnel/<id>`. Each opens the
+ * first of its pages the person may see. A gateway's are its tunnel's.
+ */
+export function instancePagePath(kind: InstanceKind, id: string): string {
+  return `/${instancePageSegments[kind]}/${encodeURIComponent(id)}`
+}
+
+const instancePageSegments = {
+  app: "app",
+  database: "db",
+  relay: "relay",
+  server: "server",
+  tunnel: "tunnel",
+} as const satisfies Record<InstanceKind, string>

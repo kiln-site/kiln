@@ -150,3 +150,18 @@ export const deleteInstance = createServerFn({ method: "POST" })
   .handler(async ({ data }) =>
     deleteInstanceFor({ user: await requireEligibleResourceUser() }, data)
   )
+
+/**
+ * Where an instance's pages are, from its ID alone, for a URL someone
+ * guessed: null when it names nothing the signed-in person may see.
+ */
+export const findInstancePage = createServerFn({ method: "GET" })
+  .validator(z.strictObject({ id: instanceIdSchema }))
+  .handler(async ({ data }) => {
+    const user = await requireEligibleResourceUser()
+    const [{ runAppEffect }, { instancePageEffect }] = await Promise.all([
+      import("@/effect/runtime"),
+      import("@/server/instance-reads.server"),
+    ])
+    return runAppEffect("instances.page", instancePageEffect(user, data.id))
+  })

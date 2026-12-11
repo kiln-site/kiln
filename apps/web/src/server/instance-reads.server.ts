@@ -2,6 +2,7 @@ import {
   formatRelayInstanceStateReason,
   httpsBrickSource,
   instanceKind,
+  instancePagePath,
   type InstanceInventoryRequest,
   type InstanceInventoryResult,
   type RelayManagedDatabase,
@@ -671,4 +672,40 @@ export const readDatabaseConnections = Effect.fn("Databases.connections.read")(
     }
     return yield* databaseConnections(target, database)
   }
+)
+
+/**
+ * Where an instance's pages are in Hearth, for a person who may see it,
+ * from its ID alone; null for an ID that names nothing they may see, so a
+ * guessed URL tells them no more than any other unknown page would. A
+ * Relay is read as a Relay, and a gateway opens its tunnel's pages.
+ */
+export const instancePageEffect = Effect.fn("Instances.page")(
+  function* (user: AuthenticatedUser, id: string) {
+    const target = yield* locateInstanceEffect(id)
+    switch (target.kind) {
+      case "relay":
+        yield* requireRelayPermissionEffect({
+          user,
+          relayId: target.id,
+          permission: "relay.read",
+        })
+        return instancePagePath("relay", target.id)
+      case "gateway": {
+        // Only tunnels they may see are read, so finding it is the check.
+        const { tunnels } = yield* promiseEffect(() => readTunnels(user))
+        const tunnel = tunnels.find((candidate) =>
+          candidate.gateways.some((gateway) => gateway.id === id)
+        )
+        return tunnel ? instancePagePath("tunnel", tunnel.id) : null
+      }
+      default:
+        yield* readsKind(user, target)
+        return instancePagePath(target.kind, target.id)
+    }
+  },
+  Effect.catchTags({
+    InstanceNotFoundError: () => Effect.succeed(null),
+    PermissionDeniedError: () => Effect.succeed(null),
+  })
 )
