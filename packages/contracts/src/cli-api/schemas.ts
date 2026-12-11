@@ -333,6 +333,18 @@ export const CliDomain = Schema.Struct({
   path: Schema.NullOr(Schema.String),
   // Why its DNS last failed.
   error: Schema.NullOr(Schema.String),
+  // What a web route's or a public name's certificate still waits for, as
+  // its Relay's Traefik gets it; null once it has one, and for anything else.
+  certificate: Schema.NullOr(
+    Schema.Struct({
+      // `dns`: its name doesn't resolve here yet, so none is asked for.
+      waitingFor: Schema.Literals(["certificate", "dns"]),
+      // A check or an ask already failed.
+      failed: Schema.Boolean,
+      // Why the last ask failed, as Traefik logged it.
+      error: Schema.NullOr(Schema.String),
+    })
+  ),
   // Whether its record goes through Cloudflare's proxy (false: DNS only);
   // null where Kiln keeps no record of its own for it.
   proxied: Schema.NullOr(Schema.Boolean),
