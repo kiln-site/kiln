@@ -127,11 +127,9 @@ export const TunnelsPage = React.memo(function TunnelsPage({
 }: {
   searchStore: DataTableSearchStore
 }) {
-  // Making a tunnel is a platform administrator's until tunnels have
-  // permissions of their own.
   const { data: canCreate = false } = useQuery({
     ...accessCapabilitiesQueryOptions(),
-    select: (capabilities) => capabilities.isPlatformAdmin,
+    select: (capabilities) => capabilities.canCreateTunnels,
   })
   const [addStore] = React.useState(() =>
     createAddInstanceDialogStore("tunnel")

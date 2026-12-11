@@ -142,7 +142,7 @@ const ConnectedRow = React.memo(function ConnectedRow({
       </MemberLink>
       <TunnelMemberNames
         canRename={canRename}
-        canWrite={canWrite}
+        canWrite={canWrite && tunnel.access.configure}
         memberId={binding.memberId}
         memberName={member.name}
         tunnel={tunnel}

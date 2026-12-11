@@ -46,7 +46,7 @@ import { removeTunnel, saveTunnel } from "@/server/tunnels"
 // it, with a rail summing up what it connects.
 export function TunnelInfoPage() {
   const { tunnel } = useTunnelWorkspace()
-  const canManage = tunnel.access.manage && !tunnel.cleanup
+  const canManage = tunnel.access.configure && !tunnel.cleanup
   return (
     <InfoPage rail={<TunnelInfoRail tunnel={tunnel} />}>
       {tunnel.cleanup ? <TunnelCleanupState tunnel={tunnel} /> : null}

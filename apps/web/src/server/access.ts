@@ -18,6 +18,7 @@ import { Database } from "@/effect/database"
 import { runAppEffect } from "@/effect/runtime"
 import { forkPromise, promiseEffect } from "@/effect/promise"
 import {
+  hasPlatformPermission,
   isPlatformAdmin,
   isRelayCreator,
   listUserGrants,
@@ -193,6 +194,7 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
         invitationId: row.invitation_id,
       })),
       user,
+      canCreateTunnels: hasPlatformPermission(user, "platform.tunnels.create"),
       canManageAccess:
         platformAdmin ||
         isRelayCreator(user) ||

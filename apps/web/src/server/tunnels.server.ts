@@ -21,6 +21,7 @@ import { Effect } from "effect"
 import { z } from "zod"
 
 import {
+  gatewayPlacementsEffect,
   observeGatewaysEffect,
   pendingGatewayDnsEffect,
   reconcileGatewaysEffect,
@@ -63,13 +64,17 @@ import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
 import { setPrimaryAddressEffect } from "@/effect/primary-addresses"
 import { runAppEffect } from "@/effect/runtime"
 import {
+  hasPlatformPermission,
   isPlatformAdmin,
   listUserGrants,
   requireRelayPermission,
 } from "@/lib/access-control"
 import { effectiveScopePermissions } from "@/lib/resource-permissions"
 import { accessPermissions, type AccessPermission } from "@/lib/permissions"
-import { requireTunnelManager } from "@/server/tunnel-access.server"
+import {
+  listGatewayRecordsEffect,
+  requireTunnelManager,
+} from "@/server/tunnel-access.server"
 import {
   officialTunnelBrickSource,
   requiredTunnelBrick,
@@ -193,6 +198,8 @@ export interface TunnelOverview {
    * each gateway, by its ID, what every kind of instance has.
    */
   access: {
+    /** Settings, deletion, aliases and primary addresses remain admin-only. */
+    configure: boolean
     manage: boolean
     gateways: Record<string, ReadonlyArray<AccessPermission>>
   }
@@ -242,12 +249,24 @@ export const gatewayPermissions: ReadonlyArray<AccessPermission> = [
   ),
 ]
 
+export function requireTunnelCreator(user: AuthenticatedUser) {
+  if (!hasPlatformPermission(user, "platform.tunnels.create")) {
+    throw new Error(
+      "Only platform administrators and Relay Creators can create tunnels"
+    )
+  }
+  return user
+}
+
 export const createTunnelOperation = operation<
   z.infer<typeof createTunnelSchema> & { id: string }
 >()({
   name: "tunnel.create",
   doing: "Creating this tunnel",
-  authorize: ({ user }) => tailscaleAdministrator(user),
+  authorize: ({ user }) =>
+    signedIn(user).pipe(
+      Effect.flatMap((person) => Effect.try(() => requireTunnelCreator(person)))
+    ),
   locks: ({ input }) => [
     exclusive(tunnelKey(input.id)),
     // It may add domains, checked against every other domain.
@@ -263,7 +282,12 @@ async function createTunnelHandler(
   data: z.infer<typeof createTunnelSchema> & { id: string }
 ) {
   const definitions = await loadTunnelDefinitions()
-  await requireUnusedDomains(definitions, data.id, data.domains)
+  await requireUnusedDomains(
+    definitions,
+    data.id,
+    data.domains,
+    isPlatformAdmin(user)
+  )
   // Checked now, so a tunnel never names a Brick it can't run.
   await requiredTunnelBrick(data.brick)
   const verified = await runAppEffect(
@@ -287,7 +311,7 @@ async function createTunnelHandler(
     )
   )
   publishTailscaleChange()
-  return loadTunnels()
+  return readTunnels(user)
 }
 
 export const configureTailscaleIntegrationOperation = operation<
@@ -436,7 +460,9 @@ export const connectTunnelOperation = operation<
     ),
   locks: ({ input }) => [exclusive(tunnelSettingsKey(input.tunnelId))],
   run: ({ context: user, input }) =>
-    promiseEffect(() => connectTunnelHandler(user, input)),
+    promiseEffect(() =>
+      saveTunnelHandler(user.id, { connection: input, user })
+    ),
   audit: ({ input }) => ({ id: input.tunnelId, kind: "tunnel" }),
 })
 
@@ -464,18 +490,26 @@ async function requireTunnelConnection(
   })
 }
 
-async function connectTunnelHandler(
-  user: AuthenticatedUser,
+function connectionChange(
+  tunnel: TunnelDefinition,
+  gateways: ReadonlyArray<GatewayOverview>,
   input: z.infer<typeof tunnelConnectionSchema>
-) {
-  const tunnel = (await loadTunnels()).tunnels.find(
-    ({ id }) => id === input.tunnelId
+): z.infer<typeof saveTunnelSchema> {
+  const bindings = gateways.flatMap(({ relayId, bindings }) =>
+    bindings.map(({ enabled, memberId }) => ({ enabled, memberId, relayId }))
   )
-  if (!tunnel) throw new Error("Tunnel not found")
-  const others = tunnel.bindings
-    .filter(({ memberId }) => memberId !== input.memberId)
-    .map(({ enabled, memberId, relayId }) => ({ enabled, memberId, relayId }))
-  return saveTunnelHandler(user.id, {
+  // The permission was checked on the requested Relay, never on another
+  // Relay where the member might actually be connected.
+  if (
+    bindings.some(
+      ({ memberId, relayId }) =>
+        memberId === input.memberId && relayId !== input.relayId
+    )
+  ) {
+    throw new Error("This member is connected on another Relay")
+  }
+  const others = bindings.filter(({ memberId }) => memberId !== input.memberId)
+  return {
     bindings: input.connected
       ? [
           ...others,
@@ -490,7 +524,7 @@ async function connectTunnelHandler(
     domains: tunnel.domains,
     id: tunnel.id,
     name: tunnel.name,
-  })
+  }
 }
 
 export const tunnelRenameSchema = z.strictObject({
@@ -593,11 +627,43 @@ async function renameTunnelMemberHandler(
 
 async function saveTunnelHandler(
   subject: string,
-  data: z.infer<typeof saveTunnelSchema>
+  change:
+    | z.infer<typeof saveTunnelSchema>
+    | {
+        connection: z.infer<typeof tunnelConnectionSchema>
+        user: AuthenticatedUser
+      }
 ) {
-  const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
+  const id = "connection" in change ? change.connection.tunnelId : change.id
+  const [fleet, definitions, placements] = await Promise.all([
+    listPersistedRelays(),
+    loadTunnelDefinitions(),
+    "connection" in change
+      ? runAppEffect("gateways.placements", gatewayPlacementsEffect())
+      : [],
+  ])
+  const definition = definitions.find((candidate) => candidate.id === id)
+  if (!definition) throw new Error("Tunnel not found")
+  const required = new Set(
+    placements.filter((row) => row.tunnel_id === id).map((row) => row.relay_id)
+  )
+  if ("connection" in change) required.add(change.connection.relayId)
+  const relays = fleet.filter(
+    (relay) =>
+      relay.enabled && (!("connection" in change) || required.has(relay.id))
+  )
   const relayById = new Map(relays.map((relay) => [relay.id, relay]))
-  const id = data.id
+  if (required.size > relayById.size) {
+    throw new Error("A Relay this tunnel needs is unavailable")
+  }
+  const currentResult = await loadGateways(relays)
+  requireCompleteGatewayList(currentResult.unavailableRelays)
+  const current = currentResult.gateways
+  const currentForStack = current.filter((gateway) => gateway.tailnetId === id)
+  const data =
+    "connection" in change
+      ? connectionChange(definition, currentForStack, change.connection)
+      : change
   const firstDomain = data.domains[0]!
   const duplicateMember = data.bindings.find(
     (binding, index, bindings) =>
@@ -612,15 +678,6 @@ async function saveTunnelHandler(
     "tunnelNames.list",
     listTunnelNamesEffect([id])
   )
-
-  const [currentResult, definitions] = await Promise.all([
-    loadGateways(relays),
-    loadTunnelDefinitions(),
-  ])
-  const current = currentResult.gateways
-  const currentForStack = current.filter((gateway) => gateway.tailnetId === id)
-  const definition = definitions.find((candidate) => candidate.id === id)
-  if (!definition) throw new Error("Tunnel not found")
 
   // Its gateways follow what it connects: a Relay something connects on has
   // one, made as the first thing there connects, and one with nothing left
@@ -642,8 +699,12 @@ async function saveTunnelHandler(
     throw new Error("This tunnel is being removed")
   }
   const currentRelayIds = new Set(currentForStack.map(({ relayId }) => relayId))
-  await requireUnusedDomains(definitions, id, data.domains)
-  requireCompleteGatewayList(currentResult.unavailableRelays)
+  await requireUnusedDomains(
+    definitions,
+    id,
+    data.domains,
+    !("connection" in change) || isPlatformAdmin(change.user)
+  )
   const [appRecords, databaseRecords] = await Promise.all([
     data.bindings.some((binding) => appTailscaleMember(binding.memberId))
       ? runAppEffect("tailscale.appMembers", listAppRecordsEffect())
@@ -817,6 +878,9 @@ async function saveTunnelHandler(
     ({ relayId }) => !desiredRelayIds.has(relayId)
   )
   const reservedSubnets = new Set<string>()
+  for (const row of placements) {
+    if (!relayById.has(row.relay_id)) reservedSubnets.add(row.subnet)
+  }
   for (const gateway of current) {
     if (gateway.tailnetId !== id) reservedSubnets.add(gateway.subnet)
   }
@@ -985,6 +1049,7 @@ async function saveTunnelHandler(
     () => undefined
   )
   publishTailscaleChange()
+  if ("connection" in change) return readTunnels(change.user)
   return {
     tunnels: groupGateways(
       [
@@ -1312,6 +1377,12 @@ export async function requireTailscaleAdministrator() {
 
 export async function loadTunnels(): Promise<TunnelsResult> {
   const relays = (await listPersistedRelays()).filter((relay) => relay.enabled)
+  return loadTunnelsOn(relays)
+}
+
+async function loadTunnelsOn(
+  relays: ReadonlyArray<PersistedRelay>
+): Promise<TunnelsResult> {
   const [definitions, result] = await Promise.all([
     loadTunnelDefinitions(),
     loadGateways(relays),
@@ -1364,9 +1435,12 @@ export async function loadTunnels(): Promise<TunnelsResult> {
 export async function readTunnels(
   user: AuthenticatedUser
 ): Promise<TunnelsResult> {
-  const result = await loadTunnels()
-  if (isPlatformAdmin(user)) return result
-  const grants = await listUserGrants(user.id)
+  if (isPlatformAdmin(user)) return loadTunnels()
+  const [grants, relays, gateways] = await Promise.all([
+    listUserGrants(user.id),
+    listPersistedRelays(),
+    runAppEffect("gateways.list", listGatewayRecordsEffect()),
+  ])
   const relayPermissions = (relayId: string) => {
     const held = effectiveScopePermissions(grants, {
       relayId,
@@ -1377,9 +1451,21 @@ export async function readTunnels(
       ? gatewayPermissions.filter((permission) => held.has(permission))
       : null
   }
+  // A tunnel owner can see its gateways even without a Relay-wide grant.
+  // Check reach before dialing, then trim what each Relay actually reports.
+  const owned = new Set(
+    gateways
+      .filter((gateway) => gateway.ownerId === user.id)
+      .map(({ relayId }) => relayId)
+  )
+  const result = await loadTunnelsOn(
+    relays.filter(
+      ({ enabled, id }) => enabled && (owned.has(id) || relayPermissions(id))
+    )
+  )
   const tunnels = result.tunnels.flatMap((tunnel): Array<TunnelOverview> => {
     if (tunnel.ownerId === user.id) {
-      return [{ ...tunnel, access: { ...tunnel.access, manage: true } }]
+      return [{ ...tunnel, access: { ...tunnel.access, configure: false } }]
     }
     const permissions: Record<string, ReadonlyArray<AccessPermission>> = {}
     for (const gateway of tunnel.gateways) {
@@ -1398,23 +1484,26 @@ export async function readTunnels(
     return [
       {
         ...tunnel,
-        access: { gateways: permissions, manage: false },
+        access: { configure: false, gateways: permissions, manage: false },
         bindings,
         gateways,
+        dnsPending: Object.fromEntries(
+          Object.entries(tunnel.dnsPending).filter(
+            ([id]) => permissions[id] !== undefined
+          )
+        ),
         // Its Tailscale login is for those who change the tunnel.
         integration: null,
         names: tunnel.names.filter(({ memberId }) => members.has(memberId)),
       },
     ]
   })
-  // Only the Relays of the tunnels the viewer sees.
-  const relays = new Set(
-    tunnels.flatMap(({ gateways }) => gateways.map(({ relayId }) => relayId))
-  )
+  // An unavailable Relay cannot report its own gateways.
+  const known = new Set(gateways.map(({ relayId }) => relayId))
   return {
     tunnels,
     unavailableRelays: result.unavailableRelays.filter(({ id }) =>
-      relays.has(id)
+      known.has(id)
     ),
   }
 }
@@ -1439,7 +1528,7 @@ function groupGateways(
   for (const definition of definitions) {
     grouped.set(definition.id, {
       ...definition,
-      access: { manage: true, gateways: {} },
+      access: { configure: true, manage: true, gateways: {} },
       bindings: [],
       dnsPending: {},
       gateways: [],
@@ -1448,7 +1537,7 @@ function groupGateways(
   }
   for (const gateway of gateways) {
     const stack = grouped.get(gateway.tailnetId) ?? {
-      access: { manage: true, gateways: {} },
+      access: { configure: true, manage: true, gateways: {} },
       bindings: [],
       brickSource: null,
       cleanup: null,
@@ -1722,13 +1811,18 @@ function replaceTunnelDefinition(
 async function requireUnusedDomains(
   definitions: ReadonlyArray<TunnelDefinition>,
   id: string,
-  domains: ReadonlyArray<string>
+  domains: ReadonlyArray<string>,
+  showConflictDetails: boolean
 ): Promise<void> {
   for (const definition of definitions) {
     if (definition.id === id) continue
     const taken = domains.find((domain) => definition.domains.includes(domain))
     if (taken) {
-      throw new Error(`.${taken} is already a TLD of ${definition.name}`)
+      throw new Error(
+        showConflictDetails
+          ? `.${taken} is already a TLD of ${definition.name}`
+          : `.${taken} is already in use`
+      )
     }
   }
   // Nor may it overlap a public domain, which it would answer for on its
@@ -1737,7 +1831,10 @@ async function requireUnusedDomains(
     "domains.tunnelConflict",
     tunnelDomainConflictEffect(domains, id)
   )
-  if (conflict) throw new Error(conflict)
+  if (conflict)
+    throw new Error(
+      showConflictDetails ? conflict : "A TLD conflicts with an existing domain"
+    )
 }
 
 export function requireCompleteGatewayList(
@@ -1758,7 +1855,7 @@ function tailscaleOverviewForGateways(
   // Tailscale is told its routes and TLDs, never its members' names.
   return {
     ...definition,
-    access: { manage: true, gateways: {} },
+    access: { configure: true, manage: true, gateways: {} },
     dnsPending: {},
     names: [],
     bindings: gateways.flatMap(({ bindings, relayId, relayName }) =>

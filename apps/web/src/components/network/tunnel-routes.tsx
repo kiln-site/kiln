@@ -143,7 +143,7 @@ export function useTunnelRoutes({
       routes.map(({ member, name, tunnel }) => {
         const address = wholeName(name)
         const gateway = gatewayOf(tunnel, member.relayId)
-        const manage = tunnel.access.manage
+        const { configure, manage } = tunnel.access
         return {
           address,
           busy: false,
@@ -157,10 +157,10 @@ export function useTunnelRoutes({
           id: `${rowPrefix}${name.id}`,
           kind: "tunnel",
           label: name.generated ? "" : "alias",
-          canMakePrimary: manage,
+          canMakePrimary: configure,
           primary: canPrimary ? name.primary : null,
           proxied: null,
-          remove: manage
+          remove: (name.generated ? manage : configure)
             ? name.generated
               ? {
                   disconnects: true,
@@ -333,6 +333,9 @@ export function TunnelPane({
         await rename.mutateAsync({ label, member, tunnel })
         return null
       }
+      if (!tunnel.access.configure && (bound(tunnel, member) || !plain)) {
+        return "Only a platform administrator can add aliases. Connect with a single name under the first TLD."
+      }
       const alias = {
         domain,
         label,
@@ -394,10 +397,6 @@ export function TunnelPane({
       </div>
     </RoutePane>
   )
-}
-
-function selectPlatformAdmin(capabilities: { isPlatformAdmin: boolean }) {
-  return capabilities.isPlatformAdmin
 }
 
 /** Chooses a tunnel to connect to, from a picker its button opens. */
@@ -492,11 +491,9 @@ export const TunnelsRailCard = React.memo(function TunnelsRailCard({
   onDisconnect: (membership: TunnelMembership) => void
 }) {
   const { manageable, memberships, visible } = routes
-  // Only a platform administrator can add a tunnel, so the card is theirs to
-  // start from even while there are none.
-  const { data: isPlatformAdmin = false } = useQuery({
+  const { data: canCreate = false } = useQuery({
     ...accessCapabilitiesQueryOptions(),
-    select: selectPlatformAdmin,
+    select: (capabilities) => capabilities.canCreateTunnels,
   })
   const connectedIds = React.useMemo(
     () => new Set(memberships.map(({ tunnel }) => tunnel.id)),
@@ -504,7 +501,7 @@ export const TunnelsRailCard = React.memo(function TunnelsRailCard({
   )
   const several =
     new Set(memberships.map(({ member: one }) => one.memberId)).size > 1
-  if (!visible && memberships.length === 0 && !isPlatformAdmin) return null
+  if (!visible && memberships.length === 0 && !canCreate) return null
   return (
     <RailCard
       action={
@@ -518,7 +515,7 @@ export const TunnelsRailCard = React.memo(function TunnelsRailCard({
           >
             <RailAddButton label="Connect to a tunnel" />
           </TunnelPicker>
-        ) : isPlatformAdmin && manageable.length === 0 ? (
+        ) : canCreate && manageable.length === 0 ? (
           <Button
             asChild
             aria-label="Add a tunnel"

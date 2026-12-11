@@ -121,11 +121,9 @@ function useCreatableKinds(shown: AddableKind): ReadonlyArray<AddableKind> {
     ...accessCapabilitiesQueryOptions(),
     select: canCreateGameServers,
   })
-  // Making a tunnel is a platform administrator's, until tunnels have permissions
-  // of their own.
   const { data: tunnels = false } = useQuery({
     ...accessCapabilitiesQueryOptions(),
-    select: (capabilities) => capabilities.isPlatformAdmin,
+    select: (capabilities) => capabilities.canCreateTunnels,
   })
   const { data: databases = false } = useQuery({
     ...infraRelayOptionsQueryOptions("database"),
