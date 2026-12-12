@@ -213,7 +213,7 @@ const envSet = Command.make(
     ),
     file: Flag.String("file").pipe(
       Flag.withDescription(
-        "Read KEY=VALUE lines from a file, or - for standard input, which keeps values out of shell history"
+        "Read KEY=VALUE lines from a file, or - for standard input, to keep secrets out of shell history. Values keep #, $ and backslashes literally. Quote values to preserve surrounding spaces"
       ),
       Flag.optional
     ),

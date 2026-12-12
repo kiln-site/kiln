@@ -402,4 +402,49 @@ game servers (`kiln list --relay <id>` does), and `activity list` names the
 
 Run `kiln help` for the complete command reference.
 
-Fork maintainers: see [distribution publishing](../../docs/forking.md).
+Fork maintainers can find [distribution publishing instructions here](../../docs/forking.md).
+
+## Moving an existing App
+
+### Prepare the database
+
+Test the App's database client with the target engine version before
+cutover. For example, an older PHP client can fail to sign in or read the
+default collation of a newer MySQL or MariaDB release. Test an actual
+connection and a query with the same client the App will use.
+
+For MySQL or MariaDB, make a single-database dump. For example, run
+`mysqldump --single-transaction shop > shop.sql` on the source and
+`kiln database import <database-id> shop.sql` for the destination.
+
+- The import runs as the destination database's own user. Look for
+  `CREATE DATABASE` or `USE` statements in existing exports, especially
+  multi-database dumps. They can require extra privileges or select a
+  different database. Re-export just the intended database if possible.
+- Kiln leaves existing data in place. The dump can still drop or overwrite
+  tables. Back up a populated database before importing. If the import
+  fails, check what ran before trying again.
+
+### Pass secrets through a file
+
+Use `kiln app env set <app-id> --file - < secrets.env`. The file can use
+Windows or Unix line endings. Kiln ignores blank lines and whole-line
+comments, trims surrounding whitespace and removes matching outer quotes.
+It keeps `#`, `$` and backslashes inside values literally.
+
+```dotenv
+# Both variables get the same value.
+FIRST=a#b$c\d
+SECOND="a#b$c\d"
+```
+
+Kiln does no shell expansion when reading the file. Keep comments on
+their own lines. For a name set more than once, the last assignment wins.
+Command-line assignments override the file and can appear in shell history.
+
+### Check deployment progress
+
+Use `kiln info <app-id>` to check the deployment after creation. If the
+first deploy is still queued, `kiln deploy <app-id>` updates that request.
+If a deployment is running, it finishes and the latest waiting request
+runs next. Two deploy requests can therefore produce one build.
