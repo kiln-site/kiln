@@ -14,7 +14,6 @@ import {
   InfoFactPair,
   InfoSection,
 } from "@/components/info-page"
-import { HistoryButton } from "@/components/configuration-history"
 import { ResourceLimitsDialog } from "@/components/resource-limits/resource-limits-section"
 import { WorkloadUsageMeter } from "@/components/workload-resource-meters"
 
@@ -97,7 +96,6 @@ export function InstanceContainerSection({
   image,
   limits,
   limitsDialog,
-  name,
   links,
   status,
   usage,
@@ -117,7 +115,6 @@ export function InstanceContainerSection({
   /** What the container runs under now. */
   limits: { cpuMillis: number | null; memoryBytes: number | null }
   limitsDialog: LimitsDialog
-  name: string
   /** Header links to where more of it is, such as its logs. */
   links?: React.ReactNode
   /** Beside the title, such as whether saved limits are waiting. */
@@ -152,10 +149,6 @@ export function InstanceContainerSection({
           >
             <Gauge />
           </SectionIconButton>
-          <HistoryButton
-            section="limits"
-            target={{ ...limitsDialog.target, name }}
-          />
           {links}
           {limiting ? (
             <ResourceLimitsDialog

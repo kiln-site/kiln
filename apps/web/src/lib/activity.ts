@@ -3,6 +3,7 @@ import {
   instanceNouns,
   parseCliRelaySubject,
   type RelayAuditRecord,
+  type RelayControlOperation,
   type ResourceKind,
 } from "@workspace/contracts"
 import { z } from "zod"
@@ -140,51 +141,70 @@ const operationActivity: Readonly<
   Record<
     string,
     {
+      readonly configuration: boolean
       readonly label: (noun: string) => string
       readonly type: ActivityType
     }
   >
 > = {
   "instance.startup.update": {
+    configuration: true,
     label: () => "Updated game server startup settings",
     type: "server",
   },
-  "instance.rename": { label: (noun) => `Renamed ${noun}`, type: "server" },
-  "relay.rename": { label: () => "Renamed a Relay", type: "relay" },
+  "instance.rename": {
+    configuration: true,
+    label: (noun) => `Renamed ${noun}`,
+    type: "server",
+  },
+  "relay.rename": {
+    configuration: true,
+    label: () => "Renamed a Relay",
+    type: "relay",
+  },
   "instance.port.add": {
+    configuration: true,
     label: (noun) => `Added a port to ${noun}`,
     type: "network",
   },
   "instance.port.update": {
+    configuration: true,
     label: (noun) => `Changed a port on ${noun}`,
     type: "network",
   },
   "instance.port.remove": {
+    configuration: true,
     label: (noun) => `Removed a port from ${noun}`,
     type: "network",
   },
   "instance.limits.update": {
+    configuration: true,
     label: (noun) => `Changed ${noun}’s resource limits`,
     type: "server",
   },
   // What an App's configuration saves that has no name of its own here.
   "app.config.update": {
+    configuration: true,
     label: () => "Changed an App’s configuration",
     type: "server",
   },
   "app.mounts.change": {
+    configuration: true,
     label: () => "Changed what an App mounts",
     type: "server",
   },
   "app.source.save": {
+    configuration: true,
     label: () => "Changed an App’s source",
     type: "server",
   },
   "app.brick.detach": {
+    configuration: true,
     label: () => "Detached an App from its Brick",
     type: "server",
   },
   "app.kilnFile.unfollow": {
+    configuration: true,
     label: () => "Stopped an App following its Kiln file",
     type: "server",
   },
@@ -203,12 +223,20 @@ export function shownInActivity(operation: string): boolean {
 export function activityForOperation(
   operation: string,
   kind: ResourceKind
-): { readonly label: string; readonly type: ActivityType } {
+): {
+  readonly configuration: boolean
+  readonly label: string
+  readonly type: ActivityType
+} {
   if (!shownInActivity(operation)) {
-    return { label: humanizeEvent(operation), type: "system" }
+    return {
+      configuration: false,
+      label: humanizeEvent(operation),
+      type: "system",
+    }
   }
   const shown = operationActivity[operation]!
-  return { label: shown.label(aKindNoun(kind)), type: shown.type }
+  return { ...shown, label: shown.label(aKindNoun(kind)) }
 }
 
 // "an App", "a game server", as a sentence goes on with it.
@@ -255,6 +283,39 @@ export function activityLocalRangeToUtc(
     from: start.toISOString(),
     to: end.toISOString(),
   }
+}
+
+// Classify the recorded action, independent of its display label and of
+// whether Hearth has a reversible revision for this change.
+const relayConfigurationChanges = new Set<string>([
+  "instance.rename",
+  "instance.limits.write",
+  "instance.network.ports.write",
+  "instance.network.databases.remove",
+  "instance.network.routes.write",
+  "app.volumes.write",
+  "database.network.write",
+  "database.public.write",
+  "relay.rename",
+  "relay.proxy.write",
+  "relay.settings.write",
+  "tunnel.apply",
+  "tunnel.dns",
+  "tunnel.remove",
+] satisfies RelayControlOperation[])
+
+export function isConfigurationAudit(audit: RelayAuditRecord): boolean {
+  if (audit.event === "relay.renamed") return true
+  const operation = auditOperation(audit)
+  // Older audit journals recorded these settings separately.
+  if (
+    operation === "relay.networking.write" ||
+    operation === "relay.tailscale.write"
+  )
+    return true
+  if (operation === "instance.startup.write")
+    return audit.details.reinstall !== true
+  return operation !== null && relayConfigurationChanges.has(operation)
 }
 
 export function activityTypeForAudit(audit: RelayAuditRecord): ActivityType {
@@ -406,6 +467,7 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   if (operation === "relay.volumes.references.import")
     return "Imported Relay volume references"
   if (operation === "relay.rename") return "Renamed a Relay"
+  if (operation === "relay.settings.write") return "Updated Relay settings"
   if (operation === "relay.proxy.write") return "Updated Relay proxy settings"
   if (operation === "relay.proxy.trial") return "Tried a Relay's public route"
   if (operation === "relay.networking.write") {

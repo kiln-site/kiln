@@ -100,7 +100,6 @@ export function DatabaseProfile({
   )
   return (
     <InstanceProfile
-      history={{ kind: "database", relayId: database.relayId }}
       brick={
         <InstanceProfileBrick
           icon={
@@ -612,7 +611,6 @@ export function DatabaseContainerSection({
   )
   return (
     <InstanceContainerSection
-      name={database.name}
       container={container}
       dataDirectory={data?.dataDirectory ?? null}
       disk={

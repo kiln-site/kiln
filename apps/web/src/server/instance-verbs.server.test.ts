@@ -452,7 +452,9 @@ describeMysql("what every instance can be asked to do", () => {
           )
           assert.isFalse(older.more)
           assert.deepStrictEqual(
-            [...history.revisions, ...older.revisions].map((row) => row.version),
+            [...history.revisions, ...older.revisions].map(
+              (row) => row.version
+            ),
             Array.from({ length: 54 }, (_, index) => 54 - index)
           )
           assert.strictEqual(

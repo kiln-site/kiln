@@ -22,6 +22,12 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@workspace/ui/components/popover"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@workspace/ui/components/dropdown-menu"
 import { cn } from "@workspace/ui/lib/utils"
 import { DataTable } from "@/components/data-table-view"
 import {
@@ -81,36 +87,37 @@ const historyTitle = {
   limits: "Resource limit history",
 }
 
-export function HistoryButton({
-  target,
-  section,
-}: {
-  target: Subject
-  section: Section
-}) {
-  const [open, setOpen] = React.useState(false)
+// Activity shows a bounded time window. Keep the complete version stream
+// available even when its latest event is outside that window.
+export function HistoryMenu({ target }: { target: Subject }) {
+  const [section, setSection] = React.useState<Section>()
   return (
     <>
-      <Tooltip>
-        <TooltipTrigger asChild>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
           <Button
+            variant="outline"
+            size="icon-sm"
             type="button"
-            variant="ghost"
-            size={section === "name" ? "icon-xs" : "icon-sm"}
-            aria-label={historyTitle[section]}
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-            onClick={() => setOpen(true)}
+            aria-label="Configuration history"
           >
             <History />
           </Button>
-        </TooltipTrigger>
-        <TooltipContent>{historyTitle[section]}</TooltipContent>
-      </Tooltip>
-      {open ? (
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => setSection("name")}>
+            {historyTitle.name}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setSection("limits")}>
+            {historyTitle.limits}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {section ? (
         <HistoryDialog
           section={section}
           target={target}
-          onClose={() => setOpen(false)}
+          onClose={() => setSection(undefined)}
         />
       ) : null}
     </>

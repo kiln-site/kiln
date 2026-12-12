@@ -47,7 +47,10 @@ import { InstanceGroupRailCard } from "@/components/instance-groups/group-rail-c
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import { OwnerCard } from "@/components/owner-card"
 import { RelativeTime } from "@/components/relative-time"
-import { InfoRailRelayLink } from "@/components/resource-info-rail"
+import {
+  InfoRailActivityLink,
+  InfoRailRelayLink,
+} from "@/components/resource-info-rail"
 import { StatusIndicator } from "@/components/status-indicator"
 import { warmSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
 import {
@@ -102,6 +105,7 @@ export function AppInfoRail({ app }: { app: App }) {
         >
           Databases
         </InfoRailLink>
+        <InfoRailActivityLink resource={groupInstance} />
         {app.permissions.includes("app.read") ? (
           <InfoRailLink
             to="/backups/runs"

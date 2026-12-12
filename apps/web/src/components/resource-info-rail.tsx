@@ -1,4 +1,4 @@
-import { instanceKind } from "@workspace/contracts"
+import { instanceKind, type ResourceType } from "@workspace/contracts"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -30,7 +30,7 @@ import { ResourceNotificationsCard } from "@/components/resource-notifications-c
 import { InfoRailSecurityLink } from "@/components/resource-security-link"
 import { useCopyFeedback } from "@/components/workspace-header"
 import {
-  canAccessActivity,
+  canAccessRelayPermission,
   canAccessDatabasePermission,
   canAccessInstancePermission,
   type NavigationAccessCapabilities,
@@ -45,10 +45,8 @@ import {
 } from "@/lib/query-options"
 import type { RelayDirectoryEntry } from "@/lib/relay-route"
 
-// The Info rail of an instance that runs on a Relay, a game server or a
-// database (an app's rail reuses its Relay link): links to its Relay, who can reach it, its activity, and its
-// backups, each shown only to those who can open it, then its owner. Its
-// container has a section of its own on the page.
+// Game servers and databases share this rail. Apps reuse the Relay and
+// Activity links. Show each link only to people who can open it.
 
 export interface RailResource {
   // "instance" is a game server.
@@ -393,20 +391,32 @@ function UserCount({ resource }: { resource: RailResource }) {
 }
 
 // Opens the Activity page filtered to the instance.
-function InfoRailActivityLink({ resource }: { resource: RailResource }) {
+export function InfoRailActivityLink({
+  resource,
+}: {
+  resource: { id: string; kind: ResourceType; relayId: string }
+}) {
+  const { id, kind, relayId } = resource
+  const select = React.useCallback(
+    (capabilities: NavigationAccessCapabilities) =>
+      canAccessRelayPermission(capabilities, relayId, "relay.audit.read") ||
+      (kind === "instance" &&
+        canAccessInstancePermission(
+          capabilities,
+          { id, relayId },
+          "instance.read"
+        )),
+    [id, kind, relayId]
+  )
   const { data: canViewActivity } = useQuery({
     ...accessCapabilitiesQueryOptions(),
-    select: canAccessActivity,
+    select,
   })
   if (!canViewActivity) return null
   return (
     <InfoRailLink
       to="/activity"
-      search={
-        resource.kind === "database"
-          ? { database: resource.id, relay: resource.relayId }
-          : { relay: resource.relayId, server: resource.id }
-      }
+      search={{ relay: relayId, [instanceKind(kind)]: id }}
       leading={<Activity />}
     >
       Activity

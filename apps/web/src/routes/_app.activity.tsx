@@ -25,6 +25,7 @@ import { requireGlobalDestinationAccess } from "@/lib/route-access"
 const activitySearchSchema = z
   .object({
     app: z.string().max(64).optional(),
+    configuration: z.boolean().optional(),
     database: z.string().max(64).optional(),
     from: activityInstantSchema.optional(),
     q: z.string().max(160).optional(),
@@ -96,6 +97,11 @@ function ActivityRoute() {
 function replaceActivityFilterSearch(filters: ActivityFilters): void {
   const url = new URL(window.location.href)
   setActivitySearchParam(url, "app", filters.app)
+  setActivitySearchParam(
+    url,
+    "configuration",
+    filters.configuration ? "true" : undefined
+  )
   setActivitySearchParam(url, "database", filters.database)
   setActivitySearchParam(url, "from", filters.from)
   setActivitySearchParam(url, "q", filters.q)

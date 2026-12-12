@@ -50,11 +50,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
   changeSummary,
   HistoryDialog,
+  HistoryMenu,
 } from "@/components/configuration-history"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
@@ -107,6 +113,7 @@ import type { ActivityData, ActivityEntry } from "@/server/activity"
 
 export interface ActivityFilters {
   app?: string
+  configuration?: boolean
   database?: string
   from?: string
   q?: string
@@ -387,6 +394,10 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
     <DataTableToolbar
       controls={
         <>
+          <ConfigurationFilter
+            filterStore={filterStore}
+            onFiltersChange={onFiltersChange}
+          />
           <ActivityFiltersMenu
             dataStore={dataStore}
             filterStore={filterStore}
@@ -405,6 +416,33 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
       leading={<ActivitySyncButtonController filterStore={filterStore} />}
       search={search}
     />
+  )
+})
+
+const ConfigurationFilter = React.memo(function ConfigurationFilter({
+  filterStore,
+  onFiltersChange,
+}: Pick<ActivityPageProps, "filterStore" | "onFiltersChange">) {
+  const active = useActivityFilterValue(filterStore, "configuration") ?? false
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          aria-label="Configuration changes only"
+          aria-pressed={active}
+          className="aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary-ink"
+          onClick={() =>
+            onFiltersChange({ configuration: active ? undefined : true })
+          }
+        >
+          <SlidersHorizontal />
+          <span className="hidden lg:inline">Configuration</span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Configuration changes only</TooltipContent>
+    </Tooltip>
   )
 })
 
@@ -587,6 +625,7 @@ const clearedActivityFilters: {
   [Key in keyof Required<ActivityFilters>]: undefined
 } = {
   app: undefined,
+  configuration: undefined,
   database: undefined,
   from: undefined,
   q: undefined,
@@ -611,9 +650,10 @@ const ActivityClearFilters = React.memo(function ActivityClearFilters({
     filterStore.getActiveCountSnapshot,
     filterStore.getActiveCountSnapshot
   )
-  if (activeFilterCount === 0) return null
   return (
     <Button
+      disabled={activeFilterCount === 0}
+      className="tabular-nums disabled:invisible sm:w-22"
       aria-label={`Clear ${activeFilterCount} ${activeFilterCount === 1 ? "filter" : "filters"}`}
       type="button"
       size="sm"
@@ -757,6 +797,20 @@ const ActivityScopeController = React.memo(function ActivityScopeController({
       chooseLabel="Choose scope"
       emptyMessage="No accessible instances found."
       selectedKind={selected ? null : scope}
+      manageSettingsTooltip="Configuration history"
+      manageSettingsControl={
+        selected?.kind && selected.kind !== "relay" ? (
+          <HistoryMenu
+            key={selected.id}
+            target={{
+              id: selected.id,
+              kind: selected.kind,
+              relayId: selected.relayId,
+              name: selected.name,
+            }}
+          />
+        ) : null
+      }
       selectedServer={selected}
       servers={options}
       onSelect={select}
@@ -937,7 +991,10 @@ const ActivityDateRange = React.memo(function ActivityDateRange({
           className="justify-start font-normal data-[empty=true]:text-muted-foreground"
         >
           <CalendarDays />
-          <span className="max-w-44 truncate" suppressHydrationWarning>
+          <span
+            className="max-w-44 truncate max-sm:sr-only"
+            suppressHydrationWarning
+          >
             {dateRangeLabel(from, to)}
           </span>
         </Button>
@@ -1870,6 +1927,7 @@ function activityActors(data: ActivityData): Array<ActivityEntry["actor"]> {
 function activityFilterCount(filters: ActivityFilters): number {
   return [
     filters.app,
+    filters.configuration,
     filters.database,
     filters.scope,
     filters.q,
@@ -2019,6 +2077,7 @@ function filterActivity(
     const { target } = entry
     if (from !== undefined && entry.occurredAt < from) return false
     if (to !== undefined && entry.occurredAt > to) return false
+    if (filters.configuration && !entry.configuration) return false
     if (filters.type && entry.type !== filters.type) return false
     if (filters.user && entry.actor.id !== filters.user) return false
     if (filters.source && entry.source !== filters.source) return false

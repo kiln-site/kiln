@@ -26,6 +26,7 @@ import {
   auditDatabaseId,
   auditInstanceId,
   auditUserId,
+  isConfigurationAudit,
   scopeAllowsAudit,
 } from "@/lib/activity"
 import type {
@@ -637,6 +638,7 @@ export async function getActivityForUser(
         inheritedBy: heirs,
         revision: copy ? null : (item.revision ?? null),
         label: item.label,
+        configuration: item.configuration,
         summary: item.summary ?? null,
         occurredAt: item.occurredAt,
         permission: item.permission,
@@ -696,6 +698,7 @@ interface VisibleAudit {
  * Hearth's of a change it owns (`activityForOperation`).
  */
 interface ActivityItem {
+  readonly configuration: boolean
   readonly summary?: string
   readonly revision?: ActivityAuditEvent["revision"]
   /** Unique on its Relay: a Relay record's ID, or `hearth:` and Hearth's. */
@@ -716,6 +719,7 @@ interface ActivityItem {
 function relayItem(record: RelayAuditRecord): ActivityItem {
   return {
     key: record.id,
+    configuration: isConfigurationAudit(record),
     occurredAt: record.occurredAt,
     instanceId: auditInstanceId(record),
     appId: auditAppId(record),
@@ -758,6 +762,7 @@ function hearthItem(event: ActivityAuditEvent): ActivityItem {
   const summary = event.summary ? describeConfiguration(event.summary) : ""
   return {
     revision: event.revision,
+    configuration: shown.configuration,
     key: `hearth:${event.id}`,
     occurredAt: event.occurredAt,
     instanceId: kind === "server" ? event.target.id : null,

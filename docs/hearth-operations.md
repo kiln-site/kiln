@@ -363,6 +363,12 @@ entries include the state before the block. Version zero is the original state.
 History starts on the first tracked change and stays in Hearth's database,
 independently of audit retention.
 
+The Activity link on Info selects the instance and its Relay. The Configuration
+toggle narrows the current Activity results to settings changes, including
+changes without rollback. For older versions, the history menu beside Change
+scope reads the selected instance's revisions directly. It works even when
+the relevant audit events have dropped out of the results.
+
 Only display names and numeric limits belong in these revisions. App configuration
 and game server startup edits can put allowlisted categories and variable counts
 in Activity. Keep variable names, values, command text, files and raw request
