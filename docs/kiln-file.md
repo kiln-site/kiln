@@ -107,6 +107,34 @@ A file from the repository is UTF-8 text of at most 100 KB, as one typed
 into Hearth is. A Compose project's mounts name the `service` they are mounted in, or
 none for every service.
 
+### Rendering a configuration file
+
+Add `template: true` to a `file` or `content` mount to substitute the App's
+environment at deployment. For example, use the database connection from
+the example above and link a [shared variable](shared-variables.md) as
+`NETWORK_NAME` when adding the App.
+
+```yaml
+mounts:
+  - path: /etc/app/stats.conf
+    file: deploy/stats.conf
+    template: true
+```
+
+In `deploy/stats.conf` write the local environment names.
+
+```ini
+network={{ env.NETWORK_NAME }}
+host={{ env.DB_HOST }}
+port={{ env.DB_PORT }}
+```
+
+Hearth substitutes each reference once, literally, before sending the
+configuration to the Relay. Choose quoting suitable for the file format.
+An unset name or an oversized result stops the deployment. A plain mount
+keeps its contents unchanged. The repository keeps the template. Anyone
+who can read the mounted file can read the rendered values.
+
 ### Limits
 
 `limits` are memory and CPU: `{ memory: 512M, cpu: 1.5 }` for a Dockerfile's
