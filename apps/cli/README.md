@@ -278,7 +278,7 @@ an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
 can create from and the variables each takes, which `--variable` sets. An
 App whose Brick builds a file takes it from a GitHub repository with
 `--repo` (one a source of yours includes, `kiln sources repos`) or from a
-local file with `--file` (`-` for standard input). Pick one source.
+local file with `--file` (`-` for standard input). Use only one of these flags.
 
 If several of your GitHub sources can read repositories, run
 `kiln sources list` and pick the account that has access to the repository.
@@ -286,7 +286,7 @@ Check with `kiln sources repos <source-id>`, then pass that ID with
 `--source <source-id>` to `kiln apps create`. With one usable GitHub
 source of your own, you can leave out `--source`.
 
-`--new-database <brick>` makes a database for it, and `--database <id>`
+`--new-database <brick>` makes a database for the App, and `--database <id>`
 connects one. A repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
 `--repo` with `--kiln-file follow` or `--kiln-file init` makes the App the
 file describes, with the databases it names: `--kiln-database
