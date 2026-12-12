@@ -8,8 +8,8 @@ outage affects both ingestion and queries. Monitor the node separately.
 
 ## Before installing
 
-1. Choose an empty folder in a private S3-compatible bucket near the Relay.
-   For example, keep backups under `kiln/backups/` and give a **new** B2
+1. Reserve `kiln/storage/` for Apps in a private S3-compatible bucket near
+   the Relay. For example, keep backups under `kiln/backups/` and give a new B2
    application key access only to `kiln/storage/`. Include the final
    slash in the provider's key restriction. Allow listing, reading, writing,
    deleting and multipart uploads there. A backup destination using the
@@ -17,11 +17,11 @@ outage affects both ingestion and queries. Monitor the node separately.
    backup repository to make room.
 2. In **Backups → Destinations**, choose **New destination**, then **App**
    and **S3 compatible**. Select the trusted Relay and enter the bucket, application
-   key ID and application key. If the key is restricted to another root,
-   use **Advanced storage settings** to change `kiln/storage`. Omit the
-   trailing slash here. An existing backup can supply endpoint, region and
-   addressing style only. For B2, use the bucket's HTTPS S3 endpoint, its
-   region and path-style requests. Hearth writes, checks and removes a probe.
+   key ID and application key. Under **Endpoint**, choose a saved address or
+   paste a new one. Check the suggested region. A saved backup supplies
+   only the endpoint, region and addressing style. For B2, use the bucket's
+   HTTPS S3 endpoint, region and path-style requests. Hearth writes, checks
+   and removes a probe.
    Private network access requires storage management permission. Both
    Hearth and the Relay need HTTPS access to the provider.
 3. Check encryption, replication and retention before sharing a bucket.

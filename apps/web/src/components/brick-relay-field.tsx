@@ -69,6 +69,7 @@ export function useBrickRelayReady(
 
 export const BrickRelayField = React.memo(function BrickRelayField({
   brick,
+  hint = "Where it runs",
   disabled,
   onChange,
   relays,
@@ -76,6 +77,7 @@ export const BrickRelayField = React.memo(function BrickRelayField({
 }: {
   /** The Brick chosen, when one is. */
   brick: Brick | null
+  hint?: string
   disabled: boolean
   onChange: (relayId: string) => void
   relays: ReadonlyArray<BrickRelayOption>
@@ -122,7 +124,7 @@ export const BrickRelayField = React.memo(function BrickRelayField({
                 relays.length === 0
                   ? "You can't create this on any Relay"
                   : anyCompatible
-                    ? "Where it runs"
+                    ? hint
                     : "None runs this Brick's architecture"
               }
               name={

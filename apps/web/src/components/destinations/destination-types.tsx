@@ -2,13 +2,8 @@ import * as React from "react"
 import { Cloud, LockKeyhole } from "lucide-react"
 import type { AppStorage, BackupStorage, Relay, Purpose } from "./model"
 import { Input } from "@workspace/ui/components/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@workspace/ui/components/select"
+import { BrickRelayField } from "@/components/brick-relay-field"
+import { EndpointField, type Endpoint } from "./endpoint-field"
 import { Switch } from "@workspace/ui/components/switch"
 import { defaultAppStorageRoot } from "@/lib/app-destination"
 import { notALoginField } from "@/lib/not-a-login-field"
@@ -20,7 +15,7 @@ type FieldProps = {
   relays: readonly Relay[]
   existing?: BackupStorage | undefined
   purpose: Purpose
-  preset: BackupStorage | undefined
+  backups: readonly BackupStorage[]
 }
 
 // A storage type describes a protocol. Provider names and saved endpoints
@@ -81,6 +76,9 @@ function readConnection(form: FormData): Connection {
 // a backup's location for an App, even when the same account owns both.
 function saveS3(form: FormData, purpose: Purpose, existing?: BackupStorage) {
   const { accessKeyId, secretAccessKey, ...connection } = readConnection(form)
+  if (!connection.endpoint) throw new Error("Choose an endpoint.")
+  if (purpose === "app" && !form.get("relayId"))
+    throw new Error("Choose a Relay.")
   if (purpose === "app")
     return createAppDestination({
       data: {
@@ -89,7 +87,7 @@ function saveS3(form: FormData, purpose: Purpose, existing?: BackupStorage) {
         accessKeyId,
         secretAccessKey,
         relayId: String(form.get("relayId") ?? ""),
-        objectPrefix: connection.objectPrefix || defaultAppStorageRoot,
+        objectPrefix: defaultAppStorageRoot,
       },
     })
   if (Boolean(accessKeyId) !== Boolean(secretAccessKey))
@@ -116,10 +114,40 @@ function saveS3(form: FormData, purpose: Purpose, existing?: BackupStorage) {
   })
 }
 
-function S3Fields({ purpose, existing, preset, manager, relays }: FieldProps) {
+function TrustedRelayField({ relays }: Pick<FieldProps, "relays">) {
+  const [relayId, setRelayId] = React.useState("")
+  const relayOptions = React.useMemo(
+    () => relays.map(({ relayId: id, relayName: name }) => ({ id, name })),
+    [relays]
+  )
+  return (
+    <div className="min-w-0">
+      <BrickRelayField
+        brick={null}
+        hint="Receives the provider key"
+        relays={relayOptions}
+        value={relayId}
+        disabled={!relays.length}
+        onChange={setRelayId}
+      />
+      <input
+        type="hidden"
+        name="relayId"
+        value={relayOptions.some((r) => r.id === relayId) ? relayId : ""}
+      />
+    </div>
+  )
+}
+
+function S3Fields({ purpose, existing, backups, manager, relays }: FieldProps) {
   const app = purpose === "app"
-  const defaults = existing ?? preset
   const locked = !!existing?.deleting
+  const [address, setAddress] = React.useState<Endpoint>(() => ({
+    endpoint: existing?.endpoint ?? "",
+    region: existing?.region ?? "",
+    forcePathStyle: existing?.forcePathStyle ?? app,
+  }))
+  const [regionOverride, setRegionOverride] = React.useState<string>()
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -131,42 +159,19 @@ function S3Fields({ purpose, existing, preset, manager, relays }: FieldProps) {
             required
             maxLength={app ? 100 : 120}
             defaultValue={existing?.name}
+            className={app ? "sm:h-12" : undefined}
             placeholder={app ? "Observability" : "Daily backups"}
           />
         </label>
-        {app && (
-          <label>
-            <FieldName>Trusted Relay</FieldName>
-            <Select name="relayId" required>
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select a Relay" />
-              </SelectTrigger>
-              <SelectContent>
-                {relays.map((r) => (
-                  <SelectItem key={r.relayId} value={r.relayId}>
-                    {r.relayName}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </label>
-        )}
-        {app && !relays.length && (
-          <p className="text-xs text-muted-foreground sm:col-span-2">
-            You need App management access on a Relay to add this destination.
-          </p>
-        )}
-        <label className="sm:col-span-2">
-          <FieldName>HTTPS endpoint</FieldName>
-          <Input
-            name="endpoint"
-            type="url"
-            required
+        {app && <TrustedRelayField relays={relays} />}
+        <div className="min-w-0 sm:col-span-2">
+          <EndpointField
+            backups={backups}
+            value={address.endpoint}
             disabled={locked}
-            defaultValue={defaults?.endpoint}
-            placeholder="https://s3.example.com"
+            onChange={setAddress}
           />
-        </label>
+        </div>
         <label>
           <FieldName>Bucket</FieldName>
           <Input
@@ -183,7 +188,8 @@ function S3Fields({ purpose, existing, preset, manager, relays }: FieldProps) {
             name="region"
             required
             disabled={locked}
-            defaultValue={defaults?.region ?? (app ? "us-east-1" : "")}
+            value={regionOverride ?? address.region}
+            onChange={(event) => setRegionOverride(event.currentTarget.value)}
             placeholder="us-east-1"
           />
         </label>
@@ -200,81 +206,39 @@ function S3Fields({ purpose, existing, preset, manager, relays }: FieldProps) {
           </label>
         )}
       </div>
-      <CredentialFields optional={!!existing} />
-      {app && (
-        <p className="type-meta text-muted-foreground">
-          Use a key restricted to the App root. Keep backups outside it and
-          check bucket retention and replication.
-        </p>
-      )}
-      <ConnectionOptions
-        purpose={purpose}
-        existing={existing}
-        preset={preset}
-        manager={manager}
-      />
-      {app && (
-        <details className="text-xs">
-          <summary className="cursor-pointer font-medium">
-            Advanced storage settings
-          </summary>
-          <label className="mt-3 block">
-            <FieldName>Root folder</FieldName>
-            <Input
-              name="objectPrefix"
-              maxLength={190}
-              defaultValue={defaultAppStorageRoot}
-            />
-          </label>
-          <p className="type-meta mt-1 text-muted-foreground">
-            Enter the folder your key can access, without a trailing slash.
-          </p>
-        </details>
-      )}
+      <CredentialFields key={address.endpoint} optional={!!existing} />
+      <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+        {!app && (
+          <Toggle
+            name="enabled"
+            label="Enable backups"
+            defaultChecked={existing?.enabled ?? true}
+          />
+        )}
+        {!app && manager && (
+          <Toggle
+            name="platform"
+            label="Share with all users"
+            disabled={!!existing}
+            defaultChecked={existing?.ownerUserId === null}
+          />
+        )}
+        <Toggle
+          name="forcePathStyle"
+          label="Path-style URLs"
+          key={address.endpoint}
+          defaultChecked={address.forcePathStyle ?? app}
+          disabled={locked}
+        />
+        {manager && (
+          <Toggle
+            name="allowPrivateNetwork"
+            label="Allow private network"
+            defaultChecked={existing?.allowPrivateNetwork ?? false}
+          />
+        )}
+      </div>
     </>
-  )
-}
-
-function ConnectionOptions({
-  purpose,
-  existing,
-  preset,
-  manager,
-}: Omit<FieldProps, "relays">) {
-  const app = purpose === "app"
-  const defaults = existing ?? preset
-  const locked = !!existing?.deleting
-  return (
-    <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
-      {!app && (
-        <Toggle
-          name="enabled"
-          label="Enable backups"
-          defaultChecked={existing?.enabled ?? true}
-        />
-      )}
-      {!app && manager && (
-        <Toggle
-          name="platform"
-          label="Share with all users"
-          disabled={!!existing}
-          defaultChecked={existing?.ownerUserId === null}
-        />
-      )}
-      <Toggle
-        name="forcePathStyle"
-        label="Path-style URLs"
-        defaultChecked={defaults?.forcePathStyle ?? app}
-        disabled={locked}
-      />
-      {manager && (
-        <Toggle
-          name="allowPrivateNetwork"
-          label="Allow private network"
-          defaultChecked={existing?.allowPrivateNetwork ?? false}
-        />
-      )}
-    </div>
   )
 }
 

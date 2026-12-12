@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Check, LoaderCircle } from "lucide-react"
+import { Check, LoaderCircle, FolderKey, Globe, Network } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { showToast } from "@workspace/ui/components/sonner"
 import {
@@ -23,8 +23,20 @@ type EditorProps = {
   onAdded: (id: string) => void
 }
 
+// Display only. These entries cannot be selected, saved, or used in a Brick.
+// The brand marks are from Simple Icons 11.0.0 (CC0-1.0).
+const upcoming = [
+  { name: "SFTP", icon: FolderKey },
+  { name: "Google Drive", logo: "googledrive" },
+  { name: "OneDrive", logo: "microsoftonedrive" },
+  { name: "Dropbox", logo: "dropbox" },
+  { name: "Azure Blob Storage", logo: "microsoftazure" },
+  { name: "Google Cloud Storage", logo: "googlecloud" },
+  { name: "WebDAV", icon: Globe },
+  { name: "SMB", icon: Network },
+] as const
+
 type StorageType = keyof typeof destinationTypes
-type Selection = { type: StorageType; preset?: BackupStorage }
 const types = Object.keys(destinationTypes) as StorageType[]
 function supports(type: StorageType, purpose: Purpose) {
   return destinationTypes[type].purposes.some((p) => p === purpose)
@@ -48,10 +60,9 @@ export function DestinationEditor({
   const [purpose, setPurpose] = React.useState<Purpose>(
     existing ? "backup" : initialPurpose
   )
-  const [selection, setSelection] = React.useState<Selection>(() => ({
-    type: existing?.kind ?? defaultType(purpose),
-  }))
-  const { type, preset } = selection
+  const [type, setType] = React.useState<StorageType>(
+    () => existing?.kind ?? defaultType(purpose)
+  )
   const { Fields, save } = destinationTypes[type]
   const app = purpose === "app"
   const mutation = useMutation({
@@ -78,7 +89,7 @@ export function DestinationEditor({
         if (!open && !pending) onClose()
       }}
     >
-      <CatalogLayout className="max-md:grid-rows-[auto_auto_auto] md:grid-cols-[8.5rem_13.5rem_minmax(0,1fr)] lg:grid-cols-[10rem_16rem_minmax(0,1fr)]">
+      <CatalogLayout className="max-md:grid-rows-[auto_auto_auto] md:grid-cols-[7rem_15rem_minmax(0,1fr)] lg:grid-cols-[9rem_17.5rem_minmax(0,1fr)]">
         <aside className="border-b border-border/60 md:border-r md:border-b-0">
           <CatalogNavigation
             label="Used for"
@@ -89,24 +100,63 @@ export function DestinationEditor({
             onChange={(next) => {
               mutation.reset()
               setPurpose(next)
-              setSelection({ type: defaultType(next) })
+              setType(defaultType(next))
             }}
           />
         </aside>
-        <TypePicker
-          purpose={purpose}
-          selection={selection}
-          disabled={pending || !!existing}
-          backups={
-            existing ? [] : backups.filter((b) => supports(b.kind, purpose))
-          }
-          setSelection={(next) => {
-            mutation.reset()
-            setSelection(next)
-          }}
-        />
+        <section className="min-h-0 min-w-0 overflow-y-auto border-b border-border/60 p-2 max-md:max-h-52 md:border-r md:border-b-0">
+          <p className="type-technical-label px-2 pt-1 pb-2 text-muted-foreground">
+            Destination type
+          </p>
+          {types
+            .filter((id) => supports(id, purpose))
+            .map((id) => {
+              const { name, icon: Icon, detail } = destinationTypes[id]
+              return (
+                <CatalogChoice
+                  key={id}
+                  title={name}
+                  detail={detail}
+                  icon={<Icon className="size-5 text-primary-ink" />}
+                  selected={id === type}
+                  disabled={pending || !!existing}
+                  onClick={() => {
+                    mutation.reset()
+                    setType(id)
+                  }}
+                />
+              )
+            })}
+          <h3 className="type-technical-label mt-3 border-t px-2 pt-3 pb-1 text-muted-foreground">
+            Coming soon
+          </h3>
+          {upcoming.map((item) => (
+            <CatalogChoice
+              key={item.name}
+              title={item.name}
+              disabled
+              selected={false}
+              icon={
+                "icon" in item ? (
+                  <item.icon className="size-5" />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="size-5 bg-current"
+                    style={{
+                      mask:
+                        "url(/icons/" +
+                        item.logo +
+                        ".svg) center/contain no-repeat",
+                    }}
+                  />
+                )
+              }
+            />
+          ))}
+        </section>
         <CredentialForm
-          key={purpose + ":" + type + ":" + (preset?.id ?? "")}
+          key={purpose + ":" + type}
           className="flex min-w-0 flex-col max-md:min-h-max md:min-h-0"
           onSave={(data) => {
             if (!pending) mutation.mutate(data)
@@ -117,19 +167,18 @@ export function DestinationEditor({
               <h2 className="truncate font-heading text-base font-semibold">
                 {title}
               </h2>
-              <p className="type-support mt-1 text-muted-foreground">
-                {existing?.deleting
-                  ? "Update credentials, then retry deletion. The location is locked."
-                  : app
-                    ? "The trusted Relay receives the provider key. Each App gets its own local key and storage folder."
-                    : "Hearth verifies and encrypts the key. Backups use this destination only when selected."}
-              </p>
+              {existing?.deleting && (
+                <p className="type-support mt-1 text-muted-foreground">
+                  Update credentials, then retry deletion. The location is
+                  locked.
+                </p>
+              )}
             </div>
             <fieldset disabled={pending} className="min-w-0 space-y-4">
               <Fields
                 existing={existing}
                 purpose={purpose}
-                preset={preset}
+                backups={backups.filter((b) => b.kind === type)}
                 manager={manager}
                 relays={relays}
               />
@@ -169,73 +218,5 @@ export function DestinationEditor({
         </CredentialForm>
       </CatalogLayout>
     </CatalogDialog>
-  )
-}
-
-function TypePicker({
-  purpose,
-  selection: { type, preset },
-  disabled,
-  backups,
-  setSelection,
-}: {
-  purpose: Purpose
-  selection: Selection
-  disabled: boolean
-  backups: readonly BackupStorage[]
-  setSelection: (selection: Selection) => void
-}) {
-  return (
-    <section className="min-h-0 min-w-0 border-b border-border/60 p-2 md:overflow-y-auto md:border-r md:border-b-0">
-      <p className="type-technical-label px-2 pt-1 pb-2 text-muted-foreground">
-        Destination type
-      </p>
-      {types
-        .filter((id) => supports(id, purpose))
-        .map((id) => {
-          const { name, icon: Icon, detail } = destinationTypes[id]
-          return (
-            <CatalogChoice
-              key={id}
-              title={name}
-              icon={<Icon className="size-5 text-primary-ink" />}
-              detail={detail}
-              selected={id === type && !preset}
-              disabled={disabled}
-              onClick={() => {
-                setSelection({ type: id })
-              }}
-            />
-          )
-        })}
-      {backups.length > 0 && (
-        <>
-          <p className="type-technical-label mt-3 border-t px-2 pt-3 pb-2 text-muted-foreground">
-            Reuse an endpoint
-          </p>
-          <div className="space-y-1 max-md:max-h-32 max-md:overflow-y-auto">
-            {backups.map((b) => (
-              <CatalogChoice
-                key={b.id}
-                title={b.name}
-                detail={b.endpoint}
-                icon={React.createElement(destinationTypes[b.kind].icon, {
-                  className: "size-5",
-                })}
-                selected={preset?.id === b.id}
-                disabled={disabled}
-                onClick={() => {
-                  setSelection({ type: b.kind, preset: b })
-                }}
-              />
-            ))}
-          </div>
-          <p className="type-meta p-2 text-muted-foreground">
-            Copies the endpoint, region and addressing style only. Enter a
-            separate key.
-          </p>
-        </>
-      )}
-    </section>
   )
 }

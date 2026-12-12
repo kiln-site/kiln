@@ -127,10 +127,10 @@ export function CatalogChoice({
 }: {
   icon: ReactNode
   title: string
-  detail: string
+  detail?: string
   selected: boolean
   disabled: boolean
-  onClick: () => void
+  onClick?: () => void
   children?: ReactNode
 }) {
   return (
@@ -144,7 +144,8 @@ export function CatalogChoice({
         selected
           ? "bg-primary/14 ring-1 ring-primary/35"
           : "hover:bg-accent/55",
-        disabled && "pointer-events-none opacity-50"
+        disabled && "pointer-events-none opacity-50",
+        !detail && "py-1.5"
       )}
     >
       <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
@@ -154,9 +155,11 @@ export function CatalogChoice({
         <span className="block truncate text-sm font-semibold tracking-tight">
           {title}
         </span>
-        <span className="type-support mt-0.5 block truncate text-muted-foreground">
-          {detail}
-        </span>
+        {detail && (
+          <span className="type-support mt-0.5 block truncate text-muted-foreground">
+            {detail}
+          </span>
+        )}
       </span>
       {children}
     </button>

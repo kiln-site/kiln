@@ -27,6 +27,7 @@ import {
   type ResticRepositoryFolder,
 } from "@workspace/contracts"
 
+import { isS3Origin } from "@/lib/s3-endpoint"
 import { BackupStorageError } from "@/effect/errors"
 
 const CONNECTION_TEST_PREFIX = "kiln/connection-tests"
@@ -103,14 +104,7 @@ export function normalizeS3Endpoint(value: string): string {
     )
   }
   const endpoint = parsed.success
-  if (
-    endpoint.protocol !== "https:" ||
-    endpoint.username ||
-    endpoint.password ||
-    endpoint.search ||
-    endpoint.hash ||
-    (endpoint.pathname !== "/" && endpoint.pathname !== "")
-  ) {
+  if (!isS3Origin(endpoint)) {
     throw backupStorageError(
       "invalid_endpoint",
       "storage.validate",
