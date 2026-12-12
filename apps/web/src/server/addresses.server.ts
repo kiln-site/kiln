@@ -1209,6 +1209,55 @@ export const reconcileResourceAddressesEffect = Effect.fn(
 )
 
 /**
+ * An explicit sync holds this instance's DNS lane. Only check its managed
+ * names. Leave renames, removals and new vanity addresses to their owners.
+ */
+export const syncManagedAddressesEffect = Effect.fn("addresses.syncManaged")(
+  function* (resource: WebHostnameResource) {
+    const rows = (yield* listResourceAddressesEffect(resource)).filter(
+      (row) =>
+        row.connectionId !== null &&
+        row.status !== "external" &&
+        row.status !== "removing" &&
+        !row.next &&
+        (row.game || row.generated || row.routed)
+    )
+    if (rows.length === 0) return { synced: 0 }
+
+    // After a change of IP, never repoint records at Hearth's control
+    // address or the last saved game port while the Relay is reconnecting.
+    const host = relayConnectionSnapshot(resource.relayId)?.relay?.publicHost
+    const context = contextFor(resource, { verify: true })
+    const game = rows.some((row) => row.game)
+    if (!host || (game && !context.endpoint)) {
+      return yield* StateConflictError.make({
+        message:
+          "Wait for the Relay to report its public address and any game port before syncing DNS.",
+      })
+    }
+    const { failure } = yield* reconcileEachEffect(rows, {
+      ...context,
+      relayHost: Effect.succeed(host),
+    })
+    if (game) yield* invalidateManagedDomainAddressesEffect
+
+    // A web route stays at its old address when its Relay can't serve it.
+    // That's recorded on the row even when Cloudflare itself didn't fail.
+    const active = new Set(
+      (yield* listResourceAddressesEffect(resource))
+        .filter((row) => row.status === "active" && !row.lastError)
+        .map((row) => row.id)
+    )
+    if (failure || rows.some((row) => !active.has(row.id))) {
+      return yield* StateConflictError.make({
+        message: `Some DNS records may have changed. Check \`kiln domains list ${resource.resourceId}\` for errors before retrying.`,
+      })
+    }
+    return { synced: rows.length }
+  }
+)
+
+/**
  * Works through instances' due DNS work: deletes to finish, renames cut
  * short, records to make, and ones that failed, once their retry is due.
  * Hostnames that still need work wait twice as long each time, up to an

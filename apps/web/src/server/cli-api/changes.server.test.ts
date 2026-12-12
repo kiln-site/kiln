@@ -706,6 +706,8 @@ describeMysql("what the CLI API lets a caller change", () => {
           const { tokens } = yield* seed
           for (const [path, method, body] of [
             [`/instances/${serverId}/power`, "POST", { action: "stop" }],
+            [`/instances/${serverId}/domains/sync`, "POST", {}],
+            [`/instances/${databaseId}/domains/sync`, "POST", {}],
             [
               `/instances/${serverId}/files/content`,
               "PUT",
@@ -828,7 +830,7 @@ describeMysql("what the CLI API lets a caller change", () => {
     )
 
     it.effect(
-      "lets a game server's ports be read and changed only as its network permissions allow",
+      "lets a game server's ports and DNS be changed only as its network permissions allow",
       () =>
         Effect.gen(function* () {
           const { tokens } = yield* seed
@@ -871,6 +873,16 @@ describeMysql("what the CLI API lets a caller change", () => {
             "instance.network.write",
           ])
           const networker = yield* insertCliCredential("networker")
+          // They can sync this server's DNS. It has no managed records.
+          const synced = yield* askCliApi(
+            `/instances/${serverId}/domains/sync`,
+            {
+              method: "POST",
+              token: networker.token,
+            }
+          )
+          assert.strictEqual(synced.status, 200, synced.text)
+          assert.deepStrictEqual(synced.body, { synced: 0 })
           for (const [path, method, body] of [
             [
               `/instances/${serverId}/ports`,

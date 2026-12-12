@@ -20,8 +20,8 @@ the command meant: `kiln relays get` says ``Did you mean `kiln relay info
 ## Safety and credentials
 
 - Treat creating or deleting instances, renames, limits, deploys, Brick or
-  startup changes, adding, changing or removing ports, adding, removing or
-  changing or starring domains, connecting or disconnecting a database, power actions,
+  startup changes, adding, changing or removing ports, syncing DNS, adding,
+  removing, changing or starring domains, connecting or disconnecting a database, power actions,
   console commands, SQL run with `kiln database query --write`, file writes,
   uploads, and backup restores or deletions
   as remote mutations. Verify an ambiguous
@@ -1343,6 +1343,7 @@ its own.
 
 ```sh
 kiln domains list <id>
+kiln domains sync <id>
 kiln domains add <server-id>
 kiln domains add <server-id> play.example.com
 kiln domains add <server-id> map.example.com --port 8100
@@ -1362,6 +1363,16 @@ kiln domains remove <id> <hostname>
 kiln domains remove <app-id> shop.example.com --path /api
 kiln domains primary <id> <hostname>
 ```
+
+After a Relay changes its public address, `kiln domains sync <id>`
+updates the managed DNS records for **one instance**. Verify its Relay's
+public address first. The command needs a connected Relay for managed
+records, full CLI access and the instance's network write permission
+(`database.network.public-port.write` for a database). It skips external
+records and names being renamed or removed. It never takes over a record.
+`--json` returns `{ synced }`, counting managed hostnames including ones
+already up to date. On partial failure, check `kiln domains list <id>`
+before retrying. Verify HTTPS separately.
 
 `list` shows each domain's hostname, its use (`join`, `web`, `database`,
 or `unrouted` for an App's own generated address no route answers on yet),

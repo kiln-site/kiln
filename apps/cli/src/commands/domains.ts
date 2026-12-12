@@ -18,7 +18,7 @@ import { usageError } from "../errors.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 
-// `kiln domains list|add|update|remove|primary <id>`: a game server's, an
+// `kiln domains list|sync|add|update|remove|primary <id>`: a game server's, an
 // App's or a database's domains, by the instance's ID alone. Hearth decides
 // what each kind's domain is and takes; the CLI names one by its hostname,
 // and by its path where several web routes share it.
@@ -373,6 +373,30 @@ const list = Command.make(
   )
 ).pipe(Command.withDescription("List an instance's domains"))
 
+const sync = Command.make(
+  "sync",
+  { id: instanceId },
+  asking(({ id }) =>
+    Effect.gen(function* () {
+      const { api } = yield* Hearth
+      const result = yield* api.domains
+        .sync({ params: { id } })
+        .pipe(Effect.provideService(RequestTimeout, longRequest))
+      return answer(result, ({ synced }) =>
+        line(
+          synced === 0
+            ? `No managed hostnames to sync for ${id}.`
+            : `Synced DNS for ${synced} ${synced === 1 ? "hostname" : "hostnames"} on ${id}.`
+        )
+      )
+    })
+  )
+).pipe(
+  Command.withDescription(
+    "Sync one instance's managed DNS records with its Relay's advertised address. Leaves external records alone."
+  )
+)
+
 const add = Command.make(
   "add",
   {
@@ -604,5 +628,5 @@ export const domains = Command.make("domains").pipe(
   Command.withDescription(
     "An instance's domains: join addresses, web routes and public names"
   ),
-  Command.withSubcommands([list, add, update, remove, primary])
+  Command.withSubcommands([list, sync, add, update, remove, primary])
 )

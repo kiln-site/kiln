@@ -1790,6 +1790,9 @@ export const CliDomainRedirectTo = Schema.String.check(
 
 export const CliDomains = Schema.Struct({ domains: Schema.Array(CliDomain) })
 
+/** Managed hostnames brought in line, including ones already current. */
+export const CliDomainsSynced = Schema.Struct({ synced: Schema.Int })
+
 /**
  * A domain's hostname. Bounded here; Hearth checks and normalizes it as a
  * web route's hostname is saved, refusing one that isn't a hostname.
