@@ -1,0 +1,24 @@
+format: kiln.brick/v2
+kind: app
+metadata:
+  id: grafana
+  name: Grafana
+  revision: 1
+  summary: Explore logs, metrics and traces. Use local SQLite alone or PostgreSQL in the observability group.
+  author: Kiln
+  tags: [monitoring, observability]
+inputs:
+  - key: grafana_password
+    label: Initial Grafana admin password
+    type: secret
+    generate: true
+    min: 16
+    max: 128
+    help: Kiln generates one when blank. Change it in Grafana after first sign-in.
+deploy:
+  type: compose
+  file: ./grafana.kiln.compose.yaml
+  env:
+    GF_SECURITY_ADMIN_PASSWORD: "{{ grafana_password }}"
+  ports:
+    - { name: web, service: grafana, port: 3000, expose: http }

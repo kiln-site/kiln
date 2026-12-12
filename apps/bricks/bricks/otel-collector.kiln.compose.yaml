@@ -1,0 +1,83 @@
+services:
+  # The backend images need no shell or probe binary. Gate startup once,
+  # then leave the collector running to retry during backend restarts.
+  backends:
+    image: busybox:1.37.0
+    restart: unless-stopped
+    command: ["tail", "-f", "/dev/null"]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test -f /tmp/ready || (
+          wget -T 3 -qO /dev/null http://${LOKI_HOST:-loki}:3100/ready &&
+          wget -T 3 -qO /dev/null http://${TEMPO_HOST:-tempo}:3200/ready &&
+          wget -T 3 -qO /dev/null http://${PROMETHEUS_HOST:-prometheus}:9090/-/ready &&
+          touch /tmp/ready )
+      start_period: 3m
+      start_interval: 3s
+      interval: 30s
+  collector:
+    depends_on:
+      backends:
+        condition: service_healthy
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    restart: unless-stopped
+    command: ["--config=/etc/kiln.yaml"]
+    configs:
+      - { source: collector_config, target: /etc/kiln.yaml }
+    environment:
+      INGEST_TOKEN: ${INGEST_TOKEN:?}
+configs:
+  collector_config:
+    content: |
+      extensions:
+        bearertokenauth:
+          token: $${env:INGEST_TOKEN}
+      receivers:
+        otlp:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4318
+              auth:
+                authenticator: bearertokenauth
+        prometheus:
+          config:
+            scrape_configs:
+              - job_name: collector
+                static_configs:
+                  - targets: ["127.0.0.1:8888"]
+              - job_name: loki
+                static_configs:
+                  - targets: ["${LOKI_HOST:-loki}:3100"]
+              - job_name: tempo
+                static_configs:
+                  - targets: ["${TEMPO_HOST:-tempo}:3200"]
+      processors:
+        memory_limiter:
+          check_interval: 1s
+          limit_mib: 256
+          spike_limit_mib: 64
+        batch: {}
+      exporters:
+        otlphttp/logs:
+          endpoint: http://${LOKI_HOST:-loki}:3100/otlp
+        otlphttp/traces:
+          endpoint: http://${TEMPO_HOST:-tempo}:4318
+        otlphttp/metrics:
+          endpoint: http://${PROMETHEUS_HOST:-prometheus}:9090/api/v1/otlp
+      service:
+        extensions: [bearertokenauth]
+        pipelines:
+          logs:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [otlphttp/logs]
+          metrics:
+            receivers: [otlp, prometheus]
+            processors: [memory_limiter, batch]
+            exporters: [otlphttp/metrics]
+          traces:
+            receivers: [otlp]
+            processors: [memory_limiter, batch]
+            exporters: [otlphttp/traces]

@@ -1,0 +1,76 @@
+services:
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/kiln.yaml"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?}
+    volumes: [loki_data:/loki]
+    configs:
+      - { source: loki_config, target: /etc/loki/kiln.yaml }
+    restart: unless-stopped
+volumes:
+  loki_data:
+configs:
+  loki_config:
+    content: |
+      auth_enabled: false
+      server:
+        http_listen_port: 3100
+      common:
+        path_prefix: /loki
+        replication_factor: 1
+        ring:
+          instance_addr: 127.0.0.1
+          kvstore:
+            store: inmemory
+        storage:
+          s3:
+            endpoint: ${S3_ENDPOINT:?}
+            region: ${AWS_REGION:?}
+            bucketnames: ${S3_BUCKET:?}
+            s3forcepathstyle: ${S3_FORCE_PATH_STYLE:-true}
+            insecure: false
+      schema_config:
+        configs:
+          - from: "2024-04-01"
+            store: tsdb
+            object_store: s3
+            schema: v13
+            index:
+              prefix: index_
+              period: 24h
+      storage_config:
+        tsdb_shipper:
+          active_index_directory: /loki/index
+          cache_location: /loki/cache
+          cache_ttl: 24h
+      ingester:
+        wal:
+          dir: /loki/wal
+          flush_on_shutdown: true
+      chunk_store_config:
+        chunk_cache_config:
+          embedded_cache:
+            enabled: true
+            max_size_mb: 128
+      query_range:
+        cache_results: true
+        results_cache:
+          cache:
+            embedded_cache:
+              enabled: true
+              max_size_mb: 32
+      compactor:
+        working_directory: /loki/compactor
+        retention_enabled: true
+        delete_request_store: s3
+        retention_delete_worker_count: 4
+      limits_config:
+        retention_period: ${LOG_DAYS:-30}d
+        max_query_parallelism: 4
+        tsdb_max_query_parallelism: 4
+        split_queries_by_interval: 1h
+        allow_structured_metadata: true
+      analytics:
+        reporting_enabled: false

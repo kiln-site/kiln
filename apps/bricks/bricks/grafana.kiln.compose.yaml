@@ -1,0 +1,51 @@
+services:
+  grafana:
+    image: grafana/grafana:12.4.17
+    restart: unless-stopped
+    environment:
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?}
+      GF_DATABASE_TYPE: ${GF_DATABASE_TYPE:-sqlite3}
+      GF_DATABASE_HOST: ${GF_DATABASE_HOST:-127.0.0.1:5432}
+      GF_DATABASE_NAME: ${GF_DATABASE_NAME:-grafana}
+      GF_DATABASE_USER: ${GF_DATABASE_USER:-grafana}
+      GF_DATABASE_PASSWORD: ${GF_DATABASE_PASSWORD:-}
+      GF_DATABASE_SSL_MODE: ${GF_DATABASE_SSL_MODE:-disable}
+    volumes: [grafana_data:/var/lib/grafana]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 20s
+      start_period: 60s
+    configs:
+      - { source: sources, target: /etc/grafana/provisioning/datasources/kiln.yaml }
+volumes:
+  grafana_data:
+configs:
+  sources:
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          access: proxy
+          url: ${PROMETHEUS_URL:-http://prometheus:9090}
+          isDefault: true
+        - name: Loki
+          uid: loki
+          type: loki
+          access: proxy
+          url: ${LOKI_URL:-http://loki:3100}
+        - name: Tempo
+          uid: tempo
+          type: tempo
+          access: proxy
+          url: ${TEMPO_URL:-http://tempo:3200}
+          jsonData:
+            tracesToLogsV2:
+              datasourceUid: loki
+              filterByTraceID: true
+              tags: [{ key: service.name, value: service_name }]
