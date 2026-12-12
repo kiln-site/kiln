@@ -91,12 +91,18 @@ target Relay.
   resume or forget this connection. Each user sees and attaches only their
   own storage.
 
-Choose **Platform** only if you trust the operators of every participating
-host, including future ones. A Relay gets the provider key when it has an
-App using the destination. A host operator with that key can access everything
-the provider allows it to access. Use a restricted key. Changing a user's
-permissions affects future installs and moves. Pause the destination to revoke
-existing grants.
+Choose **Platform** only if you trust every current and future Relay operator
+and App manager. A Relay gets the provider key when an App there uses the
+destination. Someone who can deploy unrestricted containers can access the
+host and read that key. It covers every user's allocation under the root.
+Restrict the provider key to the App storage folder. Use separate credentials
+and trusted hosts for users who need isolation from each other.
+
+Permission changes affect new installs and moves. To revoke existing grants,
+pause the destination. Owners can still open `/backups/destinations` directly
+and pause a private connection after losing Relay access. Resume and rotation
+still require access. An offline Relay applies the pause when it reconnects.
+Revoke the key at the provider if a host can no longer be trusted.
 
 Hearth binds a separate local key to each App at install. Loki and Tempo each see a path-style S3 endpoint
 at `http://kilnstorage:9000`, region `us-east-1` and bucket `kiln-data`.

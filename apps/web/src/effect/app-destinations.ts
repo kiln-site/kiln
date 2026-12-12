@@ -89,16 +89,18 @@ function open(row: Row) {
   })
 }
 export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
-  owner: string
+  owner: string,
+  admin = false
 ) {
   const db = yield* Database
   const rows = yield* db.queryRows<Row & { pending: number }>(
     "app_destinations",
     `SELECT d.id,d.name,d.kind,d.relay_scope,d.resource_root,d.enabled,
       EXISTS(SELECT 1 FROM ${databaseTable("app")} a JOIN ${revisions()} r ON r.relay_id=a.relay_id
-      WHERE a.gateway_storage_id=d.id AND r.revision>r.acknowledged) AS pending
+      JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+      WHERE a.gateway_storage_id=d.id AND r.revision>r.acknowledged AND (? OR s.owner_id=?)) AS pending
       FROM ${table()} d WHERE d.owner_id=? OR d.relay_scope=? ORDER BY d.name,d.id`,
-    [owner, platformScope]
+    [admin, owner, owner, platformScope]
   )
   const allocations = yield* db.queryRows<
     RowDataPacket & {
@@ -258,14 +260,25 @@ export const forgetAppStorage = Effect.fn("AppDestinations.forgetStorage")(
   }
 )
 
-// Authorize the immutable scope of the saved credential, never a client hint.
+type DestinationChange =
+  | { enabled: boolean }
+  | { accessKeyId: string; secretAccessKey: string }
+
+// A private owner can always withdraw a key, even after losing Relay or
+// private network permissions. Resume and rotation can distribute a key.
 export const destinationAccess = Effect.fn("AppDestinations.access")(function* (
   owner: string,
-  id: string
+  id: string,
+  change: DestinationChange
 ) {
-  const { relayScope, allowPrivateNetwork } = yield* open(
-    yield* accessible(owner, id)
+  const row = yield* accessible(owner, id)
+  if (
+    "enabled" in change &&
+    !change.enabled &&
+    row.relay_scope !== platformScope
   )
+    return null
+  const { relayScope, allowPrivateNetwork } = yield* open(row)
   return { relayScope, allowPrivateNetwork }
 })
 
@@ -374,9 +387,7 @@ export const changeAppDestination = Effect.fn("AppDestinations.change")(
   function* (
     owner: string,
     id: string,
-    change:
-      | { enabled: boolean }
-      | { accessKeyId: string; secretAccessKey: string },
+    change: DestinationChange,
     admin = false
   ) {
     const db = yield* Database

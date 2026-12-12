@@ -43,7 +43,10 @@ export const getAppDestinations = createServerFn({ method: "GET" }).handler(
     const user = await requireEligibleResourceUser()
     const { setResponseHeader } = await import("@tanstack/react-start/server")
     setResponseHeader("Cache-Control", "no-store")
-    return runAppEffect("appDestinations.list", listAppDestinations(user.id))
+    return runAppEffect(
+      "appDestinations.list",
+      listAppDestinations(user.id, isPlatformAdmin(user))
+    )
   }
 )
 
@@ -170,10 +173,12 @@ const changeDestination = operation<z.infer<typeof changeSchema>>()<
   authorize: ({ user, input }) =>
     Effect.gen(function* () {
       const person = yield* signedIn(user)
-      yield* authorizeStorage(
-        person,
-        yield* destinationAccess(person.id, input.id)
+      const required = yield* destinationAccess(
+        person.id,
+        input.id,
+        input.change
       )
+      if (required) yield* authorizeStorage(person, required)
       return person
     }),
   locks: ({ input }) => [exclusive(`app-destinations:${input.id}`)],

@@ -162,6 +162,9 @@ export function AppStorageDialog({
         onConfirm={() => mutation.mutate({ action })}
       >
         {body}
+        {action === "forget" &&
+          app.relayScope === "platform" &&
+          " Users without another matching connection will lose access to retained storage until an admin reconnects it."}
       </ConfirmDialog>
     )
   }

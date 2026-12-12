@@ -103,11 +103,25 @@ export function TrustedRelays({
       ) : (
         <input type="hidden" name="relayScope" value={scope} />
       )}
-      <p className="type-meta mt-1.5 text-muted-foreground">
-        {platform
-          ? "Anyone controlling a participating Relay host can read the platform key. Trust all current and future hosts."
-          : "A Relay receives the provider key when an App there uses this destination."}
-      </p>
+      {platform ? (
+        <label className="mt-2 flex items-start gap-2 text-xs leading-relaxed">
+          <input
+            type="checkbox"
+            required
+            className="mt-0.5 shrink-0 accent-primary"
+          />
+          <span>
+            I trust all current and future Relay operators and App managers.
+            Anyone with host access can read this key and access every user's
+            storage it covers.
+          </span>
+        </label>
+      ) : (
+        <p className="type-meta mt-1.5 text-muted-foreground">
+          A Relay receives the key when an App there uses it. Existing access
+          continues until you pause the destination or remove the App.
+        </p>
+      )}
     </div>
   )
 }

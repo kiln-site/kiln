@@ -119,25 +119,24 @@ function Actions({ item, show }: { item: DestinationRow; show: ShowDialog }) {
               </DropdownMenuItem>
             )}
             {item.canChange && (
-              <>
-                <DropdownMenuItem onSelect={select("rotate")}>
-                  <KeyRound />
-                  Rotate key
-                </DropdownMenuItem>
-                {item.app.enabled ? (
-                  <DropdownMenuItem onSelect={select("pause")}>
-                    <Pause />
-                    Pause access
-                  </DropdownMenuItem>
-                ) : (
-                  <DropdownMenuItem onSelect={select("resume")}>
-                    <Play />
-                    Resume access
-                  </DropdownMenuItem>
-                )}
-              </>
+              <DropdownMenuItem onSelect={select("rotate")}>
+                <KeyRound />
+                Rotate key
+              </DropdownMenuItem>
             )}
-            {item.canForget && (
+            {item.canRevoke && item.app.enabled && (
+              <DropdownMenuItem onSelect={select("pause")}>
+                <Pause />
+                Pause access
+              </DropdownMenuItem>
+            )}
+            {item.canChange && !item.app.enabled && (
+              <DropdownMenuItem onSelect={select("resume")}>
+                <Play />
+                Resume access
+              </DropdownMenuItem>
+            )}
+            {item.canRevoke && (
               <DropdownMenuItem
                 variant="destructive"
                 onSelect={select("forget")}

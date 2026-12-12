@@ -8,6 +8,7 @@ import { createAppRecordEffect, deleteAppRecordEffect } from "./managed-apps"
 import { insertRelay, insertRows, insertUser, selectRows } from "@/test/seed"
 import {
   changeAppDestination,
+  destinationAccess,
   reconcileRelayStorage,
   rebindRelayStorage,
   storageSnapshot,
@@ -166,6 +167,49 @@ describeMysql("App destinations", () => {
         })
     )
     it.effect(
+      "lets a private owner withdraw a key without requiring continued Relay access",
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          yield* forgetAppDestination("owner", id)
+          const second = "4".repeat(12)
+          yield* insertRelay(second, { enabled: 1, name: "Relay B" })
+          yield* addAppDestination("owner", id, {
+            ...storage,
+            relayScope: [relayId, second],
+            allowPrivateNetwork: true,
+          })
+          const first = yield* connect()
+          yield* createAppRecordEffect({
+            appId,
+            name: "Logs",
+            relayId,
+            createdBy: "owner",
+            gatewayGrant: first.grant,
+          })
+          relay.online = true
+          yield* syncRelayStorage(relayId)
+          assert.deepStrictEqual(relay.active, [appId])
+          const pause = { enabled: false }
+          yield* Effect.flip(destinationAccess("bob", id, pause))
+          assert.isNull(yield* destinationAccess("owner", id, pause))
+          yield* changeAppDestination("owner", id, pause)
+          assert.isEmpty(relay.active)
+          for (const change of [
+            { enabled: true },
+            { accessKeyId: "new", secretAccessKey: "rotated" },
+          ]) {
+            assert.deepStrictEqual(
+              yield* destinationAccess("owner", id, change),
+              {
+                relayScope: [relayId, second],
+                allowPrivateNetwork: true,
+              }
+            )
+          }
+        })
+    )
+    it.effect(
       "shares the platform connection, isolates storage and reconciles every consumer after rotation",
       () =>
         Effect.gen(function* () {
@@ -176,6 +220,11 @@ describeMysql("App destinations", () => {
             ...storage,
             relayScope: "platform",
           })
+          assert.strictEqual(
+            (yield* destinationAccess("bob", id, { enabled: false }))
+              ?.relayScope,
+            "platform"
+          )
           yield* Effect.flip(forgetAppDestination("bob", id))
           yield* Effect.flip(
             changeAppDestination("bob", id, { enabled: false })
@@ -239,6 +288,8 @@ describeMysql("App destinations", () => {
               "rotated"
             )
           assert.isTrue((yield* listAppDestinations("owner"))[0]!.pending)
+          assert.isFalse((yield* listAppDestinations("bob"))[0]!.pending)
+          assert.isTrue((yield* listAppDestinations("admin", true))[0]!.pending)
           relay.online = true
           yield* reconcileRelayStorage(relayId, true)
           assert.deepStrictEqual(relay.active, [appId])

@@ -39,7 +39,7 @@ export type DestinationRow = Destination &
         canEdit: boolean
         canDelete: boolean
       }
-    | { kind: "app"; app: AppStorage; canChange: boolean; canForget: boolean }
+    | { kind: "app"; app: AppStorage; canChange: boolean; canRevoke: boolean }
   )
 
 export function destinationRows(
@@ -124,7 +124,7 @@ export function destinationRows(
           : a.enabled
             ? "Enabled"
             : "Paused",
-      canForget: a.relayScope !== "platform" || capabilities.isPlatformAdmin,
+      canRevoke: a.relayScope !== "platform" || capabilities.isPlatformAdmin,
       canChange:
         !a.legacy &&
         (a.relayScope === "platform"
