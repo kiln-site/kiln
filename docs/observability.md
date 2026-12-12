@@ -15,8 +15,8 @@ outage affects both ingestion and queries. Monitor the node separately.
    deleting and multipart uploads there. A backup destination using the
    whole bucket rules out sharing it. Never change the path of an existing
    backup repository to make room.
-2. In **Backups → Destinations → App destinations**, choose **Add App
-   destination**. Select the trusted Relay and enter the bucket, application
+2. In **Backups → Destinations**, choose **New destination**, then **App**
+   and **S3 compatible**. Select the trusted Relay and enter the bucket, application
    key ID and application key. If the key is restricted to another root,
    use **Advanced storage settings** to change `kiln/storage`. Omit the
    trailing slash here. An existing backup can supply endpoint, region and
@@ -131,7 +131,7 @@ adopting new images. Updating the Relay image restarts the gateway. Check
 for retried requests and unfinished multipart uploads afterward.
 
 Each storage ID belongs to the owner and the bucket location. It survives
-renames, key rotation and App deletion. See **Storage** under the destination
+renames, key rotation and App deletion. Choose **Manage storage** from the row menu
 for the original App name, ID of the storage, writer and reader count.
 When installing a replacement choose **Use existing storage**. Reuse only
 compatible data. The previous writer's Relay must confirm revocation first.

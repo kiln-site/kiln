@@ -33,7 +33,7 @@ interface Row extends RowDataPacket {
   id: string
   owner_id: string
   name: string
-  kind: string
+  kind: Destination["kind"]
   configuration: string
   relay_id: string
   resource_root: string

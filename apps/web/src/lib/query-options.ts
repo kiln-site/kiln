@@ -15,6 +15,7 @@ import type {
 import type { BackupTarget } from "@workspace/contracts"
 import { getAccessCapabilities, getInvitationPreview } from "@/server/access"
 import type { InvitationReference } from "@/lib/invitation-auth"
+import { getAppDestinations } from "@/server/app-destinations"
 import { getActivity } from "@/server/activity"
 import {
   getAppBackups,
@@ -472,6 +473,12 @@ export function backupRunsInfiniteQueryOptions(input: BackupRunsQuery) {
   })
 }
 
+export const appDestinationsQuery = queryOptions({
+  queryKey: ["app-destinations"],
+  queryFn: () => getAppDestinations(),
+  refetchOnWindowFocus: "always",
+})
+
 export function backupStorageQueryOptions() {
   return queryOptions({
     queryKey: queryKeys.backups.storage,
@@ -635,6 +642,15 @@ export function relayResourcesQueryOptions(relayId: string) {
     refetchOnWindowFocus: false,
     staleTime: 2_000,
   })
+}
+
+export function selectBackupRelays(
+  snapshot: Awaited<ReturnType<typeof getRelaySnapshot>>
+) {
+  return snapshot.nodes.map(({ relayId, relayName }) => ({
+    relayId,
+    relayName,
+  }))
 }
 
 export function relaySnapshotQueryOptions() {
