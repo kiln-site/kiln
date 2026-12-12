@@ -12,6 +12,7 @@ import {
   brickNamePattern,
   brickSourceSchema,
   databaseIdSchema,
+  instanceIdSchema,
   defaultAppConfig,
 } from "@workspace/contracts"
 import { z } from "zod"
@@ -43,7 +44,12 @@ const APP_CONFIG_PURPOSE = "kiln-app-config"
 // Relay and then drops it (lib/app-database-connections.server.ts); nothing
 // else reads it.
 const storedAppConfigSchema = appConfigSchema
-  .extend({ databaseIds: z.array(databaseIdSchema).max(32).optional() })
+  .extend({
+    databaseIds: z.array(databaseIdSchema).max(32).optional(),
+    // Issued by Hearth at install. Separate from the detachable Brick
+    // and excluded from editable configuration and copies.
+    peers: z.array(instanceIdSchema).max(15).optional(),
+  })
   .strip()
 
 type StoredAppConfig = z.infer<typeof storedAppConfigSchema>
@@ -121,7 +127,7 @@ export const appBrickRecordSchema = z.strictObject({
   /** Its answers, a secret Kiln made among them. A group's are the group's. */
   answers: z.record(z.string(), brickInputValueSchema).default({}),
   /**
-   * The databases of its group the Brick connected it to, by what the Brick
+   * The members of its group the Brick connected it to, by what the Brick
    * calls them. A revision writes it their addresses, and connects nothing.
    */
   connect: z.array(z.string()).optional(),
@@ -250,6 +256,7 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
   function* (input: {
     appId: string
     destinationResource?: string | undefined
+    peers?: string[] | undefined
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord
     createdBy: string
@@ -294,7 +301,7 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
         input.subject
       )
     }
-    const ciphertext = yield* encryptConfig(config)
+    const ciphertext = yield* encryptConfig({ ...config, peers: input.peers })
     // One that isn't kept after all names what is saved for it, if
     // anything is: nothing, unless this ID's App was already there.
     const unkept =
@@ -359,11 +366,17 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   )
   const row = rows.at(0)
   if (!row) return null
+  const {
+    databaseIds: _legacy,
+    peers,
+    ...config
+  } = yield* decryptStoredConfig(row)
   return {
     ...toRecord(row),
+    ...(peers ? { peers } : {}),
     ...(row.holds_destination ? { holdsDestination: true } : {}),
     brick: yield* decryptBrick(row),
-    config: yield* decryptConfig(row),
+    config,
     kilnFile: yield* readAppKilnFile(row),
   }
 })
@@ -612,7 +625,8 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
         )
         const row = rows.at(0)
         if (!row) return yield* Effect.fail(new Error("App not found"))
-        const { databaseIds, ...previous } = yield* decryptStoredConfig(row)
+        const { databaseIds, peers, ...previous } =
+          yield* decryptStoredConfig(row)
         const followed = yield* readAppKilnFile(row)
         const {
           brick,
@@ -649,9 +663,7 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
                   updated_at = ?
             WHERE relay_id = ? AND app_id = ?`,
           [
-            yield* encryptConfig(
-              databaseIds === undefined ? config : { ...config, databaseIds }
-            ),
+            yield* encryptConfig({ ...config, databaseIds, peers }),
             brick ? yield* encryptBrick(brick) : null,
             kept,
             now,
@@ -827,7 +839,9 @@ export const clearLegacyAppDatabaseIdsEffect = Effect.fn(
 
 function decryptConfig(row: AppConfigRow) {
   return decryptStoredConfig(row).pipe(
-    Effect.map(({ databaseIds: _legacy, ...config }): AppConfig => config)
+    Effect.map(
+      ({ databaseIds: _legacy, peers: _peers, ...config }): AppConfig => config
+    )
   )
 }
 

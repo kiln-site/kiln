@@ -12,17 +12,78 @@ import {
   brickConnectionTemplateNames,
   brickIdSchema,
   brickInputs,
+  brickTemplateReferences,
   fillBrickTemplate,
   type BrickGroupMember,
   type BrickInputValue,
   type BrickRecipe,
 } from "./brick-recipe.js"
 
-// What Kiln installs of a group Brick so far: databases, each from a
-// database Brick of the same catalog, and Apps written in the group that
-// run an image, set their own variables and are connected to those
-// databases. Everything else a
-// group can say is refused until Kiln installs it.
+// Resolve App references once per catalog snapshot. A group inherits
+// each App's input definitions verbatim. Duplicate keys fail validation,
+// so two members cannot silently share a secret or destination.
+export function resolveGroupApps<T extends BrickRecipe>(
+  recipe: T,
+  catalog: ReadonlyArray<BrickRecipe>
+): T {
+  if (!recipe.group) return recipe
+  const inputs = [...brickInputs(recipe)]
+  const members: Record<string, BrickGroupMember> = {}
+  for (const [key, member] of Object.entries(recipe.group.members)) {
+    if (!("brick" in member) || member.kind !== "app") {
+      members[key] = member
+      continue
+    }
+    const child = catalog.find(
+      (candidate) => candidate.metadata.id === member.brick
+    )
+    if (
+      child?.kind !== "app" ||
+      !child.deploy ||
+      member.inputs ||
+      appBrickProblem(child) !== null
+    ) {
+      throw new Error(
+        `Use an App Brick from this catalog with its own inputs (${key})`
+      )
+    }
+    const deploy = { ...child.deploy }
+    const inherited = brickInputs(child)
+    const supplied = new Set<string>()
+    if (deploy.type === "compose" && deploy.env && member.connect) {
+      // A connection supplies these variables. Skip the standalone
+      // questions used only by their templates, keeping shared inputs.
+      const env = { ...deploy.env }
+      for (const variables of Object.values(member.connect)) {
+        for (const name of Object.keys(variables)) {
+          if (!Object.hasOwn(env, name)) continue
+          for (const ref of brickTemplateReferences(env[name]!))
+            supplied.add(ref)
+          delete env[name]
+        }
+      }
+      for (const value of Object.values(env)) {
+        for (const ref of brickTemplateReferences(value)) supplied.delete(ref)
+      }
+      for (const input of inherited) {
+        for (const rule of input.suggest ?? []) supplied.delete(rule.when)
+      }
+      deploy.env = env
+    }
+    inputs.push(
+      ...inherited.filter(
+        (input) =>
+          input.type !== "text" || input.destination || !supplied.has(input.key)
+      )
+    )
+    members[key] = {
+      kind: "app",
+      deploy,
+      ...(member.connect ? { connect: member.connect } : {}),
+    }
+  }
+  return { ...recipe, ...(inputs.length ? { inputs } : {}), group: { members } }
+}
 
 /** What reaching a member gives the member connected to it, by template name. */
 export type GroupConnection = Readonly<
@@ -40,6 +101,7 @@ export interface GroupBrickDatabase {
 
 /** An App a group makes, written in the group. */
 export interface GroupBrickApp {
+  endpoint?: AppBrickWeb
   destination?: AppBrickDeploy["destination"]
   /** The members it reaches, and the variables it gets for each. */
   connect: Readonly<Record<string, Readonly<Record<string, string>>>>
@@ -105,6 +167,8 @@ export function groupBrickProblem(recipe: BrickRecipe): string | null {
   const members = Object.entries(recipe.group.members)
   for (const [key, member] of members) {
     if (isBrickMember(member)) {
+      if (member.kind === "app")
+        return "Resolve App references from a catalog first"
       if (!brickIdSchema.safeParse(member.brick).success) {
         return `Kiln installs a group's members from its own catalog only (${key})`
       }
@@ -128,8 +192,19 @@ export function groupBrickProblem(recipe: BrickRecipe): string | null {
     if (unrun !== null) return `${unrun} (${key})`
     for (const target of Object.keys(member.connect ?? {})) {
       const reached = recipe.group.members[target]
-      if (!reached || !isBrickMember(reached)) {
-        return `Kiln connects an App to a group's databases only (${key})`
+      if (!reached) return `Missing member ${target}`
+      if (isBrickMember(reached)) continue
+      const ports =
+        reached.deploy?.ports?.filter((port) => port.expose === "private") ?? []
+      const [port] = ports
+      if (
+        member.deploy.type !== "compose" ||
+        ports.length !== 1 ||
+        !port ||
+        typeof port.port !== "number" ||
+        (port.protocol ?? "tcp") !== "tcp"
+      ) {
+        return `Connect a Compose App to a single fixed private TCP port (${key} to ${target})`
       }
     }
   }
@@ -188,7 +263,18 @@ export function groupBrickInstall(
         problem: `Kiln installs ${key} from an image, or a file its recipe carries`,
       }
     }
+    const privatePort = member.deploy?.ports?.find(
+      (port) => port.expose === "private"
+    )
     install.apps.push({
+      ...(privatePort && typeof privatePort.port === "number"
+        ? {
+            endpoint: {
+              port: privatePort.port,
+              ...(privatePort.service ? { service: privatePort.service } : {}),
+            },
+          }
+        : {}),
       ...(deploy.destination ? { destination: deploy.destination } : {}),
       ...(installed.deploy.command === undefined
         ? {}
@@ -212,6 +298,19 @@ export function groupBrickInstall(
         ? {}
         : { web: installed.deploy.web }),
     })
+  }
+  // Ask for deployments in dependency order, even if catalog serialization
+  // changed the order of the keys. Networks exist before the first deploy.
+  const pending = new Map(install.apps.map((app) => [app.key, app]))
+  install.apps = []
+  while (pending.size) {
+    const next = [...pending.values()].find((app) =>
+      Object.keys(app.connect).every((key) => !pending.has(key))
+    )
+    if (!next)
+      return { problem: "Group Apps cannot depend on each other in a circle" }
+    install.apps.push(next)
+    pending.delete(next.key)
   }
   return { install }
 }
@@ -246,4 +345,42 @@ export function groupConnectionEnvironment(
     }
   }
   return { environment }
+}
+
+/** Resolve peer names on creation and revision from the actual group IDs.
+ * A Relay maps these IDs to networks in its own resource namespace. */
+export function connectedGroupApp(
+  app: GroupBrickApp,
+  apps: ReadonlyArray<GroupBrickApp>,
+  ids: ReadonlyMap<string, string>,
+  databases: Readonly<Record<string, GroupConnection>>,
+  answers: Readonly<Record<string, BrickInputValue>>
+) {
+  const connections = { ...databases }
+  const peers: string[] = []
+  for (const key of Object.keys(app.connect)) {
+    const id = ids.get(key)
+    const endpoint = apps.find((other) => other.key === key)?.endpoint
+    if (!id || !endpoint) continue
+    const service = endpoint.service
+    const host =
+      service && service !== "app" ? `${service}.app-${id}` : `app-${id}`
+    const port = String(endpoint.port)
+    connections[key] = {
+      host,
+      port,
+      connection: `http://${host}:${port}`,
+      name: key,
+      username: "",
+      password: "",
+    }
+    peers.push(id)
+  }
+  const result = groupConnectionEnvironment(app, connections, answers)
+  if ("problem" in result) return result
+  return {
+    peers,
+    runs: app.runs,
+    environment: { ...app.environment, ...result.environment },
+  }
 }

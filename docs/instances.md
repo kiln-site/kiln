@@ -186,10 +186,24 @@ removing its Relay, takes it out of its group.
 A Brick or a person makes one:
 
 - Installing a group Brick (`createInstanceGroupFor`) makes its databases,
-  then its Apps connected to them, each with the variables the Brick's
-  `connect` gives it for reaching a database, and keeps them as a group. It
-  takes the permission making each member alone does. A member that can't
-  be made ends it; what was made before it stays, in the group.
+  then its Apps, keeping them as a group. Each member requires the same
+  permissions as a standalone install. If creation fails, the members
+  already made stay in the group.
+- A group can reference App Bricks from its own catalog. It inherits their
+  files and inputs. A missing or invalid App reference prevents the entire
+  catalog snapshot from loading. Validate references before publishing.
+  A Compose member's `connect` variables can supply an
+  address that a standalone install asks for. A connection to a peer App
+  joins **the peer's entire network**. The private TCP port supplies its
+  address, without limiting which ports can be reached. Trust all services
+  sharing that network. Hearth records these connections at install.
+  Detaching the Brick or moving the App between groups preserves them.
+  Use distinct Compose service names across connected Apps to avoid
+  ambiguous DNS aliases on shared networks. If a peer
+  is deleted, redeploying skips its missing network and warns in the log.
+  Recreating a peer gives it a new ID. Existing consumers cannot take a
+  group revision that changes their grants. Reinstall the group to connect
+  its members to the new peer.
 - A person makes one from instances that already exist, on Groups, on
   Instances, on a member's Info page, or with `kiln group create`
   (`apps/web/src/server/instance-group-change.server.ts`). They can add

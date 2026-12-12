@@ -1697,6 +1697,7 @@ const asSent = (plan: DeployPlan) =>
       ...(app.brick && {
         brick: { revision: app.brick.revision, source: app.brick.source },
       }),
+      ...(app.peers ? { peers: app.peers } : {}),
       config: app.config,
     }
     if (plan.token === null || payload.github === undefined) return payload

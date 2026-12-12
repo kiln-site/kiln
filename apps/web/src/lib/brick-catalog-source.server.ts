@@ -12,6 +12,7 @@ import {
   brickRecipeSchema,
   parseYaml,
   readBrickRecipe,
+  resolveGroupApps,
   relayCatalogSchema,
   resolveKilnGitRepository,
   validateBrickIconSvg,
@@ -146,7 +147,9 @@ export async function loadBrickCatalogSource(
     }
   )
   // Every kind: whatever lists them for one kind asks for that kind.
-  const bricks = loadedBricks
+  const bricks = loadedBricks.map((brick) =>
+    resolveGroupApps(brick, loadedBricks)
+  )
   const ids = new Set<string>()
   for (const brick of bricks) {
     if (ids.has(brick.metadata.id)) {

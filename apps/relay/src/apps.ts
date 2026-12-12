@@ -2185,6 +2185,7 @@ export class AppDriver {
             brick: input.brick,
             commit: deployment.commit,
             databases,
+            peers: await this.#connectablePeers(input, deployment),
             deploymentId: deployment.id,
             kept,
             mounts,
@@ -2612,6 +2613,7 @@ export class AppDriver {
       brick: RelayDeployApp["brick"]
       commit: string | null
       databases: ReadonlyArray<string>
+      peers: ReadonlyArray<string>
       deferAliases: boolean
       deploymentId: string
       /** The Kiln volume each key the file declares is kept on. */
@@ -2628,9 +2630,9 @@ export class AppDriver {
       }>
     }
   ): ComposeProject {
-    // Databases and the Traefik edge, joined under the service's alias.
     const joined = [
       ...options.databases,
+      ...options.peers,
       ...(options.routes.network ? [options.routes.network] : []),
     ]
     // A path in the data directory or checkout, as Docker on the host sees
@@ -2785,6 +2787,26 @@ export class AppDriver {
       },
       services,
     }
+  }
+
+  // Deleting a group member removes its network. Compose refuses the
+  // entire project if even one declared external network is missing.
+  async #connectablePeers(
+    input: RelayDeployApp,
+    deployment: Deployment
+  ): Promise<Array<string>> {
+    if (!input.peers?.length) return []
+    const available = new Set(await this.#networks(deployment.abort.signal))
+    return input.peers.flatMap((id) => {
+      if (available.has(id)) return [this.#networkName(id)]
+      this.#log(
+        input.appId,
+        deployment,
+        `App ${id} has no network. Skipping this connection until the next deployment.`,
+        "warn"
+      )
+      return []
+    })
   }
 
   // The networks of the databases the app is connected to that exist,

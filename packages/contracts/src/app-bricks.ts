@@ -155,7 +155,9 @@ function portsProblem(
   let web = false
   for (const port of ports) {
     if (exposed(port) === "private") {
-      return "Kiln doesn't run an App Brick's private ports yet"
+      if (type === "compose" && !port.service)
+        return "A private Compose port needs a service"
+      continue
     }
     if (exposed(port) === "http") {
       if (web) return "Kiln gives an App Brick one web port for now"
@@ -338,6 +340,7 @@ export function appBrickDeploy(
   let web: { web: AppBrickWeb } | Record<string, never> = {}
   const published: Array<AppBrickPublishedPort> = []
   for (const port of deploy.ports ?? []) {
+    if (exposed(port) === "private") continue
     const answered =
       typeof port.port === "number"
         ? port.port

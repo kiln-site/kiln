@@ -946,6 +946,10 @@
                       }
                     ]
                   },
+                  "kind": {
+                    "type": "string",
+                    "const": "app"
+                  },
                   "inputs": {
                     "type": "object",
                     "propertyNames": {

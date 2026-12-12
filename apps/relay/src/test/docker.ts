@@ -647,6 +647,15 @@ export class FakeDocker {
         }
       >
     }
+    for (const network of Object.values(definition.networks ?? {})) {
+      if (
+        network?.external &&
+        network.name &&
+        !this.networks.has(network.name)
+      ) {
+        throw new Error(`External network ${network.name} not found`)
+      }
+    }
     for (const container of this.containers.values()) {
       if (container.labels["com.docker.compose.project"] === project) {
         this.containers.delete(container.id)

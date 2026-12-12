@@ -1294,6 +1294,8 @@ export const relayInstalledBrickSchema = z.object({
 
 export const relayDeployAppSchema = z
   .object({
+    /** Private App networks granted by Hearth when installing a group. */
+    peers: z.array(instanceIdSchema).max(15).optional(),
     appId: appIdSchema,
     // The Brick its configuration was made from, for an App that follows
     // one. The Relay keeps it on the containers it deploys, to say which
