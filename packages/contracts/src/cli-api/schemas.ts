@@ -362,6 +362,23 @@ const BrickFields = {
 // The group it is in, or null for none.
 const GroupRef = Schema.NullOr(Schema.Struct({ id: InstanceId, name: Name }))
 
+// The successful deployment still present on the Relay, even while its
+// replacement is being built. A local Docker image ID isn't a registry digest.
+const DeployedApp = Schema.NullOr(
+  Schema.Struct({
+    commitSha: Schema.NullOr(Schema.String),
+    images: Schema.Array(
+      Schema.Struct({
+        service: Schema.String,
+        running: Schema.Boolean,
+        image: Schema.NullOr(Schema.String),
+        imageId: Schema.NullOr(Schema.String),
+        imageDigest: Schema.NullOr(Schema.String),
+      })
+    ),
+  })
+)
+
 /** One instance, by its kind. */
 export const CliInstanceInfo = Schema.Union([
   Schema.Struct({
@@ -400,8 +417,10 @@ export const CliInstanceInfo = Schema.Union([
     state: State,
     group: GroupRef,
     createdAt: Timestamp,
+    deployed: DeployedApp,
     deployment: Schema.NullOr(
       Schema.Struct({
+        commitSha: Schema.NullOr(Schema.String),
         state: Schema.String,
         startedAt: Timestamp,
         finishedAt: Schema.NullOr(Timestamp),
@@ -1214,6 +1233,7 @@ export const CliAppPort = Schema.Struct({
  * is. A setting its Brick or its Kiln file holds is changed there.
  */
 export const CliAppConfig = Schema.Struct({
+  deployed: DeployedApp,
   sourceType: Schema.Literals(["image", "dockerfile", "compose", "github"]),
   // The repository it deploys from; null unless it runs one.
   source: Schema.NullOr(CliAppSource),

@@ -12,6 +12,7 @@ import {
 import { Effect } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
+import { insertAppDeploymentEffect } from "@/effect/app-deployments"
 import { InstanceDirectory } from "@/effect/instance-ids"
 import { createAppRecordEffect } from "@/effect/managed-apps"
 import { RelayUnavailableError } from "@/effect/errors"
@@ -101,6 +102,8 @@ const app = relayAppSchema.parse({
       exitCode: null,
       id: "app-container-9c1d",
       image: "site:latest",
+      imageId: null,
+      imageReference: "site:latest",
       labels: {},
       limits: {},
       mounts: [],
@@ -123,6 +126,7 @@ const app = relayAppSchema.parse({
   savedDatabaseIds: [],
   status: "running",
 })
+let listedApp = app
 const database = relayManagedDatabaseSchema.parse({
   containerId: "db-container-4e2b",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -306,6 +310,7 @@ const verified = { emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)) }
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  listedApp = app
   for (const id of Object.keys(listedGateways)) delete listedGateways[id]
   databaseMembers.length = 0
   yield* insertRelay(relayId, { enabled: 1, name: "Relay" })
@@ -327,6 +332,7 @@ const seed = Effect.gen(function* () {
   yield* createAppRecordEffect({
     appId,
     createdBy: "owner",
+    deploys: { sourceType: "image", image: "site:next" },
     name: "Site",
     relayId,
   })
@@ -387,7 +393,7 @@ const seed = Effect.gen(function* () {
           view,
           observedState: "running",
           ...(operation === "app.list"
-            ? { app }
+            ? { app: listedApp }
             : { database: { ...database, members: databaseMembers } }),
         }))
       }
@@ -531,6 +537,179 @@ describeMysql("what the CLI API lets a caller read", () => {
           assert.strictEqual(reader.status, 200, reader.text)
           assert.strictEqual(reader.body?.domains, null)
           assert.notInclude(reader.text, "map.example.test")
+        })
+    )
+
+    it.effect(
+      "keeps the deployed build distinct from a failed replacement and the next configuration",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          yield* grant("relay-reader", { id: relayId, type: "relay" }, [
+            "app.read",
+          ])
+          const token = tokens["relay-reader"]
+          const commitSha = "a".repeat(40)
+          const attempted = "b".repeat(40)
+          const imageId = `sha256:${"c".repeat(64)}`
+          const relayDeploymentId = "20261212093000"
+          const image = `kiln-app-${appId}:${relayDeploymentId}`
+          const startedAt = "2026-12-12T09:30:00.000Z"
+          yield* insertAppDeploymentEffect({
+            appId,
+            relayId,
+            relayDeploymentId,
+            startedAt,
+            commitSha,
+            id: randomUUID(),
+            status: "succeeded",
+            trigger: "manual",
+            triggeredBy: null,
+            branch: "main",
+            repository: "owner/site",
+            sourceType: "github",
+            commitAuthor: null,
+            commitMessage: "token-never-shown",
+            error: null,
+            finishedAt: "2026-12-12T09:31:00.000Z",
+            imageDigest: null,
+            rolling: false,
+          })
+          const container = {
+            ...app.containers[0]!,
+            service: "app",
+            imageReference: image,
+            imageId,
+            labels: {
+              "kiln.app.deployment": relayDeploymentId,
+              "kiln.app.commit": commitSha,
+              other: "hunter2",
+            },
+          }
+          listedApp = {
+            ...app,
+            containers: [container],
+            deployment: {
+              id: "20261212094000",
+              commit: attempted,
+              state: "failed",
+              sourceType: "github",
+              error: "token-never-shown",
+              rolling: true,
+              startedAt: "2026-12-12T09:40:00.000Z",
+              finishedAt: "2026-12-12T09:41:00.000Z",
+            },
+          }
+          const path = `/instances/${appId}`
+          const info = yield* askCliApi(path, { token })
+          const config = yield* askCliApi(`${path}/config`, { token })
+          for (const answer of [info, config]) {
+            assert.strictEqual(answer.status, 200, answer.text)
+            assert.deepStrictEqual(answer.body?.deployed, {
+              commitSha,
+              images: [
+                {
+                  service: "app",
+                  running: true,
+                  image,
+                  imageId,
+                  imageDigest: null,
+                },
+              ],
+            })
+            for (const secret of secrets) assert.notInclude(answer.text, secret)
+          }
+          assert.include(info.body?.deployment, {
+            state: "failed",
+            commitSha: attempted,
+          })
+          assert.strictEqual(config.body?.image, "site:next")
+
+          // A failed deployment can leave a container behind for its logs.
+          const replacement = {
+            ...container,
+            imageReference: "site:replacement",
+            labels: { "kiln.app.deployment": "20261212094000" },
+          }
+          listedApp.containers = [replacement]
+          assert.isNull((yield* askCliApi(path, { token })).body?.deployed)
+
+          // Both containers can run while the new one is being checked.
+          listedApp.containers = [replacement, container]
+          listedApp.deployment = {
+            ...listedApp.deployment!,
+            state: "running",
+            finishedAt: null,
+            error: null,
+          }
+          const rolling = yield* askCliApi(path, { token })
+          assert.deepStrictEqual(rolling.body?.deployed, info.body?.deployed)
+          assert.strictEqual(
+            (yield* askCliApi(`${path}/config`, { token: tokens.outsider }))
+              .status,
+            404
+          )
+        })
+    )
+
+    it.effect(
+      "only reports pinned manifest digests and safe image references",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const imageDigest = `sha256:${"d".repeat(64)}`
+          const image = `registry.test:5000/site@${imageDigest}`
+          const id = "20261212094000"
+          const container = {
+            ...app.containers[0]!,
+            labels: { "kiln.app.deployment": id },
+          }
+          listedApp = {
+            ...app,
+            deployment: {
+              id,
+              commit: null,
+              state: "succeeded",
+              sourceType: "compose",
+              error: null,
+              rolling: false,
+              startedAt: "2026-12-12T09:40:00.000Z",
+              finishedAt: "2026-12-12T09:41:00.000Z",
+            },
+            containers: [
+              { ...container, imageReference: image },
+              {
+                ...container,
+                service: "worker",
+                imageReference: "user:hunter2@registry.test/site",
+                imageId: "token-never-shown",
+              },
+            ],
+          }
+          const answer = yield* askCliApi(`/instances/${appId}/config`, {
+            token: tokens.admin,
+          })
+          assert.strictEqual(answer.status, 200, answer.text)
+          assert.deepStrictEqual(answer.body?.deployed, {
+            commitSha: null,
+            images: [
+              {
+                service: "web",
+                running: true,
+                image,
+                imageId: null,
+                imageDigest,
+              },
+              {
+                service: "worker",
+                running: true,
+                image: null,
+                imageId: null,
+                imageDigest: null,
+              },
+            ],
+          })
+          for (const secret of secrets) assert.notInclude(answer.text, secret)
         })
     )
 

@@ -1,10 +1,14 @@
 import {
   formatRelayInstanceStateReason,
+  gitCommitShaSchema,
   httpsBrickSource,
+  imageDigestSchema,
   instanceKind,
   instancePagePath,
+  securityImageIdSchema,
   type InstanceInventoryRequest,
   type InstanceInventoryResult,
+  type RelayApp,
   type RelayManagedDatabase,
   type ResourceKind,
 } from "@workspace/contracts"
@@ -12,6 +16,7 @@ import { logException } from "@workspace/telemetry"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
+import { latestSuccessfulAppDeploymentEffect } from "@/effect/app-deployments"
 import { Database } from "@/effect/database"
 import {
   PermissionDeniedError,
@@ -91,12 +96,66 @@ export const observeApp = (
     Effect.map((results) => {
       const detail = results.get(`app:${app.id}`)
       const relayApp =
-        detail && "value" in detail && detail.value.kind === "app"
+        detail &&
+        "value" in detail &&
+        detail.value.kind === "app" &&
+        detail.value.view === "detail" &&
+        detail.value.data?.id === app.id
           ? detail.value.data
           : null
       return { detail, relayApp }
     })
   )
+
+// Neither URL credentials nor arbitrary text belong in a CLI image reference.
+// Only a digest can follow @, and only an explicit pin identifies a manifest.
+export function cliAppImage(reference: string) {
+  const [name, pin, extra] = reference.split("@")
+  if (
+    !name ||
+    !/^[a-zA-Z0-9][\w.:-]*(?:\/[\w.:-]+)*$/u.test(name) ||
+    extra !== undefined
+  )
+    return null
+  if (pin === undefined) return { image: reference, imageDigest: null }
+  const digest = imageDigestSchema.safeParse(pin)
+  return digest.success ? { image: reference, imageDigest: digest.data } : null
+}
+
+// The newest containers can still be undergoing health checks. Match the
+// successful deployment by its ID on this Relay, including after a rollback.
+export const deployedApp = Effect.fnUntraced(function* (
+  relayApp: RelayApp | null,
+  relayId: string
+) {
+  if (!relayApp?.containers.length) return null
+  const latest = relayApp.deployment
+  let id: string
+  let commitSha: string | null
+  if (latest?.state === "succeeded") {
+    id = latest.id
+    commitSha = latest.commit
+  } else {
+    const succeeded = yield* latestSuccessfulAppDeploymentEffect(relayApp.id)
+    if (
+      succeeded?.relayId !== relayId ||
+      !succeeded.relayDeploymentId ||
+      succeeded.relayDeploymentId === latest?.id
+    )
+      return null
+    id = succeeded.relayDeploymentId
+    commitSha = gitCommitShaSchema.safeParse(succeeded.commitSha).data ?? null
+  }
+  const images = relayApp.containers
+    .filter(({ labels }) => labels["kiln.app.deployment"] === id)
+    .map(({ service, running, imageReference, imageId }) => ({
+      service,
+      running,
+      imageId: securityImageIdSchema.safeParse(imageId).data ?? null,
+      ...(cliAppImage(imageReference) ?? { image: null, imageDigest: null }),
+    }))
+  return images.length ? { commitSha, images } : null
+})
 
 // What it is doing, or null when its Relay is away or didn't say.
 const stateOf = (result: InstanceInventoryResult | undefined) =>
@@ -430,22 +489,24 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         state: stateOf(detail),
         createdAt: app.createdAt,
         group,
-        deployment:
-          relayApp && "deployment" in relayApp && relayApp.deployment
-            ? {
-                state: relayApp.deployment.state,
-                startedAt: relayApp.deployment.startedAt,
-                finishedAt: relayApp.deployment.finishedAt,
-              }
-            : null,
-        containers:
-          relayApp && "containers" in relayApp
-            ? {
-                total: relayApp.containers.length,
-                running: relayApp.containers.filter(({ running }) => running)
-                  .length,
-              }
-            : null,
+        deployed: options.details
+          ? yield* deployedApp(relayApp, app.relayId)
+          : null,
+        deployment: relayApp?.deployment
+          ? {
+              commitSha: relayApp.deployment.commit,
+              state: relayApp.deployment.state,
+              startedAt: relayApp.deployment.startedAt,
+              finishedAt: relayApp.deployment.finishedAt,
+            }
+          : null,
+        containers: relayApp
+          ? {
+              total: relayApp.containers.length,
+              running: relayApp.containers.filter(({ running }) => running)
+                .length,
+            }
+          : null,
         source,
         volumes,
         serviceLimits,

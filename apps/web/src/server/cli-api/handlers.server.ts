@@ -164,7 +164,9 @@ import {
   type InstanceGroupView,
 } from "@/server/instance-group-change.server"
 import {
+  cliAppImage,
   databaseConnections,
+  deployedApp,
   locateReadableInstance,
   observeApp,
   readDatabaseConnections,
@@ -1052,38 +1054,60 @@ type AppConfigRead = Awaited<ReturnType<typeof getAppConfigHandler>>
 
 // And its repository, and whether it runs a Compose file, its own or its
 // repository's, which says its services' commands, checks and ports itself.
-const appConfigShown = (app: { appId: string; relayId: string }) =>
-  Effect.flatMap(person, (user) =>
-    promiseEffect(async () => {
-      const read = await getAppConfigHandler(user, app)
-      const source =
-        read.config.sourceType === "github"
-          ? await readAppGitHubSource(user, app)
-          : null
-      return {
-        ...read,
-        source,
-        runsCompose:
-          read.config.sourceType === "compose" || source?.build === "compose",
-      }
-    })
+const appConfigShown = Effect.fnUntraced(function* (app: {
+  appId: string
+  relayId: string
+}) {
+  const user = yield* person
+  const [{ read, source }, deployed] = yield* Effect.all(
+    [
+      promiseEffect(async () => {
+        const read = await getAppConfigHandler(user, app)
+        const source =
+          read.config.sourceType === "github"
+            ? await readAppGitHubSource(user, app)
+            : null
+        return { read, source }
+      }),
+      // The saved configuration stays readable when the Relay can't answer.
+      observeApp(user, { id: app.appId, relayId: app.relayId }).pipe(
+        Effect.flatMap(({ relayApp }) => deployedApp(relayApp, app.relayId)),
+        Effect.timeout("5 seconds"),
+        Effect.tapError((cause) =>
+          Effect.logWarning("An App's deployment couldn't be read", cause)
+        ),
+        Effect.orElseSucceed(() => null)
+      ),
+    ],
+    { concurrency: 2 }
   )
+  return {
+    ...read,
+    deployed,
+    source,
+    runsCompose:
+      read.config.sourceType === "compose" || source?.build === "compose",
+  }
+})
 
 // What it runs, without its environment or the files it mounts, and of its
 // Compose file and Dockerfile only how long each is.
 const appConfigAnswer = ({
   brick,
   config,
+  deployed,
   kilnFile,
   runsCompose,
   source,
 }: AppConfigRead & {
+  deployed: CliAppConfig["deployed"]
   runsCompose: boolean
   source: CliAppConfig["source"]
 }): CliAppConfig => ({
+  deployed,
   sourceType: config.sourceType,
   source,
-  image: config.image,
+  image: cliAppImage(config.image)?.image ?? "",
   command: config.command,
   healthCheck: config.healthcheck?.command ?? null,
   ports: config.ports.map(({ containerPort, hostPort, protocol }) => ({

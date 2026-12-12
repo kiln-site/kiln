@@ -1211,6 +1211,10 @@ export const relayAppContainerSchema = z.object({
   exposedPorts: z.array(z.number().int().min(1).max(65_535)).default([]),
   id: z.string().min(1),
   image: z.string(),
+  // Docker's local image ID and the reference used to create the container.
+  // The display image above can instead be the tag Kiln resolved at deploy.
+  imageId: z.string().nullable(),
+  imageReference: z.string(),
   labels: z.record(z.string(), z.string()),
   // The memory and CPU it runs with.
   limits: observedResourceLimitsSchema,

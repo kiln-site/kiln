@@ -21,7 +21,7 @@ import { commandError, usageError } from "../errors.js"
 import { readText } from "../inputs.js"
 import { answer, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
-import { sourceLines } from "./instances.js"
+import { deployedLines, sourceLines } from "./instances.js"
 
 // What only an App has: its environment, what it runs and how, the
 // repository it deploys from, and the Kiln file it may follow. Each change
@@ -366,9 +366,10 @@ function kilnFileLine(kilnFile: NonNullable<CliAppConfig["kilnFile"]>): string {
 }
 
 const configLines = (config: CliAppConfig) => [
-  `Runs: ${sourceTypes[config.sourceType]}`,
+  ...deployedLines(config.deployed),
+  `Configured to deploy: ${sourceTypes[config.sourceType]}`,
   ...(config.source ? sourceLines(config.source) : []),
-  `Image: ${config.image || "-"}`,
+  `Saved image: ${config.image || "-"}`,
   `Start command: ${config.command || "the image's own"}`,
   `Health check: ${config.healthCheck ?? "the image's own, if any"}`,
   `Ports: ${
@@ -571,7 +572,7 @@ export const config = Command.make(
 ).pipe(
   Command.withShortDescription("Show or change what an App runs and how"),
   Command.withDescription(
-    "Show what an App runs and how, or change it. With no flags it shows its configuration: what it deploys, its image, start command, health check and published ports, and how long its saved Compose file and Dockerfile are; never its environment (`kiln app env`) or the files it mounts. Its ports are changed with `kiln ports`. --image, --compose and --dockerfile each make it run that, keeping the others saved. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
+    "Show the deployed commit and images alongside the App's saved configuration, or change its configuration. This includes its source, saved image, start command, health check, published ports and the lengths of its saved Compose file and Dockerfile. It omits environment variables (`kiln app env`) and mounted files. Change ports with `kiln ports`. --image, --compose and --dockerfile each make it run that, keeping the others saved. A setting its Brick or its Kiln file sets is refused, saying where to change it. Changes take effect when it next deploys."
   ),
   Command.withExamples([
     {

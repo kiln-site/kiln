@@ -224,6 +224,8 @@ function appOf(relayId: string, id: string) {
             exitCode: null,
             id: `container-${relayId}`,
             image: "nginx",
+            imageId: null,
+            imageReference: "nginx",
             labels: {
               "kiln.app.image": "nginx:alpine",
               ...(app.deployed.digest
