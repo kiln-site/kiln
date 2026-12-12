@@ -130,6 +130,10 @@
               "secret"
             ]
           },
+          "destination": {
+            "type": "string",
+            "const": "s3"
+          },
           "help": {
             "type": "string",
             "minLength": 1,
@@ -313,6 +317,10 @@
                 "maxLength": 256,
                 "pattern": "^\\/"
               }
+            },
+            "destination": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,47}$"
             },
             "env": {
               "type": "object",
@@ -521,6 +529,10 @@
                 "pattern": "^\\/"
               }
             },
+            "destination": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,47}$"
+            },
             "env": {
               "type": "object",
               "propertyNames": {
@@ -680,6 +692,10 @@
             "service": {
               "type": "string",
               "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            },
+            "destination": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,47}$"
             },
             "env": {
               "type": "object",
@@ -1059,6 +1075,10 @@
                               "pattern": "^\\/"
                             }
                           },
+                          "destination": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9_]{0,47}$"
+                          },
                           "env": {
                             "type": "object",
                             "propertyNames": {
@@ -1266,6 +1286,10 @@
                               "pattern": "^\\/"
                             }
                           },
+                          "destination": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9_]{0,47}$"
+                          },
                           "env": {
                             "type": "object",
                             "propertyNames": {
@@ -1425,6 +1449,10 @@
                           "service": {
                             "type": "string",
                             "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                          },
+                          "destination": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9_]{0,47}$"
                           },
                           "env": {
                             "type": "object",

@@ -1,3 +1,4 @@
+import { isInstanceId } from "./instance-id.js"
 import {
   brickAnswers,
   brickAnswersProblem,
@@ -47,6 +48,8 @@ export type AppBrickDeploy = (
       path: string
     }
 ) & {
+  /** A connection explicitly picked by the installer, resolved only by Hearth. */
+  destination?: { kind: "s3"; id: string }
   /**
    * The variables the Brick sets, each with its template filled in. They
    * are how an answer reaches a file the Brick carries: a Compose file
@@ -226,7 +229,7 @@ export function appBrickProblem(recipe: BrickRecipe): string | null {
     return "This isn't an App Brick"
   }
   const unrun = Object.keys(deploy).find(
-    (part) => !deployed[deploy.type].includes(part)
+    (part) => part !== "destination" && !deployed[deploy.type].includes(part)
   )
   if (unrun !== undefined) {
     return `Kiln doesn't run an App Brick's ${unrun} yet`
@@ -394,6 +397,18 @@ export function appBrickDeploy(
             ? String(answers[name])
             : undefined
     )
+  const storage = inputs.find((input) => input.key === deploy.destination)
+  const id = storage && given[storage.key]
+  if (
+    deploy.destination &&
+    (!storage?.destination || typeof id !== "string" || !isInstanceId(id))
+  ) {
+    return { problem: "Select an App destination" }
+  }
+  const destination =
+    storage?.destination && typeof id === "string"
+      ? { destination: { kind: storage.destination, id } }
+      : {}
   const environment: Record<string, string> = {}
   for (const [name, template] of Object.entries(deploy.env ?? {})) {
     const value = filled(template)
@@ -413,6 +428,7 @@ export function appBrickDeploy(
       deploy.type === "compose" ? deploy.compose : deploy.dockerfile
     return {
       deploy: {
+        ...destination,
         ...(content === undefined ? {} : { content }),
         environment,
         path: deploy.path ?? "",
@@ -434,6 +450,7 @@ export function appBrickDeploy(
   }
   return {
     deploy: {
+      ...destination,
       environment,
       image,
       type: "image",

@@ -1,6 +1,7 @@
 import {
   appBrickDeploy,
   appBrickProblem,
+  type AppBrickDeploy,
   type AppBrickPublishedPort,
   type AppBrickWeb,
 } from "./app-bricks.js"
@@ -39,6 +40,7 @@ export interface GroupBrickDatabase {
 
 /** An App a group makes, written in the group. */
 export interface GroupBrickApp {
+  destination?: AppBrickDeploy["destination"]
   /** The members it reaches, and the variables it gets for each. */
   connect: Readonly<Record<string, Readonly<Record<string, string>>>>
   /** The variables its recipe sets itself, each with its template filled. */
@@ -182,9 +184,12 @@ export function groupBrickInstall(
     const { deploy } = installed
     // `groupBrickProblem` refused a member whose file is in a source.
     if (deploy.type !== "image" && deploy.content === undefined) {
-      return { problem: `Kiln installs ${key} from an image, or a file its recipe carries` }
+      return {
+        problem: `Kiln installs ${key} from an image, or a file its recipe carries`,
+      }
     }
     install.apps.push({
+      ...(deploy.destination ? { destination: deploy.destination } : {}),
       ...(installed.deploy.command === undefined
         ? {}
         : { command: installed.deploy.command }),

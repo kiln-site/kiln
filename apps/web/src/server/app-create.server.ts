@@ -23,6 +23,7 @@ import {
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { appDestinationConnection } from "@/effect/app-destinations"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -378,6 +379,7 @@ async function createAppHandler(
   // Compose file can bind the node's own files, and creating an App alone
   // opens and writes neither.
   if (
+    deploys.destination ||
     (deploys.ports?.length ?? 0) > 0 ||
     (deploys.type !== "image" && deploys.content !== undefined)
   ) {
@@ -405,6 +407,16 @@ async function createAppHandler(
       message: `An app named "${data.name}" already exists on ${relay.name}`,
     })
   }
+  const destination = deploys.destination
+    ? await runAppEffect(
+        "apps.destination",
+        appDestinationConnection(
+          user.id,
+          deploys.destination.id,
+          deploys.destination.kind
+        )
+      )
+    : undefined
   // The database comes first: one that can't be made leaves no App, and
   // the App's first deployment already has the variables it's connected by.
   if (data.database?.kind === "new" && databaseId !== null) {
@@ -427,9 +439,13 @@ async function createAppHandler(
       ? ""
       : appDatabaseEnvironment(await requiredCredential(relay.id, databaseId))
   // What its Brick sets goes in beside what reaches its database.
-  const environment = appEnvironmentWith(connected, [], deploys.environment)
+  const environment = appEnvironmentWith(connected, [], {
+    ...deploys.environment,
+    ...destination?.environment,
+  })
   const made = await provisionApp(caller, relay, {
     brick: follows,
+    destinationResource: destination?.resource,
     databaseIds: databaseId === null ? [] : [databaseId],
     deploys,
     environment,
@@ -464,6 +480,7 @@ export async function provisionApp(
   app: {
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord | undefined
+    destinationResource?: string | undefined
     /** Databases on its Relay it starts connected to. */
     databaseIds: ReadonlyArray<string>
     deploys: AppBrickDeploy
@@ -480,6 +497,7 @@ export async function provisionApp(
   const volumes = app.volumes ?? []
   return provisionConfiguredApp(caller, relay, {
     brick: app.brick,
+    destinationResource: app.destinationResource,
     databaseIds: app.databaseIds,
     deploys: {
       ...(app.deploys.type === "image"
@@ -524,6 +542,7 @@ export async function provisionConfiguredApp(
   relay: PersistedRelay,
   app: {
     brick?: AppBrickRecord | undefined
+    destinationResource?: string | undefined
     databaseIds: ReadonlyArray<string>
     deploys: NonNullable<AppRecordInput["deploys"]>
     environment: string | undefined
@@ -565,6 +584,7 @@ export async function provisionConfiguredApp(
     "apps.record.create",
     createAppRecordEffect({
       appId: id,
+      destinationResource: app.destinationResource,
       ...(app.brick ? { brick: app.brick } : {}),
       ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),
       createdBy: caller.user.id,

@@ -1,3 +1,4 @@
+import { AppDestinations } from "@/components/app/destinations"
 import * as React from "react"
 import {
   useInfiniteQuery,
@@ -2277,6 +2278,12 @@ export const BackupDestinationsPage = React.memo(
             </>
           )}
         </section>
+        {!editor && (
+          <AppDestinations
+            sources={storage}
+            privateNetwork={capabilities.canManageBackupStorage}
+          />
+        )}
         {deleteCandidate ? (
           <DeleteBackupStorageDialog
             destination={deleteCandidate}
