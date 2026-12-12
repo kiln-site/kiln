@@ -104,6 +104,7 @@ export interface FakeContainer {
     startedAt: string
     finishedAt: string
     health?: "healthy" | "starting" | "unhealthy"
+    healthLog?: Array<{ ExitCode: number; Output: string }>
   }
   /** Number of times Docker started this container after it was created. */
   starts: number
@@ -945,9 +946,9 @@ export class FakeDocker {
         Error: "",
         ExitCode: container.state.exitCode,
         FinishedAt: container.state.finishedAt,
-        ...(container.state.health
-          ? { Health: { Status: container.state.health } }
-          : {}),
+        Health: container.state.health
+          ? { Log: container.state.healthLog, Status: container.state.health }
+          : undefined,
         OOMKilled: container.state.oomKilled,
         Restarting: container.state.restarting,
         Running: container.state.running,
