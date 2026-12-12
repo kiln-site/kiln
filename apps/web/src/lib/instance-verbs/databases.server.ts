@@ -114,6 +114,14 @@ export const databases = {
       )
       const relay = yield* relayOf(target)
       const current = yield* databaseDetail(relay, target.id, asker.subject)
+      if (
+        current?.database?.provisioning ||
+        current?.observedState === "provisioning"
+      )
+        return yield* new InvalidRequestError({
+          message:
+            "Wait until the database is ready before changing its limits",
+        })
       if (!current?.database || current.database.id !== target.id)
         return yield* ResourceNotFoundError.make({
           message: "Database not found",

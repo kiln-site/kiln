@@ -442,15 +442,21 @@ describeMysql("what every instance can be asked to do", () => {
             yield* refusal(() => restoreFields(user, target, 51, 53, ["name"])),
             "InvalidRequestError"
           )
-          yield* Effect.promise(() =>
-            runOperationPromise(
-              instanceRename,
-              { id: appId, name: "New" },
-              as("configurer")
-            )
-          )
           const history = yield* Effect.promise(() => readHistory(user, target))
-          assert.strictEqual(history.revisions[1]?.source, "observed")
+          assert.strictEqual(history.revisions[0]?.source, "observed")
+          assert.strictEqual(history.revisions[0]?.from, null)
+          assert.strictEqual(history.revisions[0]?.version, 54)
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.name,
+            "Outside Hearth"
+          )
+          yield* Effect.promise(() =>
+            restoreFields(user, target, 51, 54, ["name"])
+          )
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.name,
+            "Site 51"
+          )
           yield* Effect.promise(() =>
             restoreFields(user, target, 54, 55, ["name"])
           )

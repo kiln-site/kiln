@@ -94,7 +94,7 @@ export const staleConfiguration = () =>
 // The section's write lane is already held. Persist the reversible part
 // before contacting a Relay. If a reply or confirmation was lost, reconcile
 // the proposal against the next authoritative read under this same lane.
-export const stageRevision = Effect.fn("Configuration.stage")(function* (
+const prepareRevision = Effect.fn("Configuration.prepare")(function* (
   asker: Asker,
   target: HistoryTarget,
   section: Section,
@@ -129,11 +129,7 @@ export const stageRevision = Effect.fn("Configuration.stage")(function* (
     )
     if (!landed) head--
   }
-  if (
-    restore &&
-    (restore.head !== head || differences(restore.expected, before).length)
-  )
-    return yield* staleConfiguration()
+  if (restore && restore.head !== head) return yield* staleConfiguration()
   const now = yield* Clock.currentTimeMillis
   const append = (previous: Fields, next: Fields, observed: boolean) => {
     const changes = differences(previous, next)
@@ -157,7 +153,7 @@ export const stageRevision = Effect.fn("Configuration.stage")(function* (
               ? "cli"
               : "web",
           now,
-          restore?.version ?? null,
+          observed ? null : (restore?.version ?? null),
           JSON.stringify(changes),
           (version - 1) % 50 === 0 ? JSON.stringify(previous) : null,
           observed ? 1 : 0,
@@ -167,14 +163,14 @@ export const stageRevision = Effect.fn("Configuration.stage")(function* (
   }
   // Changes made outside the tracked operations must be their own version.
   // Otherwise reverting the next edit could restore an unrelated older value.
-  if (head && !restore) {
-    const previous = yield* revisionAt(target, section, head)
-    yield* append(previous.fields, before, true)
+  if (head) {
+    const previous =
+      restore?.expected ?? (yield* revisionAt(target, section, head)).fields
+    const drift = yield* append(previous, before, true)
+    if (drift && restore) return yield* staleConfiguration()
   }
-  if (!(yield* append(before, after, false)))
-    return { changed: false, confirm: Effect.void }
   return {
-    changed: true,
+    insert: append(before, after, false),
     confirm: db
       .execute(
         "configuration.confirm",
@@ -183,6 +179,14 @@ export const stageRevision = Effect.fn("Configuration.stage")(function* (
       )
       .pipe(Effect.asVoid),
   }
+})
+
+export const stageRevision = Effect.fn("Configuration.stage")(function* (
+  ...args: Parameters<typeof prepareRevision>
+) {
+  const revision = yield* prepareRevision(...args)
+  const changed = yield* revision.insert
+  return { changed, confirm: changed ? revision.confirm : Effect.void }
 })
 
 // Hearth owns these names, so the name and its revision can commit together.
@@ -195,19 +199,22 @@ export const recordRename = Effect.fn("Configuration.rename")(function* (
   write: Effect.Effect<void, Error, Database>
 ) {
   const db = yield* Database
+  // Commit a detected external change even when a stale restore is refused.
+  // Only the new edit belongs in the rename transaction.
+  const revision = yield* prepareRevision(
+    asker,
+    target,
+    "name",
+    { name: previous },
+    { name },
+    restore
+  )
   return yield* db.transaction("configuration.rename", () =>
     Effect.gen(function* () {
-      const revision = yield* stageRevision(
-        asker,
-        target,
-        "name",
-        { name: previous },
-        { name },
-        restore
-      )
+      const changed = yield* revision.insert
       yield* write
-      yield* revision.confirm
-      return revision.changed
+      if (changed) yield* revision.confirm
+      return changed
     })
   )
 })

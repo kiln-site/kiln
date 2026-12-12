@@ -372,10 +372,33 @@ Hearth commits local App and database renames with their revisions. For a
 Relay write, Hearth stages the change under the operation lane and confirms it
 after success. The next save checks any unfinished proposal against the state it
 reads. Unconfirmed entries are hidden. If the current settings differ from the
-last confirmed version, an ordinary save records that difference separately
-without attributing it to the editor.
+last confirmed version, Hearth records the difference as an external change
+at the time it was detected. A restore that discovers this difference stops
+there so the person can review the new version and retry.
 
 A restore selects fields from a historical version. Hearth derives their values,
 checks the current version and live settings, then applies the change through
 the same authorized operation as an ordinary edit. A restore appends a revision.
 It keeps newer changes to other fields and leaves earlier versions available.
+
+Access to an instance includes its name and limits history, including the
+author and checkpoint names. Relay history takes audit or configuration access.
+Naming a checkpoint takes the same permission as editing that section.
+
+### Extending history
+
+A section defines its own field identities and maps them back to a validated
+operation. Each change has a path, a before value and an after value. For App
+limits, `web/cpuMillis` identifies the CPU limit for the service named `web`.
+A null value means there is no limit. A snapshot contains the same paths and
+values, so reading a version needs at most 50 changesets.
+
+For future sections, use a stable identity such as an App port's public port
+and protocol (`8080-tcp/containerPort`). A change of identity would remove
+the old entry and add a new one together. Only support partial restores where
+the existing operation can safely apply and validate the selection.
+
+For environments and startup variables, the only stored detail today is a
+count such as `{"fields":[],"variables":2}` in the audit event. Such an event
+has no restorable fields. Restoring secret values would require separately
+protected versioned secrets with explicit access and retention rules.

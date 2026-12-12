@@ -20,6 +20,7 @@ export const configurationSummary = z.strictObject({
       "sourceType",
       "environment",
       "brick",
+      "rebuild",
       "mounts",
       "ports",
     ])
@@ -36,6 +37,7 @@ const fieldNames = {
   sourceType: "source type",
   environment: "environment",
   brick: "Brick",
+  rebuild: "container rebuilt",
   mounts: "mounts",
   ports: "ports",
 }

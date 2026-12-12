@@ -52,7 +52,8 @@ export async function historyAccess(
     user,
     scope: { relayId, resourceId: id, resourceType: scopeType(kind) },
   })
-  if (kind === "relay") authorization.require("relay.configure")
+  if (kind === "relay" && !authorization.allows("relay.audit.read"))
+    authorization.require("relay.configure")
   return authorization.allows(
     section === "limits"
       ? "instance.limits.write"

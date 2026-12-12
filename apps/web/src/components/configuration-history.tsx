@@ -224,12 +224,13 @@ export function HistoryDialog({
                         </span>
                         <span className="type-meta text-muted-foreground">
                           {revision.source === "observed"
-                            ? "Detected"
+                            ? null
                             : revision.source === "cli"
                               ? "CLI"
                               : "Web"}
                         </span>
                         <time className="type-meta ml-auto text-muted-foreground">
+                          {revision.source === "observed" ? "Detected " : null}
                           {new Date(revision.at).toLocaleString(undefined, {
                             dateStyle: "medium",
                             timeStyle: "short",
@@ -409,6 +410,11 @@ function VersionPreview({
       })
     },
     onMutate: () => setSaving(true),
+    onError: () => {
+      void client.invalidateQueries({
+        queryKey: ["configuration-history", target],
+      })
+    },
     onSettled: () => setSaving(false),
     onSuccess: () => {
       const keys = [
@@ -503,7 +509,14 @@ function VersionPreview({
                   ? "The server will use these limits on its next restart."
                   : target.kind === "app"
                     ? "Removing a CPU or memory limit takes effect on the next deployment."
-                    : "The Relay will apply these limits to the database."}
+                    : changes.some(
+                          (c) =>
+                            paths.includes(c.path) &&
+                            c.path !== "diskBytes" &&
+                            c.after === null
+                        )
+                      ? "Removing a CPU or memory limit recreates the database container and can interrupt connections."
+                      : "The Relay will apply these limits to the database."}
               </p>
             ) : null}
           </>

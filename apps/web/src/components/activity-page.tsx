@@ -1612,6 +1612,7 @@ const ActivityAction = React.memo(function ActivityAction({
         <>
           <span className="md:hidden">
             {activityWhereName(entry)} · {entry.actor.name}
+            {revision ? ` · ${entry.label}` : null}
           </span>
           <span className="hidden md:inline">
             <span className="tracking-[0.06em] text-primary-ink uppercase">

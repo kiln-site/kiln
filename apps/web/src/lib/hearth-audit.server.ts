@@ -352,7 +352,7 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
       `INSERT INTO ${databaseTable("audit_event")}
          (id, occurred_at, finished_at, actor_kind, actor_user_id,
           actor_credential_id, action, target_kind, target_id, relay_id,
-          operation_id, outcome, error_code, activity,details)
+          operation_id, outcome, error_code, activity, details)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         randomUUID(),
@@ -453,7 +453,8 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
       `SELECT id, finished_at, actor_kind, actor_user_id,
               actor_credential_id, action, a.target_kind, a.target_id, a.relay_id,
               JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.configuration')) AS summary,
-              a.operation_id,r.version,r.section,r.restored_from,CAST(r.changes AS CHAR) AS changes
+              a.operation_id, r.version, r.section, r.restored_from,
+              CAST(r.changes AS CHAR) AS changes
          FROM ${databaseTable("audit_event")} a
          LEFT JOIN ${databaseTable("configuration_revision")} r ON r.operation_id=a.operation_id AND r.confirmed=1
         WHERE activity = 1 AND a.relay_id = ?

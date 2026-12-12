@@ -317,6 +317,8 @@ async function updateInstanceStartupHandler(
       ...new Set([...Object.keys(before), ...Object.keys(after)]),
     ].filter((key) => before[key] !== after[key]).length,
   }
+  if (!summary.fields.length && !summary.variables)
+    summary.fields.push("rebuild")
   return { ...(await instanceReplaced(relay, instance)), summary }
 }
 
