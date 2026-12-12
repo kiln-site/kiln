@@ -215,12 +215,14 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
 })
 
 function environmentSummary({
+  linkedCount,
   kilnFile,
   config,
   environmentHidden,
 }: {
   kilnFile: { environment: ReadonlyArray<string>; path: string } | null
   config: { environment: string }
+  linkedCount: number
   environmentHidden: boolean
 }) {
   const count = config.environment.split("\n").filter((line) => {
@@ -228,7 +230,7 @@ function environmentSummary({
     return trimmed && !trimmed.startsWith("#") && trimmed.includes("=")
   }).length
   return {
-    count,
+    count: count + linkedCount,
     environment: config.environment,
     // The variables its Kiln file set, which stay as they are.
     held:

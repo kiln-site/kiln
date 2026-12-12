@@ -48,6 +48,7 @@ import {
   saveVariable,
 } from "@/server/shared-values"
 import { updateManagedDatabaseNetwork } from "@/server/databases"
+import { queryKeys } from "@/lib/query-options"
 import { instanceInventoryQueryOptions } from "@/lib/instance-inventory"
 
 export const sharedValuesKey = ["shared-values"] as const
@@ -215,7 +216,12 @@ function Picker({
       await saveValueLink({
         data: { appId: target.id, relayId: target.relayId, source: ref, name },
       })
-      await client.invalidateQueries({ queryKey: sharedValuesKey })
+      await Promise.all([
+        client.invalidateQueries({ queryKey: sharedValuesKey }),
+        client.invalidateQueries({
+          queryKey: queryKeys.apps.config(target.relayId, target.id),
+        }),
+      ])
       showToast({
         type: "success",
         message: "Linked. Deploy to apply the new value.",
@@ -485,9 +491,17 @@ export function LinkedEnvironment({ target }: { target: Target }) {
                             type: "success",
                             message: "Unlinked. Deploy to apply.",
                           })
-                          return client.invalidateQueries({
-                            queryKey: sharedValuesKey,
-                          })
+                          return Promise.all([
+                            client.invalidateQueries({
+                              queryKey: sharedValuesKey,
+                            }),
+                            client.invalidateQueries({
+                              queryKey: queryKeys.apps.config(
+                                target.relayId,
+                                target.id
+                              ),
+                            }),
+                          ])
                         }),
                       fail
                     )

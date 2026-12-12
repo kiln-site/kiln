@@ -70,8 +70,10 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   const db = yield* Database
   const admin = isPlatformAdmin(user)
   const grants = admin ? [] : yield* listUserGrantsEffect(user.id)
-  const can: typeof grantsAllowPermission = (g, p, t) =>
-    admin || grantsAllowPermission(g, p, t)
+  const can = (
+    permission: Parameters<typeof grantsAllowPermission>[1],
+    target: Parameters<typeof grantsAllowPermission>[2]
+  ) => admin || grantsAllowPermission(grants, permission, target)
   const scopes: Array<ValueScope & { label: string }> = [
     { id: user.id, kind: "personal", label: "Personal" },
   ]
@@ -83,9 +85,9 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   const relays = yield* listPersistedRelaysEffect()
   const relayNames = new Map(relays.map((r) => [r.id, r.name]))
   for (const { id, name, hostname } of relays) {
-    if (can(grants, "relay.configure", { relayId: id }))
+    if (can("relay.configure", { relayId: id }))
       scopes.push({ id, kind: "relay", label: name })
-    if (!can(grants, "relay.read", { relayId: id })) continue
+    if (!can("relay.read", { relayId: id })) continue
     const address = relayConnectionSnapshot(id)?.relay?.publicHost
     sources.push({
       id,
@@ -154,8 +156,8 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   } of yield* listManagedDatabaseRecordsEffect()) {
     const target = { relayId, databaseId: id }
     if (
-      !can(grants, "database.read", target) ||
-      !can(grants, "database.credentials.read", target)
+      !can("database.read", target) ||
+      !can("database.credentials.read", target)
     )
       continue
     sources.push({
@@ -175,7 +177,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     publicHost,
     publicPort,
   } of yield* listInstanceDirectoryEffect()) {
-    if (!can(grants, "instance.read", { relayId, instanceId: id })) continue
+    if (!can("instance.read", { relayId, instanceId: id })) continue
     const info = {
       id,
       title: name,
@@ -196,8 +198,8 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   const apps = new Map<string, string>()
   const tunnels = yield* loadPrimaryTunnelNamesEffect("app")
   for (const { appId: id, relayId, name } of yield* listAppRecordsEffect()) {
-    if (can(grants, "app.manage", { relayId, appId: id })) apps.set(id, name)
-    if (!can(grants, "app.read", { relayId, appId: id })) continue
+    if (can("app.manage", { relayId, appId: id })) apps.set(id, name)
+    if (!can("app.read", { relayId, appId: id })) continue
     const address = tunnels.find((t) => t.instanceId === id)?.name
     output.set(id, { id, title: name, ...(address ? { address } : {}) })
     sources.push({

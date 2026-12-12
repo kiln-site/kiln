@@ -17,6 +17,7 @@ import type { RelayApp } from "@workspace/contracts"
 import { z } from "zod"
 
 import { detachAppBrickEffect } from "@/effect/managed-apps"
+import { appValueLinks } from "@/effect/value-links"
 import { runAppEffect } from "@/effect/runtime"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AccessPermission } from "@/lib/permissions"
@@ -113,9 +114,16 @@ export const getAppDirectory = createServerFn({ method: "GET" }).handler(
 // secrets, so only people who can change the app see them.
 export const getAppConfig = createServerFn({ method: "GET" })
   .validator(appInputSchema)
-  .handler(async ({ data }) =>
-    getAppConfigHandler(await requireEligibleResourceUser(), data)
-  )
+  .handler(async ({ data }) => {
+    const saved = await getAppConfigHandler(
+      await requireEligibleResourceUser(),
+      data
+    )
+    const links = saved.environmentHidden
+      ? []
+      : await runAppEffect("apps.config.links", appValueLinks(data.appId))
+    return { ...saved, linkedCount: links.filter((l) => !l.installed).length }
+  })
 
 // Who created the app, for its Info rail. Their email only for those who can
 // read the Relay's people.

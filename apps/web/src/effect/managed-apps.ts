@@ -659,13 +659,14 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
         const { databaseIds, peers, ...previous } =
           yield* decryptStoredConfig(row)
         const followed = yield* readAppKilnFile(row)
+        const previousBrick = yield* decryptBrick(row)
         const {
           brick,
           config,
           installedLinks,
           kilnFile = followed,
         } = yield* change({
-          brick: yield* decryptBrick(row),
+          brick: previousBrick,
           config: previous,
           kilnFile: followed,
         })
@@ -676,7 +677,9 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
             previous.environment,
             config.environment,
             installedLinks,
-            installedLinks ? followed?.environment : []
+            installedLinks
+              ? (followed?.environment ?? previousBrick?.environment)
+              : []
           )
         }
         const kept = yield* kilnFileText(kilnFile)
