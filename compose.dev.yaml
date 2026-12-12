@@ -197,12 +197,12 @@ services:
       CGO_ENABLED: "0"
       GOCACHE: /opt/kiln-tools/go-cache
     command:
-      - go
-      - build
-      - -trimpath
-      - -o
-      - /opt/kiln-tools/kiln-database-gate
-      - .
+      - sh
+      - -ec
+      - |
+        go build -trimpath -o /opt/kiln-tools/kiln-database-gate .
+        cd ../storage-gate
+        go build -trimpath -o /opt/kiln-tools/kiln-storage-gate .
     volumes:
       - .:/workspace:ro
       - relay-dev-tools:/opt/kiln-tools
