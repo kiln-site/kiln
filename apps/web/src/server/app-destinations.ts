@@ -9,6 +9,7 @@ import {
   listAppDestinations,
   addAppDestination,
   forgetAppDestination,
+  forgetAppStorage,
 } from "@/effect/app-destinations"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { Database } from "@/effect/database"
@@ -101,6 +102,23 @@ export const deleteAppDestination = createServerFn({ method: "POST" })
   .validator(z.strictObject({ id: instanceIdSchema }))
   .handler(async ({ data }) =>
     runOperationPromise(forgetDestination, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+const forgetStorage = operation<{ id: string }>()({
+  name: "appStorage.forget",
+  doing: "Forgetting unused App storage",
+  authorize: ({ user }) => signedIn(user),
+  locks: ({ context }) => [exclusive(`app-destinations:${context.id}`)],
+  run: ({ context, input }) => forgetAppStorage(context.id, input.id),
+  audit: ({ input }) => ({ id: input.id, kind: "app-storage" }),
+})
+
+export const forgetUnusedStorage = createServerFn({ method: "POST" })
+  .validator(z.strictObject({ id: z.string().regex(/^[a-f0-9]{32}$/u) }))
+  .handler(async ({ data }) =>
+    runOperationPromise(forgetStorage, data, {
       user: await requireEligibleResourceUser(),
     })
   )

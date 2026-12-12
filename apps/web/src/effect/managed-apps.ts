@@ -73,6 +73,7 @@ interface AppBrickRow extends RowDataPacket {
 
 interface AppConfigRow extends AppRow {
   holds_destination?: number
+  gateway_read_only?: number
   gateway_active?: number
   gateway_storage_id?: string | null
   /** Only where it was asked for. */
@@ -369,7 +370,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_config",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            kiln_file, gateway_storage_id,gateway_active,destination_resource IS NOT NULL AS holds_destination, created_by, created_at
+            kiln_file, gateway_storage_id,gateway_active,gateway_read_only,destination_resource IS NOT NULL AS holds_destination, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ?
       LIMIT 1`,
@@ -388,6 +389,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
     ...(row.gateway_storage_id && !row.gateway_active
       ? { storageInactive: true as const }
       : {}),
+    ...(row.gateway_read_only ? { storageReadOnly: true as const } : {}),
     ...(row.gateway_storage_id ? { storageGateway: true as const } : {}),
     ...(row.holds_destination ? { holdsDestination: true } : {}),
     brick: yield* decryptBrick(row),

@@ -143,7 +143,13 @@ Deleting an App keeps the remote objects and reserves their path against
 overlapping backups. Forgetting an unused connection removes the credential.
 Save another connection under the same account with the same endpoint,
 bucket and root to see the storage again. A [move](resource-migrations.md#apps)
-uses the same storage ID. Duplicating creates fresh storage.
+uses the same storage ID. Duplicating a writer creates fresh storage.
+Duplicating a reader keeps read-only access to the same objects.
+
+**Forget storage** removes an unused storage record and releases its path.
+It requires no attached Apps and no pending writer revocation. The objects
+stay in the bucket, but Kiln can no longer reattach them. Record the path
+before forgetting storage if you plan to manage those objects yourself.
 
 Endpoint aliases, other panels and
 manual installs can bypass the checks. Before removing a Relay, revoke its

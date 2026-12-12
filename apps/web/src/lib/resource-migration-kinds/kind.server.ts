@@ -86,6 +86,9 @@ export interface MigratedDescription {
   readonly running: boolean
   /** Why no copy can be made of it, when none can. */
   readonly unbuildable: string | null
+  readonly targetProblem?: (
+    relayId: string
+  ) => { message: string; remedy: string } | null
   /** The limits its copy takes unless it's given others; null without any. */
   readonly limits: ResourceLimits | null
   /**

@@ -66,7 +66,10 @@ export interface ResourceMigrationDestination {
   readonly id: string
   readonly name: string
   readonly nodeArch: string | null
-  readonly problems: ReadonlyArray<RelayTransferProblem>
+  readonly problems: ReadonlyArray<
+    | RelayTransferProblem
+    | { code: "destination"; relayId: string; message: string; remedy: string }
+  >
   /** What it can give the copy; null when it couldn't say. */
   readonly room: MigrationRelayRoom | null
   /** The schedules a move there leaves on the old one, as `schedules`. */
@@ -148,6 +151,7 @@ export async function previewResourceMigrationHandler(
     user,
     data
   )
+  if (description.unbuildable) throw new Error(description.unbuildable)
   const relays = (await listPersistedRelays()).filter((item) => item.enabled)
   // Asked once: the same for every Relay it could go to.
   const creates = destinationPermissions(kind, {
@@ -182,7 +186,7 @@ export async function previewResourceMigrationHandler(
       })
       if (!(await creates).every(there.allows)) return null
       const [problems, takenNames, space, staying] = await Promise.all([
-        transferProblems(relay, candidate, roots),
+        transferProblems(relay, candidate, roots, description),
         kind.takenNames(candidate, user.id),
         candidate.id === relay.id
           ? sourceRoom
@@ -353,9 +357,22 @@ export async function startResourceMigrationHandler(
     "resourceMigrations.start.roots",
     kind.sourceRoots(relay.id, data.id)
   )
-  const problems = await transferProblems(relay, destination, roots)
+  const problems = await transferProblems(
+    relay,
+    destination,
+    roots,
+    description
+  )
   if (problems.length) {
-    throw new Error(problems.map((problem) => problem.message).join(". "))
+    throw new Error(
+      problems
+        .map((problem) =>
+          problem.code === "destination"
+            ? problem.message + ". " + problem.remedy
+            : problem.message
+        )
+        .join(". ")
+    )
   }
   if ((await kind.takenNames(destination, user.id)).includes(data.name)) {
     throw new Error(
@@ -493,8 +510,12 @@ async function authorizeSource(
 async function transferProblems(
   source: PersistedRelay,
   destination: PersistedRelay,
-  roots: ReadonlyArray<string>
-): Promise<Array<RelayTransferProblem>> {
+  roots: ReadonlyArray<string>,
+  description: MigratedDescription
+): Promise<ResourceMigrationDestination["problems"]> {
+  const problem = description.targetProblem?.(destination.id)
+  if (problem)
+    return [{ code: "destination", relayId: destination.id, ...problem }]
   const found = await Promise.all(
     roots.map((rootId) =>
       runAppEffect(

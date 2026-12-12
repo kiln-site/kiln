@@ -22,7 +22,12 @@ import {
   loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
-import { storageForCopy, transferAppStorage } from "@/effect/app-destinations"
+import {
+  storageForCopy,
+  storageTargetProblem,
+  storageCopyTargets,
+  transferAppStorage,
+} from "@/effect/app-destinations"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
@@ -104,8 +109,21 @@ export const apps: MigratedKind = {
       relayApp(source, id, subject),
       appForCopy(source.id, id),
     ])
+    const targets =
+      subject && record?.storage_owner === subject
+        ? await runAppEffect(
+            "resourceMigrations.storageTargets",
+            storageCopyTargets(subject, { relayId: source.id, id })
+          )
+        : null
     return (
       app && {
+        ...(targets
+          ? {
+              targetProblem: (relayId: string) =>
+                targets.get(relayId) ? null : storageTargetProblem,
+            }
+          : {}),
         // One connected to a database would start without it: its copy's
         // connections are its owner's to make.
         deploys: !stopped(app) && app.savedDatabaseIds.length === 0,
@@ -119,7 +137,11 @@ export const apps: MigratedKind = {
           ? "Hearth has no record of this App to copy"
           : record.holds_destination
             ? separateStorage
-            : null,
+            : !record.gateway_active
+              ? storageMoved
+              : record.storage_owner && record.storage_owner !== subject
+                ? "Only the storage owner can move or duplicate this App."
+                : null,
         usedBytes: null,
         usedFrom: "running" as const,
       }
@@ -166,6 +188,7 @@ export const apps: MigratedKind = {
       return yield* fail(`${migration.source.name} is no longer on its Relay`)
     }
     if (record.holdsDestination) return yield* fail(separateStorage)
+    if (record.storageInactive) return yield* fail(storageMoved)
     const [github, carried] = yield* Effect.all(
       [
         loadAppGitHubSourceEffect(migration.source.id),
@@ -512,7 +535,9 @@ export const apps: MigratedKind = {
         ...(record.storageGateway
           ? [
               warns(
-                "The copy gets empty object storage and a new local key. Local volumes are still copied. Check their contents before deploying."
+                record.storageReadOnly
+                  ? "The copy gets a new local key with read-only access to the same object storage."
+                  : "The copy gets empty object storage and a new local key. Local volumes are still copied. Check their contents before deploying."
               ),
             ]
           : []),
@@ -718,16 +743,26 @@ const sourceVolumes = Effect.fnUntraced(function* (
   )
 })
 
+const storageMoved =
+  "This App’s storage has moved. Use the App that now holds it."
 const separateStorage =
   "This App has dedicated storage. Install a new App with a separate destination."
 
 async function appForCopy(relayId: string, id: string) {
   const { databasePool } = await import("@/lib/database")
   const [rows] = await databasePool.query<
-    Array<RowDataPacket & { name: string; holds_destination: number }>
+    Array<
+      RowDataPacket & {
+        name: string
+        holds_destination: number
+        gateway_active: number
+        storage_owner: string | null
+      }
+    >
   >(
-    `SELECT name, destination_resource IS NOT NULL AS holds_destination FROM ${databaseTable("app")}
-      WHERE relay_id = ? AND app_id = ? LIMIT 1`,
+    `SELECT a.name, a.destination_resource IS NOT NULL AS holds_destination,a.gateway_active,s.owner_id AS storage_owner
+      FROM ${databaseTable("app")} a LEFT JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+      WHERE a.relay_id = ? AND a.app_id = ? LIMIT 1`,
     [relayId, id]
   )
   return rows[0] ?? null

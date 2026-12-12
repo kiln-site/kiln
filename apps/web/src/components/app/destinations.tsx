@@ -17,6 +17,7 @@ import {
   getAppDestinations,
   createAppDestination,
   deleteAppDestination,
+  forgetUnusedStorage,
   updateAppDestination,
 } from "@/server/app-destinations"
 import { Link } from "@tanstack/react-router"
@@ -124,7 +125,7 @@ export function GatewayFields({
                         {s.pending
                           ? "Waiting for Relay"
                           : s.writer
-                            ? "Writer attached"
+                            ? "Writer " + (s.writerName ?? s.writer)
                             : "Read and write"}
                       </option>
                       {!input.requiresWrite && (
@@ -213,6 +214,17 @@ export function AppDestinations({
       showToast({
         type: "success",
         message: "Forgot the saved connection. Stored files are unchanged.",
+      })
+      return refresh()
+    },
+    onError: (e) => showToast({ message: e.message, type: "error" }),
+  })
+  const forgetStorage = useMutation({
+    mutationFn: (id: string) => forgetUnusedStorage({ data: { id } }),
+    onSuccess: () => {
+      showToast({
+        type: "success",
+        message: "Storage forgotten. Files remain in the bucket.",
       })
       return refresh()
     },
@@ -319,10 +331,30 @@ export function AppDestinations({
                     {s.pending
                       ? "Waiting for Relay"
                       : s.writer
-                        ? "Writer " + s.writer
+                        ? "Writer " +
+                          (s.writerName ? s.writerName + " · " : "") +
+                          s.writer
                         : "Available to reuse"}{" "}
                     · {s.readers} read-only
                     <code className="block text-muted-foreground">{s.id}</code>
+                    {!s.writer && !s.pending && !s.readers && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={forgetStorage.isPending}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Forget storage for ${s.name} (${s.id})? Files will stay in the bucket, but Kiln will release the path and you won't be able to reattach this storage. This can't be undone.`
+                            )
+                          )
+                            forgetStorage.mutate(s.id)
+                        }}
+                      >
+                        Forget storage
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>

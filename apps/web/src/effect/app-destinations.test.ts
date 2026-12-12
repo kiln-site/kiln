@@ -17,6 +17,7 @@ import {
   addAppDestination,
   appDestinationConnection,
   forgetAppDestination,
+  forgetAppStorage,
   listAppDestinations,
 } from "./app-destinations"
 
@@ -304,9 +305,22 @@ describeMysql("App destinations", () => {
           const allocation = first.grant.allocationId
           assert.notStrictEqual((yield* connect()).resource, first.resource)
           yield* Effect.flip(connect(allocation))
+          yield* Effect.flip(forgetAppStorage("owner", allocation))
           const reader = "b".repeat(12)
           const read = yield* connect(allocation, id, reader, true)
           yield* allocate(reader, read.grant)
+          const duplicate = yield* storageForCopy(
+            "owner",
+            { id: reader, relayId },
+            { id: "e".repeat(12), relayId },
+            false
+          )
+          assert.isTrue(duplicate.grant.readOnly)
+          assert.strictEqual(duplicate.resource, read.resource)
+          assert.notStrictEqual(
+            duplicate.environment.AWS_SECRET_ACCESS_KEY,
+            read.environment.AWS_SECRET_ACCESS_KEY
+          )
           const grants = (yield* storageSnapshot(relayId))!.grants
           assert.deepStrictEqual(
             grants.map((g) => g.readOnly),
@@ -319,6 +333,7 @@ describeMysql("App destinations", () => {
           yield* Effect.flip(connect(allocation))
           relay.online = true
           yield* syncRelayStorage(relayId)
+          yield* Effect.flip(forgetAppStorage("owner", allocation))
           const one = "c".repeat(12),
             two = "d".repeat(12)
           const a = yield* connect(allocation, id, one),
@@ -333,17 +348,24 @@ describeMysql("App destinations", () => {
             a.environment.AWS_SECRET_ACCESS_KEY,
             first.environment.AWS_SECRET_ACCESS_KEY
           )
+          relay.online = false
           yield* deleteAppRecordEffect(relayId, one)
           yield* deleteAppRecordEffect(relayId, reader)
+          yield* Effect.flip(forgetAppStorage("owner", allocation))
+          relay.online = true
+          yield* syncRelayStorage(relayId)
           yield* forgetAppDestination("owner", id)
           yield* addAppDestination("owner", other, {
             ...storage,
             name: "New key",
           })
-          assert.strictEqual(
-            (yield* connect(allocation, other)).resource,
-            first.resource
-          )
+          yield* forgetAppStorage("bob", allocation)
+          const stale = yield* connect(allocation, other)
+          assert.strictEqual(stale.resource, first.resource)
+          yield* forgetAppStorage("owner", allocation)
+          assert.isEmpty((yield* listAppDestinations("owner"))[0]!.allocations)
+          yield* Effect.flip(connect(allocation, other))
+          yield* Effect.flip(allocate(appId, stale.grant))
         })
     )
     it.effect(

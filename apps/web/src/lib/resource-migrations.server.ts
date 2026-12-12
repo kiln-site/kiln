@@ -1055,11 +1055,13 @@ const endMigrationEffect = (
       publishMigrationChange(row.requested_by)
       yield* discardTransfers(row)
       let restart = true
+      let removeCopy = row.step !== "finish"
       if (row.mode === "migrate" && kind.transferStorage) {
         const migration = migrationOf(row)
-        // Once finish begins the copy keeps what it was handed. Earlier,
-        // restore access before removing the copy or restarting the source.
-        if (row.step !== "finish") {
+        // A failed handoff can mean either the transaction failed or just
+        // that the Relay hasn't acknowledged it. Only remove the copy if
+        // the source actually regained ownership in Hearth.
+        if (removeCopy) {
           yield* kind
             .transferStorage(migration.destination, migration.source)
             .pipe(
@@ -1073,17 +1075,24 @@ const endMigrationEffect = (
                 })
               )
             )
-        } else {
-          const [inactive] = yield* database.queryRows<RowDataPacket>(
-            "migration_storage_moved",
-            `SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND gateway_active=0`,
-            [row.source_id]
+        }
+        const [source] = yield* database.queryRows<
+          RowDataPacket & { gateway_active: number }
+        >(
+          "migration_storage_moved",
+          `SELECT gateway_active FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?`,
+          [row.source_id, row.source_relay_id]
+        )
+        if (!source?.gateway_active) {
+          restart = false
+          removeCopy = false
+          cleanup.unshift(
+            `Kept ${row.destination_name} with its storage. The original App wasn't restarted.`
           )
-          restart = !inactive
         }
       }
       if (
-        row.step !== "finish" &&
+        removeCopy &&
         (yield* kind.recorded(row.destination_relay_id, row.destination_id))
       ) {
         const person = yield* currentActingUser(

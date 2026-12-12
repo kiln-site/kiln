@@ -88,15 +88,17 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
       resource_root: string
       name: string
       writer_id: string | null
+      writer_name: string | null
       pending: number
       readers: number
     }
   >(
     "app_storage_list",
-    `SELECT s.id,s.resource_root,s.name,s.writer_id,
+    `SELECT s.id,s.resource_root,s.name,s.writer_id,w.name AS writer_name,
     (t.resource IS NOT NULL) AS pending,
     (SELECT COUNT(*) FROM ${databaseTable("app")} a WHERE a.gateway_allocation_id=s.id AND a.gateway_read_only=1 AND a.gateway_active=1) AS readers
     FROM ${databaseTable("app_storage")} s LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
+    LEFT JOIN ${databaseTable("app")} w ON w.app_id=s.writer_id
     WHERE s.owner_id=? ORDER BY s.name,s.id`,
     [owner]
   )
@@ -107,6 +109,7 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
         id: s.id,
         name: s.name,
         writer: s.writer_id,
+        writerName: s.writer_name,
         pending: !!s.pending,
         readers: Number(s.readers),
       })),
@@ -180,6 +183,43 @@ export const forgetAppDestination = Effect.fn("AppDestinations.forget")(
               "Remove the connected Apps first, or pause this destination to revoke access.",
           })
         yield* tx.execute(`DELETE FROM ${table()} WHERE owner_id=? AND id=?`, [
+          owner,
+          id,
+        ])
+      })
+    )
+  }
+)
+
+// Serialize with claimAppStorage. Forgetting releases only the record and
+// path reservation. It never contacts the object store.
+export const forgetAppStorage = Effect.fn("AppDestinations.forgetStorage")(
+  function* (owner: string, id: string) {
+    const db = yield* Database
+    const storage = databaseTable("app_storage")
+    yield* db.transaction("app_storage_forget", (tx) =>
+      Effect.gen(function* () {
+        const [row] = yield* tx.queryRows<
+          RowDataPacket & { resource: string; writer_id: string | null }
+        >(
+          `SELECT resource,writer_id FROM ${storage} WHERE owner_id=? AND id=? FOR UPDATE`,
+          [owner, id]
+        )
+        if (!row) return
+        const [inUse] = yield* tx.queryRows<RowDataPacket>(
+          `SELECT 1 FROM ${databaseTable("app")} WHERE gateway_allocation_id=? AND gateway_active=1 LIMIT 1 FOR UPDATE`,
+          [id]
+        )
+        const [pending] = yield* tx.queryRows<RowDataPacket>(
+          `SELECT 1 FROM ${databaseTable("storage_retired")} WHERE resource=? FOR UPDATE`,
+          [row.resource]
+        )
+        if (row.writer_id || inUse || pending)
+          return yield* new StateConflictError({
+            message:
+              "Remove connected Apps and wait for the Relay to release this storage first.",
+          })
+        yield* tx.execute(`DELETE FROM ${storage} WHERE owner_id=? AND id=?`, [
           owner,
           id,
         ])
@@ -568,29 +608,53 @@ export const syncRelayStorage = Effect.fn("AppDestinations.sync")(function* (
 // A move needs a credential the owner has explicitly trusted on the new
 // Relay. Never copy a provider key to another host on the owner's behalf.
 type AppSide = { id: string; relayId: string }
+export const storageCopyTargets = Effect.fn("AppDestinations.copyTargets")(
+  function* (owner: string, source: AppSide) {
+    const db = yield* Database
+    const rows = yield* db.queryRows<
+      RowDataPacket & {
+        id: string
+        relay_id: string
+        allocation: string
+        reader: number
+      }
+    >(
+      "app_storage_copy",
+      `SELECT d.id,d.relay_id,s.id AS allocation,a.gateway_read_only AS reader
+    FROM ${databaseTable("app")} a JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+    JOIN ${table()} d ON d.resource_root=s.resource_root AND d.owner_id=s.owner_id
+    WHERE a.app_id=? AND a.relay_id=? AND a.gateway_active=1 AND s.owner_id=? AND d.enabled=1
+    ORDER BY (d.id=a.gateway_storage_id) DESC,d.id`,
+      [source.id, source.relayId, owner]
+    )
+    // Prefer the original connection on the same Relay. Elsewhere the
+    // matching credential has to be unambiguous.
+    const targets = new Map<string, (typeof rows)[number] | null>()
+    for (const row of rows) {
+      if (!targets.has(row.relay_id)) targets.set(row.relay_id, row)
+      else if (row.relay_id !== source.relayId) targets.set(row.relay_id, null)
+    }
+    return targets
+  }
+)
+
+export const storageTargetProblem = {
+  message: "Storage needs one matching App destination on this Relay",
+  remedy:
+    "Enable exactly one destination with the same endpoint, bucket and root folder",
+}
+
 export const storageForCopy = Effect.fn("AppDestinations.copy")(function* (
   owner: string,
   source: AppSide,
   target: AppSide,
   move: boolean
 ) {
-  const db = yield* Database
-  const rows = yield* db.queryRows<
-    RowDataPacket & { id: string; allocation: string; reader: number }
-  >(
-    "app_storage_copy",
-    `SELECT d.id,s.id AS allocation,a.gateway_read_only AS reader
-    FROM ${databaseTable("app")} a JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
-    JOIN ${table()} d ON d.resource_root=s.resource_root AND d.owner_id=s.owner_id
-    WHERE a.app_id=? AND a.relay_id=? AND a.gateway_active=1 AND s.owner_id=? AND d.enabled=1 AND d.relay_id=?
-    ORDER BY (d.id=a.gateway_storage_id) DESC,d.id`,
-    [source.id, source.relayId, owner, target.relayId]
-  )
-  const row = rows[0]
-  if (!row || (rows.length > 1 && target.relayId !== source.relayId))
+  const row = (yield* storageCopyTargets(owner, source)).get(target.relayId)
+  if (!row)
     return yield* new InvalidRequestError({
       message:
-        "The storage owner needs one active App destination for the same bucket and root folder on the target Relay.",
+        storageTargetProblem.message + ". " + storageTargetProblem.remedy + ".",
     })
   return yield* appDestinationConnection(
     owner,
@@ -599,8 +663,8 @@ export const storageForCopy = Effect.fn("AppDestinations.copy")(function* (
     target.relayId,
     target.id,
     {
-      allocationId: move ? row.allocation : null,
-      readOnly: move && !!row.reader,
+      allocationId: move || row.reader ? row.allocation : null,
+      readOnly: !!row.reader,
     },
     move ? source.id : undefined
   )
