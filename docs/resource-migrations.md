@@ -117,8 +117,10 @@ local data has been copied. Before granting writes, Hearth waits for the
 old Relay to acknowledge revocation. An interrupted move can reverse
 that handoff before the finish step, using the same acknowledgement rule.
 If a Relay goes offline, restore its connection and check grants before
-restarting either App. After handoff the original App cannot redeploy
-using the old key. If Hearth cannot restore ownership during rollback,
+restarting either App. If rollback left the original stopped while waiting
+for revocation, start it manually once its write access is confirmed.
+After handoff the original App cannot redeploy using the old key.
+If Hearth cannot restore ownership during rollback,
 it keeps the copy and leaves the original stopped. Check the writer under
 **Storage** on the destination before removing either App.
 

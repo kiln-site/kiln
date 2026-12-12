@@ -1085,7 +1085,7 @@ const endMigrationEffect = (
         if (!source?.gateway_active) {
           restart = false
           removeCopy = false
-          cleanup.push(
+          cleanup.unshift(
             `Kept ${row.destination_name} with its storage. The original App wasn't restarted.`
           )
         } else if (!source.ready) {
@@ -1094,7 +1094,7 @@ const endMigrationEffect = (
             "Storage handoff incomplete. Check both Relays before restarting the source."
           )
         }
-        if (failure) cleanup.push(failure)
+        if (failure && !restart) cleanup.push(failure)
       }
       if (
         removeCopy &&

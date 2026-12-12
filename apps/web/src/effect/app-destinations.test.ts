@@ -167,6 +167,10 @@ describeMysql("App destinations", () => {
           )
           relay.second.online = false
           yield* Effect.flip(transferAppStorage(target, source))
+          // A replay after undo committed still needs the target to
+          // acknowledge revocation. The original must not get a grant yet.
+          yield* Effect.flip(transferAppStorage(target, source))
+          assert.deepStrictEqual(relay.second.active, [target.id])
           yield* syncRelayStorage(relayId)
           assert.isEmpty(relay.active)
           relay.second.online = true
