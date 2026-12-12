@@ -387,8 +387,15 @@ checks the current version and live settings, then applies the change through
 the same authorized operation as an ordinary edit. A restore appends a revision.
 It keeps newer changes to other fields and leaves earlier versions available.
 
-Access to an instance includes its name and limits history, including the
-author of each change. Relay history takes audit or configuration access.
+An instance reader can see its saved values. As in Activity, a game server
+reader can see the author and source. App, database and Relay history hides
+those details without Relay audit access. Opening Relay history itself takes
+audit or configuration access.
+
+Startup saves preserve the game server's current or pending numeric limits.
+The separate startup limits permission check covers Brick templates and
+their inputs. Changes outside the tracked operations, such as applying
+service limits from a Kiln file, appear when Hearth next detects them.
 
 ### Extending history
 

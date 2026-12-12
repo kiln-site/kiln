@@ -367,11 +367,32 @@ describeMysql("what every instance can be asked to do", () => {
             history.revisions.map((row) => row.version),
             [2, 1]
           )
+          const viewer = sessionUser("deployer")
+          const redacted = yield* Effect.promise(() =>
+            readHistory(viewer, target)
+          )
+          assert.deepStrictEqual(
+            redacted.revisions.map((row) => row.changes),
+            history.revisions.map((row) => row.changes)
+          )
+          for (const row of redacted.revisions) {
+            assert.notStrictEqual(row.actor, user.name)
+            assert.notStrictEqual(row.source, "web")
+          }
+          const auditor = sessionUser("database-operator")
+          yield* grant(auditor.id, { id: relayId, type: "relay" }, [
+            "app.read",
+            "relay.audit.read",
+          ])
+          const audited = yield* Effect.promise(() =>
+            readHistory(auditor, target)
+          )
+          assert.strictEqual(audited.revisions[0]?.actor, user.name)
+          assert.strictEqual(audited.revisions[0]?.source, "web")
           const paths = ["web.app/memoryBytes"]
-          assert.isNotNull(
-            yield* refusal(() =>
-              restoreFields(sessionUser("deployer"), target, 1, 2, paths)
-            )
+          assert.strictEqual(
+            yield* refusal(() => restoreFields(auditor, target, 1, 2, paths)),
+            "PermissionDeniedError"
           )
           assert.strictEqual(
             yield* refusal(() => restoreFields(user, target, 0, 1, paths)),

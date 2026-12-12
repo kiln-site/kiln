@@ -40,5 +40,7 @@ export function fieldLabel(path: string) {
         : field === "diskBytes"
           ? "Disk"
           : "Display name"
-  return service && service !== "app" ? `${service} · ${label}` : label
+  // A Compose service can be named "app" too. A revision contains only
+  // edited fields, so a lone service path does not imply a single-service App.
+  return service ? `${service} · ${label}` : label
 }

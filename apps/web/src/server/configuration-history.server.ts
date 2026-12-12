@@ -46,17 +46,19 @@ export async function historyAccess(
   })
   if (kind === "relay" && !authorization.allows("relay.audit.read"))
     authorization.require("relay.configure")
-  return authorization.allows(
-    section === "limits"
-      ? "instance.limits.write"
-      : kind === "relay"
-        ? "relay.configure"
-        : kind === "server"
-          ? "instance.configuration.write"
-          : kind === "database"
-            ? "database.delete"
-            : "app.manage"
-  )
+  return authorization
+}
+
+function restorePermission({ section, kind }: HistoryRequest) {
+  return section === "limits"
+    ? "instance.limits.write"
+    : kind === "relay"
+      ? "relay.configure"
+      : kind === "server"
+        ? "instance.configuration.write"
+        : kind === "database"
+          ? "database.delete"
+          : "app.manage"
 }
 
 export async function readHistory(
@@ -64,12 +66,16 @@ export async function readHistory(
   target: HistoryRequest,
   before?: number
 ) {
-  const writable = await historyAccess(user, target)
+  const authorization = await historyAccess(user, target)
+  // A game server's read grant includes Activity. Other kinds require
+  // audit access on the Relay to see who made a change and how.
+  const showActor =
+    target.kind === "server" || authorization.allows("relay.audit.read")
   return {
-    writable,
+    writable: authorization.allows(restorePermission(target)),
     ...(await runAppEffect(
       "history.list",
-      listRevisions(target, target.section, before)
+      listRevisions(target, target.section, showActor, before)
     )),
   }
 }
@@ -98,8 +104,8 @@ export async function restoreFields(
   head: number,
   paths: string[]
 ) {
-  if (!(await historyAccess(user, target)))
-    throw new Error("You cannot restore these settings")
+  const authorization = await historyAccess(user, target)
+  authorization.require(restorePermission(target))
   const current = await runAppEffect(
     "history.current",
     revisionAt(target, target.section)

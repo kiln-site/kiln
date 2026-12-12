@@ -221,6 +221,7 @@ export const recordRename = Effect.fn("Configuration.rename")(function* (
 export const listRevisions = Effect.fn("Configuration.history")(function* (
   target: HistoryTarget,
   section: Section,
+  showActor: boolean,
   before?: number
 ) {
   const db = yield* Database
@@ -240,11 +241,13 @@ export const listRevisions = Effect.fn("Configuration.history")(function* (
       actor:
         row.source === "observed"
           ? "External change"
-          : (row.actor_name ??
-            (row.actor_id === developmentBypassUserId
-              ? "Kiln Developer"
-              : "Former user")),
-      source: row.source,
+          : !showActor
+            ? "Someone"
+            : (row.actor_name ??
+              (row.actor_id === developmentBypassUserId
+                ? "Kiln Developer"
+                : "Former user")),
+      source: showActor || row.source === "observed" ? row.source : "hidden",
       from: row.restored_from,
       changes: changesSchema.parse(JSON.parse(row.changes)),
     })),

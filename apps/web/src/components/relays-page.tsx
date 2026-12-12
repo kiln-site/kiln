@@ -117,6 +117,7 @@ import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
 import { UserIdentity } from "@/components/user-identity"
 import { relaysCollectionOptions } from "@/lib/collections/relays"
+import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import { relayAddress } from "@/lib/relay-route"
 import {
   accessCapabilitiesQueryOptions,
@@ -703,6 +704,12 @@ const RelayActions = React.memo(function RelayActions({
   onEdit: (relayId: string) => void
 }) {
   const menu = useRowMenuDialogs()
+  const { data: canReadHistory } = useSuspenseQuery({
+    ...accessCapabilitiesQueryOptions(),
+    select: (capabilities) =>
+      canAccessRelayPermission(capabilities, relay.id, "relay.audit.read") ||
+      canAccessRelayPermission(capabilities, relay.id, "relay.configure"),
+  })
   const [dialog, setDialog] = React.useState<
     "history" | "pause" | "remove" | null
   >(null)
@@ -759,11 +766,13 @@ const RelayActions = React.memo(function RelayActions({
             favorite={{ id: relay.id, kind: "relay", relayId: relay.id }}
           />
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={menu.openAfterClose(() => setDialog("history"))}
-          >
-            Display name history
-          </DropdownMenuItem>
+          {canReadHistory ? (
+            <DropdownMenuItem
+              onSelect={menu.openAfterClose(() => setDialog("history"))}
+            >
+              Display name history
+            </DropdownMenuItem>
+          ) : null}
           <CopyIdentifierMenuItem label="Relay ID" value={relay.id} />
           <DataTablePhoneMenuItems>
             <DropdownMenuSeparator />
