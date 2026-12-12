@@ -42,7 +42,14 @@ const isSourceId = Schema.is(CliSourceId)
 
 // An App that was made, whatever it was made from, and what was made or
 // connected with it, each by the ID that finds it again.
-const created = (app: typeof CliCreatedApp.Type) =>
+const created = (
+  app: typeof CliCreatedApp.Type,
+  input: {
+    noDeploy: boolean
+    noAutoDeploy: boolean
+    repo: Option.Option<string>
+  }
+) =>
   answer(
     app,
     (made) =>
@@ -59,6 +66,14 @@ const created = (app: typeof CliCreatedApp.Type) =>
         ...made.routes.map(
           ({ hostname, path }) => `Routed ${hostname}${path ?? ""}.`
         ),
+        ...(input.noDeploy && made.sourceError === null
+          ? [
+              `Run \`kiln deploy ${made.id}\` when ready.`,
+              ...(Option.isSome(input.repo) && !input.noAutoDeploy
+                ? ["Deploy on push is still enabled."]
+                : []),
+            ]
+          : []),
       ]),
     undefined,
     // Made either way: what didn't happen after is a warning.
@@ -108,8 +123,17 @@ export const createApp = Command.make(
       "path",
       "With --repo, where the file is in it; where the Brick says when left out"
     ),
+    noDeploy: Flag.Boolean("no-deploy").pipe(
+      Flag.withDescription(
+        "Skip the first deployment so you can set secrets or seed a database. Later pushes can still deploy the App"
+      ),
+      Flag.withoutNegation,
+      Flag.withDefault(false)
+    ),
     noAutoDeploy: Flag.Boolean("no-auto-deploy").pipe(
-      Flag.withDescription("With --repo, don't deploy each push to the branch"),
+      Flag.withDescription(
+        "With --repo, disable deployments on push. Use --no-deploy to skip the first deployment"
+      ),
       Flag.withoutNegation,
       Flag.withDefault(false)
     ),
@@ -207,6 +231,7 @@ export const createApp = Command.make(
                 name: input.name,
                 repository: input.repo.value,
                 mode: input.kilnFile.value,
+                ...(input.noDeploy ? { deploy: false } : {}),
                 ...Option.match(input.source, {
                   onNone: () => ({}),
                   onSome: (id) => ({ source: id }),
@@ -226,7 +251,8 @@ export const createApp = Command.make(
                 idempotencyKey: randomUUID(),
               },
             })
-            .pipe(Effect.provideService(RequestTimeout, longRequest))
+            .pipe(Effect.provideService(RequestTimeout, longRequest)),
+          input
         )
       }
       if (Option.isNone(input.brick)) {
@@ -278,6 +304,7 @@ export const createApp = Command.make(
               relayId: input.relayId,
               brick: input.brick.value,
               name: input.name,
+              ...(input.noDeploy ? { deploy: false } : {}),
               ...(Object.keys(input.variable).length > 0
                 ? { variables: input.variable }
                 : {}),
@@ -287,14 +314,15 @@ export const createApp = Command.make(
               idempotencyKey: randomUUID(),
             },
           })
-          .pipe(Effect.provideService(RequestTimeout, longRequest))
+          .pipe(Effect.provideService(RequestTimeout, longRequest)),
+        input
       )
     })
   )
 ).pipe(
   Command.withShortDescription("Create an App on a Relay from a Brick"),
   Command.withDescription(
-    "Create an App on a Relay from a Brick. The Brick decides what it runs, and --variable sets its inputs: `kiln bricks list --kind app` shows each Brick's. A Brick that builds a file takes it from a repository with --repo, or from a local file with --file. A repository with a Kiln file (kiln.yaml) needs no Brick: --repo with --kiln-file makes the App the file describes. Its first deployment is asked for once it is made."
+    "Create an App on a Relay from a Brick. The Brick decides what it runs, and --variable sets its inputs: `kiln bricks list --kind app` shows each Brick's. A Brick that builds a file takes it from a repository with --repo, or from a local file with --file. A repository with a Kiln file (kiln.yaml) needs no Brick: --repo with --kiln-file makes the App the file describes. Pass --no-deploy to skip the first deployment and run `kiln deploy <app-id>` when ready."
   ),
   Command.withExamples([
     {
@@ -319,8 +347,8 @@ export const createApp = Command.make(
     },
     {
       command:
-        "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow",
-      description: "From the Kiln file in a repository, following it",
+        "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow --no-deploy --no-auto-deploy",
+      description: "Follow a Kiln file and wait for a manual deployment",
     },
     {
       command:

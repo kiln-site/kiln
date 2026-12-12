@@ -1899,6 +1899,9 @@ const pollApp = (source: AppGitHubSource) =>
     )
     if (head === null) return
     const { head: last } = yield* latestAppDeploymentsEffect(source.appId)
+    // Before a first deployment, the commit already present at creation
+    // isn't a push. A new commit, even before the first poll, still is.
+    if (last === null && source.baselineCommit === head) return
     if (last?.commitSha === head) return
     yield* askAppDeploymentEffect({
       appId: source.appId,
@@ -1955,6 +1958,12 @@ export const deployPushedAppsEffect = Effect.fn("Apps.deploy.pushed")(
     })
     for (const source of sources) {
       if (source.branch === input.branch) {
+        // GitHub may deliver the push that created the baseline late.
+        if (
+          source.baselineCommit === input.commitSha &&
+          (yield* latestAppDeploymentsEffect(source.appId)).head === null
+        )
+          continue
         yield* askAppDeploymentEffect({
           appId: source.appId,
           commit: {

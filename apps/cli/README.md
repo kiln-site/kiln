@@ -291,6 +291,21 @@ a group is still made: the command exits 0 and warns on stderr, and
 `--json` answers `sourceError`, `deployError`, `routeError` and
 `groupError`.
 
+Use `kiln apps create --no-deploy` to set secrets or seed a database before
+the first deployment. This works with a Brick or a Kiln file. With
+`--repo`, later pushes can still deploy the App. Add `--no-auto-deploy` to
+prevent that during setup, then turn it back on when ready.
+
+```sh
+kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow \
+  --no-deploy --no-auto-deploy
+kiln app env set <app-id> --file .env
+kiln wait <database-id>
+kiln database import <database-id> seed.sql
+kiln deploy <app-id>
+kiln app auto-deploy <app-id> on
+```
+
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`
 turns deploying each push to an App's branch on or off, and `kiln app info`

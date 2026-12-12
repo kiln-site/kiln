@@ -703,8 +703,8 @@ it doesn't declare or a required one left out. A Brick that builds a file (`dock
 `--no-auto-deploy` need `--repo`; each is refused (exit 2) before anything
 is read or sent. `--new-database <brick>` makes a database for it, named
 after it, from one of Kiln's database Bricks; `--database` connects it to
-one on its Relay. The App's first deployment is asked for once it's made;
-`kiln info <id>` follows how it went.
+one on its Relay. By default, Hearth asks for the App's first deployment
+once it has a source. `kiln info <id>` follows how it went.
 
 A repository with a Kiln file (`kiln.yaml`, `kiln.yml` or `kiln.json` at
 its top) needs no Brick: the file says what the App builds and every
@@ -716,6 +716,21 @@ kiln apps create <relay-id> --name site --repo owner/site --kiln-file init \
   --branch main --no-auto-deploy
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow \
   --kiln-database main=<database-id> --no-group
+```
+
+With a Brick or a Kiln file, `--no-deploy` skips the first deployment.
+Hearth still saves the source and provisions the App and its databases.
+To keep pushes from deploying during setup too, add `--no-auto-deploy`
+with `--repo`. On its own, `--no-auto-deploy` still deploys at creation.
+
+```sh
+kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow \
+  --no-deploy --no-auto-deploy
+kiln app env set <app-id> --file .env
+kiln wait <database-id>
+kiln database import <database-id> seed.sql
+kiln deploy <app-id>
+kiln app auto-deploy <app-id> on
 ```
 
 `--kiln-file follow` reads the file again at every commit the App deploys,

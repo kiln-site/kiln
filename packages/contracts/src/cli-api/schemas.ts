@@ -1348,6 +1348,8 @@ export const CliCreateAppRequest = Schema.Struct({
   relayId: InstanceId,
   brick: CliBrick,
   name: CliInstanceName,
+  // Deploy at creation unless false, independently of pushes.
+  deploy: Schema.optionalKey(Schema.Boolean),
   variables: Schema.optionalKey(CliVariables),
   idempotencyKey: CliIdempotencyKey,
   database: Schema.optionalKey(
@@ -1399,6 +1401,8 @@ export const CliCreateKilnFileAppRequest = Schema.Struct({
   name: CliInstanceName,
   repository: CliGitHubRepository,
   mode: Schema.Literals(["follow", "init"]),
+  // Deploy at creation unless false, independently of pushes.
+  deploy: Schema.optionalKey(Schema.Boolean),
   // Left out, the caller's one usable source.
   source: Schema.optionalKey(CliSourceId),
   // Left out, the repository's default branch.

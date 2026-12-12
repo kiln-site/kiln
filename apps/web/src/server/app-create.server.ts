@@ -22,6 +22,7 @@ import {
   type AppKilnFile,
 } from "@/effect/managed-apps"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
+import { getGitHubBranchHeadEffect } from "@/effect/github-api"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import { appDestinationConnection } from "@/effect/app-destinations"
@@ -71,6 +72,8 @@ import {
 export interface CreateAppInput {
   /** The App Brick it is installed from, by its source or its ID. */
   brick: string
+  /** Ask for the first deployment unless false. Pushes are set separately. */
+  deploy?: boolean
   // A database to connect it to from the start, a new one, named after the
   // App unless named, or one on its Relay, whose credentials go in its
   // environment.
@@ -113,7 +116,9 @@ export type CreateAppSource =
 type SettledSource =
   | Exclude<CreateAppSource, { kind: "repository" }>
   | (Extract<CreateAppSource, { kind: "repository" }> & {
+      baselineCommit?: string
       connectionId: string
+      deploy: boolean
     })
 
 interface CreateAppIds {
@@ -235,7 +240,7 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
 
 /**
  * Creates an App for whoever asked, from a page or the CLI, gives it the
- * source asked for, and, once it has something to run, asks for its first
+ * source asked for, and, unless opted out, asks for its first
  * deployment once its Relay has made it. Its source and its deployment are
  * changes of their own, which whoever created it may not be allowed: the
  * App exists either way, and says why it has neither (`sourceFailure`,
@@ -243,7 +248,7 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
  */
 export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
   // Settled before anything is made: one that can't be leaves no App.
-  const source = await settledSource(caller.user, data.source)
+  const source = await settledSource(caller.user, data)
   const { builds, deployable, web, ...created } = await runOperationPromise(
     createAppOperation,
     await withNewAppIds({ ...data, source }, caller.user),
@@ -256,7 +261,8 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
       : null
   // A repository's first deployment is asked for as its source is saved.
   const deploys =
-    deployable || (source?.kind === "file" && sourceFailure === null)
+    data.deploy !== false &&
+    (deployable || (source?.kind === "file" && sourceFailure === null))
   const deployFailure = deploys
     ? await failureOf(() =>
         runOperationPromise(
@@ -279,14 +285,26 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
 // refuse it once the App was made.
 async function settledSource(
   user: AuthenticatedUser,
-  source: CreateAppSource | undefined
+  { source, deploy = true }: CreateAppInput
 ): Promise<SettledSource | undefined> {
   if (source?.kind !== "repository") return source
   const { connectionRepository, onlyUsableConnection } =
     await import("@/server/github-sync.server")
   const connectionId = source.connectionId ?? (await onlyUsableConnection(user))
-  await connectionRepository(user, connectionId, source.repository)
-  return { ...source, connectionId }
+  const { repository, token } = await connectionRepository(
+    user,
+    connectionId,
+    source.repository
+  )
+  if (deploy) return { ...source, connectionId, deploy }
+  // Remember the head before provisioning so even a push during setup
+  // can be distinguished from the commit we were asked to leave alone.
+  const branch = source.branch ?? repository.default_branch
+  const head = await runAppEffect(
+    "apps.github.source.baseline",
+    getGitHubBranchHeadEffect(token, repository.full_name, branch)
+  )
+  return { ...source, branch, connectionId, deploy, baselineCommit: head.sha }
 }
 
 /** What a page shows of a failure: its message. */
@@ -304,7 +322,7 @@ const failureOf = (run: () => Promise<unknown>) =>
   )
 
 // The file a new App builds, saved as choosing it on the App's page saves
-// it: a repository, its first deployment asked for as it is; or the file
+// it: a repository, optionally asking for its first deployment, or the file
 // itself, as its editor writes one.
 async function giveSource(
   caller: PersonCaller,
@@ -329,10 +347,11 @@ async function giveSource(
     {
       appId: app.id,
       autoDeploy: source.autoDeploy ?? true,
+      baselineCommit: source.baselineCommit,
       branch: source.branch,
       build: builds.type,
       connectionId: source.connectionId,
-      deploy: true,
+      deploy: source.deploy,
       path: source.path ?? builds.path,
       relayId: app.relayId,
       repository: source.repository,

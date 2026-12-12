@@ -47,6 +47,8 @@ export type RequestDeploymentKind = Exclude<DeploymentKind, "app">
 export interface AppGitHubSource {
   appId: string
   autoDeploy: boolean
+  /** The commit left undeployed at creation, until the first deployment. */
+  baselineCommit?: string
   branch: string
   build: AppGitHubBuild
   /** Null once its source was removed from Kiln. */
@@ -131,6 +133,7 @@ interface SourceRow extends RowDataPacket {
   app_id: string
   relay_id: string
   auto_deploy: boolean | number
+  baseline_commit: string | null
   branch: string
   build: AppGitHubBuild
   connection_id: string | null
@@ -170,7 +173,7 @@ interface DeploymentRow extends RowDataPacket {
 
 // With the app's Relay, from its row.
 const sourceColumns = `source.app_id, source.connection_id,
-  source.repository_id, source.repository, source.branch, source.build,
+  source.repository_id, source.repository, source.branch, source.baseline_commit, source.build,
   source.path, source.auto_deploy, source.created_by, app.relay_id`
 
 function sourceTable() {
@@ -273,14 +276,15 @@ export const saveAppGitHubSourceEffect = Effect.fn("apps.github.source.save")(
     yield* database.execute(
       "apps.github.source.save",
       `INSERT INTO ${databaseTable("app_github_source")}
-         (app_id, connection_id, repository_id, repository, branch, build,
+         (app_id, connection_id, repository_id, repository, branch, baseline_commit, build,
           path, auto_deploy, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          connection_id = VALUES(connection_id),
          repository_id = VALUES(repository_id),
          repository = VALUES(repository),
          branch = VALUES(branch),
+         baseline_commit = VALUES(baseline_commit),
          build = VALUES(build),
          path = VALUES(path),
          auto_deploy = VALUES(auto_deploy),
@@ -291,6 +295,7 @@ export const saveAppGitHubSourceEffect = Effect.fn("apps.github.source.save")(
         source.repositoryId,
         source.repository,
         source.branch,
+        source.baselineCommit ?? null,
         source.build,
         source.path,
         source.autoDeploy,
@@ -764,6 +769,7 @@ function toSource(row: SourceRow): AppGitHubSource {
   return {
     appId: row.app_id,
     autoDeploy: Boolean(row.auto_deploy),
+    baselineCommit: row.baseline_commit ?? undefined,
     branch: row.branch,
     build: row.build,
     connectionId: row.connection_id,

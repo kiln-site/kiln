@@ -472,6 +472,40 @@ describe("kiln", () => {
       })
   )
 
+  it.effect("can defer the first App deployment independently of pushes", () =>
+    Effect.gen(function* () {
+      const create = (...args: Array<string>) =>
+        kiln(
+          ["apps", "create", ID, "--name", "Site", ...args, ...auth],
+          refusal("CliForbidden", 403)
+        ).pipe(Effect.map(({ requests }) => JSON.parse(bodyOf(requests[0]!))))
+      const repo = ["--repo", "octo/site"]
+      const deferred = yield* create("dockerfile", ...repo, "--no-deploy")
+      assert.isFalse(deferred.deploy)
+      assert.deepStrictEqual(deferred.source, { repository: "octo/site" })
+      const manual = yield* create(
+        ...repo,
+        "--kiln-file",
+        "follow",
+        "--no-deploy",
+        "--no-auto-deploy"
+      )
+      assert.deepInclude(manual, {
+        mode: "follow",
+        deploy: false,
+        autoDeploy: false,
+      })
+      const first = yield* create(
+        ...repo,
+        "--kiln-file",
+        "init",
+        "--no-auto-deploy"
+      )
+      assert.isFalse(first.autoDeploy)
+      assert.isNotFalse(first.deploy)
+    })
+  )
+
   it.effect("sends a final backup's destination with a deletion", () =>
     Effect.gen(function* () {
       const result = yield* kiln(

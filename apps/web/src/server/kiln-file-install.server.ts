@@ -218,6 +218,8 @@ export interface CreateKilnAppInput {
    * Relay, each by its key; it makes the rest.
    */
   databases?: Readonly<Record<string, string>>
+  /** Ask for the first deployment unless false. Pushes are set separately. */
+  deploy?: boolean
   /**
    * Whether the App and the databases made for it are put in a group,
    * named as it is. They are unless false.
@@ -535,7 +537,7 @@ async function kilnDatabasesFor(
 
 /**
  * Creates an App from the Kiln file in a repository, as whoever adds it,
- * with the settings the file says, then gives it its source and asks for
+ * with the settings the file says, then gives it its source and can ask for
  * its first deployment as choosing a repository for any App does
  * (`saveGitHubSource`). Initialized, the file is read now and never again:
  * every setting is its owner's to change in Hearth. Followed, every commit
@@ -680,7 +682,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       : { failure: null, id: null }
   // An address of Kiln's when the file says no route of its own.
   if (file.routes.length === 0) await addressNewApp(caller, created)
-  // Its repository, and its first deployment, by what saves any App's. The
+  // Its repository, and optionally its first deployment. The
   // App is made either way: a source that couldn't be saved is said, and
   // is set on the App's page.
   const { saveGitHubSource } = await import("@/server/app-deployments.server")
@@ -691,10 +693,11 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
         {
           appId: created.id,
           autoDeploy: data.autoDeploy ?? true,
+          baselineCommit: data.deploy === false ? commit : undefined,
           branch,
           build: file.build.type,
           connectionId,
-          deploy: true,
+          deploy: data.deploy ?? true,
           path: file.build.path,
           relayId: created.relayId,
           repository: repository.full_name,
