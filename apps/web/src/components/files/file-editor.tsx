@@ -104,6 +104,7 @@ function Editor({
   const searchStore = React.useMemo(createEditorSearchStore, [])
   const renderedKind = fileViewerRendersText(kind) ? kind : null
   const [viewStore] = React.useState(createFileTextViewStore)
+  const textMode = useFileTextViewMode(viewStore)
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const sectionRef = React.useRef<HTMLElement>(null)
@@ -260,15 +261,15 @@ function Editor({
                 <FileTextViewToggle kind={renderedKind} store={viewStore} />
               ) : null}
 
-              {canWrite && !file.readOnly && !loading && editorModule ? (
+              {canWrite && !file.readOnly ? (
                 <ValuePicker
                   target={instance}
-                  onPaste={(text) => {
-                    if (!editorRef.current?.insertValue(text))
-                      throw new Error(
-                        "Switch to an editable file before inserting a value."
-                      )
-                  }}
+                  editorRef={editorRef}
+                  disabled={
+                    loading ||
+                    !editorModule ||
+                    (renderedKind !== null && textMode === "rendered")
+                  }
                 />
               ) : null}
               <EditorResponsiveActions

@@ -1,8 +1,12 @@
-import { LinkedEnvironment } from "@/components/shared-values"
+import { ValuePicker } from "@/components/shared-values"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import type { AppConfig, AppSourceType } from "@workspace/contracts"
+import {
+  appFileRootId,
+  type AppConfig,
+  type AppSourceType,
+} from "@workspace/contracts"
 import { LoaderCircle, Rocket } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -17,6 +21,7 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 
 import {
   showAppOperationError,
@@ -297,6 +302,7 @@ export function AppCodeDialog({
   onOpenChange: (open: boolean) => void
   saved: string
 }) {
+  const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
   const [draft, setDraft] = React.useState(saved)
   const saveConfig = useAppConfigSave(app)
   const saveMounts = useAppMountsSave(app)
@@ -372,15 +378,20 @@ export function AppCodeDialog({
           }
           cursorAt={cursorAt}
           languagePath={document.path}
-          notice={
-            document === appDocuments.environment && canManage ? (
-              <>
-                {notice}
-                <LinkedEnvironment target={app} />
-              </>
-            ) : (
-              notice
-            )
+          notice={notice}
+          editorRef={editorRef}
+          editorActions={
+            canManage ? (
+              <ValuePicker
+                target={
+                  document === appDocuments.environment
+                    ? app
+                    : { id: appFileRootId(app.id), relayId: app.relayId }
+                }
+                environment={document === appDocuments.environment}
+                editorRef={editorRef}
+              />
+            ) : null
           }
           noun={document.noun}
           title={document.path}

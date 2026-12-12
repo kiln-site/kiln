@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router"
 
-import { VariablesPage } from "@/components/shared-values"
+import { VariablesPage } from "@/components/variables-page"
 import { pageTitle } from "@/lib/page-title"
 
 export const Route = createFileRoute("/_app/kiln/info/variables")({

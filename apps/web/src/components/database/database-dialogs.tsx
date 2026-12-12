@@ -1,4 +1,5 @@
-import { DatabaseValueUses, sharedValuesKey } from "@/components/shared-values"
+import { DatabaseValueUses } from "@/components/shared-values"
+import { sharedValuesKey } from "@/components/value-source"
 import { FinalBackupFields } from "@/components/final-backup-fields"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { useInstanceState } from "@/lib/instance-state"

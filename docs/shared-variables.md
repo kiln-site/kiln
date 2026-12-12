@@ -7,13 +7,20 @@ and ID before choosing the field. Kiln keeps links by ID. Renaming a source
 keeps the link, and creating another source with the old name won't repair
 a missing link.
 
+Use **Add saved value** to store a setting or secret of your own. Choose
+a name, a scope and a value. Kiln already supplies instance fields such as
+database logins.
+
 ## Give an App a value
 
-In the App's **Environment**, choose **Link variable**, select a source and
+In the App's **Environment**, open **Variables → Link**, select a source and
 field, and give it a local environment name like `STATS_PASSWORD`. If
 connecting to a database, check the private network in the picker too.
 Network access and a login are separate. Linking a field doesn't connect
 the network.
+
+Choose **Linked** to inspect or remove links. **Paste** inserts the current
+value at the cursor as ordinary text.
 
 Links save immediately. Deploy to apply a new or changed value. A restart
 alone doesn't refresh the environment. On each deployment Hearth checks
@@ -39,7 +46,7 @@ are never matched to credentials by looking at their contents.
 ## Paste a login into a game server
 
 Open the plugin's configuration in **Files**, place the cursor and choose
-**Insert value**. Search for the database by name. Check its Relay and
+**Variables**. Search for the database by name. Check its Relay and
 connect the game server if needed. Choose one field, or **YAML login block**
 for an address with port, database, username and password. Check the
 plugin's key names and quoting, then save the file.
