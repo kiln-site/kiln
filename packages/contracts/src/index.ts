@@ -70,6 +70,7 @@ import {
 export * from "./access-permissions.js"
 export * from "./web-routes.js"
 export * from "./relay-protocol.js"
+export * from "./storage-grants.js"
 export * from "./relay-transfers.js"
 export * from "./installation-id.js"
 export * from "./installation-setup.js"
@@ -1296,6 +1297,7 @@ export const relayDeployAppSchema = z
   .object({
     /** Private App networks granted by Hearth when installing a group. */
     peers: z.array(instanceIdSchema).max(15).optional(),
+    storageGateway: z.literal(true).optional(),
     appId: appIdSchema,
     // The Brick its configuration was made from, for an App that follows
     // one. The Relay keeps it on the containers it deploys, to say which

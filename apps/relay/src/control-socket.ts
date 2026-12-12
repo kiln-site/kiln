@@ -1824,6 +1824,7 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.volumes.read":
     case "relay.docker.storage":
       return "relay.read"
+    case "relay.storage.sync":
     case "relay.volumes.create":
     case "relay.volumes.rename":
     case "relay.volumes.delete":

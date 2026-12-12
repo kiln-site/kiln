@@ -39,6 +39,7 @@ export interface RelayResourceNames {
   tunnelContainer(stackId: string): string
   tunnelDnsContainer(stackId: string): string
   tunnelNetwork(stackId: string): string
+  storageGateway: string
   traefikContainer: string
 }
 
@@ -77,6 +78,7 @@ export function relayResourceNames(
       name(`kiln-ts-${physicalShortKey(stackId)}-dns`),
     tunnelNetwork: (stackId) =>
       name(`kiln-ts-${physicalShortKey(stackId)}-network`),
+    storageGateway: name("kiln-storage"),
     traefikContainer: name("kiln-traefik"),
   }
 }
