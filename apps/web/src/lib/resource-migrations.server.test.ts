@@ -16,6 +16,7 @@ import { deleteResource, keepResource } from "@/lib/resource-deletion.server"
 import type { ResourceMigrationOptions } from "@/lib/resource-migration-input"
 import {
   cancelResourceMigrationEffect,
+  findResourceMigrationEffect,
   resourceMigration,
   startResourceMigrationEffect,
 } from "@/lib/resource-migrations.server"
@@ -533,10 +534,12 @@ const hearths = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
   const database = yield* Database
   const current = yield* Ref.make<OperationsEngineContext | null>(null)
+  // What's started before the first Hearth runs waits for it.
+  const first = yield* Deferred.make<OperationsEngineContext>()
   const service = OperationsEngineService.of({
     engine: Ref.get(current).pipe(
       Effect.flatMap((engine) =>
-        engine ? Effect.succeed(engine) : Effect.never
+        engine ? Effect.succeed(engine) : Deferred.await(first)
       )
     ),
   })
@@ -557,6 +560,7 @@ const hearths = Effect.gen(function* () {
       scope
     )
     yield* Ref.set(current, engine)
+    yield* Deferred.succeed(first, engine)
     return scope
   }).pipe(driven)
   return { service, startHearth }
@@ -870,6 +874,34 @@ describeMysql("Server migrations", () => {
           assert.deepStrictEqual([...relay.pulls.values()], ["pulling"])
           assert.deepStrictEqual([...relay.artifacts], [])
           assert.strictEqual(serverState(oldRelay, survival), "stopped")
+          // Read by its ID, as the CLI follows it, by whoever asked alone.
+          const followed = yield* findResourceMigrationEffect(mover.id, id)
+          assert.strictEqual(followed?.state, "completed")
+          assert.isNull(yield* findResourceMigrationEffect("someone-else", id))
+        }),
+      180_000
+    )
+
+    it.effect(
+      "can be read by its ID as soon as it's started, before its workflow runs",
+      () =>
+        Effect.gen(function* () {
+          const { service, startHearth } = yield* hearths
+          yield* seed
+
+          // No Hearth runs its workflow yet: only starting it has been done.
+          const id = yield* start(service, { mode: "migrate", name: "Moved" })
+          const started = yield* findResourceMigrationEffect(mover.id, id)
+          assert.strictEqual(started?.state, "running")
+
+          // Its workflow, once it runs, carries the same move to its end.
+          const hearth = yield* startHearth
+          const row = yield* migrationUntil(id, ended)
+          yield* operationsEnded
+          yield* stopHearth(hearth)
+          assert.strictEqual(row.state, "completed")
+          assert.strictEqual(serverState(oldRelay, survival), "stopped")
+          assert.strictEqual(serversOn(newRelay).length, 1)
         }),
       180_000
     )

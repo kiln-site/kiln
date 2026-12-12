@@ -1028,6 +1028,75 @@ export const CliInstanceChange = Schema.Struct({
 })
 export type CliInstanceChange = typeof CliInstanceChange.Type
 
+/** Moving an instance to another Relay, by that Relay's ID. */
+export const CliMoveRequest = Schema.Struct({
+  relayId: InstanceId,
+  // The copy's name there; the instance's own when left out.
+  name: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAXIMUM_INSTANCE_NAME_LENGTH)
+    )
+  ),
+})
+
+export const CliMigrationId = Schema.String.check(Schema.isUUID())
+
+// One side of a move: the instance as it was, or its copy, which has an ID
+// of its own.
+const CliMigrationSide = Schema.Struct({
+  id: InstanceId,
+  name: Name,
+  relay: RelayRef,
+})
+
+/**
+ * A move as Hearth's progress toast follows it: where it is (`step`), how
+ * its data's copy goes, and how it ended. A move that failed or was
+ * cancelled before handing anything over is undone: its copy removed and
+ * the instance started again if the move stopped it. One that failed while
+ * handing over (`step` "finish") keeps its copy.
+ */
+export const CliMigration = Schema.Struct({
+  id: CliMigrationId,
+  kind: ResourceKind,
+  state: Schema.Literals([
+    "running",
+    "cancelling",
+    "completed",
+    "failed",
+    "cancelled",
+  ]),
+  step: Schema.Literals([
+    "create",
+    "provision",
+    "backup",
+    "stop",
+    "copy",
+    "deploy",
+    "finish",
+  ]),
+  // Which of its data's parts is copying, from 1, and how many there are.
+  part: Schema.Number,
+  parts: Schema.Number,
+  receivedBytes: Schema.Number,
+  totalBytes: Bytes,
+  source: CliMigrationSide,
+  destination: CliMigrationSide,
+  error: Schema.NullOr(Schema.String),
+})
+export type CliMigration = typeof CliMigration.Type
+
+/** A move just started, with what to know of it, as the Move dialog says. */
+export const CliMoveStarted = Schema.Struct({
+  ...CliMigration.fields,
+  // Its copy starts empty, its data left on the old one alone: a database
+  // whose engine Kiln can't dump.
+  emptyCopy: Schema.Boolean,
+  notes: Schema.Array(Schema.String),
+})
+export type CliMoveStarted = typeof CliMoveStarted.Type
+
 export const CliRenamed = Schema.Struct({
   kind: Schema.Literals(["server", "app", "database"]),
   id: InstanceId,

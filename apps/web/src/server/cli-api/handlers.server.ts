@@ -68,6 +68,11 @@ import {
   type Asker,
   type Operation,
 } from "@/operations/operation"
+import { listPersistedRelays } from "@/lib/relay-registry"
+import {
+  findResourceMigrationEffect,
+  type ResourceMigrationView,
+} from "@/lib/resource-migrations.server"
 import { revokeCliCredentialOperation } from "@/server/account-access.server"
 import { createAppFor } from "@/server/app-create.server"
 import {
@@ -227,6 +232,7 @@ import {
   readRelayOverviews,
 } from "@/server/relay-snapshots.server"
 import { relayCapacityFor } from "@/server/relay-capacity.server"
+import { startResourceMoveHandler } from "@/server/resource-migrations.server"
 
 import { cliRefusal, refusals } from "./errors.server"
 import { cliPrincipal } from "./middleware.server"
@@ -801,6 +807,95 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         }
         return yield* watchInstanceStatus(yield* person, target)
       }).pipe(refusals)
+    )
+)
+
+// A move as the CLI follows it, its Relays named as they are now.
+const migrationAnswer = (move: ResourceMigrationView) =>
+  Effect.gen(function* () {
+    if (move.kind === "volume") {
+      return yield* new CliNotFound({
+        message: "Move not found.",
+        retryable: false,
+      })
+    }
+    const names = new Map(
+      (yield* promiseEffect(listPersistedRelays)).map((relay) => [
+        relay.id,
+        relay.name,
+      ])
+    )
+    const side = (of: ResourceMigrationView["source"]) => ({
+      id: of.id,
+      name: of.name,
+      relay: { id: of.relayId, name: names.get(of.relayId) ?? of.relayId },
+    })
+    return {
+      id: move.id,
+      kind: instanceKind(move.kind),
+      state: move.state,
+      step: move.step,
+      part: move.part,
+      parts: move.parts,
+      receivedBytes: move.receivedBytes,
+      totalBytes: move.totalBytes,
+      source: side(move.source),
+      destination: side(move.destination),
+      error: move.error,
+    }
+  })
+
+// One of the caller's moves, by its ID: another's is not found.
+const migrationOf = (id: string) =>
+  Effect.gen(function* () {
+    const user = yield* person
+    const move = yield* findResourceMigrationEffect(user.id, id)
+    if (!move) {
+      return yield* new CliNotFound({
+        message: "Move not found.",
+        retryable: false,
+      })
+    }
+    return yield* migrationAnswer(move)
+  })
+
+// Starts the move the Move dialog starts, through the same durable
+// operation, and answers it as it stands once started.
+const migrations = HttpApiBuilder.group(CliApi, "migrations", (handlers) =>
+  handlers
+    .handle("move", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* located(params.id)
+        const { kind, relayId } = target
+        if (
+          (kind !== "server" && kind !== "app" && kind !== "database") ||
+          relayId === null
+        ) {
+          return yield* lacks(
+            target,
+            (subject) => `${subject} can't be moved to another Relay`
+          )
+        }
+        yield* refuseFailedCreation(target)
+        const user = yield* person
+        const started = yield* promiseEffect(() =>
+          startResourceMoveHandler(user, {
+            id: target.id,
+            kind: scopeType(kind),
+            relayId,
+            destinationRelayId: payload.relayId,
+            name: payload.name,
+          })
+        )
+        return {
+          ...(yield* migrationOf(started.id)),
+          emptyCopy: started.emptyCopy,
+          notes: started.notes,
+        }
+      }).pipe(refusals)
+    )
+    .handle("status", ({ params }) =>
+      migrationOf(params.migrationId).pipe(refusals)
     )
 )
 
@@ -3362,6 +3457,7 @@ export const CliApiHandlersLive = Layer.mergeAll(
   account,
   relays,
   instances,
+  migrations,
   servers,
   bricks,
   sources,

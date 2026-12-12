@@ -87,6 +87,10 @@ import {
   CliInstances,
   CliLimitsRequest,
   CliListKind,
+  CliMigration,
+  CliMigrationId,
+  CliMoveRequest,
+  CliMoveStarted,
   CliLogEvent,
   cliLogEventMaxBytes,
   CliLogs,
@@ -233,6 +237,22 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
       schema: CliInstanceStatus,
       maxElementBytes: cliInstanceStatusMaxBytes,
     }),
+  })
+) {}
+
+/**
+ * Moving a game server, an App or a database to another Relay, as the Move
+ * dialog does, and following that move until it ends.
+ */
+export class CliMigrationsApi extends HttpApiGroup.make("migrations").add(
+  HttpApiEndpoint.post("move", "/instances/:id/move", {
+    params: instance,
+    payload: CliMoveRequest,
+    success: CliMoveStarted,
+  }).middleware(CliChanges),
+  HttpApiEndpoint.get("status", "/migrations/:migrationId", {
+    params: { migrationId: CliMigrationId },
+    success: CliMigration,
   })
 ) {}
 
@@ -660,6 +680,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
   .add(CliInstancesApi)
+  .add(CliMigrationsApi)
   .add(CliServersApi)
   .add(CliBricksApi)
   .add(CliSourcesApi)

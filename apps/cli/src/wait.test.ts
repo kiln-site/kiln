@@ -391,3 +391,125 @@ describe("kiln console --wait", () => {
     })
   )
 })
+
+describe("kiln move", () => {
+  const RELAY = "b81d02e4f9c3"
+  const COPY = "c5e7a19d03f2"
+  const MIGRATION = "0b5c8f4e-2d1a-4c3b-9e8f-7a6d5c4b3a21"
+  const migration = (fields: Record<string, unknown>) => ({
+    id: MIGRATION,
+    kind: "app",
+    state: "running",
+    step: "create",
+    part: 1,
+    parts: 1,
+    receivedBytes: 0,
+    totalBytes: null,
+    source: { id: ID, name: "web", relay: { id: "d4a1f0c2b9e8", name: "old" } },
+    destination: { id: COPY, name: "web", relay: { id: RELAY, name: "new" } },
+    error: null,
+    ...fields,
+  })
+  // Hearth answers the move with how it starts, then each status asked for
+  // in turn, the last one again once they run out.
+  const hearth = (
+    statuses: ReadonlyArray<Reply>,
+    started: Record<string, unknown> = {}
+  ) => {
+    let asked = 0
+    return (request: HttpClientRequest.HttpClientRequest): Reply => {
+      if (pathOf(request) === `/instances/${ID}/move`) {
+        return {
+          status: 200,
+          body: {
+            ...migration({}),
+            emptyCopy: false,
+            notes: ["The copy has its own password."],
+            ...started,
+          },
+        }
+      }
+      assert.strictEqual(pathOf(request), `/migrations/${MIGRATION}`)
+      const reply = statuses[Math.min(asked, statuses.length - 1)]!
+      asked += 1
+      return reply
+    }
+  }
+  const at = (fields: Record<string, unknown>): Reply => ({
+    status: 200,
+    body: migration(fields),
+  })
+
+  // A status Hearth can't give just now is asked for again.
+  it.effect("follows a move until it ends, through a passing outage", () =>
+    Effect.gen(function* () {
+      const result = yield* kilnOverTime(
+        ["move", ID, RELAY, "--json"],
+        hearth([
+          at({ step: "copy", receivedBytes: 10, totalBytes: 100 }),
+          {
+            status: 503,
+            body: {
+              _tag: "CliRelayUnavailable",
+              message: "Hearth could not reach the Relay.",
+              retryable: true,
+              requestId: "6f1c3f6e-3d0b-4a53-9a3e-5b8f1f2c9d10",
+            },
+          },
+          at({ step: "finish" }),
+          at({ state: "completed", step: "finish" }),
+        ])
+      )
+      assert.strictEqual(result.exitCode, 0, result.stderr)
+      const moved = JSON.parse(result.stdout)
+      assert.strictEqual(moved.state, "completed")
+      assert.strictEqual(moved.destination.id, COPY)
+      assert.deepStrictEqual(moved.notes, ["The copy has its own password."])
+    })
+  )
+
+  // A database Kiln can't dump is copied empty: its data stays on the old
+  // one alone, which must not be offered up for deletion.
+  it.effect(
+    "never offers the only copy of a database's data for deletion",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* kilnOverTime(
+          ["move", ID, RELAY],
+          hearth(
+            [at({ kind: "database", state: "completed", step: "finish" })],
+            {
+              kind: "database",
+              emptyCopy: true,
+            }
+          )
+        )
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        assert.notInclude(result.stdout, "kiln delete")
+        assert.include(result.stdout, `kiln power ${ID} start`)
+      })
+  )
+
+  it.effect("exits 1 saying why a move failed and what it left", () =>
+    Effect.gen(function* () {
+      const result = yield* kilnOverTime(
+        ["move", ID, RELAY, "--json"],
+        hearth([
+          at({ step: "copy" }),
+          at({ state: "cancelling", step: "copy" }),
+          at({
+            state: "failed",
+            step: "copy",
+            error: "The new Relay ran out of disk space",
+          }),
+        ])
+      )
+      assert.strictEqual(result.exitCode, 1)
+      assert.strictEqual(JSON.parse(result.stdout).state, "failed")
+      const { error } = JSON.parse(result.stderr)
+      assert.strictEqual(error.code, "move_failed")
+      assert.include(error.message, "The new Relay ran out of disk space")
+      assert.include(error.hint, ID)
+    })
+  )
+})
