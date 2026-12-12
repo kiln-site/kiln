@@ -21,6 +21,12 @@ services:
       start_period: 60s
     configs:
       - { source: sources, target: /etc/grafana/provisioning/datasources/kiln.yaml }
+      - { source: dashboards, target: /etc/grafana/provisioning/dashboards/kiln.yaml }
+      - { source: kiln_adoption, target: /etc/grafana/kiln/adoption.json }
+      - { source: kiln_usage, target: /etc/grafana/kiln/usage.json }
+      - { source: kiln_reliability, target: /etc/grafana/kiln/reliability.json }
+      - { source: kiln_infra, target: /etc/grafana/kiln/infra.json }
+      - { source: kiln_health, target: /etc/grafana/kiln/health.json }
 volumes:
   grafana_data:
 configs:
@@ -49,3 +55,207 @@ configs:
               datasourceUid: loki
               filterByTraceID: true
               tags: [{ key: service.name, value: service_name }]
+  dashboards:
+    content: |
+      apiVersion: 1
+      providers:
+        - name: Kiln
+          folder: Kiln
+          type: file
+          disableDeletion: true
+          options:
+            path: /etc/grafana/kiln
+  kiln_adoption:
+    content: |
+      {
+        "uid": "kiln-adoption", "title": "Kiln · Adoption",
+        "schemaVersion": 41, "version": 1, "tags": ["kiln"],
+        "refresh": "5m", "time": {"from": "now-24h", "to": "now"},
+        "panels": [
+          {
+            "id": 1, "type": "stat", "title": "Installations seen in 24 hours",
+            "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"count(count by (kiln_installation_id) (present_over_time(hearth_memory_rss_bytes{kiln_installation_id!=\"\"}[24h])))","instant":true,"range":false}]
+          },
+          {
+            "id": 2, "type": "timeseries", "title": "Active installations by method",
+            "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"count by (kiln_install_method) (count by (kiln_installation_id,kiln_install_method) (hearth_memory_rss_bytes{kiln_installation_id!=\"\"}))","legendFormat":"{{kiln_install_method}}"}]
+          },
+          {
+            "id": 3, "type": "timeseries", "title": "Active installations by version",
+            "gridPos": {"x": 0, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"count by (service_version) (count by (kiln_installation_id,service_version) (hearth_memory_rss_bytes{kiln_installation_id!=\"\"}))","legendFormat":"{{service_version}}"}]
+          },
+          {
+            "id": 4, "type": "bargauge", "title": "Installations reaching each milestone",
+            "gridPos": {"x": 12, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (milestone) (max by (kiln_installation_id,milestone) (hearth_installation_milestone{kiln_installation_id!=\"\"}))","legendFormat":"{{milestone}}","instant":true,"range":false}]
+          }
+        ]
+      }
+  kiln_usage:
+    content: |
+      {
+        "uid": "kiln-usage", "title": "Kiln · Usage",
+        "schemaVersion": 41, "version": 1, "tags": ["kiln"],
+        "refresh": "5m", "time": {"from": "now-24h", "to": "now"},
+        "panels": [
+          {
+            "id": 1, "type": "timeseries", "title": "Instances by kind",
+            "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (kind) (max by (kiln_installation_id,kind) (hearth_installation_instances))","legendFormat":"{{kind}}"}]
+          },
+          {
+            "id": 2, "type": "timeseries", "title": "Relays by connection state",
+            "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (state) (max by (kiln_installation_id,state) (hearth_installation_relays))","legendFormat":"{{state}}"}]
+          },
+          {
+            "id": 3, "type": "bargauge", "title": "Installations using each feature",
+            "gridPos": {"x": 0, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sort_desc(sum by (feature) (max by (kiln_installation_id,feature) (hearth_installation_feature)))","legendFormat":"{{feature}}","instant":true,"range":false}]
+          },
+          {
+            "id": 4, "type": "bargauge", "title": "Most deployed Bricks",
+            "gridPos": {"x": 12, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"topk(10, sum by (brick) (max by (kiln_installation_id,kind,brick) (hearth_installation_bricks)))","legendFormat":"{{brick}}","instant":true,"range":false}]
+          }
+        ]
+      }
+  kiln_reliability:
+    content: |
+      {
+        "uid": "kiln-reliability", "title": "Kiln · Reliability",
+        "schemaVersion": 41, "version": 1, "tags": ["kiln"],
+        "refresh": "5m", "time": {"from": "now-24h", "to": "now"},
+        "panels": [
+          {
+            "id": 1, "type": "timeseries", "title": "Errors per service in 5 minutes",
+            "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "loki", "uid": "loki"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (service_name) (count_over_time({service_name=~\".+\"} | severity_text=~\"(?i)error|fatal\" [5m]))","legendFormat":"{{service_name}}"}]
+          },
+          {
+            "id": 2, "type": "timeseries", "title": "Updates in the last day",
+            "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (kiln_update_outcome) (increase(relay_update_finished_total[24h]))","legendFormat":"{{kiln_update_outcome}}"}]
+          },
+          {
+            "id": 3, "type": "logs", "title": "Latest errors",
+            "gridPos": {"x": 0, "y": 9, "w": 24, "h": 14},
+            "datasource": {"type": "loki", "uid": "loki"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"{service_name=~\".+\"} | severity_text=~\"(?i)error|fatal\"","legendFormat":""}]
+          }
+        ]
+      }
+  kiln_infra:
+    content: |
+      {
+        "uid": "kiln-infra", "title": "Kiln · Infrastructure",
+        "schemaVersion": 41, "version": 1, "tags": ["kiln"],
+        "refresh": "5m", "time": {"from": "now-24h", "to": "now"},
+        "panels": [
+          {
+            "id": 1, "type": "timeseries", "title": "Hearth resident memory",
+            "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum(hearth_memory_rss_bytes)","legendFormat":"Hearth"}]
+          },
+          {
+            "id": 2, "type": "timeseries", "title": "Relay resident memory",
+            "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum(relay_memory_rss_bytes)","legendFormat":"Relay"}]
+          },
+          {
+            "id": 3, "type": "timeseries", "title": "Relay host memory utilization",
+            "gridPos": {"x": 0, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"topk(10, 1 - relay_host_memory_available_bytes / relay_host_memory_total_bytes)","legendFormat":"{{instance}}"}]
+          },
+          {
+            "id": 4, "type": "timeseries", "title": "CPU cores by container group",
+            "gridPos": {"x": 12, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (kiln_container_group) (rate(relay_container_cpu_time_seconds_total[5m]))","legendFormat":"{{kiln_container_group}}"}]
+          }
+        ]
+      }
+  kiln_health:
+    content: |
+      {
+        "uid": "kiln-health", "title": "Kiln · Observability health",
+        "schemaVersion": 41, "version": 1, "tags": ["kiln"],
+        "refresh": "1m", "time": {"from": "now-1h", "to": "now"},
+        "panels": [
+          {
+            "id": 1, "type": "stat", "title": "Scrape targets",
+            "gridPos": {"x": 0, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"min by (job) (up)","legendFormat":"{{job}}","instant":true,"range":false}]
+          },
+          {
+            "id": 2, "type": "timeseries", "title": "Prometheus active series",
+            "gridPos": {"x": 12, "y": 0, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"prometheus_tsdb_head_series","legendFormat":"Series"}]
+          },
+          {
+            "id": 3, "type": "timeseries", "title": "OTLP items received per second",
+            "gridPos": {"x": 0, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum(rate(otelcol_receiver_accepted_log_records_total[5m]))","legendFormat":"log records"},
+              {"refId":"B","expr":"sum(rate(otelcol_receiver_accepted_metric_points_total[5m]))","legendFormat":"metric points"},
+              {"refId":"C","expr":"sum(rate(otelcol_receiver_accepted_spans_total[5m]))","legendFormat":"spans"}]
+          },
+          {
+            "id": 4, "type": "timeseries", "title": "Export failures per second",
+            "gridPos": {"x": 12, "y": 9, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum by (exporter) (rate({__name__=~\"otelcol_exporter_send_failed_.+_total\"}[5m]))","legendFormat":"{{exporter}}"}]
+          },
+          {
+            "id": 5, "type": "timeseries", "title": "Log ingestion",
+            "gridPos": {"x": 0, "y": 18, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "Bps"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum(rate(loki_distributor_bytes_received_total[5m]))","legendFormat":"Loki"}]
+          },
+          {
+            "id": 6, "type": "timeseries", "title": "Trace spans per second",
+            "gridPos": {"x": 12, "y": 18, "w": 12, "h": 9},
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+            "targets": [{"refId":"A","expr":"sum(rate(tempo_distributor_spans_received_total[5m]))","legendFormat":"Tempo"}]
+          }
+        ]
+      }

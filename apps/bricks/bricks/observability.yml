@@ -1,0 +1,44 @@
+format: kiln.brick/v2
+kind: group
+metadata:
+  id: observability
+  name: Observability
+  revision: 1
+  summary: Grafana and PostgreSQL, an authenticated OTLP collector, private Loki and Tempo on object storage, and local Prometheus.
+  author: Kiln
+  tags: [monitoring, observability]
+# Inputs and carried files come from the App recipes in this snapshot.
+# Bump this group's revision whenever a referenced recipe changes.
+group:
+  members:
+    database:
+      brick: postgres
+    loki:
+      kind: app
+      brick: loki
+    tempo:
+      kind: app
+      brick: tempo
+    prometheus:
+      kind: app
+      brick: prometheus
+    collector:
+      kind: app
+      brick: otel-collector
+      connect:
+        loki: { LOKI_HOST: "{{ host }}" }
+        tempo: { TEMPO_HOST: "{{ host }}" }
+        prometheus: { PROMETHEUS_HOST: "{{ host }}" }
+    grafana:
+      kind: app
+      brick: grafana
+      connect:
+        database:
+          GF_DATABASE_TYPE: postgres
+          GF_DATABASE_HOST: "{{ host }}:{{ port }}"
+          GF_DATABASE_NAME: "{{ name }}"
+          GF_DATABASE_USER: "{{ username }}"
+          GF_DATABASE_PASSWORD: "{{ password }}"
+        loki: { LOKI_URL: "{{ connection }}" }
+        tempo: { TEMPO_URL: "{{ connection }}" }
+        prometheus: { PROMETHEUS_URL: "{{ connection }}" }

@@ -29,3 +29,4 @@ recipes:
   - bricks/prometheus.yml
   - bricks/otel-collector.yml
   - bricks/grafana.yml
+  - bricks/observability.yml

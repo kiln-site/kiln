@@ -48,6 +48,8 @@ Each signal can also be turned off alone with `OTEL_TRACES_EXPORTER`,
 
 ## Sending it to your own backend
 
+[Install the Observability group](observability.md) to run this stack on a Relay.
+
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to any OTLP/HTTP collector, and
 `OTEL_EXPORTER_OTLP_HEADERS` to its credentials, in **Kiln › Info ›
 Settings**. Hearth and every Relay then send everything there instead, and
