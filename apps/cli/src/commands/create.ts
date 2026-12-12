@@ -92,7 +92,7 @@ export const createApp = Command.make(
     ),
     source: Flag.String("source").pipe(
       Flag.withDescription(
-        "With --repo, the GitHub source to read it through; your one usable source when left out"
+        "With --repo, choose a GitHub source by ID from `kiln sources list`. Required if you have several usable sources"
       ),
       Flag.filter(
         isSourceId,
@@ -319,8 +319,9 @@ export const createApp = Command.make(
     },
     {
       command:
-        "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow",
-      description: "From the Kiln file in a repository, following it",
+        "kiln apps create <relay-id> --name site --repo owner/site --source <source-id> --kiln-file follow",
+      description:
+        "Choose a GitHub source and follow the repository's Kiln file",
     },
     {
       command:

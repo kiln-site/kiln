@@ -711,12 +711,16 @@ its top) needs no Brick: the file says what the App builds and every
 setting it sets.
 
 ```sh
-kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
+kiln apps create <relay-id> --name site --repo owner/site --source <source-id> --kiln-file follow
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file init \
   --branch main --no-auto-deploy
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow \
   --kiln-database main=<database-id> --no-group
 ```
+
+With several usable GitHub sources, choose the ID from `kiln sources list`
+and check the repository with `kiln sources repos <source-id>`. With just
+one usable source of your own, you can omit `--source`.
 
 `--kiln-file follow` reads the file again at every commit the App deploys,
 and what it sets stays the file's; `init` reads it once to set the App up,

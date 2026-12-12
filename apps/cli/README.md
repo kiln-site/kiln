@@ -204,7 +204,7 @@ kiln sources repos [<source-id>]
 kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
-kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
+kiln apps create <relay-id> --name site --repo owner/site --source <source-id> --kiln-file follow
 kiln app auto-deploy <app-id> off
 kiln app env list <app-id>
 kiln app env set <app-id> --file - < secrets.env
@@ -290,6 +290,12 @@ for, whose Kiln file's routes couldn't be saved, or that couldn't be put in
 a group is still made: the command exits 0 and warns on stderr, and
 `--json` answers `sourceError`, `deployError`, `routeError` and
 `groupError`.
+
+If several of your GitHub sources can read repositories, run
+`kiln sources list` and pick the account that has access to the repository.
+Check with `kiln sources repos <source-id>`, then pass that ID with
+`--source <source-id>` to `kiln apps create`. With one usable GitHub
+source of your own, you can leave out `--source`.
 
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`
