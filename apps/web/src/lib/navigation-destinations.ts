@@ -538,17 +538,8 @@ export function databaseDestinationHref(
   return destination.to.replace("$databaseId", encodeURIComponent(instanceId))
 }
 
-export type AppDestinationId =
-  | "files"
-  | "info"
-  | "logs"
-  | "network"
-  | "terminal"
-
-export interface AppDestination extends NavigationDestination {
-  id: AppDestinationId
-  permission: AccessPermission
-}
+export type AppDestination = (typeof appDestinations)[number]
+export type AppDestinationId = AppDestination["id"]
 
 export const appDestinations = [
   {
@@ -602,7 +593,9 @@ export const appDestinations = [
     permission: "instance.logs.read",
     to: "/app/$appId/logs",
   },
-] as const satisfies ReadonlyArray<AppDestination>
+] as const satisfies ReadonlyArray<
+  NavigationDestination & { id: string; permission: AccessPermission }
+>
 
 // Granted on the app's Relay, for all of its apps, or by owning the app.
 export function canAccessAppPermission(
@@ -624,8 +617,7 @@ export function accessibleDestinationsForApp(
   app: { id: string; relayId: string },
   capabilities: NavigationAccessCapabilities
 ): ReadonlyArray<AppDestination> {
-  const destinations: ReadonlyArray<AppDestination> = appDestinations
-  return destinations.filter((destination) =>
+  return appDestinations.filter((destination) =>
     canAccessAppPermission(capabilities, app, destination.permission)
   )
 }
@@ -634,7 +626,9 @@ export function appDestinationHref(
   destination: AppDestination,
   instanceId: string
 ): string {
-  return destination.to.replace("$appId", encodeURIComponent(instanceId))
+  return destination.to
+    .replace("$appId", encodeURIComponent(instanceId))
+    .replace(/\/\$$/u, "")
 }
 
 export type RelayDestinationId =
