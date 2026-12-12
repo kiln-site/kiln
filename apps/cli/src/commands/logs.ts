@@ -1,5 +1,5 @@
 import type { CliLogSelection } from "@workspace/contracts"
-import { Effect, Option, Schedule, Stream } from "effect"
+import { Clock, Effect, Option, Schedule, Stream } from "effect"
 import { Command, Flag } from "effect/cli"
 import { HttpClientError } from "effect/http"
 
@@ -85,7 +85,8 @@ const follow = (input: Options, kind: InstanceKind | undefined) =>
       yield* expectKind(input.id, kind, "logs")
       const { api } = yield* Hearth
       let after: string | undefined
-      let quiet = false
+      const clock = yield* Clock.Clock
+      let acknowledgedAt: number | undefined
       let failures = 0
       const events = Stream.unwrap(
         Effect.gen(function* () {
@@ -98,36 +99,37 @@ const follow = (input: Options, kind: InstanceKind | undefined) =>
       ).pipe(
         // A quiet resume acknowledges the same position without replaying it.
         Stream.filter((event) => {
-          quiet =
-            event.type === "history" &&
-            event.cursor === after &&
-            event.lines.length === 0
-          return !quiet
+          if (
+            event.type !== "history" ||
+            event.cursor !== after ||
+            event.lines.length > 0
+          )
+            return true
+          acknowledgedAt = clock.currentTimeMillisUnsafe()
+          return false
         }),
         Stream.retry(($) =>
           $(Schedule.forever).pipe(
-            Schedule.while(
-              ({ input: error, attempt, elapsedSincePrevious }) => {
-                // Real output resets Stream.retry. A healthy but quiet stream
-                // can also outlive an idle proxy timeout. Refill its budget
-                // without allowing immediate disconnects to loop forever.
-                if (
-                  attempt === 1 ||
-                  (quiet && elapsedSincePrevious >= 30_000)
-                ) {
-                  failures = 0
-                }
-                quiet = false
-                const failure = toCommandError(error)
-                const resuming = after !== undefined
-                return (
-                  failure.retryable &&
-                  (failure.code === "network_error" ||
-                    (resuming && /^http_50[234]$/u.test(failure.code))) &&
-                  ++failures <= (resuming ? 14 : 3)
-                )
+            Schedule.while(({ input: error, attempt, now }) => {
+              // Real output resets Stream.retry. A healthy but quiet stream
+              // can also outlive an idle proxy timeout. Refill its budget
+              // without allowing immediate disconnects to loop forever.
+              if (
+                attempt === 1 ||
+                (acknowledgedAt !== undefined && now - acknowledgedAt >= 10_000)
+              ) {
+                failures = 0
               }
-            ),
+              acknowledgedAt = undefined
+              const failure = toCommandError(error)
+              const resuming = after !== undefined
+              return (
+                failure.retryable &&
+                (failure.code === "network_error" ||
+                  (resuming && /^http_50[234]$/u.test(failure.code))) &&
+                ++failures <= (resuming ? 14 : 3)
+              )
+            }),
             Schedule.modifyDelay(() =>
               Effect.succeed(Math.min(500 * 2 ** (failures - 1), 5_000))
             )

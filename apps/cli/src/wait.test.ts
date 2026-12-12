@@ -452,7 +452,7 @@ describe("kiln logs --follow", () => {
           return { stream: connection.body }
         })
       )
-      // Each connection receives a valid response, then idles for a minute.
+      // Each connection receives a valid response, then idles for 20 seconds.
       for (let i = 0; i <= 16; i++) {
         while (!connections.length && running.pollUnsafe() === undefined) {
           yield* Effect.promise(() => new Promise((done) => setImmediate(done)))
@@ -460,7 +460,7 @@ describe("kiln logs --follow", () => {
         }
         const current = connections.shift()
         if (!current) break
-        yield* TestClock.adjust("1 minute")
+        yield* TestClock.adjust("20 seconds")
         if (i < 16) current.disconnect()
         else {
           current.send({ ...finished, cursor: cursor(2) })

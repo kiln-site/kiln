@@ -140,6 +140,9 @@ the last cursor. Hearth sends the missed lines as `line` events, even if
 there are more than `limit`, or acknowledges a quiet log with an empty
 `history` at that cursor. If the position is gone, a truncated `history`
 signals a possible gap. A different log still starts with a `reset`.
+The CLI renews its retry budget after receiving new output or staying
+connected for 10 seconds after a quiet acknowledgement. This keeps a
+proxy’s idle timeout from exhausting retries on an otherwise healthy log.
 
 An instance's info (`/instances/:id`) reads its parts at once; a part its
 Relay can't give in time, as an App's volumes or its domains, is null
