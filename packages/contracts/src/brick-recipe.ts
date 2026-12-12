@@ -94,6 +94,8 @@ export const brickInputSchema = z.strictObject({
   type: z.enum(["text", "number", "boolean", "select", "secret"]),
   /** An explicit choice of a saved connection the App will receive. */
   destination: z.literal("s3").optional(),
+  /** This App cannot run with read-only storage. */
+  requiresWrite: z.literal(true).optional(),
   /** A line under the field. */
   help: z.string().min(1).max(280).optional(),
   default: brickInputValueSchema.optional(),
@@ -557,6 +559,8 @@ function checkInputs(
     if (keys.has(input.key))
       issue([...at, "key"], `Duplicate input ${input.key}`)
     keys.add(input.key)
+    if (input.requiresWrite && !input.destination)
+      issue([...at, "requiresWrite"], "Only a destination can require writes")
     if (
       input.destination &&
       (input.type !== "text" ||

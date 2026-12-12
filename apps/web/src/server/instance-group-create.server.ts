@@ -1,3 +1,4 @@
+import type { GatewayGrant } from "@/effect/storage-paths"
 import {
   appEnvironmentWith,
   connectedGroupApp,
@@ -23,6 +24,7 @@ import {
   managedDatabaseNameExistsEffect,
 } from "@/effect/managed-databases"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { pathsOverlap } from "@/effect/storage-paths"
 import { appDestinationConnection } from "@/effect/app-destinations"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
@@ -215,7 +217,11 @@ const createInstanceGroup = operation<
 
 type AppDestinations = Record<
   string,
-  { environment: Record<string, string>; resource: string }
+  {
+    environment: Record<string, string>
+    resource: string
+    grant: GatewayGrant
+  }
 >
 
 async function createInstanceGroupHandler(
@@ -225,23 +231,29 @@ async function createInstanceGroupHandler(
   const { plan } = data
   const relay = await requiredRelay(data.relayId)
   const destinations: AppDestinations = {}
-  const resources = new Set<string>()
+  const resources: string[] = []
   for (const app of plan.apps) {
     if (!app.destination) continue
-    const { environment, resource } = await runAppEffect(
+    const { environment, resource, grant } = await runAppEffect(
       "apps.destination",
       appDestinationConnection(
         caller.user.id,
         app.destination.id,
-        app.destination.kind
+        app.destination.kind,
+        relay.id,
+        app.id,
+        app.destination
       )
     )
-    if (resources.has(resource))
+    if (
+      !grant.readOnly &&
+      resources.some((path) => pathsOverlap(path, resource))
+    )
       throw new InvalidRequestError({
-        message: "Select separate storage for each App.",
+        message: "Choose different storage for each writer.",
       })
-    resources.add(resource)
-    destinations[app.key] = { environment, resource }
+    if (!grant.readOnly) resources.push(resource)
+    destinations[app.key] = { environment, resource, grant }
   }
   // Before anything is made: a name already taken leaves nothing behind.
   for (const database of plan.databases) {
@@ -393,7 +405,7 @@ async function makeMembers(
             ...destinations[app.key]?.environment,
           }),
           ...(connected.peers.length ? { peers: connected.peers } : {}),
-          destinationResource: destinations[app.key]?.resource,
+          gatewayGrant: destinations[app.key]?.grant,
           id: app.id,
           name: app.name,
           volumes: app.keeps,

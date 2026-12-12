@@ -11,6 +11,7 @@ import { Database } from "@/effect/database"
 import { createAppRecordEffect } from "@/effect/managed-apps"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTableName } from "@/lib/database-config"
 import { encryptPrivateKey } from "@/lib/relay-registry"
 import { deleteResource, keepResource } from "@/lib/resource-deletion.server"
 import type { ResourceMigrationOptions } from "@/lib/resource-migration-input"
@@ -979,6 +980,28 @@ describeMysql("Server migrations", () => {
       180_000
     )
 
+    const seedAppStorage = Effect.fnUntraced(function* (
+      copy: string,
+      writer: string
+    ) {
+      const allocation = "a".repeat(32)
+      const root = "b".repeat(64) + "/kiln/storage"
+      const resource = root + "/" + allocation
+      yield* insertRows("app_storage", {
+        id: allocation,
+        owner_id: mover.id,
+        writer_id: writer,
+        name: "Website",
+        resource_root: root,
+        resource,
+      })
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`UPDATE ${sql(databaseTableName("app"))}
+         SET gateway_allocation_id=${allocation}, gateway_active=(app_id=${writer}), gateway_storage_id=${"a".repeat(12)}
+         WHERE app_id IN (${website},${copy})`
+      return resource
+    })
+
     const moveApp = (service: OperationsEngineService["Service"]) =>
       start(service, {
         chosen: { deployCopy: true, moveWebRoutes: true },
@@ -987,6 +1010,83 @@ describeMysql("Server migrations", () => {
         name: "Website",
         source: website,
       })
+
+    it.effect(
+      "restarts the original writer when the copy is cancelled before storage handoff",
+      () =>
+        Effect.gen(function* () {
+          const { service, startHearth } = yield* hearths
+          yield* seedApp
+          const hearth = yield* startHearth
+          relay.copyHeld = true
+          const pull = hold("transfer.pull.start")
+          const moving = yield* moveApp(service)
+          yield* reached(pull)
+          const { destination_id: copy } = yield* migrationUntil(
+            moving,
+            () => true
+          )
+          assert.strictEqual(appOn(oldRelay, website), "stopped")
+          // Staged copy on a Relay that cannot answer storage syncs.
+          yield* seedAppStorage(copy, website)
+          yield* cancelResourceMigrationEffect(mover.id, moving)
+          yield* Deferred.succeed(pull.release, undefined)
+          relay.copyHeld = false
+          const cancelled = yield* migrationUntil(moving, ended)
+          yield* deletionUntil(copy, ["completed"])
+          yield* operationsEnded
+          yield* stopHearth(hearth)
+          assert.strictEqual(cancelled.state, "cancelled")
+          assert.strictEqual(appOn(oldRelay, website), "running")
+          assert.strictEqual(appOn(newRelay, copy), "gone")
+          assert.strictEqual(
+            (yield* selectRows("app_storage"))[0]?.writer_id,
+            website
+          )
+        }),
+      180_000
+    )
+
+    it.effect(
+      "keeps the copy and leaves the source stopped when a reverse storage transfer cannot commit",
+      () =>
+        Effect.gen(function* () {
+          const { service, startHearth } = yield* hearths
+          yield* seedApp
+          const hearth = yield* startHearth
+          relay.deployment = null
+          const moving = yield* moveApp(service)
+          const deploying = yield* migrationUntil(
+            moving,
+            (row) =>
+              row.step === "deploy" &&
+              relay.apps.get(serverKey(newRelay, row.destination_id))
+                ?.deployed != null
+          )
+          const copy = deploying.destination_id
+          // The copy owns storage, but a conflicting retirement prevents
+          // Hearth from handing it back to the original Relay.
+          const resource = yield* seedAppStorage(copy, copy)
+          yield* insertRows("storage_retired", {
+            resource,
+            relay_id: newRelay,
+            revision: 1,
+          })
+          yield* cancelResourceMigrationEffect(mover.id, moving)
+          const cancelled = yield* migrationUntil(moving, ended)
+          yield* operationsEnded
+          yield* stopHearth(hearth)
+          assert.strictEqual(cancelled.state, "cancelled")
+          assert.strictEqual(appOn(oldRelay, website), "stopped")
+          assert.notStrictEqual(appOn(newRelay, copy), "gone")
+          assert.isEmpty(yield* deletions)
+          assert.strictEqual(
+            (yield* selectRows("app_storage"))[0]?.writer_id,
+            copy
+          )
+        }),
+      180_000
+    )
 
     // Its domain goes to a copy that runs, or stays where it is.
     it.effect(

@@ -1357,8 +1357,8 @@ const connectJoinedRelay = Effect.fn("relayJoin.connect")(function* (
   // Whether Hearth can reach the Relay itself, asked while it connects.
   const reach = yield* Effect.forkChild(joinReach(row.id, envelope))
   const observed = yield* readInstallation(envelope.relayId)
-  // The client this one replaces can't do anything without its key, which
-  // Hearth no longer has; revoke it anyway.
+  // The old link may still own storage grants. Revoke it before resending
+  // them. A lost reply is safe to retry, including from the saved join step.
   if (
     intent.previousClientId &&
     intent.previousClientId !== publicKeyFingerprint(row.client_public_key)
@@ -1370,14 +1370,19 @@ const connectJoinedRelay = Effect.fn("relayJoin.connect")(function* (
       undefined,
       intent.createdBy
     ).pipe(
+      Effect.retry({ times: 2, schedule: Schedule.exponential("250 millis") }),
       Effect.withSpan("relayJoin.revokePreviousClient"),
-      Effect.catchCause((cause) =>
-        Effect.logWarning(
-          "Couldn't revoke the Relay's previous Hearth client",
-          cause
-        )
+      Effect.mapError(
+        () =>
+          new RelayJoinFailure(
+            "Couldn't confirm removal of the previous Hearth link. It may still hold App storage grants. Try again."
+          )
       )
     )
+    const { rebindRelayStorage } = yield* promiseEffect(
+      () => import("@/effect/app-destinations")
+    )
+    yield* rebindRelayStorage(envelope.relayId)
   }
   yield* promiseEffect(() => inspectPersistedRelay(envelope.relayId)).pipe(
     Effect.ignore

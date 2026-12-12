@@ -1,3 +1,4 @@
+import { GatewayFields } from "./destinations"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -363,20 +364,13 @@ function NewGroupForm({
           onChange={(event) => setName(event.currentTarget.value)}
         />
       </label>
-      {asked(brick).map((input) => (
-        <BrickVariableField
-          key={input.key}
-          definition={input}
-          disabled={pending}
-          name={input.key}
-          value={variables[input.key]}
-          onChange={(value) =>
-            setVariables((current) =>
-              updateBrickVariable(current, input.key, value)
-            )
-          }
-        />
-      ))}
+      <InstallFields
+        relayId={relayId}
+        brick={brick}
+        pending={pending}
+        variables={variables}
+        setVariables={setVariables}
+      />
       <BrickRelayField
         brick={brick}
         disabled={pending}
@@ -584,22 +578,15 @@ function NewAppForm({
         />
       </label>
       {/* Its Kiln file says its settings, in place of its Brick's answers. */}
-      {brick && !kiln
-        ? asked(brick).map((input) => (
-            <BrickVariableField
-              key={input.key}
-              definition={input}
-              disabled={pending}
-              name={input.key}
-              value={variables[input.key]}
-              onChange={(value) =>
-                setVariables((current) =>
-                  updateBrickVariable(current, input.key, value)
-                )
-              }
-            />
-          ))
-        : null}
+      {brick && !kiln && (
+        <InstallFields
+          relayId={relayId}
+          brick={brick}
+          pending={pending}
+          variables={variables}
+          setVariables={setVariables}
+        />
+      )}
       {builds ? (
         <fieldset disabled={pending}>
           <legend className="mb-1.5 text-xs font-medium text-muted-foreground">
@@ -705,5 +692,56 @@ function NewAppForm({
         </Button>
       </div>
     </form>
+  )
+}
+
+function InstallFields({
+  relayId,
+  brick,
+  pending,
+  variables,
+  setVariables,
+}: {
+  relayId: string
+  brick: Brick
+  pending: boolean
+  variables: Record<string, BrickVariableValue>
+  setVariables: React.Dispatch<
+    React.SetStateAction<Record<string, BrickVariableValue>>
+  >
+}) {
+  const fields = asked(brick)
+  const storage = fields.filter((input) => input.destination)
+
+  return (
+    <>
+      {storage.length > 0 && (
+        <GatewayFields
+          relayId={relayId}
+          inputs={storage}
+          variables={variables}
+          disabled={pending}
+          onChange={(answers) =>
+            setVariables((current) => ({ ...current, ...answers }))
+          }
+        />
+      )}
+      {fields.map((input) =>
+        input.destination ? null : (
+          <BrickVariableField
+            key={input.key}
+            definition={input}
+            disabled={pending}
+            name={input.key}
+            value={variables[input.key]}
+            onChange={(value) =>
+              setVariables((current) =>
+                updateBrickVariable(current, input.key, value)
+              )
+            }
+          />
+        )
+      )}
+    </>
   )
 }

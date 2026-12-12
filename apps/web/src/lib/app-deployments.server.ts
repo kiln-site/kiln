@@ -1690,8 +1690,21 @@ const asSent = (plan: DeployPlan) =>
         new Error("Auto-deploy was turned off before this deployment was sent")
       )
     }
+    if (app.storageInactive)
+      return yield* sendError("storage_gateway")(
+        new Error("This App's storage has moved or is waiting for a transfer.")
+      )
+    if (app.storageGateway) {
+      const { syncRelayStorage } = yield* Effect.promise(
+        () => import("@/effect/app-destinations")
+      )
+      yield* syncRelayStorage(plan.record.relayId).pipe(
+        Effect.mapError(sendError("storage_gateway"))
+      )
+    }
     const payload = {
       ...plan.payload,
+      ...(app.storageGateway ? { storageGateway: true as const } : {}),
       // The Brick its configuration was made from, which the Relay keeps
       // on what it deploys, to say which revision runs.
       ...(app.brick && {

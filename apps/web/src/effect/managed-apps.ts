@@ -1,8 +1,11 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
 
-import { isSqlError } from "effect/sql/SqlError"
-import { destinationInUseMessage } from "@/lib/app-destination"
+import {
+  claimAppStorage,
+  advanceStorage,
+  type GatewayGrant,
+} from "./storage-paths"
 import type { AppConfig } from "@workspace/contracts"
 import {
   APP_SERVICE,
@@ -70,6 +73,9 @@ interface AppBrickRow extends RowDataPacket {
 
 interface AppConfigRow extends AppRow {
   holds_destination?: number
+  gateway_read_only?: number
+  gateway_active?: number
+  gateway_storage_id?: string | null
   /** Only where it was asked for. */
   brick_ciphertext?: string | null
   config_ciphertext: string
@@ -255,7 +261,7 @@ const kilnFileText = (kilnFile: AppKilnFile | null | undefined) => {
 export const createAppRecordEffect = Effect.fn("apps.create")(
   function* (input: {
     appId: string
-    destinationResource?: string | undefined
+    gatewayGrant?: GatewayGrant | undefined
     peers?: string[] | undefined
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord
@@ -312,41 +318,47 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
             input.appId,
             input.subject
           ).pipe(Effect.catchCause(() => Effect.void))
-    yield* database
-      .execute(
-        "app_create",
-        `INSERT INTO ${databaseTable("app")}
+    const insert = database.execute(
+      "app_create",
+      `INSERT INTO ${databaseTable("app")}
       (app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-       kiln_file, destination_resource, created_by, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          input.appId,
-          input.relayId,
-          input.name,
-          ciphertext,
-          input.brick ? yield* encryptBrick(input.brick) : null,
-          kilnFile,
-          input.destinationResource ?? null,
-          input.createdBy,
-          input.createdBy,
-          now,
-          now,
-        ]
-      )
-      .pipe(
-        Effect.tapError(() => unkept),
-        Effect.mapError((error) => {
-          // A concurrent install may have claimed the same bucket after
-          // preflight. MySQL can qualify the index with its table name.
-          const { cause } = error
-          return input.destinationResource &&
-            isSqlError(cause) &&
-            cause.reason._tag === "UniqueViolation" &&
-            cause.reason.constraint.split(".").at(-1) === "destination_resource"
-            ? new StateConflictError({ message: destinationInUseMessage })
-            : error
-        })
-      )
+       kiln_file, gateway_allocation_id, gateway_active, gateway_read_only, gateway_storage_id,gateway_secret, created_by, owner_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.appId,
+        input.relayId,
+        input.name,
+        ciphertext,
+        input.brick ? yield* encryptBrick(input.brick) : null,
+        kilnFile,
+        input.gatewayGrant?.allocationId ?? null,
+        input.gatewayGrant?.replaces ? 0 : 1,
+        input.gatewayGrant?.readOnly ? 1 : 0,
+        input.gatewayGrant?.storageId ?? null,
+        input.gatewayGrant?.secret ?? null,
+        input.createdBy,
+        input.createdBy,
+        now,
+        now,
+      ]
+    )
+    const grant = input.gatewayGrant
+    const create = grant
+      ? database.transaction("app_storage_claim", (tx) =>
+          claimAppStorage(
+            tx,
+            grant,
+            input.appId,
+            input.name,
+            input.createdBy,
+            input.relayId
+          ).pipe(
+            Effect.andThen(insert),
+            Effect.andThen(advanceStorage(tx, input.relayId))
+          )
+        )
+      : insert
+    yield* create.pipe(Effect.tapError(() => unkept))
   }
 )
 
@@ -358,7 +370,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_config",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            kiln_file, destination_resource IS NOT NULL AS holds_destination, created_by, created_at
+            kiln_file, gateway_storage_id,gateway_active,gateway_read_only,destination_resource IS NOT NULL AS holds_destination, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ?
       LIMIT 1`,
@@ -374,6 +386,11 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   return {
     ...toRecord(row),
     ...(peers ? { peers } : {}),
+    ...(row.gateway_storage_id && !row.gateway_active
+      ? { storageInactive: true as const }
+      : {}),
+    ...(row.gateway_read_only ? { storageReadOnly: true as const } : {}),
+    ...(row.gateway_storage_id ? { storageGateway: true as const } : {}),
     ...(row.holds_destination ? { holdsDestination: true } : {}),
     brick: yield* decryptBrick(row),
     config,
@@ -904,11 +921,46 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
   appId: string
 ) {
   const database = yield* Database
-  yield* database.execute(
-    "app_delete",
-    `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
-    [relayId, appId]
+  const revoked = yield* database.transaction("app_delete", (tx) =>
+    Effect.gen(function* () {
+      const [row] = yield* tx.queryRows<
+        RowDataPacket & { gateway_allocation_id: string }
+      >(
+        `SELECT gateway_allocation_id FROM ${databaseTable("app")} WHERE relay_id=? AND app_id=? AND gateway_storage_id IS NOT NULL FOR UPDATE`,
+        [relayId, appId]
+      )
+      if (row) {
+        const [writer] = yield* tx.queryRows<
+          RowDataPacket & { resource: string }
+        >(
+          `SELECT resource FROM ${databaseTable("app_storage")} WHERE id=? AND writer_id=? FOR UPDATE`,
+          [row.gateway_allocation_id, appId]
+        )
+        yield* advanceStorage(tx, relayId)
+        if (writer) {
+          yield* tx.execute(
+            `UPDATE ${databaseTable("app_storage")} SET writer_id=NULL WHERE id=?`,
+            [row.gateway_allocation_id]
+          )
+          yield* tx.execute(
+            `INSERT INTO ${databaseTable("storage_retired")} (resource,relay_id,revision) SELECT ?,relay_id,revision FROM ${databaseTable("storage_revision")} WHERE relay_id=? ON DUPLICATE KEY UPDATE resource=VALUES(resource)`,
+            [writer.resource, relayId]
+          )
+        }
+      }
+      yield* tx.execute(
+        `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
+        [relayId, appId]
+      )
+      return !!row
+    })
   )
+  if (revoked) {
+    const { syncRelayStorage } = yield* Effect.promise(
+      () => import("./app-destinations")
+    )
+    yield* syncRelayStorage(relayId).pipe(Effect.ignore)
+  }
   yield* removeIconsEffect({ kind: "app", relayId, id: appId })
 })
 

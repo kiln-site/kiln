@@ -1,4 +1,3 @@
-import { isInstanceId } from "./instance-id.js"
 import {
   brickAnswers,
   brickAnswersProblem,
@@ -49,7 +48,7 @@ export type AppBrickDeploy = (
     }
 ) & {
   /** A connection explicitly picked by the installer, resolved only by Hearth. */
-  destination?: { kind: "s3"; id: string }
+  destination?: { kind: "s3" } & GatewaySelection
   /**
    * The variables the Brick sets, each with its template filled in. They
    * are how an answer reaches a file the Brick carries: a Compose file
@@ -402,16 +401,16 @@ export function appBrickDeploy(
     )
   const storage = inputs.find((input) => input.key === deploy.destination)
   const id = storage && given[storage.key]
-  if (
-    deploy.destination &&
-    (!storage?.destination || typeof id !== "string" || !isInstanceId(id))
-  ) {
-    return { problem: "Select an App destination" }
-  }
+  const gateway = typeof id === "string" ? gatewaySelection(id) : null
+  if (deploy.destination && (!storage?.destination || !gateway))
+    return { problem: "Select an App destination and storage" }
+  if (storage?.requiresWrite && gateway?.readOnly)
+    return { problem: "This App needs writable storage" }
   const destination =
-    storage?.destination && typeof id === "string"
-      ? { destination: { kind: storage.destination, id } }
+    storage?.destination && gateway
+      ? { destination: { kind: storage.destination, ...gateway } }
       : {}
+
   const environment: Record<string, string> = {}
   for (const [name, template] of Object.entries(deploy.env ?? {})) {
     const value = filled(template)
@@ -463,4 +462,23 @@ export function appBrickDeploy(
       ...web,
     },
   }
+}
+
+// A new allocation is made on Hearth. A retained allocation can only
+// be requested by ID, never by supplying a path or provider credentials.
+export type GatewaySelection = {
+  id: string
+  allocationId: string | null
+  readOnly: boolean
+}
+export function gatewaySelection(value: string): GatewaySelection | null {
+  const match =
+    /^gateway:([0-9a-f]{12})(?::([0-9a-f]{32}):(read|write))?$/u.exec(value)
+  return match?.[1]
+    ? {
+        id: match[1],
+        allocationId: match[2] ?? null,
+        readOnly: match[3] === "read",
+      }
+    : null
 }
