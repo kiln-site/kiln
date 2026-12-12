@@ -1,6 +1,6 @@
 import {
   appEnvironmentWith,
-  groupConnectionEnvironment,
+  connectedGroupApp,
   memberInstanceName,
   type BrickVariableValue,
   type GroupConnection,
@@ -343,13 +343,19 @@ async function makeMembers(
       database.id
     )
   }
+  const peerIds = new Map(plan.apps.map((app) => [app.key, app.id]))
   for (const app of plan.apps) {
-    const connected = groupConnectionEnvironment(app, connections, plan.answers)
+    const connected = connectedGroupApp(
+      app,
+      plan.apps,
+      peerIds,
+      connections,
+      plan.answers
+    )
     if ("problem" in connected) {
       throw new InvalidRequestError({ message: connected.problem })
     }
-    // What the Brick sets itself, then what reaches its databases.
-    const variables = { ...app.environment, ...connected.environment }
+    const { environment: variables, runs } = connected
     await joining(
       plan.id,
       { instanceId: app.id, kind: "app", member: app.key, relayId: relay.id },
@@ -377,15 +383,16 @@ async function makeMembers(
             environment: variables,
             ...(app.ports === undefined ? {} : { ports: app.ports }),
             ...(app.ready === undefined ? {} : { ready: app.ready }),
-            ...(app.runs.type === "image"
-              ? { image: app.runs.image, type: "image" as const }
-              : { content: app.runs.content, path: "", type: app.runs.type }),
+            ...(runs.type === "image"
+              ? { image: runs.image, type: "image" as const }
+              : { content: runs.content, path: "", type: runs.type }),
             volumes: app.volumes,
           },
           environment: appEnvironmentWith("", [], {
             ...variables,
             ...destinations[app.key]?.environment,
           }),
+          ...(connected.peers.length ? { peers: connected.peers } : {}),
           destinationResource: destinations[app.key]?.resource,
           id: app.id,
           name: app.name,

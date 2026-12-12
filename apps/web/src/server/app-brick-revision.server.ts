@@ -8,7 +8,7 @@ import {
   brickInputs,
   groupBrickInstall,
   groupBrickProblem,
-  groupConnectionEnvironment,
+  connectedGroupApp,
   type AppBrickDeploy,
   type BrickInputValue,
   type BrickRecipe,
@@ -172,7 +172,7 @@ function revisedAlone(brick: AppBrickRecord, newest: NewestBrick): Revised {
 async function revisedInGroup(
   relay: PersistedRelay,
   appId: string,
-  follows: AppBrickRecord & { member: string },
+  follows: AppBrickRecord & { member: string; peers?: string[] | undefined },
   newest: NewestBrick
 ): Promise<Revised> {
   const group = await runAppEffect(
@@ -190,7 +190,10 @@ async function revisedInGroup(
   // How each of the group's databases is reached now, read before the
   // group's answers are held.
   const connections: Record<string, GroupConnection> = {}
+  const peerIds = new Map<string, string>()
   for (const instance of group.members) {
+    if (instance.kind === "app" && instance.member)
+      peerIds.set(instance.member, instance.instanceId)
     if (instance.kind === "database" && instance.member) {
       connections[instance.member] = await groupDatabaseConnection(
         relay.id,
@@ -252,16 +255,23 @@ async function revisedInGroup(
           if (!sameKeys(Object.keys(app.connect), follows.connect ?? [])) {
             throw refused(
               newest,
-              "it connects this App to other databases than it was installed with. Install it again to take it."
+              "it connects this App to other members than it was installed with. Install it again to take it."
             )
           }
-          const connected = groupConnectionEnvironment(
+          const connected = connectedGroupApp(
             app,
+            apps,
+            peerIds,
             connections,
             answers
           )
           if ("problem" in connected) throw refused(newest, connected.problem)
-          const environment = { ...app.environment, ...connected.environment }
+          if (!sameKeys(connected.peers, follows.peers ?? []))
+            throw refused(
+              newest,
+              "its private App connections have changed. Install it again to take it."
+            )
+          const { environment, runs } = connected
           return {
             // What this revision's answers came to is the group's from now
             // on, whatever becomes of this App's update: a default it
@@ -271,7 +281,7 @@ async function revisedInGroup(
               command: app.command,
               environment,
               ready: app.ready,
-              runs: app.runs,
+              runs,
               record: {
                 answers: {},
                 connect: follows.connect ?? [],
@@ -320,7 +330,12 @@ export async function installAppBrickRevision(
   const revised =
     member === undefined
       ? revisedAlone(follows, newest)
-      : await revisedInGroup(relay, appId, { ...follows, member }, newest)
+      : await revisedInGroup(
+          relay,
+          appId,
+          { ...follows, member, peers: app.peers },
+          newest
+        )
   await runAppEffect(
     "apps.brick.revise",
     // Told to its Relay as whoever took the revision; as no one's, for one

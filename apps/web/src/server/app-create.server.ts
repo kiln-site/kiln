@@ -481,6 +481,7 @@ export async function provisionApp(
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord | undefined
     destinationResource?: string | undefined
+    peers?: string[] | undefined
     /** Databases on its Relay it starts connected to. */
     databaseIds: ReadonlyArray<string>
     deploys: AppBrickDeploy
@@ -498,6 +499,7 @@ export async function provisionApp(
   return provisionConfiguredApp(caller, relay, {
     brick: app.brick,
     destinationResource: app.destinationResource,
+    peers: app.peers,
     databaseIds: app.databaseIds,
     deploys: {
       ...(app.deploys.type === "image"
@@ -543,6 +545,7 @@ export async function provisionConfiguredApp(
   app: {
     brick?: AppBrickRecord | undefined
     destinationResource?: string | undefined
+    peers?: string[] | undefined
     databaseIds: ReadonlyArray<string>
     deploys: NonNullable<AppRecordInput["deploys"]>
     environment: string | undefined
@@ -585,6 +588,7 @@ export async function provisionConfiguredApp(
     createAppRecordEffect({
       appId: id,
       destinationResource: app.destinationResource,
+      peers: app.peers,
       ...(app.brick ? { brick: app.brick } : {}),
       ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),
       createdBy: caller.user.id,

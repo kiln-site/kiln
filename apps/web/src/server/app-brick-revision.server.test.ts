@@ -114,6 +114,42 @@ const web = {
 describeMysql("An App taking a newer revision of its Brick", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "keeps private network grants through detach and edits without exposing them as editable config",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* createAppRecordEffect({
+            appId,
+            relayId,
+            name: "Dashboard",
+            createdBy: "owner",
+            peers: [workerId],
+            deploys: {
+              sourceType: "compose",
+              compose: "services: { dashboard: { image: example/dashboard } }",
+            },
+            brick: {
+              answers: {},
+              member: "dashboard",
+              environment: [],
+              name: "Analytics",
+              revision: 1,
+              source: "https://bricks.test/analytics.yml",
+              volumes: [],
+            },
+          })
+          yield* detachAppBrickEffect(relayId, appId)
+          yield* updateAppConfigEffect(relayId, appId, (config) => ({
+            ...config,
+            environment: "MODE=production",
+          }))
+          const app = yield* saved
+          assert.isNull(app.brick)
+          assert.deepStrictEqual(app.peers, [workerId])
+          assert.isFalse("peers" in app.config)
+        })
+    )
+    it.effect(
       "is made again from its answers, keeping what its owner added",
       () =>
         Effect.gen(function* () {

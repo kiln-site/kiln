@@ -428,6 +428,8 @@ const connectSchema = z.record(
 export const brickGroupMemberSchema = z.union([
   z.strictObject({
     brick: z.union([brickIdSchema, z.url().max(2_048)]),
+    /** App references inherit their inputs from a sibling catalog recipe. */
+    kind: z.literal("app").optional(),
     /** Answers for that Brick's inputs. Values take the group's templates. */
     inputs: z.record(inputKeySchema, brickInputValueSchema).optional(),
     connect: connectSchema.optional(),

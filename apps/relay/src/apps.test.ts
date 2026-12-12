@@ -370,6 +370,40 @@ describe("deployment logs", () => {
   })
 })
 
+describe("App network connections", () => {
+  it("joins only granted App networks and can redeploy after a peer is removed", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(await composeConfigCommand())
+    const harness = await createdApp()
+    const peer = "a".repeat(12)
+    const other = "b".repeat(12)
+    for (const id of [peer, other]) await harness.apps.create({ id, name: id })
+    const launch = async () => {
+      useDeploymentClock()
+      await harness.apps.deploy({
+        ...deployment({
+          sourceType: "compose",
+          compose: "services:\n  web:\n    image: nginx:alpine\n",
+        }),
+        peers: [peer],
+      })
+      const app = await settledDeployment(harness)
+      expect(app.deployment?.state, app.deployment?.error ?? "deployment").toBe(
+        "succeeded"
+      )
+      return appContainers()[0]!.networks
+    }
+    const before = await launch()
+    expect(before.has(harness.resources.appNetwork(peer))).toBe(true)
+    expect(before.has(harness.resources.appNetwork(other))).toBe(false)
+    await harness.apps.delete({ appId: peer, deleteData: true })
+    const after = await launch()
+    expect(after.has(harness.resources.appNetwork(peer))).toBe(false)
+    expect(after.has(harness.resources.appNetwork(appId))).toBe(true)
+  })
+})
+
 describe("App volumes", () => {
   const declaresVolume = [
     "services:",

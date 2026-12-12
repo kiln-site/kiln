@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test"
 
-import { groupConnectionEnvironment } from "./group-bricks"
+import { brickRecipeSchema } from "./brick-recipe"
+import {
+  connectedGroupApp,
+  groupBrickInstall,
+  resolveGroupApps,
+  groupConnectionEnvironment,
+} from "./group-bricks"
 
 const web = {
   kind: "app",
@@ -49,5 +55,75 @@ describe("a group Brick", () => {
         { region: "eu" }
       )
     ).toEqual({ problem: "DATABASE_HOST can't hold a line break" })
+  })
+})
+
+it("binds inherited inputs and connects private members in dependency order without publishing ports", () => {
+  const base = {
+    format: "kiln.brick/v2",
+    metadata: {
+      id: "logs",
+      name: "Logs",
+      author: "Test",
+      summary: "Store logs",
+    },
+  }
+  const logs = brickRecipeSchema.parse({
+    ...base,
+    kind: "app",
+    inputs: [{ key: "store", type: "text", label: "Store", destination: "s3" }],
+    deploy: {
+      type: "compose",
+      compose: "services: {}",
+      destination: "store",
+      ports: [{ name: "api", service: "logs", port: 3100, expose: "private" }],
+    },
+  })
+  const reader = brickRecipeSchema.parse({
+    ...base,
+    metadata: { ...base.metadata, id: "reader" },
+    kind: "app",
+    inputs: [{ key: "url", type: "text", label: "Backend URL" }],
+    deploy: {
+      type: "compose",
+      compose: "services: {}",
+      env: { URL: "{{ url }}" },
+    },
+  })
+  const group = brickRecipeSchema.parse({
+    ...base,
+    kind: "group",
+    group: {
+      members: {
+        query: {
+          kind: "app",
+          brick: "reader",
+          connect: { storage: { URL: "{{ connection }}" } },
+        },
+        storage: { kind: "app", brick: "logs" },
+      },
+    },
+  })
+  expect(() => resolveGroupApps(group, [])).toThrow()
+  const expanded = brickRecipeSchema.parse(
+    resolveGroupApps(group, [logs, reader])
+  )
+  const result = groupBrickInstall(expanded, { store: "abcdef123456" })
+  if ("problem" in result) throw new Error(result.problem)
+  const [storage, query] = result.install.apps
+  expect(storage?.destination?.id).toBe("abcdef123456")
+  expect(storage?.ports).toBeUndefined()
+  expect(storage?.web).toBeUndefined()
+  const bound = connectedGroupApp(
+    query!,
+    result.install.apps,
+    new Map([["storage", "aaaaaaaaaaaa"]]),
+    {},
+    result.install.answers
+  )
+  expect(bound).toMatchObject({
+    environment: { URL: "http://logs.app-aaaaaaaaaaaa:3100" },
+    peers: ["aaaaaaaaaaaa"],
+    runs: { content: "services: {}" },
   })
 })
