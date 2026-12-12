@@ -637,6 +637,7 @@ export async function getActivityForUser(
         inheritedBy: heirs,
         revision: copy ? null : (item.revision ?? null),
         label: item.label,
+        summary: item.summary ?? null,
         occurredAt: item.occurredAt,
         permission: item.permission,
         rawEvent: item.rawEvent,
@@ -695,6 +696,7 @@ interface VisibleAudit {
  * Hearth's of a change it owns (`activityForOperation`).
  */
 interface ActivityItem {
+  readonly summary?: string
   readonly revision?: ActivityAuditEvent["revision"]
   /** Unique on its Relay: a Relay record's ID, or `hearth:` and Hearth's. */
   readonly key: string
@@ -763,7 +765,8 @@ function hearthItem(event: ActivityAuditEvent): ActivityItem {
     databaseId: kind === "database" ? event.target.id : null,
     userId: event.actor.userId,
     source: event.actor.kind === "cli" ? "cli" : "web",
-    label: summary ? `${shown.label} · ${summary}` : shown.label,
+    label: shown.label,
+    summary,
     type: shown.type,
     permission: null,
     rawEvent: event.action,
