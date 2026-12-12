@@ -25,6 +25,7 @@ import {
   grantsAllowPermission,
   isPlatformAdmin,
   listUserGrantsEffect,
+  requireRelayPermissionEffect,
 } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
@@ -234,6 +235,31 @@ export const requireSource = (
   return Effect.succeed(source)
 }
 
+// An installed connection already pins a database on this Relay. Recheck
+// the same credential permission as Kiln file application, without loading
+// the whole instance directory or requiring permission to browse it.
+export const connectedField = Effect.fn("SharedValues.connection")(function* (
+  user: AuthenticatedUser,
+  relayId: string,
+  ref: ValueReference,
+  connections: Map<string, GroupConnection>
+) {
+  let login = connections.get(ref.id)
+  if (!login) {
+    yield* requireRelayPermissionEffect({
+      user,
+      relayId,
+      databaseId: ref.id,
+      permission: "database.credentials.read",
+    })
+    login = yield* promiseEffect(() => groupDatabaseConnection(relayId, ref.id))
+    connections.set(ref.id, login)
+  }
+  const field = brickConnectionTemplateNames.find((name) => name === ref.field)
+  if (!field) return yield* denied()
+  return login[field]
+})
+
 export const readValue = Effect.fn("SharedValues.read")(function* (
   catalog: Catalog,
   ref: ValueReference,
@@ -242,12 +268,7 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
 ) {
   const source = yield* requireSource(catalog, ref, relayId)
   if (source.kind === "database" && source.relayId) {
-    const relay = source.relayId
-    const result =
-      connections.get(ref.id) ??
-      (yield* promiseEffect(() => groupDatabaseConnection(relay, ref.id)))
-    connections.set(ref.id, result)
-    return result[ref.field as keyof GroupConnection]
+    return yield* connectedField(catalog.user, source.relayId, ref, connections)
   }
   if (source.kind === "app" && ref.field === "url" && source.relayId) {
     const { getWebRoutesHandler } = yield* Effect.promise(

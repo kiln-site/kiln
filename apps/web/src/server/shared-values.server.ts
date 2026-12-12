@@ -11,6 +11,7 @@ import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { appValueLinks, type LinkRow } from "@/effect/value-links"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
+import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { renderAppValues } from "@/lib/render-app-values.server"
@@ -19,6 +20,7 @@ import { shared } from "@/operations/lanes"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
+  connectedField,
   readValue,
   requireSource,
   valueCatalog,
@@ -132,18 +134,22 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
     const person = yield* promiseEffect(() =>
       owner(relayId, appId, "linked variables")
     )
-    const catalog = yield* valueCatalog(person)
-    if (!catalog.apps.has(appId))
-      return yield* new InvalidRequestError({
-        message: "The App owner can no longer manage its linked variables.",
-      })
+    yield* requireRelayPermissionEffect({
+      user: person,
+      relayId,
+      appId,
+      permission: "app.manage",
+    })
+    const catalog = links.some((l) => !l.installed)
+      ? yield* valueCatalog(person)
+      : null
     const connections = new Map<string, GroupConnection>()
     for (const link of links) {
-      const value = yield* readValue(
-        catalog,
-        { id: link.source_id, field: link.field },
-        connections,
-        relayId
+      const ref = { id: link.source_id, field: link.field }
+      const value = yield* (
+        link.installed || !catalog
+          ? connectedField(person, relayId, ref, connections)
+          : readValue(catalog, ref, connections, relayId)
       ).pipe(
         Effect.mapError(
           () =>

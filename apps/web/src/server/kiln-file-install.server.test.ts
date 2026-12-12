@@ -548,6 +548,13 @@ mounts:
             ),
             "bobs-password"
           )
+          assert.isNotNull(app)
+          if (!app) return
+          const send = deploymentValues(relayId, appId, app.config)
+          assert.equal(
+            appEnvironmentVariables((yield* send).environment).get("DB_PASS"),
+            "bobs-password"
+          )
           // Nothing was made with it, so nothing is grouped with it.
           assert.isNull(yield* instanceGroupOfEffect(appId))
 
@@ -556,6 +563,7 @@ mounts:
           yield* saveSource(appId)
           const sql = yield* SqlClient.SqlClient
           yield* sql`DELETE FROM ${sql(databaseTableName("access_selection"))} WHERE selection_key = ${"database.credentials.read"}`
+          assert.isTrue(yield* Effect.isFailure(send))
           assert.include(yield* deployed(appId, "a"), "logins")
         })
     )
