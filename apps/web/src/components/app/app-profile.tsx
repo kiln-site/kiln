@@ -702,7 +702,7 @@ function AppDocumentButton({
   app: App
   canManage: boolean
   children: React.ReactNode
-  kind: AppDocumentKind
+  kind: Exclude<AppDocumentKind, "environment">
   saved: string
 }) {
   const [open, setOpen] = React.useState(false)

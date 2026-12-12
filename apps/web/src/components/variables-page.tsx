@@ -5,7 +5,6 @@ import {
   UserRound,
   Eye,
   EyeOff,
-  Copy,
   EllipsisVertical,
   KeyRound,
   AppWindow,
@@ -33,11 +32,7 @@ import {
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
+import { VariableValue } from "@/components/variable-value"
 import {
   DataTableActionGroup,
   DataTableEmptyState,
@@ -73,7 +68,7 @@ import { GroupName } from "@/components/instance-groups/group-name"
 import { IdentityName } from "@/components/identity-name"
 import { notALoginField } from "@/lib/not-a-login-field"
 import { queryKeys } from "@/lib/query-options"
-import { getValueForPaste, saveVariable } from "@/server/shared-values"
+import { saveVariable } from "@/server/shared-values"
 import {
   library,
   fail,
@@ -430,107 +425,52 @@ function VariableRow({
   item: Field
   edit: (action: Edit) => void
 }) {
-  const [value, setValue] = React.useState<string>()
-  const read = useMutation({
-    mutationFn: async (action: "copy" | "reveal") => {
-      const text = await getValueForPaste({ data: { id: source.id, field } })
-      if (action === "copy") {
-        await navigator.clipboard.writeText(text)
-        showToast({ type: "success", message: "Value copied" })
-      } else setValue(text)
-    },
-    onError: fail,
-  })
   const metadata =
     field === "id" ? source.id : field === "title" ? source.label : undefined
-  const shown = value !== undefined
-  const reveal = (shown ? "Hide " : "Reveal ") + label
   return (
     <div className="flex h-16 min-w-0 items-center gap-1 px-4">
-      <div className="min-w-0 flex-1">
-        <div className="type-control-sm truncate" title={label}>
-          {label}
-        </div>
-        <div className="type-meta overflow-x-auto font-mono whitespace-pre text-muted-foreground">
-          {metadata ?? value ?? "••••••••••••"}
-        </div>
-      </div>
-      {metadata === undefined ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="active:not-aria-[haspopup]:translate-y-0"
-              aria-label={reveal}
-              aria-pressed={shown}
-              disabled={read.isPending}
-              onClick={() =>
-                shown ? setValue(undefined) : read.mutate("reveal")
-              }
-            >
-              {read.isPending && read.variables === "reveal" ? (
-                <LoaderCircle className="animate-spin" />
-              ) : shown ? (
-                <EyeOff />
-              ) : (
-                <Eye />
-              )}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{reveal}</TooltipContent>
-        </Tooltip>
-      ) : null}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={"Copy " + label}
-            disabled={read.isPending}
-            onClick={() => read.mutate("copy")}
-          >
-            <Copy />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Copy value</TooltipContent>
-      </Tooltip>
-      {source.scope ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={"Actions for " + label}
-            >
-              <EllipsisVertical />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onSelect={() => {
-                setValue(undefined)
-                edit({ action: "replace", source })
-              }}
-            >
-              <Pencil />
-              Edit variable
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              variant="destructive"
-              onSelect={() => {
-                setValue(undefined)
-                edit({ action: "delete", source })
-              }}
-            >
-              <Trash2 />
-              Delete variable
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+      <VariableValue
+        reference={{ id: source.id, field }}
+        label={label}
+        metadata={metadata}
+      >
+        {(hide) =>
+          source.scope ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={"Actions for " + label}
+                >
+                  <EllipsisVertical />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => {
+                    hide()
+                    edit({ action: "replace", source })
+                  }}
+                >
+                  <Pencil />
+                  Edit variable
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => {
+                    hide()
+                    edit({ action: "delete", source })
+                  }}
+                >
+                  <Trash2 />
+                  Delete variable
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null
+        }
+      </VariableValue>
     </div>
   )
 }
@@ -573,6 +513,7 @@ function Uses({ row }: { row: Row }) {
                     )?.label
                   }{" "}
                   → <code>{l.name}</code>
+                  {l.updateOnDeploy ? null : " · Fixed"}
                 </p>
               </div>
               {l.pending ? (

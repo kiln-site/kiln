@@ -122,7 +122,13 @@ export const getAppConfig = createServerFn({ method: "GET" })
     const links = saved.environmentHidden
       ? []
       : await runAppEffect("apps.config.links", appValueLinks(data.appId))
-    return { ...saved, linkedCount: links.filter((l) => !l.installed).length }
+    return {
+      ...saved,
+      environmentLinks: links.map((l) => ({
+        name: l.name,
+        installed: Boolean(l.installed),
+      })),
+    }
   })
 
 // Who created the app, for its Info rail. Their email only for those who can

@@ -14,6 +14,7 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 
+import type { EnvironmentLinks } from "@/lib/environment-document"
 import { AppDocumentDialog } from "@/components/app/app-config-dialogs"
 import {
   InstanceUpdatesStatus,
@@ -198,6 +199,7 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
           }
           deploying={app.deployment?.state === "running"}
           kind="environment"
+          environmentLinks={data.environmentLinks}
           notice={
             data.held ? (
               <p className="truncate" title={data.held.names.join(", ")}>
@@ -215,14 +217,14 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
 })
 
 function environmentSummary({
-  linkedCount,
+  environmentLinks,
   kilnFile,
   config,
   environmentHidden,
 }: {
   kilnFile: { environment: ReadonlyArray<string>; path: string } | null
   config: { environment: string }
-  linkedCount: number
+  environmentLinks: EnvironmentLinks
   environmentHidden: boolean
 }) {
   const count = config.environment.split("\n").filter((line) => {
@@ -230,7 +232,8 @@ function environmentSummary({
     return trimmed && !trimmed.startsWith("#") && trimmed.includes("=")
   }).length
   return {
-    count: count + linkedCount,
+    count: count + environmentLinks.filter((l) => !l.installed).length,
+    environmentLinks,
     environment: config.environment,
     // The variables its Kiln file set, which stay as they are.
     held:

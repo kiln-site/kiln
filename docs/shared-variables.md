@@ -21,16 +21,24 @@ In **Environment → Variables**, choose how the App should get the value.
   **Password**. Set the name the App expects, like `STATS_PASSWORD`,
   and choose **Add**. Kiln saves that choice immediately.
 
-In the `.env` editor, select the source next to a name to see where the
-value comes from. Kiln shows variables it supplies at deploy time below
-the editable lines. Those extra rows stay out of the file and its copies.
+In the `.env` editor, select the source after `=` to reveal or copy the
+value the App would receive on its next deploy. Turn off **Update on every
+deploy** to save an encrypted copy of the current source value for this
+App. A pin marks that choice. Turn updates back on to discard the copy
+and follow the source again. The switch saves immediately.
+
+Copying the editor text leaves recipe values blank. Variables added
+through **Every deploy** appear below the editable lines and stay out of
+the file and its copies. Values pasted as plain text remain visible.
 
 Check the private network in the picker too. Choosing a database field
 doesn't connect the App to the network.
 
 Deploy to apply a change. A restart alone doesn't refresh the environment.
 On each deployment, Hearth checks the App owner's access to the source by
-ID. A rename is safe. A missing source or lost access stops the deployment.
+ID, even for fixed values. A rename is safe. A missing source or lost
+access stops the deployment. If you rotate a password, turn updates back
+on for any App still using a fixed copy of the old password.
 Anyone who can change the code the App runs can use its environment.
 
 To set a name directly in the file, select its source and choose

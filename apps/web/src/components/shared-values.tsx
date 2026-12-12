@@ -13,6 +13,7 @@ import {
   ClipboardPaste,
   KeyRound,
   Plus,
+  Pin,
   RefreshCw,
   LoaderCircle,
   Trash2,
@@ -20,6 +21,9 @@ import {
   X,
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
+import { Switch } from "@workspace/ui/components/switch"
+import { VariableValue } from "@/components/variable-value"
+import type { EnvironmentLinks } from "@/lib/environment-document"
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
@@ -479,66 +483,75 @@ function SourceFields({
 
 type DeploymentVariable = Library["links"][number]
 
-// Show what the App receives without turning a deploy-time reference into a
-// literal assignment. Recipe lines already exist, so annotate those in place.
+// Source changes flow through the portal without rebuilding CodeMirror's
+// widgets. Toggling updates must leave the popover and cursor in place.
+export const EnvironmentSources = React.createContext(
+  new Map<
+    string,
+    {
+      link: DeploymentVariable
+      source: ValueSource | undefined
+    }
+  >()
+)
+
 export function useEnvironmentAnnotations(
   { id, relayId }: Target,
-  saved: string | undefined
+  links: EnvironmentLinks | undefined,
+  positions: EditorAnnotations["positions"] | undefined
 ) {
-  const { data } = useQuery({ ...library, enabled: saved !== undefined })
-  return React.useMemo<EditorAnnotations | undefined>(() => {
-    if (!data || saved === undefined) return
-    const links = data.links.filter((l) => l.appId === id)
-    if (!links.length) return
-    const sources = new Map(data.sources.map((s) => [s.id, s]))
-    const original = appEnvironmentVariables(saved)
+  const { data } = useQuery({ ...library, enabled: !!links?.length })
+  const sources = React.useMemo(() => {
+    const byId = new Map(data?.sources.map((s) => [s.id, s]))
+    return new Map(
+      data?.links
+        .filter((l) => l.appId === id)
+        .map((link) => [link.name, { link, source: byId.get(link.sourceId) }])
+    )
+  }, [id, data])
+  const annotations = React.useMemo<EditorAnnotations | undefined>(() => {
+    if (!links?.length || !positions) return
     return {
-      items: links.map((link) => ({
-        key: link.name,
-        inline: link.installed,
+      items: links.map(({ name, installed }) => ({
+        key: name,
+        inline: installed,
         content: (
           <DeploymentSource
             target={{ id, relayId }}
-            link={link}
-            source={sources.get(link.sourceId)}
+            name={name}
+            installed={installed}
           />
         ),
       })),
-      // An edited recipe assignment stops following its source. As on save,
-      // if the same name occurs more than once the last assignment wins.
-      positions(draft) {
-        const lines = new Map<string, number>()
-        draft.split("\n").forEach((line, i) => {
-          for (const [name, value] of appEnvironmentVariables(line)) {
-            if (original.get(name) === value) lines.set(name, i + 1)
-            else lines.delete(name)
-          }
-        })
-        return lines
-      },
+      positions,
     }
-  }, [id, relayId, data, saved])
+  }, [id, relayId, links, positions])
+  return { sources, annotations }
 }
 
 function DeploymentSource({
   target,
-  link,
-  source,
+  name,
+  installed,
 }: {
   target: Target
-  link: DeploymentVariable
-  source: ValueSource | undefined
+  name: string
+  installed: boolean
 }) {
   const [open, setOpen] = React.useState(false)
-  const label = !source
-    ? "Unavailable"
-    : source.scope
-      ? source.context +
-        (link.name === source.label ? "" : " · " + source.label)
-      : source.label + " · " + fieldLabels[link.field]
+  const item = React.useContext(EnvironmentSources).get(name)
+  const source = item?.source
+  const link = item?.link
+  const label = !link
+    ? "Loading…"
+    : !source
+      ? "Unavailable"
+      : source.scope
+        ? source.context + (name === source.label ? "" : " · " + source.label)
+        : source.label + " · " + fieldLabels[link.field]
   return (
     <>
-      {!link.installed ? <span>{link.name}=</span> : null}
+      {!installed ? <span>{name}=</span> : null}
       <DrawerPopover open={open} onOpenChange={setOpen}>
         <DrawerPopoverTrigger asChild>
           <Button
@@ -546,25 +559,29 @@ function DeploymentSource({
             size="xs"
             variant="secondary"
             className="max-w-[min(62vw,25rem)] align-middle font-sans text-primary-ink"
-            aria-label={"Source for " + link.name}
+            disabled={!link}
+            aria-label={"Source for " + name}
             title={label}
           >
-            <RefreshCw />
+            {link?.updateOnDeploy === false ? <Pin /> : <RefreshCw />}
             <span className="truncate">{label}</span>
             <ChevronDown />
           </Button>
         </DrawerPopoverTrigger>
         <DrawerPopoverContent
-          title={link.name}
+          title={name}
           className="z-[70] w-80 overflow-hidden p-0"
           align="start"
         >
-          <DeploymentSourceDetails
-            target={target}
-            link={link}
-            source={source}
-            close={() => setOpen(false)}
-          />
+          {link && open ? (
+            <DeploymentSourceDetails
+              key={link.sourceId + link.field}
+              target={target}
+              link={link}
+              source={source}
+              close={() => setOpen(false)}
+            />
+          ) : null}
         </DrawerPopoverContent>
       </DrawerPopover>
     </>
@@ -584,6 +601,23 @@ function DeploymentSourceDetails({
 }) {
   const [confirm, setConfirm] = React.useState(false)
   const change = useChangeLink(target, close)
+  const client = useQueryClient()
+  const reference = { id: link.sourceId, field: link.field }
+  const mode = useMutation({
+    mutationFn: (updateOnDeploy: boolean) =>
+      saveValueLink({
+        data: {
+          appId: target.id,
+          relayId: target.relayId,
+          name: link.name,
+          source: reference,
+          updateOnDeploy,
+        },
+      }),
+    onSuccess: () => client.invalidateQueries({ queryKey: sharedValuesKey }),
+    onError: fail,
+  })
+  const updating = mode.isPending ? mode.variables : link.updateOnDeploy
   const managed = link.installed || source?.scope?.kind === "app"
   return (
     <div className="flex flex-col">
@@ -594,28 +628,42 @@ function DeploymentSourceDetails({
           <span className="type-meta">Source unavailable</span>
         )}
       </div>
-      <div className="flex h-10 items-center gap-2 border-y px-3">
-        <code
-          className="type-control-sm min-w-0 flex-1 truncate"
-          title={link.name}
-        >
-          {link.name}
-        </code>
-        <span className="type-meta text-muted-foreground">
-          {link.installed
-            ? "Recipe"
-            : source?.scope?.kind === "app"
-              ? "App variable"
-              : fieldLabels[link.field]}
-        </span>
+      <div className="flex h-16 min-w-0 items-center gap-1 border-y px-3">
+        <VariableValue
+          key={String(link.updateOnDeploy)}
+          label={source?.scope ? "Value" : fieldLabels[link.field]}
+          reference={{
+            id: target.id,
+            field: "environment",
+            name: link.name,
+            source: reference,
+          }}
+          disabled={!source || mode.isPending}
+        />
       </div>
-      <div className="flex h-12 items-center justify-between gap-1 px-3">
-        <span className="type-meta text-muted-foreground">
+      <label className="type-control-sm flex h-14 items-center justify-between gap-2 px-3">
+        <span>
+          Update on every deploy
+          <span className="type-meta block text-muted-foreground">
+            {updating
+              ? "Use the latest source value."
+              : "Keep the saved value."}
+          </span>
+        </span>
+        <Switch
+          aria-label="Update on every deploy"
+          disabled={!source || mode.isPending || change.isPending}
+          checked={updating}
+          onCheckedChange={(checked) => mode.mutate(checked)}
+        />
+      </label>
+      <div className="flex h-12 items-center justify-between gap-1 border-t px-3">
+        <span className="type-meta min-w-0 truncate text-muted-foreground">
           {confirm
             ? "Remove from App?"
             : link.pending
               ? "Deploy to apply changes."
-              : "Updates on every deploy."}
+              : "Up to date"}
         </span>
         {managed ? null : confirm ? (
           <div className="flex gap-1">
@@ -623,7 +671,7 @@ function DeploymentSourceDetails({
               size="sm"
               type="button"
               variant="destructive"
-              disabled={change.isPending}
+              disabled={change.isPending || mode.isPending}
               onClick={() => change.mutate({ name: link.name, source: null })}
             >
               Remove
@@ -643,6 +691,7 @@ function DeploymentSourceDetails({
             size="sm"
             type="button"
             variant="ghost"
+            disabled={mode.isPending}
             onClick={() => setConfirm(true)}
           >
             <Trash2 />
@@ -724,17 +773,14 @@ function Network({
 
 export function DatabaseValueUses({ id }: { id: string }) {
   const query = useQuery(library)
-  const names = [
-    ...new Set(
-      query.data?.links
-        .filter(
-          (l) =>
-            l.sourceId === id &&
-            (l.field === "connection" || l.field === "password")
-        )
-        .map((l) => l.appName)
-    ),
-  ]
+  const uses =
+    query.data?.links.filter(
+      (l) =>
+        l.sourceId === id &&
+        (l.field === "connection" || l.field === "password")
+    ) ?? []
+  const names = [...new Set(uses.map((l) => l.appName))]
+  const fixed = uses.some((l) => !l.updateOnDeploy)
 
   return (
     <p className="type-support h-12 overflow-y-auto text-muted-foreground">
@@ -744,7 +790,9 @@ export function DatabaseValueUses({ id }: { id: string }) {
         "Couldn’t check Apps."
       ) : names.length ? (
         <>
-          Redeploy these Apps after rotation.{" "}
+          {fixed
+            ? "Check fixed passwords before redeploying."
+            : "Redeploy these Apps after rotation."}{" "}
           <strong>{names.join(", ")}</strong>
         </>
       ) : (

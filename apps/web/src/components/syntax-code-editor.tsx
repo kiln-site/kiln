@@ -584,7 +584,7 @@ class AnnotationWidget extends WidgetType {
   constructor(readonly block: boolean) {
     super()
     this.element = document.createElement(block ? "div" : "span")
-    this.element.className = block ? "pl-4" : "ml-3"
+    this.element.className = block ? "pl-4" : ""
   }
   toDOM() {
     return this.element

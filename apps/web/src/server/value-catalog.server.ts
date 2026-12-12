@@ -20,7 +20,7 @@ import {
 } from "@/effect/errors"
 import { listInstanceGroupsEffect } from "@/effect/instance-groups"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
-import { appValueLinks } from "@/effect/value-links"
+import { appValueLinks, type LinkRow } from "@/effect/value-links"
 import {
   listAppRecordsEffect,
   loadAppConfigEffect,
@@ -333,6 +333,53 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
   })
 })
 
+// Bind the ciphertext to the exact App assignment and source.
+function fixedPurpose(link: LinkRow) {
+  return [
+    "kiln-environment",
+    link.app_id,
+    link.name,
+    link.source_id,
+    link.field,
+  ].join(":")
+}
+
+export const freezeValue = Effect.fn("SharedValues.freeze")(function* (
+  link: LinkRow,
+  value: string
+) {
+  if (!appEnvironmentHolds(value))
+    return yield* new InvalidRequestError({
+      message: "The value must fit on one environment line.",
+    })
+  return yield* Effect.try({
+    try: () =>
+      encryptWithKeyring(value, betterAuthSecrets(), fixedPurpose(link)),
+    catch: (cause) =>
+      new CredentialError({ operation: "freeze_variable", cause }),
+  })
+})
+
+export const linkedValue = Effect.fn("SharedValues.linkedValue")(function* (
+  catalog: Catalog,
+  link: LinkRow,
+  relayId: string,
+  connections: Map<string, GroupConnection>
+) {
+  const ref = { id: link.source_id, field: link.field }
+  const ciphertext = link.fixed_value
+  if (ciphertext === null)
+    return yield* readValue(catalog, ref, connections, relayId, link.app_id)
+  yield* requireSource(catalog, ref, relayId, link.app_id)
+  return yield* Effect.try({
+    try: () =>
+      decryptWithKeyring(ciphertext, betterAuthSecrets(), fixedPurpose(link))
+        .plaintext,
+    catch: (cause) =>
+      new CredentialError({ operation: "read_fixed_variable", cause }),
+  })
+})
+
 type Change = z.infer<typeof variableChange>
 export const changeVariable = operation<Change>()<
   { id: string },
@@ -472,10 +519,30 @@ export const revealValue = operation<z.infer<typeof pasteSchema>>()({
   name: "variable.reveal",
   doing: "Reading a value",
   authorize: ({ user }) => signedIn(user).pipe(Effect.flatMap(valueCatalog)),
-  locks: ({ input }) => [shared("variable:" + input.id)],
+  locks: ({ input }) => [
+    shared(
+      "variable:" + (input.field === "environment" ? input.source.id : input.id)
+    ),
+  ],
   run: ({ context, input }) =>
     Effect.gen(function* () {
       const connections = new Map<string, GroupConnection>()
+      if (input.field === "environment") {
+        const app = context.scopes.find(
+          (s) => s.kind === "app" && s.id === input.id
+        )
+        if (!app?.relayId) return yield* denied()
+        const link = (yield* appValueLinks(input.id)).find(
+          (l) => l.name === input.name
+        )
+        if (
+          !link ||
+          link.source_id !== input.source.id ||
+          link.field !== input.source.field
+        )
+          return yield* denied()
+        return yield* linkedValue(context, link, app.relayId, connections)
+      }
       if (input.field !== "yaml")
         return yield* readValue(context, input, connections)
       const source = yield* requireSource(context, {

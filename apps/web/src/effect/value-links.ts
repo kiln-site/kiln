@@ -6,12 +6,16 @@ import { StateConflictError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
 import type { InstalledLink, ValueReference } from "@/lib/shared-values"
 
-export interface LinkRow extends RowDataPacket {
+export interface LinkMetadata extends RowDataPacket {
   app_id: string
   name: string
   source_id: string
   field: ValueReference["field"]
   installed: number
+}
+
+export interface LinkRow extends LinkMetadata {
+  fixed_value: string | null
 }
 
 export const appValueLinks = Effect.fn("SharedValues.links")(function* (
@@ -20,7 +24,7 @@ export const appValueLinks = Effect.fn("SharedValues.links")(function* (
   const db = yield* Database
   return yield* db.queryRows<LinkRow>(
     "value_links",
-    `SELECT app_id,name,source_id,field,installed FROM ${databaseTable("value_link")} WHERE app_id=?`,
+    `SELECT app_id,name,source_id,field,installed,fixed_value FROM ${databaseTable("value_link")} WHERE app_id=?`,
     [appId]
   )
 })

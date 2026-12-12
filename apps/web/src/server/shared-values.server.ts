@@ -8,7 +8,7 @@ import { Clock, Effect } from "effect"
 import type { z } from "zod"
 import { Database } from "@/effect/database"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
-import { appValueLinks, type LinkRow } from "@/effect/value-links"
+import { appValueLinks, type LinkMetadata } from "@/effect/value-links"
 import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
@@ -21,7 +21,8 @@ import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
   connectedField,
-  readValue,
+  freezeValue,
+  linkedValue,
   requireSource,
   valueCatalog,
 } from "@/server/value-catalog.server"
@@ -32,11 +33,12 @@ export const valueLibrary = Effect.fn("SharedValues.library")(function* (
   const { sources, scopes, apps } = yield* valueCatalog(user)
   const db = yield* Database
   const links = yield* db.queryRows<
-    LinkRow & { changed: number; deployed: number | null }
+    LinkMetadata & { live: number; changed: number; deployed: number | null }
   >(
     "value_library",
     `SELECT l.app_id,l.name,l.source_id,l.field,l.installed,
- GREATEST(l.updated_at, COALESCE(v.updated_at,d.updated_at,0)) AS changed,
+ l.fixed_value IS NULL AS live,
+ IF(l.fixed_value IS NULL, GREATEST(l.updated_at, COALESCE(v.updated_at,d.updated_at,0)), l.updated_at) AS changed,
  (SELECT MAX(started_at) FROM ${databaseTable("deployment")} dep WHERE dep.instance_kind='app' AND dep.instance_id=l.app_id AND dep.status='succeeded') AS deployed
  FROM ${databaseTable("value_link")} l
  LEFT JOIN ${databaseTable("shared_variable")} v ON v.id=l.source_id
@@ -58,6 +60,7 @@ export const valueLibrary = Effect.fn("SharedValues.library")(function* (
               sourceId: l.source_id,
               field: l.field,
               installed: Boolean(l.installed),
+              updateOnDeploy: Boolean(l.live),
               pending: !l.deployed || Number(l.changed) > Number(l.deployed),
             },
           ]
@@ -107,8 +110,33 @@ export const changeLink = resourceOperation({
           return
         }
         const catalog = yield* valueCatalog(user)
-        yield* requireSource(catalog, source, relayId)
         const existing = yield* appValueLinks(appId)
+        if ("updateOnDeploy" in input) {
+          yield* requireSource(catalog, source, relayId, appId)
+          const link = existing.find((l) => l.name === name)
+          if (
+            !link ||
+            link.source_id !== source.id ||
+            link.field !== source.field
+          )
+            return yield* new StateConflictError({
+              message: "The source changed. Reopen the environment.",
+            })
+          if (input.updateOnDeploy === (link.fixed_value === null)) return
+          const fixed = input.updateOnDeploy
+            ? null
+            : yield* freezeValue(
+                link,
+                yield* linkedValue(catalog, link, relayId, new Map())
+              )
+          yield* db.execute(
+            "link_update_mode",
+            `UPDATE ${table} SET fixed_value=?,updated_at=? WHERE app_id=? AND name=?`,
+            [fixed, yield* Clock.currentTimeMillis, appId, name]
+          )
+          return
+        }
+        yield* requireSource(catalog, source, relayId)
         if (
           existing.length >= 1024 ||
           existing.some((l) => l.name === name) ||
@@ -149,16 +177,16 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
       appId,
       permission: "app.manage",
     })
-    const catalog = links.some((l) => !l.installed)
+    const catalog = links.some((l) => !l.installed || l.fixed_value !== null)
       ? yield* valueCatalog(person)
       : null
     const connections = new Map<string, GroupConnection>()
     for (const link of links) {
       const ref = { id: link.source_id, field: link.field }
       const value = yield* (
-        link.installed || !catalog
+        (link.installed && link.fixed_value === null) || !catalog
           ? connectedField(person, relayId, ref, connections)
-          : readValue(catalog, ref, connections, relayId, appId)
+          : linkedValue(catalog, link, relayId, connections)
       ).pipe(
         Effect.mapError(
           () =>

@@ -210,6 +210,28 @@ describeMysql("Shared values", () => {
             { appId, relayId, name: "DB_PASS", source: field },
             { user: alice }
           )
+          const recipeId = "cccccccccccc"
+          yield* createAppRecordEffect({
+            appId: recipeId,
+            relayId,
+            name: "Recipe",
+            createdBy: alice.id,
+            environment: "DB_PASS=old-install-snapshot",
+            installedLinks: [
+              { name: "DB_PASS", sourceId: databaseId, field: "password" },
+            ],
+          })
+          const recipe = {
+            appId: recipeId,
+            relayId,
+            name: "DB_PASS",
+            source: field,
+          }
+          yield* runOperation(
+            changeLink,
+            { ...recipe, updateOnDeploy: false },
+            { user: alice }
+          )
           yield* rotateManagedDatabaseCredentialEffect(
             relayId,
             databaseId,
@@ -220,6 +242,24 @@ describeMysql("Shared values", () => {
             appEnvironmentVariables(sent.environment).get("DB_PASS"),
             'new:#"pass'
           )
+          const config = (yield* loadAppConfigEffect(relayId, recipeId))!.config
+          const recipePassword = deploymentValues(
+            relayId,
+            recipeId,
+            config
+          ).pipe(
+            Effect.map((c) =>
+              appEnvironmentVariables(c.environment).get("DB_PASS")
+            )
+          )
+          assert.equal(yield* recipePassword, "original")
+          yield* runOperation(
+            changeLink,
+            { ...recipe, updateOnDeploy: true },
+            { user: alice }
+          )
+          assert.equal(yield* recipePassword, 'new:#"pass')
+          yield* deleteAppRecordEffect(relayId, recipeId)
           const block = yield* runOperation(
             revealValue,
             { id: databaseId, field: "yaml" },
@@ -229,6 +269,70 @@ describeMysql("Shared values", () => {
           assert.notInclude(JSON.stringify(yield* valueLibrary(alice)), "new:#")
           yield* deleteAppRecordEffect("cccccccccccc", appId)
           assert.lengthOf((yield* valueLibrary(alice)).links, 1)
+        })
+    )
+    it.effect(
+      "keeps a private copy across rotations until the App resumes updates",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "TOKEN",
+              value: "private-original",
+            },
+            { user: alice }
+          )
+          const source = { id, field: "value" as const }
+          const link = { appId, relayId, name: "APP_TOKEN", source }
+          yield* runOperation(changeLink, link, { user: alice })
+          const updates = (updateOnDeploy: boolean, user = alice) =>
+            runOperation(changeLink, { ...link, updateOnDeploy }, { user })
+          const read = (user: AuthenticatedUser) =>
+            runOperation(
+              revealValue,
+              {
+                id: appId,
+                name: link.name,
+                field: "environment",
+                source,
+              },
+              { user }
+            )
+          const deployed = deploymentValues(
+            relayId,
+            appId,
+            defaultAppConfig
+          ).pipe(
+            Effect.map((config) =>
+              appEnvironmentVariables(config.environment).get(link.name)
+            )
+          )
+          assert.isTrue(yield* Effect.isFailure(updates(false, bob)))
+          yield* updates(false)
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "rotated" },
+            { user: alice }
+          )
+          yield* updates(false)
+          assert.equal(yield* deployed, "private-original")
+          assert.equal(yield* read(alice), "private-original")
+          assert.isTrue(yield* Effect.isFailure(read(bob)))
+          assert.notInclude(
+            JSON.stringify(yield* selectRows("value_link")),
+            "private-original"
+          )
+          const library = yield* valueLibrary(alice)
+          assert.notInclude(JSON.stringify(library), "private-original")
+          assert.isFalse(library.links[0]?.updateOnDeploy)
+          yield* updates(true)
+          assert.equal(yield* read(alice), "rotated")
+          assert.equal(yield* deployed, "rotated")
+          assert.isTrue((yield* valueLibrary(alice)).links[0]?.updateOnDeploy)
         })
     )
     it.effect(

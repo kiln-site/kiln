@@ -46,15 +46,25 @@ export const referenceSchema = z.strictObject({
 export const pasteSchema = z.union([
   referenceSchema,
   z.strictObject({ id: instanceIdSchema, field: z.literal("yaml") }),
+  z.strictObject({
+    id: instanceIdSchema,
+    field: z.literal("environment"),
+    name: variableName,
+    source: referenceSchema,
+  }),
 ])
 export type ValueReference = z.infer<typeof referenceSchema>
 export type ValueScope = z.infer<typeof scopeSchema>
-export const linkChange = z.strictObject({
+const link = z.strictObject({
   appId: instanceIdSchema,
   relayId: relayIdSchema,
   name: variableName,
   source: referenceSchema.nullable(),
 })
+export const linkChange = z.union([
+  link,
+  link.extend({ source: referenceSchema, updateOnDeploy: z.boolean() }),
+])
 export interface ValueSource {
   id: string
   kind: ValueScope["kind"] | "database" | "server" | "node"

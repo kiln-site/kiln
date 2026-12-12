@@ -1,8 +1,14 @@
 import {
   ValuePicker,
   useEnvironmentAnnotations,
+  EnvironmentSources,
 } from "@/components/shared-values"
 import * as React from "react"
+import {
+  environmentDocument,
+  type EnvironmentLinks,
+} from "@/lib/environment-document"
+import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
@@ -24,7 +30,10 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
-import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
+import type {
+  EditorAnnotations,
+  SyntaxCodeEditorHandle,
+} from "@/components/syntax-code-editor"
 
 import {
   showAppOperationError,
@@ -90,7 +99,7 @@ export function useAppConfigSave(
       if (next === "deploy") await deployAgain(app)
       return { config: result.config, next }
     },
-    onSuccess: async ({ config, next }, { github }) => {
+    onSuccess: async ({ config, next }, { github, config: changed }) => {
       // Another repository's file, though its branch and path are the same.
       if (github) {
         void saved.queryClient.invalidateQueries({
@@ -98,6 +107,12 @@ export function useAppConfigSave(
         })
       }
       await saved.after({ config: () => config, mounts: false, next })
+      if (changed.environment !== undefined) {
+        void saved.queryClient.invalidateQueries({ queryKey: sharedValuesKey })
+        void saved.queryClient.invalidateQueries({
+          queryKey: queryKeys.apps.config(app.relayId, app.id),
+        })
+      }
     },
     onError: (error) => showAppOperationError("Could not save", error),
   })
@@ -250,6 +265,7 @@ export type AppDocumentKind = keyof typeof appDocuments
 // code dialog a Brick recipe opens in.
 export function AppDocumentDialog({
   kind,
+  environmentLinks,
   ...props
 }: {
   app: Pick<App, "containers" | "id" | "permissions" | "relayId">
@@ -257,18 +273,39 @@ export function AppDocumentDialog({
   deploying: boolean
   // Where the cursor opens, such as at a volume's definition.
   cursorAt?: number | undefined
-  kind: AppDocumentKind
   // A line above the document, such as what of it isn't the person's.
   notice?: React.ReactNode
   onOpenChange: (open: boolean) => void
   saved: string
-}) {
+} & (
+  | { kind: "environment"; environmentLinks: EnvironmentLinks }
+  | { kind: Exclude<AppDocumentKind, "environment">; environmentLinks?: never }
+)) {
+  const [environment] = React.useState(() =>
+    kind === "environment"
+      ? environmentDocument(
+          props.saved,
+          environmentLinks.filter((l) => l.installed).map((l) => l.name)
+        )
+      : undefined
+  )
+  const { annotations, sources } = useEnvironmentAnnotations(
+    props.app,
+    environmentLinks,
+    environment?.positions
+  )
   return (
-    <AppCodeDialog
-      {...props}
-      saveAs={{ config: (draft) => ({ [kind]: draft }) }}
-      document={appDocuments[kind]}
-    />
+    <EnvironmentSources value={sources}>
+      <AppCodeDialog
+        {...props}
+        saved={environment?.text ?? props.saved}
+        annotations={annotations}
+        saveAs={{
+          config: (draft) => ({ [kind]: environment?.restore(draft) ?? draft }),
+        }}
+        document={appDocuments[kind]}
+      />
+    </EnvironmentSources>
   )
 }
 
@@ -279,6 +316,7 @@ export function AppCodeDialog({
   canManage,
   saveAs,
   deploying,
+  annotations,
   document,
   cursorAt,
   notice,
@@ -287,6 +325,7 @@ export function AppCodeDialog({
 }: {
   app: Pick<App, "containers" | "id" | "permissions" | "relayId">
   canManage: boolean
+  annotations?: EditorAnnotations | undefined
   saveAs:
     | { config: (draft: string) => Partial<EditableAppConfig> }
     | { mounts: (draft: string) => ReadonlyArray<AppMountChange> }
@@ -308,10 +347,6 @@ export function AppCodeDialog({
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
   const [draft, setDraft] = React.useState(saved)
   const isEnvironment = document === appDocuments.environment
-  const annotations = useEnvironmentAnnotations(
-    app,
-    canManage && isEnvironment ? saved : undefined
-  )
   const saveConfig = useAppConfigSave(app)
   const saveMounts = useAppMountsSave(app)
   const submit = async (next: SaveNext) => {
