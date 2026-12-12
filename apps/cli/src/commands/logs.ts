@@ -85,6 +85,8 @@ const follow = (input: Options, kind: InstanceKind | undefined) =>
       yield* expectKind(input.id, kind, "logs")
       const { api } = yield* Hearth
       let after: string | undefined
+      let quiet = false
+      let failures = 0
       const events = Stream.unwrap(
         Effect.gen(function* () {
           const body = yield* api.logs.stream({
@@ -94,21 +96,41 @@ const follow = (input: Options, kind: InstanceKind | undefined) =>
           return Stream.mapError(body, logReadError)
         })
       ).pipe(
-        // A quiet resume acknowledges the same position. It neither prints
-        // a second history nor counts as progress towards a fresh retry budget.
-        Stream.filter(
-          (event) =>
-            event.type !== "history" ||
-            event.cursor !== after ||
-            event.lines.length > 0
-        ),
+        // A quiet resume acknowledges the same position without replaying it.
+        Stream.filter((event) => {
+          quiet =
+            event.type === "history" &&
+            event.cursor === after &&
+            event.lines.length === 0
+          return !quiet
+        }),
         Stream.retry(($) =>
-          $(Schedule.exponential("500 millis")).pipe(
-            Schedule.upTo({ times: 3 }),
-            Schedule.while(({ input: error }) => {
-              const failure = toCommandError(error)
-              return failure.code === "network_error" && failure.retryable
-            })
+          $(Schedule.forever).pipe(
+            Schedule.while(
+              ({ input: error, attempt, elapsedSincePrevious }) => {
+                // Real output resets Stream.retry. A healthy but quiet stream
+                // can also outlive an idle proxy timeout. Refill its budget
+                // without allowing immediate disconnects to loop forever.
+                if (
+                  attempt === 1 ||
+                  (quiet && elapsedSincePrevious >= 30_000)
+                ) {
+                  failures = 0
+                }
+                quiet = false
+                const failure = toCommandError(error)
+                const resuming = after !== undefined
+                return (
+                  failure.retryable &&
+                  (failure.code === "network_error" ||
+                    (resuming && /^http_50[234]$/u.test(failure.code))) &&
+                  ++failures <= (resuming ? 14 : 3)
+                )
+              }
+            ),
+            Schedule.modifyDelay(() =>
+              Effect.succeed(Math.min(500 * 2 ** (failures - 1), 5_000))
+            )
           )
         )
       )

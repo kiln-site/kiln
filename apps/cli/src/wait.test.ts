@@ -48,6 +48,7 @@ const streamed = () => {
         controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`))
       ),
     end: () => controller.close(),
+    disconnect: () => controller.error(new Error("socket closed")),
   }
 }
 
@@ -383,6 +384,33 @@ describe("kiln logs --follow", () => {
   )
 
   it.effect(
+    "resumes a deployment log through a proxy outage during a Hearth restart",
+    () =>
+      Effect.gen(function* () {
+        const outage = [502, 503, 504, 502]
+        const finished = { type: "line", line: line("finished") }
+        const result = yield* kilnOverTime(
+          ["logs", ID, "-f", "--json"],
+          (request) => {
+            if (!queryOf(request).has("after"))
+              return log([{ ...first, cursor: cursor(1) }], true)
+            const status = outage.shift()
+            if (status) return { status, body: "upstream unavailable" }
+            return log([{ ...finished, cursor: cursor(2) }])
+          }
+        )
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        assert.deepStrictEqual(
+          result.stdout
+            .trim()
+            .split("\n")
+            .map((s) => JSON.parse(s)),
+          [first, finished]
+        )
+      })
+  )
+
+  it.effect(
     "still refuses a malformed or oversized event after valid lines",
     () =>
       Effect.gen(function* () {
@@ -406,6 +434,49 @@ describe("kiln logs --follow", () => {
           assert.notInclude(result.stderr, TOKEN)
         }
       })
+  )
+
+  it.effect("keeps a quiet log through repeated idle disconnects", () =>
+    Effect.gen(function* () {
+      const connections: Array<ReturnType<typeof streamed>> = []
+      const finished = { type: "line", line: line("finished") }
+      const running = yield* Effect.forkChild(
+        kiln(["logs", ID, "-f", "--json"], (request) => {
+          const connection = streamed()
+          connections.push(connection)
+          connection.send({
+            ...first,
+            lines: queryOf(request).has("after") ? [] : first.lines,
+            cursor: cursor(1),
+          })
+          return { stream: connection.body }
+        })
+      )
+      // Each connection receives a valid response, then idles for a minute.
+      for (let i = 0; i <= 16; i++) {
+        while (!connections.length && running.pollUnsafe() === undefined) {
+          yield* Effect.promise(() => new Promise((done) => setImmediate(done)))
+          yield* TestClock.adjust("1 second")
+        }
+        const current = connections.shift()
+        if (!current) break
+        yield* TestClock.adjust("1 minute")
+        if (i < 16) current.disconnect()
+        else {
+          current.send({ ...finished, cursor: cursor(2) })
+          current.end()
+        }
+      }
+      const result = yield* Fiber.join(running)
+      assert.strictEqual(result.exitCode, 0, result.stderr)
+      assert.deepStrictEqual(
+        result.stdout
+          .trim()
+          .split("\n")
+          .map((s) => JSON.parse(s)),
+        [first, finished]
+      )
+    })
   )
 
   it.effect(
