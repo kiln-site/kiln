@@ -195,6 +195,10 @@ export const getAccessCapabilities = createServerFn({ method: "GET" }).handler(
       })),
       user,
       canCreateTunnels: hasPlatformPermission(user, "platform.tunnels.create"),
+      canManageBackupStorage: hasPlatformPermission(
+        user,
+        "platform.backups.manage-storage"
+      ),
       canManageAccess:
         platformAdmin ||
         isRelayCreator(user) ||

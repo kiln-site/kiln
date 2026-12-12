@@ -1,3 +1,4 @@
+import { DestinationField } from "@/components/app/destinations"
 import * as React from "react"
 import {
   brickInputRequired,
@@ -49,6 +50,16 @@ export const BrickVariableField = React.memo(function BrickVariableField({
     ? { maxLength: definition.max, minLength: definition.min }
     : {}
 
+  if (definition.destination)
+    return (
+      <DestinationField
+        kind={definition.destination}
+        label={definition.label}
+        value={String(value ?? "")}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    )
   if (definition.type === "boolean") {
     return (
       <label className="flex cursor-pointer items-center justify-between rounded-lg border border-border/75 bg-background/45 px-3 py-2.5 text-xs">

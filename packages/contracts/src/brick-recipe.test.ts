@@ -175,3 +175,33 @@ describe("where a Brick comes from", () => {
     expect(shown(github("billy"))).toBe("billy:paper")
   })
 })
+
+it("never lets a Brick choose an App credential on behalf of the installer", () => {
+  const input = {
+    key: "bucket",
+    label: "Bucket",
+    type: "text",
+    destination: "s3",
+  }
+  const recipe = {
+    format: "kiln.brick/v2",
+    kind: "app",
+    metadata,
+    deploy: { type: "image", image: "example", destination: "bucket" },
+  }
+  expect(
+    brickRecipeSchema.safeParse({ ...recipe, inputs: [input] }).success
+  ).toBe(true)
+  for (const override of [
+    { default: "123456abcdef" },
+    { advanced: true },
+    { destination: undefined },
+  ]) {
+    expect(
+      brickRecipeSchema.safeParse({
+        ...recipe,
+        inputs: [{ ...input, ...override }],
+      }).success
+    ).toBe(false)
+  }
+})

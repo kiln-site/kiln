@@ -23,6 +23,7 @@ import {
   managedDatabaseNameExistsEffect,
 } from "@/effect/managed-databases"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { appDestinationConnection } from "@/effect/app-destinations"
 import { runAppEffect } from "@/effect/runtime"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -165,7 +166,10 @@ const createInstanceGroup = operation<
           // carries, takes what doing either in an App's settings does.
           if (
             plan.apps.some(
-              (app) => (app.ports?.length ?? 0) > 0 || app.runs.type !== "image"
+              (app) =>
+                app.destination ||
+                (app.ports?.length ?? 0) > 0 ||
+                app.runs.type !== "image"
             )
           ) {
             await requireRelayPermission({
@@ -209,12 +213,36 @@ const createInstanceGroup = operation<
   }),
 })
 
+type AppDestinations = Record<
+  string,
+  { environment: Record<string, string>; resource: string }
+>
+
 async function createInstanceGroupHandler(
   caller: PersonCaller,
   data: CreateInstanceGroupInput & { plan: GroupPlan }
 ) {
   const { plan } = data
   const relay = await requiredRelay(data.relayId)
+  const destinations: AppDestinations = {}
+  const resources = new Set<string>()
+  for (const app of plan.apps) {
+    if (!app.destination) continue
+    const { environment, resource } = await runAppEffect(
+      "apps.destination",
+      appDestinationConnection(
+        caller.user.id,
+        app.destination.id,
+        app.destination.kind
+      )
+    )
+    if (resources.has(resource))
+      throw new InvalidRequestError({
+        message: "Select separate storage for each App.",
+      })
+    resources.add(resource)
+    destinations[app.key] = { environment, resource }
+  }
   // Before anything is made: a name already taken leaves nothing behind.
   for (const database of plan.databases) {
     const taken = await runAppEffect(
@@ -259,7 +287,7 @@ async function createInstanceGroupHandler(
   // A member that can't be made ends it there. What was made before it
   // stays, in the group, for whoever installs it to keep or delete.
   await Effect.runPromise(
-    promiseEffect(() => makeMembers(caller, relay, plan)).pipe(
+    promiseEffect(() => makeMembers(caller, relay, plan, destinations)).pipe(
       Effect.tapError(() => forgetEmptyGroup(plan.id))
     )
   )
@@ -277,7 +305,8 @@ async function createInstanceGroupHandler(
 async function makeMembers(
   caller: PersonCaller,
   relay: Awaited<ReturnType<typeof requiredRelay>>,
-  plan: GroupPlan
+  plan: GroupPlan,
+  destinations: AppDestinations
 ) {
   const connections: Record<string, GroupConnection> = {}
   const ids: Record<string, string> = {}
@@ -353,7 +382,11 @@ async function makeMembers(
               : { content: app.runs.content, path: "", type: app.runs.type }),
             volumes: app.volumes,
           },
-          environment: appEnvironmentWith("", [], variables),
+          environment: appEnvironmentWith("", [], {
+            ...variables,
+            ...destinations[app.key]?.environment,
+          }),
+          destinationResource: destinations[app.key]?.resource,
           id: app.id,
           name: app.name,
           volumes: app.keeps,

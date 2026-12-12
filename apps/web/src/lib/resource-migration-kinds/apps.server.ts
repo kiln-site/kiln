@@ -97,9 +97,9 @@ export const apps: MigratedKind = {
   reserveId: (createKey) =>
     reserveInstanceIdEffect("app", `app.copy:${createKey}`),
   describe: async (source, id, subject) => {
-    const [app, name] = await Promise.all([
+    const [app, record] = await Promise.all([
       relayApp(source, id, subject),
-      appName(source.id, id),
+      appForCopy(source.id, id),
     ])
     return (
       app && {
@@ -109,11 +109,14 @@ export const apps: MigratedKind = {
         // Its services' limits are part of its configuration, which the
         // copy takes whole.
         limits: null,
-        name: name ?? app.id,
+        name: record?.name ?? app.id,
         provisioning: Boolean(app.provisioning),
         running: !stopped(app),
-        unbuildable:
-          name === null ? "Hearth has no record of this App to copy" : null,
+        unbuildable: !record
+          ? "Hearth has no record of this App to copy"
+          : record.holds_destination
+            ? separateStorage
+            : null,
         usedBytes: null,
         usedFrom: "running" as const,
       }
@@ -159,6 +162,7 @@ export const apps: MigratedKind = {
     if (!record) {
       return yield* fail(`${migration.source.name} is no longer on its Relay`)
     }
+    if (record.holdsDestination) return yield* fail(separateStorage)
     const [github, carried] = yield* Effect.all(
       [
         loadAppGitHubSourceEffect(migration.source.id),
@@ -681,17 +685,19 @@ const sourceVolumes = Effect.fnUntraced(function* (
   )
 })
 
-// The name Hearth keeps an App under.
-async function appName(relayId: string, id: string): Promise<string | null> {
+const separateStorage =
+  "This App has dedicated storage. Install a new App with a separate destination."
+
+async function appForCopy(relayId: string, id: string) {
   const { databasePool } = await import("@/lib/database")
   const [rows] = await databasePool.query<
-    Array<RowDataPacket & { name: string }>
+    Array<RowDataPacket & { name: string; holds_destination: number }>
   >(
-    `SELECT name FROM ${databaseTable("app")}
+    `SELECT name, destination_resource IS NOT NULL AS holds_destination FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ? LIMIT 1`,
     [relayId, id]
   )
-  return rows[0]?.name ?? null
+  return rows[0] ?? null
 }
 
 // One App as its Relay has it, by its ID alone.

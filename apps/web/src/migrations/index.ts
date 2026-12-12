@@ -108,6 +108,9 @@ import { auditEventActivity } from "./0107_audit_event_activity"
 import { instanceGroupIcons } from "./0108_instance_group_icons"
 import { installationSettings } from "./0109_installation_settings"
 
+import { appDestinationResource } from "./0111_app_destination_resource"
+import { appDestinations } from "./0110_app_destinations"
+
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [
   baseline,
@@ -217,4 +220,6 @@ export const migrations: ReadonlyArray<Migration> = [
   auditEventActivity,
   instanceGroupIcons,
   installationSettings,
+  appDestinations,
+  appDestinationResource,
 ]

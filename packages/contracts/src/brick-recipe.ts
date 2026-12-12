@@ -92,6 +92,8 @@ export const brickInputSchema = z.strictObject({
   key: inputKeySchema,
   label: z.string().min(1).max(80),
   type: z.enum(["text", "number", "boolean", "select", "secret"]),
+  /** An explicit choice of a saved connection the App will receive. */
+  destination: z.literal("s3").optional(),
   /** A line under the field. */
   help: z.string().min(1).max(280).optional(),
   default: brickInputValueSchema.optional(),
@@ -155,6 +157,7 @@ const memorySchema = z.string().min(1).max(128)
 const volumesSchema = z.array(z.string().regex(/^\//u).max(256)).min(1).max(8)
 
 const deployShared = {
+  destination: inputKeySchema,
   /** Environment variables. Values take templates. */
   env: z.record(z.string().regex(environmentNamePattern), templateSchema),
   ports: z.array(brickPortSchema).min(1).max(16),
@@ -552,6 +555,21 @@ function checkInputs(
     if (keys.has(input.key))
       issue([...at, "key"], `Duplicate input ${input.key}`)
     keys.add(input.key)
+    if (
+      input.destination &&
+      (input.type !== "text" ||
+        input.optional ||
+        input.default !== undefined ||
+        input.suggest ||
+        input.generate ||
+        input.sensitive ||
+        input.advanced)
+    ) {
+      issue(
+        [...at, "destination"],
+        "A destination requires an explicit selection"
+      )
+    }
     if (input.type === "select") {
       if (!input.options) issue([...at, "options"], "A select needs options")
       else if (new Set(input.options.map((option) => typeof option)).size > 1) {
@@ -673,6 +691,15 @@ function checkDeploy(
   path: ReadonlyArray<PropertyKey>,
   issue: Issue
 ): void {
+  if (
+    deploy.destination &&
+    (kind !== "app" ||
+      !inputs.some(
+        (input) => input.key === deploy.destination && input.destination
+      ))
+  ) {
+    issue([...path, "destination"], "Choose a destination input for this App")
+  }
   const names = new Set<string>()
   deploy.ports?.forEach((port, index) => {
     const at = [...path, "ports", index]

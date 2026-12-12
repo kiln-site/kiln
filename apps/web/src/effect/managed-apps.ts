@@ -1,6 +1,8 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
 
+import { isSqlError } from "effect/sql/SqlError"
+import { destinationInUseMessage } from "@/lib/app-destination"
 import type { AppConfig } from "@workspace/contracts"
 import {
   APP_SERVICE,
@@ -61,6 +63,7 @@ interface AppBrickRow extends RowDataPacket {
 }
 
 interface AppConfigRow extends AppRow {
+  holds_destination?: number
   /** Only where it was asked for. */
   brick_ciphertext?: string | null
   config_ciphertext: string
@@ -246,6 +249,7 @@ const kilnFileText = (kilnFile: AppKilnFile | null | undefined) => {
 export const createAppRecordEffect = Effect.fn("apps.create")(
   function* (input: {
     appId: string
+    destinationResource?: string | undefined
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord
     createdBy: string
@@ -306,8 +310,8 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
         "app_create",
         `INSERT INTO ${databaseTable("app")}
       (app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-       kiln_file, created_by, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       kiln_file, destination_resource, created_by, owner_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           input.appId,
           input.relayId,
@@ -315,13 +319,27 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
           ciphertext,
           input.brick ? yield* encryptBrick(input.brick) : null,
           kilnFile,
+          input.destinationResource ?? null,
           input.createdBy,
           input.createdBy,
           now,
           now,
         ]
       )
-      .pipe(Effect.tapError(() => unkept))
+      .pipe(
+        Effect.tapError(() => unkept),
+        Effect.mapError((error) => {
+          // A concurrent install may have claimed the same bucket after
+          // preflight. MySQL can qualify the index with its table name.
+          const { cause } = error
+          return input.destinationResource &&
+            isSqlError(cause) &&
+            cause.reason._tag === "UniqueViolation" &&
+            cause.reason.constraint.split(".").at(-1) === "destination_resource"
+            ? new StateConflictError({ message: destinationInUseMessage })
+            : error
+        })
+      )
   }
 )
 
@@ -333,7 +351,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_config",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            kiln_file, created_by, created_at
+            kiln_file, destination_resource IS NOT NULL AS holds_destination, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ?
       LIMIT 1`,
@@ -343,6 +361,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   if (!row) return null
   return {
     ...toRecord(row),
+    ...(row.holds_destination ? { holdsDestination: true } : {}),
     brick: yield* decryptBrick(row),
     config: yield* decryptConfig(row),
     kilnFile: yield* readAppKilnFile(row),
