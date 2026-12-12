@@ -170,7 +170,32 @@ case-insensitively.
 The Relay reports where web traffic reaches it as `publicHost` in its
 snapshot, the same address game servers advertise (`KILN_RELAY_GAME_HOST`).
 If the Relay reports none, Hearth uses a game server's reported public host,
-then the address Hearth reaches the Relay at.
+then the address Hearth reaches the Relay at. After an IP change, check
+[both addresses](self-hosting.md#changing-a-relays-address) before syncing.
+
+## Moving a live website
+
+You can test an App on a temporary hostname while the live site still
+answers elsewhere. A production route can be **primary** and still show
+`external` in `kiln domains list <app-id>`. The star picks the address Hearth
+shows. It gives Kiln no permission to replace an existing DNS record.
+
+1. Check every name, including `www`, before adding the production route.
+   Kiln can create records immediately for unused names in a connected
+   zone. A production name that still resolves to the old site can prompt
+   Traefik to request a certificate too soon. Use just the temporary name
+   until cutover to avoid failed validations.
+2. At cutover, point the records at the Relay with your DNS provider or
+   choose **Allow Kiln to manage** for an existing Cloudflare record. Check
+   the target of each `A`, `AAAA` and `CNAME` at the authoritative nameservers.
+   For a proxied name, check the origin in the provider's dashboard instead.
+3. `active` describes the DNS record. Verify HTTPS separately, for example
+   with `curl -I https://shop.example.com/`. If the Relay serves its default
+   certificate, check that port 80 and the HTTP challenge reach its Traefik.
+   Once DNS points here, click **Waiting for DNS** or **Unverified** on
+   the Domains page to [check again](#certificates). An unchanged deploy
+   may leave Traefik's configuration identical. If retries are limited,
+   wait before trying again.
 
 ## Cloudflare's proxy
 
@@ -199,6 +224,13 @@ HTTP-01, which Cloudflare passes through to it, and the Relay only checks
 that the name resolves. Use Cloudflare's **Full (strict)** SSL mode with a
 proxied hostname; **Flexible** sends plain HTTP to Traefik, which redirects
 it back to HTTPS in a loop.
+
+The same loop can happen with any proxy that fetches the site over HTTP
+even for HTTPS visitors. Prefer HTTPS to the origin. If the proxy must use
+HTTP, restrict origin access to that proxy, enforce HTTPS there for visitors,
+and turn off **Redirect HTTP to HTTPS** only on the affected web route
+(`httpsRedirect: false` in a [Kiln file](kiln-file.md)). Keep the certificate
+challenge reachable. Check both HTTP and HTTPS through the proxy afterwards.
 
 ## Certificates
 
