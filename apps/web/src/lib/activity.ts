@@ -3,6 +3,7 @@ import {
   databaseIdFromFileRoot,
   fileTransferAction,
   instanceNouns,
+  isServerFileRoot,
   parseCliRelaySubject,
   type RelayAuditRecord,
   type RelayControlOperation,
@@ -274,6 +275,9 @@ export function scopeAllowsAudit(
   const instanceId = auditInstanceId(audit)
   return (
     instanceId !== null &&
+    // App and Relay file roots also occupy instanceId on transfers.
+    // Keep the root for display, but never grant access through it.
+    isServerFileRoot(instanceId) &&
     (scope.allInstances || scope.instanceIds.has(instanceId))
   )
 }
