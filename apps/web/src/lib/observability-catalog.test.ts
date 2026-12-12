@@ -1,0 +1,82 @@
+import { expect, it } from "vite-plus/test"
+import {
+  appBrickDeploy,
+  brickInstallAnswers,
+  connectedGroupApp,
+  groupBrickInstall,
+} from "@workspace/contracts"
+import { loadBrickCatalogSource } from "./brick-catalog-source.server"
+
+it("keeps each credential in its intended service when installing the official observability group", async () => {
+  const { snapshot } = await loadBrickCatalogSource(
+    new URL("../../../bricks/bricks.yml", import.meta.url).href,
+    { allowFile: true }
+  )
+  const collector = snapshot.bricks.find(
+    (brick) => brick.metadata.id === "otel-collector"
+  )!
+  // The readiness probe uses a shell. An installer can submit answers
+  // directly, so refuse a host that would turn into another command.
+  const standalone = {
+    loki_host: "logs.example",
+    tempo_host: "traces.example",
+    prometheus_host: "metrics.example",
+    ingest_token: "unique_secret_value_0",
+  }
+  expect(appBrickDeploy(collector, standalone)).toHaveProperty("deploy")
+  expect(
+    appBrickDeploy(collector, { ...standalone, loki_host: "host; echo unsafe" })
+  ).toHaveProperty("problem")
+  const group = snapshot.bricks.find(
+    (brick) => brick.metadata.id === "observability"
+  )!
+  let serial = 0
+  const answers = brickInstallAnswers(
+    group,
+    { log_store: "111111111111", trace_store: "222222222222" },
+    () => `unique_secret_value_${++serial}`
+  )
+  const made = groupBrickInstall(group, answers)
+  if ("problem" in made) throw new Error(made.problem)
+  const { apps } = made.install
+  const ids = new Map(
+    apps.map((app, n) => [app.key, String(n).padStart(12, "0")])
+  )
+  const database = {
+    name: "grafana",
+    host: "database-test",
+    port: "5432",
+    username: "user",
+    password: "db_secret",
+    connection: "postgres://user:db_secret@database-test/grafana",
+  }
+  const bound = Object.fromEntries(
+    apps.map((app) => {
+      const installed = connectedGroupApp(app, apps, ids, { database }, answers)
+      if ("problem" in installed) throw new Error(installed.problem)
+      return [app.key, { ...installed, destination: app.destination?.id }]
+    })
+  )
+  expect(bound.collector?.environment.LOKI_HOST).toBe(
+    `loki.app-${ids.get("loki")}`
+  )
+  expect(bound.loki?.destination).toBe(answers.log_store)
+  expect(bound.tempo?.destination).toBe(answers.trace_store)
+  expect(bound.grafana?.environment.GF_DATABASE_PASSWORD).toBe(
+    database.password
+  )
+  expect(bound.grafana?.environment.GF_SECURITY_ADMIN_PASSWORD).toBe(
+    answers.grafana_password
+  )
+  expect(bound.collector?.environment.INGEST_TOKEN).toBe(answers.ingest_token)
+  for (const [key, app] of Object.entries(bound)) {
+    if (key !== "grafana") {
+      expect(JSON.stringify(app)).not.toContain(database.password)
+      expect(JSON.stringify(app)).not.toContain(answers.grafana_password)
+    }
+    if (key !== "collector")
+      expect(JSON.stringify(app)).not.toContain(answers.ingest_token)
+    if (!["loki", "tempo"].includes(key))
+      expect(app.destination).toBeUndefined()
+  }
+})
