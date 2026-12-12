@@ -174,7 +174,7 @@ describe("bundled Traefik certificates", () => {
     expect(certificates.pending()).toEqual([])
   })
 
-  it("retries only once for a stable change, ignoring reordered and transient answers", async () => {
+  it("retries separately for two stable DNS updates, ignoring reorder and transient answers", async () => {
     const A = ["192.0.2.1", "192.0.2.2"]
     await setDns({ A, AAAA: ["2001:db8::1"] })
     await certificates.track([route])
@@ -194,10 +194,22 @@ describe("bundled Traefik certificates", () => {
     await advance(5)
     const retried = traefik()
     expect(retried).not.toBe(first)
-    await setDns({ A: ["192.0.2.4"] })
-    await advance(60)
+    // No further retry for the same answer. A later correction to IPv4
+    // after the IPv6 cutover gets its own confirmation and retry.
+    await advance(5)
     await advance(5)
     expect(traefik()).toBe(retried)
+    await setDns({ A: ["192.0.2.4"], AAAA: ["2001:db8::3"] })
+    await advance(5)
+    expect(traefik()).toBe(retried)
+    await advance(2)
+    const corrected = traefik()
+    expect(corrected).not.toBe(retried)
+    // A rotating answer must not keep spending the Relay's hourly budget.
+    await setDns({ A: ["192.0.2.5"] })
+    await advance(60)
+    await advance(5)
+    expect(traefik()).toBe(corrected)
   })
 
   it("ignores partial and missing answers and stops watching after a day", async () => {

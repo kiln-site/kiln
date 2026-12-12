@@ -106,6 +106,7 @@ interface Pending {
   watch?: {
     records: string | null
     candidate: string | null
+    retries: number
     readonly until: number
   }
 }
@@ -117,7 +118,7 @@ const hour = 60 * minute
 const dnsDelays = [15 * second, 30 * second, minute, 2 * minute, 5 * minute]
 const dnsDelayCap = 10 * minute
 // A staged route may still point elsewhere long after the initial asks
-// fail. A stable change within a day can trigger one more retry.
+// fail. Allow separate IPv4 and IPv6 corrections within the first day.
 const watchDuration = 24 * hour
 const watchInterval = 5 * minute
 const confirmChangeAfter = 2 * minute
@@ -495,6 +496,7 @@ export class WebCertificates {
         pending.watch = {
           records: typeof answer === "object" ? answer.records : null,
           candidate: null,
+          retries: 0,
           until: now + watchDuration,
         }
         pending.waitingFor = "certificate"
@@ -528,7 +530,14 @@ export class WebCertificates {
         if (retries < movedRetries.length) this.#moved.set(name, retries)
         else this.#moved.delete(name)
       }
-      for (const pending of changedDns) delete pending.watch
+      for (const pending of changedDns) {
+        const watch = pending.watch!
+        // Only a new, confirmed answer can spend the second retry. Do
+        // not extend the original deadline or follow rotating DNS forever.
+        watch.records = watch.candidate
+        watch.candidate = null
+        if (++watch.retries === 2) delete pending.watch
+      }
       this.#ask(now)
       result.changed = true
     }
