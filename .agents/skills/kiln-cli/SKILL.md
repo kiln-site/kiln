@@ -255,6 +255,11 @@ Instance IDs are unique across every Relay, so Hearth finds the Relay that
 runs the instance itself. Don't pass a Relay ID with it, part of an ID, or the
 display name; anything but a full ID is refused before any request.
 
+In `kiln list`, `unknown` (`state: null` in JSON) means Hearth has no
+current report for that instance. This can happen while its Relay
+reconnects after a restart. Check again with `kiln list --relay <relay-id>`
+before deciding whether to take a power action.
+
 Generic verbs take any instance's ID: `kiln info`, `power`, `deploy`,
 `rename`, `limits`, `delete`, `logs`, `console`, `files` and `ports`. The
 kind nouns are the same verbs with the kind checked: `kiln server info <id>`,
