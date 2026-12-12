@@ -212,8 +212,8 @@ the marks' color.
 
 The CLI and Hearth are released together. When a release build of Hearth
 runs another Kiln version and a CLI API command fails with
-`invalid_response`, `invalid_request` or `not_found` (or HTTP 400, 404 or
-405), the error's hint names both versions and which to update: `kiln update`
+`invalid_response`, `invalid_request` or `not_found` (or HTTP 400, 404, 405 or
+415), the error's hint names both versions and which to update: `kiln update`
 when Hearth is newer on the CLI's channel (stable or nightly), the CLI of
 Hearth's version when the channels differ, or Hearth when the CLI is newer.
 Signing in (`kiln login`) is outside the CLI API and gives no such hint.
@@ -1600,12 +1600,23 @@ so pipe it through `gunzip -c`. The start of the dump is checked before any
 of it is sent: an empty input, or a binary file that isn't a custom-format
 dump, is refused (`invalid_input`, exit 2), and so is a terminal on
 standard input. The Relay refuses a custom-format dump for any database
-but PostgreSQL. The dump streams through Hearth to the database's Relay,
-up to the Relay's 20 GiB transfer limit, and the command waits for the
-import to finish, up to two hours with the upload. A person sees what it
+but PostgreSQL. The CLI streams one gzip request to Hearth, which checks
+the complete dump against the Relay's size and SHA-256 before importing
+it once. The Relay's 20 GiB limit applies to the original dump. The command
+waits up to two hours for the upload and import. A person sees what it
 is uploading and when the import starts on stderr; `--json` prints only
 the answer: the database's `id`, the `bytes` its Relay received and their
 `sha256`.
+
+On `http_413`, check the request body limit at each proxy or CDN in front
+of Hearth. Even the compressed upload must fit in one request. Raise the
+limit for `POST /api/cli/v2/instances/<id>/import` or use a trusted direct
+HTTPS address for the same Hearth, signing in separately for that origin.
+Verify the target with `kiln whoami` and check the data before importing
+again. Never split the SQL or retry a possibly applied import automatically.
+When Hearth itself reports a 413 from the Relay upload (`invalid_request`),
+check the limit between Hearth and the Relay. That transfer carries the
+uncompressed dump and the import has not started.
 
 It needs a full-access credential and the database's
 `database.dump.import`, checked before anything is sent; an ID of another

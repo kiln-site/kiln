@@ -319,9 +319,23 @@ command says.
 `kiln database import <id> <dump>` runs a SQL dump into a database as its
 Settings page does, from a file or from standard input with `-`: a text
 dump from mysqldump, mariadb-dump or pg_dump, or a PostgreSQL custom-format
-dump (`pg_dump -Fc`). It streams the dump through Hearth to the database's
-Relay and waits for the import to finish; it takes the database's import
-permission.
+dump (`pg_dump -Fc`). It needs the database's import permission. Pass the
+original dump, decompressing a `.gz` file first. The CLI compresses the
+upload as it reads it. Hearth checks that the Relay received the complete
+dump before running one import. The 20 GiB limit applies to the original
+bytes.
+
+HTTP 413 (`http_413`) means a request body limit was exceeded. The upload
+is still one request, and some dumps compress very little. Check each proxy
+and CDN in front of Hearth. Raise the body limit for
+`POST /api/cli/v2/instances/<id>/import` or use a trusted direct HTTPS
+address for the same Hearth. Sign in separately for a different address
+and confirm the target with `kiln whoami`. Check the database before trying
+again. The CLI never retries the import automatically.
+
+If Hearth reports 413 while sending the dump to the Relay, check the limit
+between Hearth and the Relay instead. That upload carries the full
+uncompressed dump and the import has not started.
 
 `kiln groups list` and `kiln group info <group-id>` show groups of game
 servers, Apps and databases, with the members you may see. `kiln group

@@ -1,4 +1,5 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto"
+import { gzipSync } from "node:zlib"
 
 import { assert, layer } from "@effect/vitest"
 import { databaseFileRootId } from "@workspace/contracts"
@@ -32,16 +33,16 @@ const serverId = "a".repeat(12)
 // it saves an upload once it has all of it, and the dumps it was asked to
 // import.
 const relay = vi.hoisted(() => ({
-  busy: false,
-  offline: false,
-  files: new Map<string, string>(),
+  refusal: null as "busy" | "offline" | "tooLarge" | null,
+  files: new Map<string, Buffer>(),
+  corrupt: false,
   imported: [] as Array<Record<string, unknown>>,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayBrowserAuthorizationReady: async () => {
-    if (!relay.offline) return 1
+    if (relay.refusal !== "offline") return 1
     const { RelayUnavailableError } = await import("@/effect/errors")
     throw RelayUnavailableError.make({
       code: "browser_authorization_not_connected",
@@ -70,17 +71,21 @@ vi.mock("@/lib/relay-browser-passthrough.server", () => ({
     route: string,
     request: Request
   ) => {
-    if (relay.busy) {
+    if (relay.refusal === "tooLarge") {
+      return Response.json({ error: "private proxy details" }, { status: 413 })
+    }
+    if (relay.refusal === "busy") {
       return Response.json({ error: "Too many transfers" }, { status: 429 })
     }
     const path = new URL(request.url).searchParams.get("path") ?? ""
-    const text = await request.text()
-    relay.files.set(`${route}/${path}`, text)
+    const bytes = Buffer.from(await request.arrayBuffer())
+    if (relay.corrupt) bytes.fill(0)
+    relay.files.set(`${route}/${path}`, bytes)
     return Response.json({
       modifiedAt: "2026-01-01T00:00:00.000Z",
       path,
-      sha256: createHash("sha256").update(text).digest("hex"),
-      size: Buffer.byteLength(text),
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      size: bytes.byteLength,
     })
   },
 }))
@@ -119,8 +124,8 @@ const grant = (
 // may import into it beside someone who may only read it.
 const seed = Effect.gen(function* () {
   yield* resetDatabase
-  relay.busy = false
-  relay.offline = false
+  relay.refusal = null
+  relay.corrupt = false
   relay.files.clear()
   relay.imported.length = 0
   const { privateKey } = generateKeyPairSync("ed25519")
@@ -165,7 +170,7 @@ const seed = Effect.gen(function* () {
   }
 })
 
-const importInto = (id: string, token: string, dump: string) =>
+const importInto = (id: string, token: string, dump: string | Blob) =>
   askCliApi(`/instances/${id}/import`, {
     bytes: dump,
     method: "POST",
@@ -191,8 +196,8 @@ describeMysql("importing a dump from the CLI", () => {
           })
           // The upload went to the database's dump folder, and the import
           // ran that one upload, with the database's own login.
-          const [[uploaded, text]] = [...relay.files] as [[string, string]]
-          assert.strictEqual(text, dump)
+          const [[uploaded, bytes]] = [...relay.files] as [[string, Buffer]]
+          assert.strictEqual(bytes.toString(), dump)
           const [request] = relay.imported as [Record<string, unknown>]
           assert.strictEqual(
             uploaded,
@@ -221,21 +226,90 @@ describeMysql("importing a dump from the CLI", () => {
     )
 
     it.effect(
-      "says a Relay too busy or offline to take the dump imported nothing, to try again",
+      "imports one verified dump, preserving non-UTF-8 bytes and the original permissions",
       () =>
         Effect.gen(function* () {
           const tokens = yield* seed
-          for (const state of ["busy", "offline"] as const) {
-            relay[state] = true
+          const readOnly = yield* insertCliCredential("importer", {
+            mode: "read_only",
+          })
+          const dump = Buffer.concat([
+            Buffer.from("INSERT INTO cats VALUES ('"),
+            Buffer.alloc(160_000, 0xe9),
+            Buffer.from("');\n"),
+          ])
+          const compressed = new Blob([gzipSync(dump)], {
+            type: "application/gzip",
+          })
+          for (const token of [tokens.reader, readOnly.token]) {
+            const refused = yield* importInto(databaseId, token, compressed)
+            assert.strictEqual(refused.status, 403, refused.text)
+          }
+          assert.strictEqual(relay.files.size, 0)
+          const imported = yield* importInto(
+            databaseId,
+            tokens.importer,
+            compressed
+          )
+          assert.strictEqual(imported.status, 200, imported.text)
+          assert.deepStrictEqual(imported.body, {
+            id: databaseId,
+            bytes: dump.length,
+            sha256: createHash("sha256").update(dump).digest("hex"),
+          })
+          assert.deepStrictEqual([...relay.files.values()], [dump])
+          assert.lengthOf(relay.imported, 1)
+        })
+    )
+
+    it.effect(
+      "never runs SQL from a truncated gzip stream or a mismatched Relay receipt",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const dump = gzipSync("INSERT INTO cats VALUES (1);\n".repeat(10_000))
+          const compressed = new Blob([dump], { type: "application/gzip" })
+          const truncated = yield* importInto(
+            databaseId,
+            tokens.importer,
+            compressed.slice(0, -4, compressed.type)
+          )
+          assert.strictEqual(truncated.status, 400, truncated.text)
+          assert.strictEqual(truncated.body?._tag, "CliInvalid")
+          assert.strictEqual(relay.files.size, 0)
+          relay.corrupt = true
+          const mismatch = yield* importInto(
+            databaseId,
+            tokens.importer,
+            compressed
+          )
+          assert.strictEqual(mismatch.status, 400, mismatch.text)
+          assert.strictEqual(mismatch.body?._tag, "CliInvalid")
+          assert.lengthOf(relay.imported, 0)
+        })
+    )
+
+    it.effect(
+      "only offers to retry a refused transfer when the Relay is busy or offline",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          for (const state of ["busy", "offline", "tooLarge"] as const) {
+            relay.refusal = state
             const refused = yield* importInto(
               databaseId,
               tokens.importer,
               "INSERT INTO cats VALUES (1);\n"
             )
-            assert.strictEqual(refused.status, 409, `${state}: ${refused.text}`)
-            assert.strictEqual(refused.body?._tag, "CliConflict")
-            assert.strictEqual(refused.body?.retryable, true)
-            relay[state] = false
+            if (state === "tooLarge") {
+              assert.strictEqual(refused.status, 400, refused.text)
+              assert.strictEqual(refused.body?.retryable, false)
+              assert.notInclude(refused.text, "private proxy details")
+            } else {
+              assert.strictEqual(refused.status, 409, refused.text)
+              assert.strictEqual(refused.body?._tag, "CliConflict")
+              assert.strictEqual(refused.body?.retryable, true)
+            }
           }
           assert.lengthOf(relay.imported, 0)
         })

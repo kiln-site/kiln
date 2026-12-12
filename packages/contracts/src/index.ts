@@ -3127,6 +3127,9 @@ export const relayRemoteFileUploadSchema = z
   })
   .strict()
 
+/** A file's limit on the Relay, measured after any transport compression. */
+export const relayFileTransferMaxBytes = 20 * 1024 * 1024 * 1024
+
 export const relayRemoteFileUploadResultSchema = z
   .object({
     modifiedAt: z.string().datetime(),

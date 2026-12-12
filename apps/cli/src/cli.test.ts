@@ -12,6 +12,7 @@ import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gunzipSync } from "node:zlib"
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
@@ -1284,7 +1285,7 @@ describe("kiln database import", () => {
       HttpClient.make((request) =>
         Effect.gen(function* () {
           received.push(request)
-          const body =
+          const wire =
             request.body._tag === "Stream"
               ? Buffer.concat(
                   yield* Stream.runCollect(request.body.stream).pipe(
@@ -1292,6 +1293,17 @@ describe("kiln database import", () => {
                   )
                 )
               : Buffer.alloc(0)
+          // A proxy with a body limit smaller than the SQL dump.
+          if (wire.byteLength > 100 * 1024) {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("Request too large", { status: 413 })
+            )
+          }
+          const body =
+            request.headers["content-type"] === "application/gzip"
+              ? gunzipSync(wire)
+              : wire
           bodies.set(request, body)
           return HttpClientResponse.fromWeb(
             request,
@@ -1303,7 +1315,7 @@ describe("kiln database import", () => {
   const bodies = new WeakMap<HttpClientRequest.HttpClientRequest, Buffer>()
 
   it.effect(
-    "sends a dump whole, from a file or standard input, to the database's import",
+    "gets a dump through a smaller proxy limit intact from a file or standard input",
     () =>
       Effect.gen(function* () {
         // Larger than the start it checks, and than one read of the file.
@@ -1386,6 +1398,31 @@ describe("kiln database import", () => {
       }
       assert.strictEqual(requests.length, 0)
     })
+  )
+
+  it.effect(
+    "reports a proxy's 413 without leaking its page or inviting a second import",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* kiln(
+          ["database", "import", ID, "-", "--json", ...auth],
+          {
+            status: 413,
+            body: "<html>private proxy details</html>",
+            raw: true,
+            headers: { "content-type": "text/html" },
+          },
+          "SELECT 1;\n"
+        )
+        assert.strictEqual(result.exitCode, 1)
+        assert.strictEqual(result.stdout, "")
+        const { error } = JSON.parse(result.stderr)
+        assert.strictEqual(error.code, "http_413")
+        assert.strictEqual(error.retryable, false)
+        assert.include(error.detail, ID)
+        assert.isString(error.hint)
+        assert.notInclude(result.stderr, "private proxy details")
+      })
   )
 
   it.effect(

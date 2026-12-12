@@ -354,7 +354,11 @@ export class CliDatabasesApi extends HttpApiGroup.make("databases").add(
   }).middleware(CliChanges),
   HttpApiEndpoint.post("import", "/instances/:id/import", {
     params: instance,
-    payload: HttpApiSchema.StreamUint8Array(),
+    // The generated client sends the first type. A raw dump can also be
+    // posted directly. A server that only takes raw bytes refuses gzip.
+    payload: HttpApiSchema.StreamUint8Array({
+      contentType: ["application/gzip", "application/octet-stream"],
+    }),
     success: CliDatabaseImported,
   }).middleware(CliChanges),
   HttpApiEndpoint.post("query", "/instances/:id/query", {

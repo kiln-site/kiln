@@ -59,6 +59,7 @@ const mismatchCodes = new Set([
   "http_400",
   "http_404",
   "http_405",
+  "http_415",
 ])
 
 /**

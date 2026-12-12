@@ -70,6 +70,7 @@ import type {
 import {
   formatSnbt,
   parseSnbt,
+  relayFileTransferMaxBytes,
   relayFileUnarchiveSuffix,
   relayIconMaxBytes,
   sniffIconImage,
@@ -106,7 +107,7 @@ const FILE_DIRECTORY_SIZE_CACHE_TTL_MS = 30_000
 const FILE_DIRECTORY_SIZE_CACHE_MAX_ENTRIES = 4_096
 const FILE_DIRECTORY_SIZE_MAX_SCANS = 4
 const FILE_DIRECTORY_SIZE_MAX_PENDING = 512
-export const MAX_TRANSFER_BYTES = 20 * 1024 * 1024 * 1024
+export const MAX_TRANSFER_BYTES = relayFileTransferMaxBytes
 const gunzipAsync = promisify(gunzip)
 const gzipAsync = promisify(gzip)
 

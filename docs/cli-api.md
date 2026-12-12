@@ -305,14 +305,20 @@ server's page disconnects a database through `instance.database.disconnect`
 too; the CLI has the database's side alone. A database's credentials,
 connection string, and dump export are the pages' alone.
 
-A dump is imported into a database (`POST /instances/:id/import`) as its
-Settings page imports one: the request's body, streamed as it is read, is
-uploaded to the database's dump folder on its Relay under a name of its
-own, as a CLI download is fetched, under a file capability issued for the
-CLI's credential (`database.dump.import`, checked before anything is
-sent) through the pass-through; then `database.dump.import` runs that
-upload, and the Relay removes it. The answer is the database's ID and the
-bytes the Relay received, with their SHA-256. Another kind's ID is refused
+A database import (`POST /instances/:id/import`) takes a streamed dump as
+`application/gzip` or raw `application/octet-stream`. The CLI sends gzip
+to fit more dumps through proxies that limit the request body. It sends
+one request and never resends a failed import. A proxy can still answer
+413 when the compressed body exceeds its limit.
+
+Hearth streams the original bytes through the pass-through to a unique
+file in the database's dump folder. As on the Settings page, the file
+capability requires `database.dump.import` for the caller. Hearth enforces
+the Relay's 20 GiB limit on the expanded bytes. It checks the end of the
+stream, including the gzip trailer, and matches the Relay's path, byte
+count and SHA-256 before running `database.dump.import` once. The Relay
+removes the file after the import. The answer includes the database's ID
+and the original byte count and SHA-256. Another kind's ID is refused
 by name. The CLI checks the start of the dump before sending it, with the
 check Hearth's dialog runs (`databaseDumpRefusal` in
 `@workspace/contracts`), and the Relay refuses a PostgreSQL custom-format
