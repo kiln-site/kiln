@@ -11,6 +11,7 @@ import type { RelayStoredWebRoute } from "./effect/state.js"
 import { testRelayConfig } from "./test/fixtures.js"
 import { traefikDynamicConfiguration } from "./traefik.js"
 import {
+  nameResolver,
   WebCertificates,
   webCertificateStorePath,
   type NameAnswer,
@@ -126,6 +127,142 @@ describe("bundled Traefik certificates", () => {
     await certificates.check()
     expect(certificates.pending()).toEqual([])
     expect(routerTls()).toEqual({ certResolver: "kiln" })
+  })
+
+  async function setDns(
+    records: Partial<Record<"A" | "AAAA" | "CNAME", Array<string> | Error>>
+  ) {
+    const resolve = nameResolver({
+      nameservers: async () => ["ns.example.com"],
+      addresses: async () => ["192.0.2.53"],
+      records: async (_, __, type) => {
+        const answer = records[type]
+        if (answer instanceof Error) throw answer
+        return answer ?? []
+      },
+    })
+    answers.set(route.hostname, await resolve(route.hostname))
+  }
+
+  async function advance(minutes: number) {
+    vi.setSystemTime(Date.now() + minutes * minute)
+    const lookups = await certificates.lookUp()
+    if (!lookups.due) return
+    const result = await certificates.apply(lookups)
+    if (result.rewrite) certificates.wrote(certificates.gate())
+  }
+
+  it("asks again when a staged route's DNS changes after the move retries ran out", async () => {
+    await setDns({ A: ["192.0.2.1"] })
+    certificates.hold([route.hostname])
+    await certificates.track([route])
+    certificates.release([route.hostname])
+    for (let passed = 0; passed < 30; passed++) await advance(1)
+    expect(certificates.pending()).toMatchObject([{ failed: true }])
+    const before = traefik()
+
+    await setDns({ A: ["192.0.2.3"] })
+    await advance(5)
+    expect(traefik()).toBe(before)
+    await advance(2)
+    expect(traefik()).not.toBe(before)
+    expect(certificates.pending()).toMatchObject([
+      { failed: false, waitingFor: "certificate" },
+    ])
+    await issue(route.hostname)
+    await advance(1)
+    expect(certificates.pending()).toEqual([])
+  })
+
+  it("retries only once for a stable change, ignoring reordered and transient answers", async () => {
+    const A = ["192.0.2.1", "192.0.2.2"]
+    await setDns({ A, AAAA: ["2001:db8::1"] })
+    await certificates.track([route])
+    await advance(0)
+    const first = traefik()
+    await setDns({ A: [...A].reverse(), AAAA: ["2001:db8::1"] })
+    await advance(5)
+    await advance(5)
+    await setDns({ A, AAAA: ["2001:db8::2"] })
+    await advance(5)
+    await setDns({ A, AAAA: ["2001:db8::1"] })
+    await advance(5)
+    expect(traefik()).toBe(first)
+
+    await setDns({ A, AAAA: ["2001:db8::3"] })
+    await advance(5)
+    await advance(5)
+    const retried = traefik()
+    expect(retried).not.toBe(first)
+    await setDns({ A: ["192.0.2.4"] })
+    await advance(60)
+    await advance(5)
+    expect(traefik()).toBe(retried)
+  })
+
+  it("ignores partial and missing answers and stops watching after a day", async () => {
+    await setDns({ A: ["192.0.2.1"] })
+    await certificates.track([route])
+    await advance(0)
+    const first = traefik()
+    await setDns({ A: ["192.0.2.2"], AAAA: new Error("DNS timeout") })
+    await advance(5)
+    await advance(5)
+    await setDns({})
+    await advance(5)
+    expect(traefik()).toBe(first)
+    await setDns({ CNAME: ["target.example.com"] })
+    await advance(24 * 60)
+    await advance(5)
+    expect(traefik()).toBe(first)
+  })
+
+  it("defers a DNS retry when manual checks of another name used the Relay's budget", async () => {
+    await setDns({ A: ["192.0.2.1"] })
+    const other = { ...route, hostname: "blog.example.com", id: "c00d4423" }
+    answers.set(other.hostname, "found")
+    await certificates.track([route, other])
+    await advance(0)
+    for (let i = 0; i < 4; i++) {
+      await certificates.check({
+        hostname: other.hostname,
+        owner: { id: other.instanceId, kind: "server" },
+      })
+    }
+    const before = traefik([route, other])
+    await setDns({ A: ["192.0.2.3"] })
+    await advance(5)
+    await advance(2)
+    expect(traefik([route, other])).toBe(before)
+    await advance(60)
+    expect(traefik([route, other])).not.toBe(before)
+  })
+
+  it("drops a DNS retry if the certificate arrives before the routes lane is acquired", async () => {
+    await setDns({ A: ["192.0.2.1"] })
+    await certificates.track([route])
+    await advance(0)
+    await setDns({ A: ["192.0.2.3"] })
+    await advance(5)
+    vi.setSystemTime(Date.now() + 2 * minute)
+    const lookup = await certificates.lookUp()
+    await issue(route.hostname)
+    expect((await certificates.apply(lookup)).rewrite).toBe(false)
+    expect(certificates.pending()).toEqual([])
+  })
+
+  it("ignores a late lookup when a route is removed and the name reused", async () => {
+    await setDns({ A: ["192.0.2.1"] })
+    await certificates.track([route])
+    await advance(0)
+    await setDns({ A: ["192.0.2.3"] })
+    await advance(5)
+    vi.setSystemTime(Date.now() + 2 * minute)
+    const lookup = await certificates.lookUp()
+    await certificates.track([])
+    await certificates.track([{ ...route, instanceId: "b".repeat(12) }])
+    await certificates.apply(lookup)
+    expect(routerTls()).toEqual({})
   })
 
   // A name being moved here resolves to where it's moved from, and Let's
