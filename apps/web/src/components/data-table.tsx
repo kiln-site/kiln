@@ -982,6 +982,17 @@ function VirtualDataTableBody<TData extends RowData>({
       virtualizationOptions.overscan ?? defaultDataTableVirtualization.overscan,
   })
 
+  const initialRowId =
+    virtualization === true ? undefined : virtualization.initialRowId
+  const revealed = React.useRef(false)
+  React.useLayoutEffect(() => {
+    if (!initialRowId || revealed.current) return
+    const index = rows.findIndex((row) => row.id === initialRowId)
+    if (index < 0) return
+    revealed.current = true
+    if (index > 0) rowVirtualizer.scrollToIndex(index, { align: "auto" })
+  }, [initialRowId, rows, rowVirtualizer])
+
   return (
     <tbody
       ref={scrollElementRef}

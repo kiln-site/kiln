@@ -120,6 +120,7 @@ export function ServerContainerSection({
   const diskUsed = state?.diskUsedBytes ?? null
   return (
     <InstanceContainerSection
+      name={instance.name}
       action={
         pending && running && canRestart && relayConnected ? (
           <Button

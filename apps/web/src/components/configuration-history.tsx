@@ -5,17 +5,9 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query"
-import {
-  Bookmark,
-  EllipsisVertical,
-  ArrowRight,
-  History,
-  RotateCcw,
-  LoaderCircle,
-} from "lucide-react"
+import { ArrowRight, History, RotateCcw, LoaderCircle } from "lucide-react"
 import { RelativeTime } from "@/components/relative-time"
 import { InstanceCard } from "@/components/instance-card"
-import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
@@ -26,12 +18,18 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "@workspace/ui/components/dropdown-menu"
-import { useRowMenuDialogs } from "@/components/data-table"
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
+import { cn } from "@workspace/ui/lib/utils"
+import { DataTable } from "@/components/data-table-view"
+import {
+  createDataTableColumnHelper,
+  dataTableColumnMeta,
+  defineDataTable,
+} from "@/lib/data-table"
+import { useCursorDataTableSource } from "@/lib/data-table-source"
 import {
   Tooltip,
   TooltipTrigger,
@@ -52,7 +50,6 @@ import {
 } from "@/lib/resource-limits"
 import { queryKeys } from "@/lib/query-options"
 import {
-  nameCheckpoint,
   getConfigurationHistory,
   compareConfiguration,
   restoreConfiguration,
@@ -79,7 +76,18 @@ export function changeSummary(changes: Change[]) {
     .join(", ")
 }
 
-export function HistoryButton({ target }: { target: Subject }) {
+const historyTitle = {
+  name: "Display name history",
+  limits: "Resource limit history",
+}
+
+export function HistoryButton({
+  target,
+  section,
+}: {
+  target: Subject
+  section: Section
+}) {
   const [open, setOpen] = React.useState(false)
   return (
     <>
@@ -88,58 +96,110 @@ export function HistoryButton({ target }: { target: Subject }) {
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
-            aria-label="Configuration history"
+            size={section === "name" ? "icon-xs" : "icon-sm"}
+            aria-label={historyTitle[section]}
             className="shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => setOpen(true)}
           >
             <History />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Configuration history</TooltipContent>
+        <TooltipContent>{historyTitle[section]}</TooltipContent>
       </Tooltip>
       {open ? (
-        <HistoryDialog target={target} onClose={() => setOpen(false)} />
+        <HistoryDialog
+          section={section}
+          target={target}
+          onClose={() => setOpen(false)}
+        />
       ) : null}
     </>
   )
 }
 
-function useConfigurationHistory(target: HistoryTarget, section: Section) {
-  const { id, kind, relayId } = target
-  const data = { id, kind, relayId, section }
-  return useInfiniteQuery({
-    enabled: kind !== "relay" || section === "name",
-    queryKey: ["configuration-history", data],
-    initialPageParam: undefined as number | undefined,
-    queryFn: ({ pageParam }) =>
-      getConfigurationHistory({ data: { ...data, before: pageParam } }),
-    getNextPageParam: (page) =>
-      page.more ? page.revisions.at(-1)?.version : undefined,
-    gcTime: 0,
-    retry: false,
-  })
-}
-
-type ActivityRevision = Pick<
-  Revision,
-  "version" | "at" | "actor" | "source" | "from" | "changes"
->
-type Restore = { version: number; revert?: Change[] }
+const revisionKey = (row: Revision) => String(row.version)
+const RollbackContext = React.createContext<
+  ((revision: Revision) => void) | null
+>(null)
 
 export function HistoryDialog({
   target,
-  initialSection = "name",
+  section,
   event,
   onClose,
 }: {
   target: Subject
-  initialSection?: Section
-  event?: ActivityRevision
+  section: Section
+  event?: Revision
   onClose: () => void
 }) {
-  const [section, setSection] = React.useState<Section>(initialSection)
+  const { id, kind, relayId } = target
+  const data = { id, kind, relayId, section }
   const titleRef = React.useRef<HTMLHeadingElement>(null)
+  const [rollback, setRollback] = React.useState<Revision>()
+  const [latest, setLatest] = React.useState(false)
+  const selected = latest ? undefined : event?.version
+  const query = useInfiniteQuery({
+    queryKey: ["configuration-history", data, selected],
+    initialPageParam: undefined as number | undefined,
+    queryFn: async ({ pageParam }) => {
+      let page = await getConfigurationHistory({
+        data: { ...data, before: pageParam },
+      })
+      // Deep links can be many pages back. Fetch that window directly and
+      // offer a jump to the latest page instead of reordering the stream.
+      const earlier =
+        pageParam === undefined &&
+        selected !== undefined &&
+        page.more &&
+        selected < (page.revisions.at(-1)?.version ?? 0)
+      if (earlier) {
+        page = await getConfigurationHistory({
+          data: { ...data, before: selected + 1 },
+        })
+      }
+      return {
+        earlier,
+        items: page.revisions,
+        nextCursor: page.more ? (page.revisions.at(-1)?.version ?? null) : null,
+        writable: page.writable,
+      }
+    },
+    getNextPageParam: (page) => page.nextCursor,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const history = useCursorDataTableSource({
+    getRowKey: revisionKey,
+    query,
+    resetKey: [id, relayId, section].join("/"),
+  })
+  // Even if an instance was removed, its audit event remains readable.
+  const source = React.useMemo(() => {
+    if (!event || history.body.kind !== "error") return history
+    return {
+      ...history,
+      notice: { kind: "stale" as const, retry: history.body.retry },
+      body: { kind: "ready" as const },
+      rows: [event],
+    }
+  }, [event, history])
+  const definition = React.useMemo(
+    () =>
+      defineDataTable<Revision>({
+        ariaLabel: historyTitle[section],
+        columns: revisionColumns,
+        getRowId: revisionKey,
+        getRowClassName: (row) =>
+          row.original.version === selected
+            ? "bg-primary/7 shadow-[inset_2px_0_var(--primary)] hover:bg-primary/10"
+            : "",
+        virtualization: selected ? { initialRowId: String(selected) } : true,
+      }),
+    [section, selected]
+  )
+  const writable = query.data?.pages[0]?.writable
   return (
     <Dialog
       open
@@ -148,23 +208,21 @@ export function HistoryDialog({
       }}
     >
       <DialogContent
+        // The virtualizer measures rows on mount. Zoom would scale that first measurement.
+        disableOpenAnimation
         initialFocus={titleRef}
-        className="flex h-[min(34rem,calc(100dvh-2rem))] min-w-0 flex-col gap-0 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] p-0 sm:max-w-[min(45rem,calc(100%-2rem))] data-[nested-dialog-open]:[&>button.absolute]:invisible"
+        className="flex h-[min(34rem,calc(100dvh-2rem))] min-w-0 flex-col gap-0 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] p-0 sm:max-w-[min(48rem,calc(100%-2rem))] data-[nested-dialog-open]:[&>button.absolute]:invisible"
       >
-        <DialogHeader className="shrink-0 gap-3 px-4 py-4 sm:px-5">
-          <DialogTitle
-            ref={titleRef}
-            tabIndex={-1}
-            className="pr-7 outline-none"
-          >
-            Configuration history
+        <DialogHeader className="shrink-0 gap-3 border-b px-4 py-4 pr-12 sm:pl-5">
+          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">
+            {historyTitle[section]}
           </DialogTitle>
           <DialogDescription className="sr-only">
-            {target.name} · {sectionLabel[section]}
+            {target.name}
           </DialogDescription>
-          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
             <InstanceCard
-              className="min-w-0 sm:flex-1"
+              className="min-w-0 flex-1"
               instance={target}
               name={target.name}
               meta={target.id}
@@ -172,316 +230,196 @@ export function HistoryDialog({
               showFavorite={false}
               showStatus={false}
             />
-            {target.kind !== "relay" ? (
-              <div
-                role="group"
-                aria-label="Settings"
-                className="flex shrink-0 gap-0.5 rounded-md border bg-background/45 p-0.5"
+            {query.data?.pages[0]?.earlier ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setLatest(true)}
               >
-                {(Object.keys(sectionLabel) as Section[]).map((s) => (
-                  <Button
-                    key={s}
-                    variant={section === s ? "secondary" : "ghost"}
-                    size="sm"
-                    className="h-7 flex-1 px-2 text-xs aria-pressed:text-primary-ink"
-                    aria-pressed={section === s}
-                    onClick={() => setSection(s)}
-                  >
-                    {sectionLabel[s]}
-                  </Button>
-                ))}
-              </div>
+                Show latest
+              </Button>
             ) : null}
           </div>
         </DialogHeader>
-        <HistoryTable
-          target={target}
-          section={section}
-          event={section === initialSection ? event : undefined}
-          onClose={onClose}
-        />
+        <RollbackContext.Provider value={writable ? setRollback : null}>
+          <DataTable
+            definition={definition}
+            source={source}
+            emptyState={
+              <Message>
+                Changes to {sectionLabel[section].toLowerCase()} will appear
+                here.
+              </Message>
+            }
+          />
+        </RollbackContext.Provider>
+        {rollback ? (
+          <RestoreDialog
+            revision={rollback}
+            target={data}
+            onCancel={() => setRollback(undefined)}
+            onClose={onClose}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-function HistoryTable({
-  target,
-  section,
-  event,
-  onClose,
-}: {
-  target: Subject
-  section: Section
-  event?: ActivityRevision
-  onClose: () => void
-}) {
-  const { id, kind, relayId } = target
-  const data = { id, kind, relayId, section }
-  // Keep both sections available only for the lifetime of this dialog.
-  const names = useConfigurationHistory(target, "name")
-  const limits = useConfigurationHistory(target, "limits")
-  const history = section === "name" ? names : limits
-  const rows = history.data?.pages.flatMap((page) => page.revisions) ?? []
-  const writable = history.data?.pages[0]?.writable
-  const [restore, setRestore] = React.useState<Restore>()
-  const [checkpoint, setCheckpoint] = React.useState<number>()
-  const scroll = React.useRef<HTMLDivElement>(null)
-  const highlighted = React.useRef<HTMLTableRowElement>(null)
-  const positions = React.useRef<Partial<Record<Section, number>>>({})
-  const loaded = !history.isPending
-  React.useLayoutEffect(() => {
-    if (!loaded || !scroll.current) return
-    const top = positions.current[section]
-    scroll.current.scrollTop = top ?? 0
-    if (top === undefined)
-      highlighted.current?.scrollIntoView({ block: "nearest" })
-  }, [section, loaded])
-
-  // An Activity event can predate the oldest loaded page or outlive the
-  // instance. Its recorded diff remains readable even without history access.
-  const outsidePage =
-    event && loaded && !rows.some((row) => row.version === event.version)
-  const latest = rows[0]
-  function renderRevision(
-    row: ActivityRevision & { checkpoint?: string | null }
-  ) {
-    const active = row.version === event?.version
-    const when = (
-      <RelativeTime
-        timestamp={row.at}
-        className="type-meta text-muted-foreground"
-      />
-    )
-    const origin =
-      row.source === "observed"
-        ? "Detected "
-        : row.source === "cli"
-          ? "CLI · "
-          : ""
-    const currentName = latest?.changes[0]?.after
-    const canRestore =
-      row.version !== latest?.version &&
-      (section !== "name" || row.changes[0]?.after !== currentName)
-    const canRevert =
-      section !== "name" || row.changes[0]?.before !== currentName
-    return (
-      <tr
-        key={row.version}
-        ref={active ? highlighted : undefined}
-        aria-current={active ? "true" : undefined}
-        className="scroll-mt-10 align-middle hover:bg-muted/20 aria-[current=true]:bg-primary/7 aria-[current=true]:shadow-[inset_2px_0_var(--primary)]"
-      >
-        <td className="pl-3 font-mono text-xs wrap-anywhere text-muted-foreground sm:pl-5">
-          v{row.version}
-        </td>
-        <td className="py-3 pr-2">
-          {row.checkpoint ? (
-            <div className="mb-1 flex items-center gap-1.5 font-medium wrap-anywhere text-primary-ink">
-              <Bookmark className="size-3.5 shrink-0" />
-              {row.checkpoint}
-            </div>
-          ) : null}
-          <div className="space-y-1">
-            {row.changes.map((change) => (
-              <div
-                key={change.path}
-                className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
-              >
-                {section === "limits" ? (
-                  <span className="type-meta wrap-anywhere text-muted-foreground">
-                    {fieldLabel(change.path)}
-                  </span>
-                ) : null}
-                <ChangeValues change={change} />
-              </div>
-            ))}
-          </div>
-          {row.from !== null ? (
-            <div className="type-meta mt-1 text-muted-foreground">
-              Restored from {versionName(row.from)}
-            </div>
-          ) : null}
-          <div className="type-meta mt-1 flex flex-wrap gap-x-1 text-muted-foreground sm:hidden">
-            <span className="wrap-anywhere">{row.actor}</span>
-            <span>
-              · {origin}
-              {when}
-            </span>
-          </div>
-        </td>
-        <td className="hidden py-2 pr-2 sm:table-cell">
-          <div className="wrap-anywhere">{row.actor}</div>
-          <div className="type-meta text-muted-foreground">
-            {origin}
-            {when}
-          </div>
-        </td>
-        <td className="pr-2 text-right sm:pr-3">
-          {writable && latest ? (
-            <RevisionMenu
-              version={row.version}
-              restore={
-                canRestore
-                  ? () => setRestore({ version: row.version })
-                  : undefined
-              }
-              revert={
-                canRevert
-                  ? () =>
-                      setRestore({
-                        version: row.version - 1,
-                        revert: row.changes,
-                      })
-                  : undefined
-              }
-              checkpoint={
-                row.checkpoint !== null
-                  ? undefined
-                  : () => setCheckpoint(row.version)
-              }
-            />
-          ) : null}
-        </td>
-      </tr>
-    )
-  }
-  return (
-    <>
-      <div
-        className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto overscroll-contain border-t"
-        ref={scroll}
-        onScroll={(e) => {
-          positions.current[section] = e.currentTarget.scrollTop
-        }}
-      >
-        <table
-          aria-label={sectionLabel[section] + " history"}
-          className="w-full table-fixed border-separate border-spacing-0 text-left text-[0.8125rem] [&_td]:border-b [&_td]:border-border/60"
-        >
-          <thead className="type-technical-label sticky top-0 z-10 bg-background text-muted-foreground uppercase shadow-[0_1px_0_var(--border)]">
-            <tr className="h-9 bg-muted/20">
-              <th className="w-14 pl-3 font-medium sm:w-24 sm:pl-5">
-                <span className="max-sm:sr-only">Version</span>
-                <span aria-hidden className="sm:hidden">
-                  Ver.
-                </span>
-              </th>
-              <th className="font-medium">Change</th>
-              <th className="hidden w-44 font-medium sm:table-cell">
-                Changed by
-              </th>
-              <th className="w-11 sm:w-12">
-                <span className="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {history.isPending
-              ? [1, 2, 3, 4, 5].map((n) => (
-                  <tr key={n} aria-hidden className="h-16">
-                    <td className="pl-3 sm:pl-5">
-                      <div className="h-3 w-5 rounded bg-muted/40" />
-                    </td>
-                    <td>
-                      <div className="h-3 w-2/3 rounded bg-muted/40" />
-                    </td>
-                    <td className="hidden sm:table-cell">
-                      <div className="h-3 w-24 rounded bg-muted/40" />
-                    </td>
-                    <td />
-                  </tr>
-                ))
-              : rows.map(renderRevision)}
-            {outsidePage ? renderRevision(event) : null}
-            {history.hasNextPage ? (
-              <tr>
-                <td colSpan={4} className="p-2 text-center">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={history.isFetchingNextPage}
-                    onClick={() => void history.fetchNextPage()}
-                  >
-                    Load older versions
-                  </Button>
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-        {history.isError ? (
-          <Message>{history.error.message}</Message>
-        ) : loaded && !rows.length && !event ? (
-          <Message>
-            Changes to {sectionLabel[section].toLowerCase()} will appear here.
-          </Message>
-        ) : null}
+const column = createDataTableColumnHelper<Revision>()
+const revisionColumns = column.columns([
+  column.display({
+    id: "version",
+    header: () => (
+      <>
+        <span className="hidden sm:inline">Version</span>
+        <span className="sm:hidden">Ver.</span>
+      </>
+    ),
+    cell: ({ row }) => (
+      <span className="type-meta truncate font-mono text-muted-foreground">
+        v{row.original.version}
+      </span>
+    ),
+    meta: dataTableColumnMeta(
+      { width: { base: "3rem", sm: "5.75rem" } },
+      { cellClassName: "pr-0 sm:pl-5", headerClassName: "pr-0 sm:pl-5" }
+    ),
+  }),
+  column.display({
+    id: "change",
+    header: "Change",
+    cell: ({ row }) => <RevisionChange revision={row.original} />,
+    meta: dataTableColumnMeta(
+      { width: "minmax(0,1fr)" },
+      { cellClassName: "max-sm:px-1.5", headerClassName: "max-sm:px-1.5" }
+    ),
+  }),
+  column.display({
+    id: "actor",
+    header: "Changed by",
+    cell: ({ row }) => (
+      <div className="min-w-0">
+        <div className="truncate text-[0.8125rem] font-medium">
+          {row.original.actor}
+        </div>
+        <div className="type-meta truncate text-muted-foreground">
+          {row.original.source === "cli"
+            ? "CLI · "
+            : row.original.source === "observed"
+              ? "Detected "
+              : null}
+          <RelativeTime timestamp={row.original.at} />
+        </div>
       </div>
-      {restore ? (
-        <RestoreDialog
-          view={restore}
-          target={data}
-          onCancel={() => setRestore(undefined)}
-          onClose={onClose}
-        />
-      ) : null}
-      {checkpoint !== undefined ? (
-        <CheckpointDialog
-          target={data}
-          version={checkpoint}
-          onClose={() => setCheckpoint(undefined)}
-        />
-      ) : null}
-    </>
+    ),
+    meta: dataTableColumnMeta({ width: "10.5rem", hideBelow: "sm" }),
+  }),
+  column.display({
+    id: "rollback",
+    header: () => <span className="sr-only">Roll back</span>,
+    cell: ({ row }) => <RollbackButton revision={row.original} />,
+    meta: dataTableColumnMeta(
+      { width: { base: "3rem", sm: "7.75rem" } },
+      { cellClassName: "justify-end pl-0 pr-2 sm:pr-4" }
+    ),
+  }),
+])
+
+function RollbackButton({ revision }: { revision: Revision }) {
+  const rollback = React.useContext(RollbackContext)
+  if (!rollback) return null
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant="outline"
+          size="sm"
+          className="max-sm:size-9 max-sm:p-0"
+          aria-label={`Roll back change v${revision.version}`}
+          onClick={() => rollback(revision)}
+        >
+          <RotateCcw />
+          <span className="max-sm:hidden">Roll back</span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>
+        Undo the change made in v{revision.version}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
-function RevisionMenu({
-  version,
-  restore,
-  revert,
-  checkpoint,
-}: {
-  version: number
-  restore?: () => void
-  revert?: () => void
-  checkpoint?: () => void
-}) {
-  const menu = useRowMenuDialogs()
-  if (!restore && !revert && !checkpoint) return null
+// Keep the summary within two lines. All values, including long names and
+// changes to several services, remain accessible on touch and keyboard.
+function RevisionChange({ revision }: { revision: Revision }) {
+  const { changes, actor, at, from } = revision
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={`Actions for v${version}`}
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="flex h-full w-full min-w-0 cursor-pointer flex-col justify-center gap-0.5 text-left text-[0.8125rem] outline-none hover:text-primary-ink focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+          aria-label={`View changes in v${revision.version}`}
         >
-          <EllipsisVertical />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" onCloseAutoFocus={menu.onCloseAutoFocus}>
-        {restore ? (
-          <DropdownMenuItem onSelect={menu.openAfterClose(restore)}>
-            <History />
-            Restore this version
-          </DropdownMenuItem>
+          {changes.slice(0, 2).map((change, i) => (
+            <span
+              key={change.path}
+              className={cn(
+                "flex w-full min-w-0 items-center gap-1.5 leading-5 tabular-nums",
+                i === 1 && "max-sm:hidden"
+              )}
+            >
+              {change.path !== "name" ? (
+                <span className="max-w-[35%] truncate text-xs text-muted-foreground">
+                  {fieldLabel(change.path)}
+                </span>
+              ) : null}
+              <span className="truncate text-muted-foreground">
+                {value(change.path, change.before)}
+              </span>
+              <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate font-medium">
+                {value(change.path, change.after)}
+              </span>
+              {i === 0 && changes.length > 1 ? (
+                <span className="type-meta shrink-0 text-muted-foreground sm:hidden">
+                  +{changes.length - 1}
+                </span>
+              ) : null}
+              {i === 1 && changes.length > 2 ? (
+                <span className="type-meta shrink-0 text-muted-foreground">
+                  +{changes.length - 2}
+                </span>
+              ) : null}
+            </span>
+          ))}
+          {from !== null && changes.length === 1 ? (
+            <span className="type-meta hidden truncate text-muted-foreground sm:block">
+              Restored from {versionName(from)}
+            </span>
+          ) : null}
+          <span className="type-meta w-full truncate text-muted-foreground sm:hidden">
+            {actor} · <RelativeTime timestamp={at} />
+          </span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="max-h-[min(24rem,70dvh)] w-[min(25rem,calc(100vw-2rem))] space-y-2 overflow-y-auto"
+      >
+        <div className="type-support wrap-anywhere">
+          {actor} · {new Date(at).toLocaleString()}
+          {revision.source === "cli" ? " · CLI" : null}
+        </div>
+        {from !== null ? (
+          <div className="type-meta text-muted-foreground">
+            Restored from {versionName(from)}
+          </div>
         ) : null}
-        {revert ? (
-          <DropdownMenuItem onSelect={menu.openAfterClose(revert)}>
-            <RotateCcw />
-            Revert this change
-          </DropdownMenuItem>
-        ) : null}
-        {checkpoint ? (
-          <DropdownMenuItem onSelect={menu.openAfterClose(checkpoint)}>
-            <Bookmark />
-            Name checkpoint
-          </DropdownMenuItem>
-        ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <ChangeList changes={changes} />
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -498,18 +436,19 @@ function versionName(version: number) {
 }
 
 function RestoreDialog({
-  view,
+  revision,
   target,
   onCancel,
   onClose,
 }: {
-  view: Restore
+  revision: Revision
   target: HistoryTarget & { section: Section }
   onCancel: () => void
   onClose: () => void
 }) {
   const client = useQueryClient()
-  const { version, revert } = view
+  const version = revision.version - 1
+  const revert = revision.changes
   const [toggled, setToggled] = React.useState<string[]>([])
   const result = useQuery({
     queryKey: ["configuration-compare", target, version],
@@ -518,11 +457,11 @@ function RestoreDialog({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
-  const changes = (result.data?.changes ?? []).filter(
-    (c) => !revert || revert.some((row) => row.path === c.path)
+  const changes = (result.data?.changes ?? []).filter((c) =>
+    revert.some((row) => row.path === c.path)
   )
   const conflicts = changes.filter((c) =>
-    revert?.some((row) => row.path === c.path && row.after !== c.before)
+    revert.some((row) => row.path === c.path && row.after !== c.before)
   )
   const paths = changes
     .filter((c) => toggled.includes(c.path) === conflicts.includes(c))
@@ -579,13 +518,11 @@ function RestoreDialog({
       >
         <DialogHeader className="shrink-0">
           <DialogTitle ref={title} tabIndex={-1} className="outline-none">
-            {revert ? "Revert change" : "Restore version"}
+            Roll back change
           </DialogTitle>
           <DialogDescription>
-            {revert
-              ? `Undo the changes made in v${version + 1}.`
-              : `Restore ${sectionLabel[target.section].toLowerCase()} from ${versionName(version)}.`}{" "}
-            This creates a new version.
+            Undo the change made in v{revision.version}. This creates a new
+            version.
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
@@ -648,7 +585,7 @@ function RestoreDialog({
             onClick={() => restore.mutate()}
           >
             {saving ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}
-            {revert ? "Revert" : "Restore"}
+            Roll back
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -710,67 +647,5 @@ function ChangeList({
         </div>
       ))}
     </div>
-  )
-}
-
-function CheckpointDialog({
-  target,
-  version,
-  onClose,
-}: {
-  target: HistoryTarget & { section: Section }
-  version: number
-  onClose: () => void
-}) {
-  const [name, setName] = React.useState("")
-  const client = useQueryClient()
-  const save = useMutation({
-    mutationFn: () => nameCheckpoint({ data: { ...target, version, name } }),
-    onSuccess: () => {
-      onClose()
-      void client.invalidateQueries({
-        queryKey: ["configuration-history", target],
-      })
-      showToast({ type: "success", message: "Checkpoint saved" })
-    },
-  })
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !save.isPending) onClose()
-      }}
-    >
-      <DialogContent className="sm:max-w-sm">
-        <DialogHeader>
-          <DialogTitle>Name checkpoint</DialogTitle>
-          <DialogDescription>
-            Save a name for {sectionLabel[target.section].toLowerCase()} at v
-            {version}.
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault()
-            save.mutate()
-          }}
-        >
-          <Input
-            aria-label="Checkpoint name"
-            placeholder="Before upgrade"
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          {save.isError ? <p role="alert">{save.error.message}</p> : null}
-          <DialogFooter>
-            <Button type="submit" disabled={!name.trim() || save.isPending}>
-              Save checkpoint
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }

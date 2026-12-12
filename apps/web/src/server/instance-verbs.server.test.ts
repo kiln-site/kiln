@@ -446,6 +446,15 @@ describeMysql("what every instance can be asked to do", () => {
           assert.strictEqual(history.revisions[0]?.source, "observed")
           assert.strictEqual(history.revisions[0]?.from, null)
           assert.strictEqual(history.revisions[0]?.version, 54)
+          assert.isTrue(history.more)
+          const older = yield* Effect.promise(() =>
+            readHistory(user, target, history.revisions.at(-1)?.version)
+          )
+          assert.isFalse(older.more)
+          assert.deepStrictEqual(
+            [...history.revisions, ...older.revisions].map((row) => row.version),
+            Array.from({ length: 54 }, (_, index) => 54 - index)
+          )
           assert.strictEqual(
             (yield* loadAppConfigEffect(relayId, appId))?.name,
             "Outside Hearth"

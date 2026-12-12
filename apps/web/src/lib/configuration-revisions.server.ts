@@ -75,7 +75,6 @@ interface Row extends RowDataPacket {
   version: number
   operation_id: string
   occurred_at: number | string
-  checkpoint_name: string | null
   actor_id: string
   actor_name: string | null
   source: string
@@ -227,7 +226,7 @@ export const listRevisions = Effect.fn("Configuration.history")(function* (
   const db = yield* Database
   const rows = yield* db.queryRows<Row>(
     "configuration.history",
-    `SELECT r.version, r.checkpoint_name, r.operation_id, r.occurred_at, r.actor_id,
+    `SELECT r.version, r.occurred_at, r.actor_id,
             u.name AS actor_name, r.source, r.restored_from, CAST(r.changes AS CHAR) AS changes
        FROM ${table()} r LEFT JOIN ${databaseTable("user")} u ON u.id=r.actor_id
       WHERE ${stream} AND confirmed=1 AND version<? ORDER BY version DESC LIMIT 51`,
@@ -237,8 +236,6 @@ export const listRevisions = Effect.fn("Configuration.history")(function* (
     more: rows.length > 50,
     revisions: rows.slice(0, 50).map((row) => ({
       version: row.version,
-      operationId: row.operation_id,
-      checkpoint: row.checkpoint_name,
       at: Number(row.occurred_at),
       actor:
         row.source === "observed"

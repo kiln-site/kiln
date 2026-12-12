@@ -1,14 +1,6 @@
 import { scopeType } from "@workspace/contracts"
 import { Effect } from "effect"
-import { Database } from "@/effect/database"
-import { promiseEffect } from "@/effect/promise"
-import { databaseTable } from "@/lib/database-config"
-import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
-import {
-  operation,
-  signedIn,
-  runOperationPromise,
-} from "@/operations/operation"
+import { runOperationPromise } from "@/operations/operation"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
@@ -158,48 +150,3 @@ export async function restoreFields(
     )
   }
 }
-
-// A checkpoint names an immutable version. Naming it never re-applies
-// settings, and a second person cannot replace an existing name.
-export const checkpointVersion = operation<
-  HistoryRequest & { version: number; name: string }
->()({
-  name: "configuration.checkpoint",
-  doing: "Naming a configuration checkpoint",
-  authorize: ({ input, user }) =>
-    signedIn(user).pipe(
-      Effect.flatMap((person) =>
-        promiseEffect(async () => {
-          if (!(await historyAccess(person, input)))
-            throw new Error("You cannot name this checkpoint")
-        })
-      )
-    ),
-  locks: ({ input: { kind, id, relayId, section } }) => [
-    exclusive(
-      partKey(
-        kind === "relay"
-          ? relayKey(id)
-          : resourceKey(scopeType(kind), relayId, id),
-        "history-" + section
-      )
-    ),
-  ],
-  run: ({ input }) =>
-    Effect.gen(function* () {
-      const db = yield* Database
-      const { id, relayId, kind, section, version, name } = input
-      const result = yield* db.execute(
-        "configuration.checkpoint",
-        `UPDATE ${databaseTable("configuration_revision")}
-     SET checkpoint_name=? WHERE target_id=? AND target_kind=? AND relay_id=? AND section=? AND version=? AND confirmed=1 AND checkpoint_name IS NULL`,
-        [name, id, kind, relayId, section, version]
-      )
-      if (!result.affectedRows) return yield* staleConfiguration()
-    }),
-  audit: ({ input }) => ({
-    kind: scopeType(input.kind),
-    id: input.id,
-    relayId: input.relayId,
-  }),
-})

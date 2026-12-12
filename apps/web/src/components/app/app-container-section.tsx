@@ -11,6 +11,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { HistoryButton } from "@/components/configuration-history"
 import { AppContainerLabelsDialog } from "@/components/app/app-container-labels-dialog"
 import {
   useSelectedAppContainer,
@@ -111,6 +112,15 @@ export function AppContainerSection({
           <Gauge />
         </SectionIconButton>
       ) : null}
+      <HistoryButton
+        section="limits"
+        target={{
+          kind: "app",
+          id: app.id,
+          relayId: app.relayId,
+          name: app.name,
+        }}
+      />
       {container ? (
         <SectionIconButton
           label="Container labels"

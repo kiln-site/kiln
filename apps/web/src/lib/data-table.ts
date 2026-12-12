@@ -28,6 +28,8 @@ export interface DataTableColumnMeta {
 }
 
 export interface DataTableVirtualizationOptions {
+  /** Reveal a linked row when the first page mounts, leaving later scrolling to the user. */
+  initialRowId?: string
   estimateRowHeight?: number
   overscan?: number
   /**
@@ -42,7 +44,7 @@ export const defaultDataTableVirtualization = {
   overscan: 8,
   // A cell, taller on phones, plus the row's bottom border.
   rowHeight: "var(--data-table-row-height) + 1px",
-} satisfies Required<DataTableVirtualizationOptions>
+} satisfies Required<Omit<DataTableVirtualizationOptions, "initialRowId">>
 
 export type DataTableSearchValue = boolean | number | string | null | undefined
 

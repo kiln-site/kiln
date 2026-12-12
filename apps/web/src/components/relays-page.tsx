@@ -762,7 +762,7 @@ const RelayActions = React.memo(function RelayActions({
           <DropdownMenuItem
             onSelect={menu.openAfterClose(() => setDialog("history"))}
           >
-            Configuration history
+            Display name history
           </DropdownMenuItem>
           <CopyIdentifierMenuItem label="Relay ID" value={relay.id} />
           <DataTablePhoneMenuItems>
@@ -778,6 +778,7 @@ const RelayActions = React.memo(function RelayActions({
       </DropdownMenu>
       {dialog === "history" ? (
         <HistoryDialog
+          section="name"
           target={{
             kind: "relay",
             id: relay.id,

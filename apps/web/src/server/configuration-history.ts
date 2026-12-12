@@ -3,10 +3,8 @@ import { instanceIdSchema, resourceKinds } from "@workspace/contracts"
 import { z } from "zod"
 import { runAppEffect } from "@/effect/runtime"
 import { historySection } from "@/lib/configuration-history"
-import { runOperationPromise } from "@/operations/operation"
 import { requireEligibleResourceUser } from "./auth"
 import {
-  checkpointVersion,
   compareVersions,
   historyAccess,
   readHistory,
@@ -54,17 +52,4 @@ export const restoreConfiguration = createServerFn({ method: "POST" })
       data.head,
       data.paths
     )
-  )
-
-export const nameCheckpoint = createServerFn({ method: "POST" })
-  .validator(
-    target.extend({
-      version: version.min(1),
-      name: z.string().trim().min(1).max(80),
-    })
-  )
-  .handler(async ({ data }) =>
-    runOperationPromise(checkpointVersion, data, {
-      user: await requireEligibleResourceUser(),
-    })
   )

@@ -361,7 +361,7 @@ operation ID as Activity. Hearth keeps a separate sequence for each resource,
 Relay and settings section. The first entry and each subsequent block of 50
 entries include the state before the block. Version zero is the original state.
 History starts on the first tracked change and stays in Hearth's database,
-independently of audit retention. A checkpoint gives an existing version a name.
+independently of audit retention.
 
 Only display names and numeric limits belong in these revisions. App configuration
 and game server startup edits can put allowlisted categories and variable counts
@@ -382,8 +382,7 @@ the same authorized operation as an ordinary edit. A restore appends a revision.
 It keeps newer changes to other fields and leaves earlier versions available.
 
 Access to an instance includes its name and limits history, including the
-author and checkpoint names. Relay history takes audit or configuration access.
-Naming a checkpoint takes the same permission as editing that section.
+author of each change. Relay history takes audit or configuration access.
 
 ### Extending history
 

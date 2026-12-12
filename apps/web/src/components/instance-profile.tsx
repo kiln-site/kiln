@@ -50,7 +50,10 @@ export function InstanceProfile({
                 </h3>
                 {rename}
                 {history ? (
-                  <HistoryButton target={{ ...history, id, name }} />
+                  <HistoryButton
+                    section="name"
+                    target={{ ...history, id, name }}
+                  />
                 ) : null}
               </div>
               <div className="type-meta mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground">

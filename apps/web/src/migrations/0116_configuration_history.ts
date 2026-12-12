@@ -21,7 +21,6 @@ export const configurationHistory: Migration = {
       source varchar(12) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
       occurred_at bigint NOT NULL,
       restored_from int unsigned NULL,
-      checkpoint_name varchar(80) NULL,
       changes json NOT NULL,
       snapshot json NULL,
       confirmed tinyint NOT NULL DEFAULT 0,

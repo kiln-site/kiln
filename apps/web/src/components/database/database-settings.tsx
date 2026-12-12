@@ -612,6 +612,7 @@ export function DatabaseContainerSection({
   )
   return (
     <InstanceContainerSection
+      name={database.name}
       container={container}
       dataDirectory={data?.dataDirectory ?? null}
       disk={

@@ -1421,18 +1421,14 @@ const ActivityTable = React.memo(function ActivityTable({
     ),
     [filtered]
   )
-  // A live event must never add a column or reset the current sort.
-  const scopedId = filters.app ?? filters.server ?? filters.database
   return (
     <ActivityDetailsHost>
-      <ActivityScopeId.Provider value={scopedId}>
-        <DataTable
-          definition={scopedId ? scopedActivityTable : activityTableDefinition}
-          emptyState={emptyState}
-          searchStore={searchStore}
-          source={source}
-        />
-      </ActivityScopeId.Provider>
+      <DataTable
+        definition={activityTableDefinition}
+        emptyState={emptyState}
+        searchStore={searchStore}
+        source={source}
+      />
     </ActivityDetailsHost>
   )
 })
@@ -1455,16 +1451,6 @@ const activityTableDefinition = defineDataTable({
       ),
       meta: dataTableColumnMeta({ width: { base: "7rem", lg: "8rem" } }),
     }),
-    activityColumnHelper.accessor(activityWhereName, {
-      id: "where",
-      header: "Where",
-      sortFn: "text",
-      cell: ({ row }) => <ActivityWhere entry={row.original} />,
-      meta: dataTableColumnMeta(
-        { hideBelow: "md", width: "minmax(0,1fr)" },
-        { cellClassName: "px-0" }
-      ),
-    }),
     activityColumnHelper.accessor((entry) => entry.actor.name, {
       id: "user",
       header: "User",
@@ -1473,6 +1459,16 @@ const activityTableDefinition = defineDataTable({
         <ActivityUser actor={row.original.actor} source={row.original.source} />
       ),
       meta: dataTableColumnMeta({ hideBelow: "md", width: "minmax(0,0.9fr)" }),
+    }),
+    activityColumnHelper.accessor(activityWhereName, {
+      id: "where",
+      header: "Scope",
+      sortFn: "text",
+      cell: ({ row }) => <ActivityWhere entry={row.original} />,
+      meta: dataTableColumnMeta(
+        { hideBelow: "md", width: "minmax(0,1fr)" },
+        { cellClassName: "px-0" }
+      ),
     }),
     activityColumnHelper.accessor((entry) => entry.label, {
       id: "action",
@@ -1515,14 +1511,6 @@ const activityTableDefinition = defineDataTable({
     ],
   },
   virtualization: true,
-})
-
-const ActivityScopeId = React.createContext<string | undefined>(undefined)
-const scopedActivityTable = defineDataTable<ActivityEntry>({
-  ...activityTableDefinition,
-  columns: activityTableDefinition.columns.filter(
-    (column) => column.id !== "where"
-  ),
 })
 
 // The instance an event acted on, or its Relay for Relay-wide events.
@@ -1653,20 +1641,8 @@ const ActivityAction = React.memo(function ActivityAction({
   entry: ActivityEntry
 }) {
   const open = React.useContext(OpenActivity)
-  const scopedId = React.useContext(ActivityScopeId)
-  // Database links and inherited events can point to a different instance.
-  const related =
-    scopedId && scopedId !== entry.target?.id ? activityWhereName(entry) : null
   const { icon: Icon } = activityPresentation(entry)
   const from = entry.revision?.from
-  const detail = [
-    related,
-    from != null
-      ? "Restored from " + (from === 0 ? "original" : "v" + from)
-      : null,
-  ]
-    .filter(Boolean)
-    .join(" · ")
   return (
     <button
       type="button"
@@ -1680,14 +1656,17 @@ const ActivityAction = React.memo(function ActivityAction({
         iconClassName="border-primary/18 bg-primary/7 text-primary-ink/85 transition-colors group-hover/action:border-primary/35 group-hover/action:bg-primary/10 group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
         nameClassName="transition-colors max-md:[&>span]:line-clamp-2 max-md:[&>span]:whitespace-normal group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
         name={entry.label}
-        metaClassName={detail ? undefined : "md:hidden"}
+        metaClassName={from != null ? undefined : "md:hidden"}
         meta={
           <>
             <span className="md:hidden">
-              {scopedId && !related ? null : activityWhereName(entry) + " · "}
-              {entry.actor.name}
+              {activityWhereName(entry)} · {entry.actor.name}
             </span>
-            {detail ? <span className="hidden md:inline">{detail}</span> : null}
+            {from != null ? (
+              <span className="hidden md:inline">
+                Restored from {from === 0 ? "original" : "v" + from}
+              </span>
+            ) : null}
           </>
         }
       />
@@ -1714,7 +1693,7 @@ function ActivityDetails({
     return (
       <HistoryDialog
         target={subject}
-        initialSection={revision.section}
+        section={revision.section}
         event={{
           ...revision,
           actor: actor.name,
