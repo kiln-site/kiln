@@ -18,7 +18,10 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
-import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
+import type {
+  EditorAnnotations,
+  SyntaxCodeEditorHandle,
+} from "@/components/syntax-code-editor"
 import { loadSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
 
 const SyntaxCodeEditor = React.lazy(async () => {
@@ -40,6 +43,7 @@ export function CodeDocumentPanel({
   edit,
   cursorAt,
   footer,
+  annotations,
   editorActions,
   editorRef,
   languagePath,
@@ -63,6 +67,7 @@ export function CodeDocumentPanel({
   }
   // Buttons from the page, below the document.
   footer?: React.ReactNode
+  annotations?: EditorAnnotations | undefined
   editorActions?: React.ReactNode
   editorRef?: React.Ref<SyntaxCodeEditorHandle>
   languagePath: string
@@ -275,6 +280,7 @@ export function CodeDocumentPanel({
         <React.Suspense fallback={<CodeViewerLoadingState />}>
           <SyntaxCodeEditor
             ref={editorRef}
+            annotations={annotations}
             ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
             disabled={false}
             fontSize={edit ? 13 : 12}

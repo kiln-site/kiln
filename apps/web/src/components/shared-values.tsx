@@ -8,6 +8,7 @@ import {
 } from "@workspace/contracts"
 import {
   ArrowLeft,
+  ChevronDown,
   Check,
   ClipboardPaste,
   KeyRound,
@@ -29,7 +30,11 @@ import {
   useDrawerPopoverIsDrawer,
 } from "@/components/drawer-popover"
 import { InstancePickerContent } from "@/components/instance-picker"
-import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
+import { notALoginField } from "@/lib/not-a-login-field"
+import type {
+  EditorAnnotations,
+  SyntaxCodeEditorHandle,
+} from "@/components/syntax-code-editor"
 import {
   fail,
   library,
@@ -57,7 +62,7 @@ type Editor = {
   environment?: string
   disabled?: boolean
 }
-type Mode = "paste" | "deploy" | "add"
+type Mode = "paste" | "add"
 type Field = ValueReference["field"]
 type InitialLink = { name: string; sourceId: string }
 const rowClass =
@@ -178,13 +183,13 @@ function EditorValues({
     <div className={cn(body, environment && "h-[28rem]")}>
       {environment ? (
         <div className="grid shrink-0 grid-cols-2 border-b border-border/70 p-1.5">
-          {(["paste", "deploy"] as const).map((m) => (
+          {(["paste", "add"] as const).map((m) => (
             <button
               key={m}
               type="button"
               disabled={paste.isPending}
               className="type-control-sm flex h-8 items-center justify-center gap-1.5 rounded-md text-muted-foreground hover:bg-popover-accent aria-pressed:bg-muted aria-pressed:text-foreground"
-              aria-pressed={m === "paste" ? mode === "paste" : mode !== "paste"}
+              aria-pressed={m === mode}
               onClick={() => {
                 if (mode !== m) {
                   choose(undefined)
@@ -200,10 +205,7 @@ function EditorValues({
               ) : (
                 <>
                   <RefreshCw className="size-3.5" />
-                  Every deploy{" "}
-                  <span className="w-4 tabular-nums">
-                    {query.data ? links.length : "…"}
-                  </span>
+                  Every deploy
                 </>
               )}
             </button>
@@ -220,13 +222,6 @@ function EditorValues({
             <LoaderCircle className="size-4 animate-spin" />
           )}
         </div>
-      ) : mode === "deploy" ? (
-        <DeploymentVariables
-          target={target}
-          data={query.data}
-          links={links}
-          add={() => setMode("add")}
-        />
       ) : (
         <>
           <div
@@ -236,16 +231,6 @@ function EditorValues({
               choice && "hidden"
             )}
           >
-            {mode === "add" ? (
-              <Back
-                onClick={() => setMode("deploy")}
-                label="Back to environment"
-              >
-                <span className="type-control-sm">
-                  Choose a variable or instance
-                </span>
-              </Back>
-            ) : null}
             <InstancePickerContent
               items={items}
               selectedKeys={none}
@@ -271,10 +256,7 @@ function EditorValues({
               pending={paste.isPending}
               back={() => choose(undefined)}
               paste={(field) => paste.mutate({ id: choice.id, field })}
-              done={() => {
-                choose(undefined)
-                setMode("deploy")
-              }}
+              done={() => close(false)}
             />
           ) : null}
           {choice && mode === "add" ? null : <PickerHint mode={mode} />}
@@ -295,14 +277,14 @@ function PickerHint({
     <p
       aria-live="polite"
       className={cn(
-        "type-meta flex h-11 shrink-0 items-center border-t border-border/70 px-3",
+        "type-meta flex h-10 shrink-0 items-center border-t border-border/70 px-3",
         issue ? "text-destructive" : "text-muted-foreground"
       )}
     >
       {issue ??
         (mode === "add"
-          ? "Kiln supplies the latest value on each deploy."
-          : "Inserts plain text at the cursor. Anyone with file access can read it.")}
+          ? "Uses the latest value on each deploy."
+          : "Anyone with file access can read this value.")}
     </p>
   )
 }
@@ -310,9 +292,7 @@ function PickerHint({
 function Back({
   onClick,
   children,
-  label = "Back to sources",
 }: {
-  label?: string
   onClick: () => void
   children: React.ReactNode
 }) {
@@ -322,7 +302,7 @@ function Back({
         type="button"
         variant="ghost"
         size="icon-sm"
-        aria-label={label}
+        aria-label="Back to sources"
         onClick={onClick}
         autoFocus
       >
@@ -395,7 +375,7 @@ function SourceFields({
   const [alias, setAlias] = React.useState<string>()
   const name = alias ?? defaultName(source, field)
   const issue = taken.has(name)
-    ? "This name is already in use. Choose another name."
+    ? "That name is already in use."
     : variableName.safeParse(name).success
       ? undefined
       : "Choose a valid environment name."
@@ -476,6 +456,7 @@ function SourceFields({
         >
           <Input
             className="h-8 min-w-0 font-mono text-xs"
+            {...notALoginField}
             aria-label="Environment name"
             aria-invalid={!!issue}
             value={name}
@@ -496,115 +477,180 @@ function SourceFields({
   )
 }
 
-function DeploymentVariables({
-  data,
-  links,
+type DeploymentVariable = Library["links"][number]
+
+// Show what the App receives without turning a deploy-time reference into a
+// literal assignment. Recipe lines already exist, so annotate those in place.
+export function useEnvironmentAnnotations(
+  { id, relayId }: Target,
+  saved: string | undefined
+) {
+  const { data } = useQuery({ ...library, enabled: saved !== undefined })
+  return React.useMemo<EditorAnnotations | undefined>(() => {
+    if (!data || saved === undefined) return
+    const links = data.links.filter((l) => l.appId === id)
+    if (!links.length) return
+    const sources = new Map(data.sources.map((s) => [s.id, s]))
+    const original = appEnvironmentVariables(saved)
+    return {
+      items: links.map((link) => ({
+        key: link.name,
+        inline: link.installed,
+        content: (
+          <DeploymentSource
+            target={{ id, relayId }}
+            link={link}
+            source={sources.get(link.sourceId)}
+          />
+        ),
+      })),
+      // An edited recipe assignment stops following its source. As on save,
+      // if the same name occurs more than once the last assignment wins.
+      positions(draft) {
+        const lines = new Map<string, number>()
+        draft.split("\n").forEach((line, i) => {
+          for (const [name, value] of appEnvironmentVariables(line)) {
+            if (original.get(name) === value) lines.set(name, i + 1)
+            else lines.delete(name)
+          }
+        })
+        return lines
+      },
+    }
+  }, [id, relayId, data, saved])
+}
+
+function DeploymentSource({
   target,
-  add,
+  link,
+  source,
 }: {
-  add: () => void
-  data: Library
-  links: Library["links"]
   target: Target
+  link: DeploymentVariable
+  source: ValueSource | undefined
 }) {
-  const [remove, setRemove] = React.useState("")
-  const change = useChangeLink(target, () => setRemove(""))
+  const [open, setOpen] = React.useState(false)
+  const label = !source
+    ? "Unavailable"
+    : source.scope
+      ? source.context +
+        (link.name === source.label ? "" : " · " + source.label)
+      : source.label + " · " + fieldLabels[link.field]
   return (
     <>
-      <div className="shrink-0 border-b p-2">
-        <Button
-          size="sm"
-          className="w-full"
-          variant="outline"
-          type="button"
-          onClick={add}
+      {!link.installed ? <span>{link.name}=</span> : null}
+      <DrawerPopover open={open} onOpenChange={setOpen}>
+        <DrawerPopoverTrigger asChild>
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            className="max-w-[min(62vw,25rem)] align-middle font-sans text-primary-ink"
+            aria-label={"Source for " + link.name}
+            title={label}
+          >
+            <RefreshCw />
+            <span className="truncate">{label}</span>
+            <ChevronDown />
+          </Button>
+        </DrawerPopoverTrigger>
+        <DrawerPopoverContent
+          title={link.name}
+          className="z-[70] w-80 overflow-hidden p-0"
+          align="start"
         >
-          <Plus />
-          Add from variable or instance
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {!links.length ? (
-          <p className="type-support p-4 text-center text-muted-foreground">
-            No variables added for deployment yet.
-          </p>
-        ) : null}
-        {links.map((l) => {
-          const source = data.sources.find((s) => s.id === l.sourceId)
-          return (
-            <div
-              key={l.name}
-              className="flex h-14 items-center gap-2 border-b border-border/50 px-2 last:border-0"
-            >
-              <div className="min-w-0 flex-1">
-                <code className="type-control-sm block truncate">{l.name}</code>
-                <div
-                  className="type-meta truncate text-muted-foreground"
-                  title={source?.context}
-                >
-                  {source?.scope
-                    ? source.label === l.name
-                      ? source.context
-                      : source.context + " · " + source.label
-                    : (source?.label ?? "Unavailable") +
-                      " · " +
-                      fieldLabels[l.field]}
-                </div>
-              </div>
-              {l.pending ? (
-                <span className="type-meta text-primary-ink">Redeploy</span>
-              ) : null}
-              {l.installed || source?.scope?.kind === "app" ? (
-                <span className="type-meta text-muted-foreground">
-                  {l.installed ? "Recipe" : "App variable"}
-                </span>
-              ) : (
-                <div className="flex w-[6.25rem] shrink-0 justify-end">
-                  {remove === l.name ? (
-                    <div className="flex items-center">
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        disabled={change.isPending}
-                        onClick={() =>
-                          change.mutate({ name: l.name, source: null })
-                        }
-                      >
-                        Remove
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label="Cancel removal"
-                        onClick={() => setRemove("")}
-                      >
-                        <X />
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={"Remove " + l.name}
-                      onClick={() => setRemove(l.name)}
-                    >
-                      <Trash2 />
-                    </Button>
-                  )}
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
-      <p className="type-meta flex h-12 shrink-0 items-center border-t px-3 text-muted-foreground">
-        Kiln sets these environment variables at deploy time. Your file stays
-        unchanged.
-      </p>
+          <DeploymentSourceDetails
+            target={target}
+            link={link}
+            source={source}
+            close={() => setOpen(false)}
+          />
+        </DrawerPopoverContent>
+      </DrawerPopover>
     </>
+  )
+}
+
+function DeploymentSourceDetails({
+  target,
+  link,
+  source,
+  close,
+}: {
+  target: Target
+  link: DeploymentVariable
+  source: ValueSource | undefined
+  close: () => void
+}) {
+  const [confirm, setConfirm] = React.useState(false)
+  const change = useChangeLink(target, close)
+  const managed = link.installed || source?.scope?.kind === "app"
+  return (
+    <div className="flex flex-col">
+      <div className="flex h-14 items-center px-3">
+        {source ? (
+          <SourceCard source={source} />
+        ) : (
+          <span className="type-meta">Source unavailable</span>
+        )}
+      </div>
+      <div className="flex h-10 items-center gap-2 border-y px-3">
+        <code
+          className="type-control-sm min-w-0 flex-1 truncate"
+          title={link.name}
+        >
+          {link.name}
+        </code>
+        <span className="type-meta text-muted-foreground">
+          {link.installed
+            ? "Recipe"
+            : source?.scope?.kind === "app"
+              ? "App variable"
+              : fieldLabels[link.field]}
+        </span>
+      </div>
+      <div className="flex h-12 items-center justify-between gap-1 px-3">
+        <span className="type-meta text-muted-foreground">
+          {confirm
+            ? "Remove from App?"
+            : link.pending
+              ? "Deploy to apply changes."
+              : "Updates on every deploy."}
+        </span>
+        {managed ? null : confirm ? (
+          <div className="flex gap-1">
+            <Button
+              size="sm"
+              type="button"
+              variant="destructive"
+              disabled={change.isPending}
+              onClick={() => change.mutate({ name: link.name, source: null })}
+            >
+              Remove
+            </Button>
+            <Button
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+              aria-label="Cancel removal"
+              onClick={() => setConfirm(false)}
+            >
+              <X />
+            </Button>
+          </div>
+        ) : (
+          <Button
+            size="sm"
+            type="button"
+            variant="ghost"
+            onClick={() => setConfirm(true)}
+          >
+            <Trash2 />
+            Remove
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -768,6 +814,7 @@ function InitialPicker({
           <label className="type-control-sm grid gap-1.5 p-3">
             Environment name
             <Input
+              {...notALoginField}
               className="font-mono"
               value={name}
               onChange={(e) => rename(e.target.value)}

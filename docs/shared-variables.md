@@ -1,14 +1,14 @@
 # Shared variables
 
 Open **Kiln → Info → Variables**. Select a source name to visit its page,
-or choose **Variables** on its row to view the fields. Use the eye to
+or choose **View** on its row to see the fields. Use the eye to
 reveal one value and the copy button to copy it. Database credentials,
 game server addresses and App URLs come from the instances themselves.
 
 Choose **Add Variable** to store a setting or secret of your own. Select
 an App as the scope to give it that environment variable on every deploy.
 For example, add `API_KEY` to **Stats** and deploy Stats. You can change
-or delete it in **Variables** on the Stats row.
+or delete it by choosing **View** on the Stats row.
 
 ## Give an App a value from another source
 
@@ -16,11 +16,14 @@ In **Environment → Variables**, choose how the App should get the value.
 
 - **Paste once** writes plain text at the cursor. Save the file to keep it.
   Later changes to the source won't change this copy.
-- **Every deploy** lists the environment variables Kiln supplies at deploy
-  time. Choose **Add from variable or instance**, then a source such as
-  **Pinewood MySQL** and a field such as **Password**. Set the name the
-  App expects, like `STATS_PASSWORD`, and choose **Add**. Kiln saves that
-  choice immediately. The password stays out of the file.
+- **Every deploy** uses the latest value each time the App deploys.
+  Choose a source such as **Pinewood MySQL** and a field such as
+  **Password**. Set the name the App expects, like `STATS_PASSWORD`,
+  and choose **Add**. Kiln saves that choice immediately.
+
+In the `.env` editor, select the source next to a name to see where the
+value comes from. Kiln shows variables it supplies at deploy time below
+the editable lines. Those extra rows stay out of the file and its copies.
 
 Check the private network in the picker too. Choosing a database field
 doesn't connect the App to the network.
@@ -30,8 +33,8 @@ On each deployment, Hearth checks the App owner's access to the source by
 ID. A rename is safe. A missing source or lost access stops the deployment.
 Anyone who can change the code the App runs can use its environment.
 
-Remove a variable under **Every deploy** before setting the same name
-directly in the file. For an App-scoped variable, delete it on the App's
+To set a name directly in the file, select its source and choose
+**Remove** first. For an App-scoped variable, delete it on the App's
 row in **Kiln → Info → Variables**.
 
 When adding an App from a [Kiln file](kiln-file.md), choose group or Relay

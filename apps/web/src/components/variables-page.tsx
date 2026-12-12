@@ -2,6 +2,7 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
+  UserRound,
   Eye,
   EyeOff,
   Copy,
@@ -67,6 +68,10 @@ import {
   type ValueSource,
   type ValueReference,
 } from "@/lib/shared-values"
+import { InstanceTableLink } from "@/components/instance-table-link"
+import { GroupName } from "@/components/instance-groups/group-name"
+import { IdentityName } from "@/components/identity-name"
+import { notALoginField } from "@/lib/not-a-login-field"
 import { queryKeys } from "@/lib/query-options"
 import { getValueForPaste, saveVariable } from "@/server/shared-values"
 import {
@@ -196,8 +201,11 @@ export function VariablesPage() {
             id: "name",
             header: "Source",
             sortFn: "text",
-            meta: dataTableColumnMeta({ width: "minmax(0,1.4fr)" }),
-            cell: ({ row }) => <SourceName row={row.original} view={setView} />,
+            meta: dataTableColumnMeta(
+              { width: "minmax(0,1.4fr)" },
+              { cellClassName: "px-0" }
+            ),
+            cell: ({ row }) => <SourceName row={row.original} />,
           }),
           helper.accessor((r) => r.type, {
             id: "kind",
@@ -216,23 +224,20 @@ export function VariablesPage() {
               hideBelow: "sm",
             }),
             cell: ({ row }) => (
-              <button
-                type="button"
-                onClick={() => setView(row.original.key)}
-                className="type-control-sm flex max-w-full min-w-0 items-center gap-1.5 hover:underline"
+              <span
+                className="type-control-sm truncate"
+                title={row.original.fields.map((f) => f.label).join(", ")}
               >
-                <span className="truncate">
-                  {row.original.fields
-                    .slice(0, 2)
-                    .map((f) => f.label)
-                    .join(", ") || "None"}
-                </span>
+                {row.original.fields
+                  .slice(0, 2)
+                  .map((f) => f.label)
+                  .join(", ") || "None"}
                 {row.original.fields.length > 2 ? (
-                  <span className="type-meta shrink-0 text-muted-foreground">
+                  <span className="type-meta ml-1.5 text-muted-foreground">
                     +{row.original.fields.length - 2}
                   </span>
                 ) : null}
-              </button>
+              </span>
             ),
           }),
           helper.display({
@@ -247,8 +252,8 @@ export function VariablesPage() {
             header: () => <span className="sr-only">Actions</span>,
             enableSorting: false,
             meta: dataTableColumnMeta(
-              { width: "9rem" },
-              { cellClassName: "px-2" }
+              { width: "5rem" },
+              { cellClassName: "relative z-10 px-2" }
             ),
             cell: ({ row }) => (
               <DataTableActionGroup>
@@ -258,11 +263,7 @@ export function VariablesPage() {
                   aria-label={"View variables for " + row.original.label}
                   onClick={() => setView(row.original.key)}
                 >
-                  <Variable />
-                  Variables{" "}
-                  <span className="text-muted-foreground tabular-nums">
-                    {row.original.fields.length}
-                  </span>
+                  View
                 </Button>
               </DataTableActionGroup>
             ),
@@ -329,79 +330,30 @@ export function VariablesPage() {
   )
 }
 
-function SourceName({ row, view }: { row: Row; view: (key: string) => void }) {
-  const card = row.instance ? (
-    <SourceCard source={row.instance} />
-  ) : row.scope ? (
-    <ScopeCard scope={row.scope} />
-  ) : null
-  const className =
-    "flex w-full min-w-0 items-center rounded-md text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
-  const id = row.instance?.id ?? row.scope?.id
-  if (!id) return card
-  switch (row.instance?.kind ?? row.scope?.kind) {
-    case "node":
-    case "relay":
-      return (
-        <Link
-          className={className}
-          to="/relay/$relayId"
-          params={{ relayId: id }}
-        >
-          {card}
-        </Link>
-      )
-    case "app":
-      return (
-        <Link
-          className={className}
-          to="/app/$appId/info"
-          params={{ appId: id }}
-        >
-          {card}
-        </Link>
-      )
-    case "group":
-      return (
-        <Link
-          className={className}
-          to="/infra/groups/$groupId"
-          params={{ groupId: id }}
-        >
-          {card}
-        </Link>
-      )
-    case "database":
-      return (
-        <Link
-          className={className}
-          to="/db/$databaseId"
-          params={{ databaseId: id }}
-        >
-          {card}
-        </Link>
-      )
-    case "server":
-      return (
-        <Link
-          className={className}
-          to="/server/$serverId/console"
-          params={{ serverId: id }}
-        >
-          {card}
-        </Link>
-      )
-    default:
-      return (
-        <button
-          type="button"
-          className={className}
-          onClick={() => view(row.key)}
-        >
-          {card}
-        </button>
-      )
-  }
+function SourceName({ row: { instance, scope, label } }: { row: Row }) {
+  if (scope?.kind === "personal")
+    return (
+      <IdentityName
+        className="px-3"
+        icon={<UserRound className="size-4" />}
+        name={label}
+        meta="Only you · Paste only"
+      />
+    )
+  if (scope?.kind === "group")
+    return <GroupName group={{ id: scope.id, name: label }} />
+  const kind = instance?.kind ?? scope?.kind
+  const id = instance?.id ?? scope?.id
+  const relayId =
+    instance?.relayId ?? scope?.relayId ?? (kind === "relay" ? id : undefined)
+  if (!id || !relayId || !kind || kind === "personal" || kind === "group")
+    return null
+  return (
+    <InstanceTableLink
+      instance={{ id, kind: kind === "node" ? "relay" : kind, relayId }}
+      name={label}
+    />
+  )
 }
 
 function ViewVariables({
@@ -510,6 +462,7 @@ function VariableRow({
               type="button"
               variant="ghost"
               size="icon-sm"
+              className="active:not-aria-[haspopup]:translate-y-0"
               aria-label={reveal}
               aria-pressed={shown}
               disabled={read.isPending}
@@ -753,6 +706,10 @@ function ChangeVariable({
               <label className="grid gap-2 text-xs font-medium">
                 Name
                 <Input
+                  {...notALoginField}
+                  name="variable-key"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   autoFocus
                   placeholder="API_KEY"
                   maxLength={128}
@@ -787,10 +744,10 @@ function ChangeVariable({
               </InstancePickerField>
               <p className="type-meta -mt-2 flex min-h-10 items-start text-muted-foreground">
                 {scope?.kind === "app"
-                  ? "Added to this App’s environment on every deploy."
+                  ? "Set on every deploy of this App."
                   : scope?.kind === "personal"
                     ? "Only you can copy or paste this variable."
-                    : "Available to paste into files or use in an App’s environment."}
+                    : "Use in files or App environments."}
               </p>
             </>
           ) : (
@@ -812,7 +769,7 @@ function ChangeVariable({
                     }
                     className="pr-10 font-mono"
                     type={shown ? "text" : "password"}
-                    autoComplete="new-password"
+                    {...notALoginField}
                     maxLength={8192}
                     value={value}
                     onChange={(e) => setValue(e.target.value)}
@@ -823,7 +780,7 @@ function ChangeVariable({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="absolute top-1/2 right-1 -translate-y-1/2"
+                    className="absolute inset-y-0 right-1 my-auto active:not-aria-[haspopup]:translate-y-0"
                     onClick={() => setShown((v) => !v)}
                   >
                     {shown ? <EyeOff /> : <Eye />}

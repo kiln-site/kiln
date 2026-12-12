@@ -1,4 +1,7 @@
-import { ValuePicker } from "@/components/shared-values"
+import {
+  ValuePicker,
+  useEnvironmentAnnotations,
+} from "@/components/shared-values"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -304,6 +307,11 @@ export function AppCodeDialog({
 }) {
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
   const [draft, setDraft] = React.useState(saved)
+  const isEnvironment = document === appDocuments.environment
+  const annotations = useEnvironmentAnnotations(
+    app,
+    canManage && isEnvironment ? saved : undefined
+  )
   const saveConfig = useAppConfigSave(app)
   const saveMounts = useAppMountsSave(app)
   const submit = async (next: SaveNext) => {
@@ -367,11 +375,12 @@ export function AppCodeDialog({
             ) : null
           }
           content={draft}
+          annotations={annotations}
           edit={
             canManage
               ? {
                   original: saved,
-                  placeholder: document.placeholder,
+                  placeholder: annotations ? "" : document.placeholder,
                   onChange: setDraft,
                 }
               : undefined
@@ -384,13 +393,11 @@ export function AppCodeDialog({
             canManage ? (
               <ValuePicker
                 target={
-                  document === appDocuments.environment
+                  isEnvironment
                     ? app
                     : { id: appFileRootId(app.id), relayId: app.relayId }
                 }
-                environment={
-                  document === appDocuments.environment ? draft : undefined
-                }
+                environment={isEnvironment ? draft : undefined}
                 editorRef={editorRef}
               />
             ) : null

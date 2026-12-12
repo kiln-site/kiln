@@ -1,4 +1,5 @@
 import * as React from "react"
+import { createPortal } from "react-dom"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
   HighlightStyle,
@@ -570,7 +571,57 @@ function placeholderFor(text: string): Extension {
   return text ? placeholderText(text) : []
 }
 
+// A line annotation is presentation only. It never enters the document,
+// the clipboard, undo history, or the content sent back to the caller.
+export type EditorAnnotations = {
+  items: readonly { key: string; content: React.ReactNode; inline: boolean }[]
+  // One-based line numbers for inline items. Unmatched items stay hidden.
+  positions: (text: string) => ReadonlyMap<string, number>
+}
+
+class AnnotationWidget extends WidgetType {
+  readonly element: HTMLElement
+  constructor(readonly block: boolean) {
+    super()
+    this.element = document.createElement(block ? "div" : "span")
+    this.element.className = block ? "pl-4" : "ml-3"
+  }
+  toDOM() {
+    return this.element
+  }
+}
+
+function editorAnnotations({ items, positions }: EditorAnnotations) {
+  // Keep the same controls and portal targets as their lines move during edits.
+  const widgets = items.map((note) => ({
+    ...note,
+    widget: new AnnotationWidget(!note.inline),
+  }))
+  const hasInline = items.some((note) => note.inline)
+  const extension = EditorView.decorations.compute(["doc"], (state) => {
+    const lines = hasInline ? positions(state.doc.toString()) : undefined
+    const ranges = widgets.flatMap(({ widget, key }) => {
+      const line = lines?.get(key)
+      if (!widget.block && !line) return []
+      const at =
+        !widget.block && line ? state.doc.line(line).to : state.doc.length
+      return [
+        Decoration.widget({ widget, block: widget.block, side: 1 }).range(at),
+      ]
+    })
+    return Decoration.set(ranges, true)
+  })
+  return {
+    extension,
+    portals: widgets.map(({ content, widget, key }) =>
+      createPortal(content, widget.element, key)
+    ),
+  }
+}
+const noAnnotations: Extension = []
+
 type SyntaxCodeEditorProps = {
+  annotations?: EditorAnnotations | undefined
   ariaLabel: string
   disabled: boolean
   fontSize: number
@@ -595,6 +646,7 @@ export const SyntaxCodeEditor = React.forwardRef<
   SyntaxCodeEditorProps
 >(function SyntaxCodeEditor(
   {
+    annotations,
     ariaLabel,
     disabled,
     fontSize,
@@ -632,6 +684,14 @@ export const SyntaxCodeEditor = React.forwardRef<
   const initialWrapLines = React.useRef(wrapLines)
   const syncing = React.useRef(false)
   const currentPath = React.useRef(path)
+  const [annotationLayer] = React.useState(() => new Compartment())
+  const notes = React.useMemo(
+    () =>
+      annotations && typeof document !== "undefined"
+        ? editorAnnotations(annotations)
+        : undefined,
+    [annotations]
+  )
   const [contentAttributes] = React.useState(() => new Compartment())
   const [editability] = React.useState(() => new Compartment())
   const [indentation] = React.useState(() => new Compartment())
@@ -698,6 +758,7 @@ export const SyntaxCodeEditor = React.forwardRef<
         doc: initialValue.current,
         extensions: [
           minimalSetup,
+          annotationLayer.of(noAnnotations),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(
             keymap.of([
@@ -767,6 +828,7 @@ export const SyntaxCodeEditor = React.forwardRef<
       view.current = null
     }
   }, [
+    annotationLayer,
     applyLoadedLanguage,
     contentAttributes,
     editability,
@@ -820,6 +882,13 @@ export const SyntaxCodeEditor = React.forwardRef<
     })
     syncing.current = false
   }, [value])
+
+  React.useLayoutEffect(() => {
+    const editor = view.current
+    const extension = notes?.extension ?? noAnnotations
+    if (!editor || annotationLayer.get(editor.state) === extension) return
+    editor.dispatch({ effects: annotationLayer.reconfigure(extension) })
+  }, [annotationLayer, notes])
 
   React.useLayoutEffect(() => {
     const editor = view.current
@@ -880,6 +949,8 @@ export const SyntaxCodeEditor = React.forwardRef<
       ref={host}
       className="kiln-code-editor h-full max-w-full min-w-0 overflow-hidden"
       data-syntax-language={fileLanguageForPath(path).id}
-    />
+    >
+      {notes?.portals}
+    </div>
   )
 })
