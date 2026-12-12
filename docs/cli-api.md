@@ -132,13 +132,6 @@ deployment's while one runs or there are no services, else the first
 service. `?since=` and `?grep=` (a plain substring, not a pattern) narrow
 the lines as `followedLog` gathers them, so `?limit=` counts the lines kept.
 
-An App's info and watch check the same queued operations and running
-deployments as Hearth's Deploy button before reading the Relay. While the
-Relay still reports an earlier result, both show `starting` and leave
-`deployment` null. Info also reports `pendingDeployment`, with `started`
-and `queued` both true if another deployment is waiting behind one in
-progress. An unreachable Relay still leaves the App's state unknown.
-
 An instance's info (`/instances/:id`) reads its parts at once; a part its
 Relay can't give in time, as an App's volumes or its domains, is null
 rather than holding up the rest. `?details=skip` leaves those parts out,
@@ -152,6 +145,13 @@ database's and a gateway's every 2 seconds, as their pages poll. It ends
 when the instance is deleted or the caller may no longer read it, and
 after 5 minutes at most, so the CLI opens it again and its credential is
 checked again. `kiln wait` and `kiln watch` read it.
+
+An App's info and watch check the same queued operations and running
+deployments as Hearth's Deploy button before reading the Relay. While the
+Relay still reports an earlier result, both show `starting` and leave
+`deployment` null. Info also reports `pendingDeployment`, with `started`
+and `queued` both true if another deployment is waiting behind one in
+progress. An unreachable Relay still leaves the App's state unknown.
 
 A Relay's info (`/relays/:id`) adds its `capacity` when it is connected
 and the caller has `relay.read`, else null. Its totals count every
