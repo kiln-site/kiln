@@ -200,6 +200,31 @@ const refusal = (tag: string, status: number) => ({
 })
 
 describe("kiln", () => {
+  for (const [tag, status, exitCode, code] of [
+    ["CliUnauthenticated", 401, 3, "authentication_required"],
+  ] as const) {
+    it.effect(
+      `exits ${exitCode} on ${tag}, with one JSON error on stderr`,
+      () =>
+        Effect.gen(function* () {
+          const result = yield* kiln(
+            ["whoami", "--json", "--url", HEARTH, "--token", TOKEN],
+            refusal(tag, status)
+          )
+          assert.strictEqual(result.exitCode, exitCode)
+          assert.strictEqual(result.stdout, "")
+          assert.deepStrictEqual(JSON.parse(result.stderr), {
+            error: {
+              code,
+              message: `${tag} for the test`,
+              retryable: false,
+              requestId: "6f1c3f6e-3d0b-4a53-9a3e-5b8f1f2c9d10",
+            },
+          })
+        })
+    )
+  }
+
   it.effect(
     "finds nested help after global flags without treating their values as commands",
     () =>
@@ -231,31 +256,6 @@ describe("kiln", () => {
         assert.deepStrictEqual(JSON.parse(account.stdout), whoami)
       })
   )
-
-  for (const [tag, status, exitCode, code] of [
-    ["CliUnauthenticated", 401, 3, "authentication_required"],
-  ] as const) {
-    it.effect(
-      `exits ${exitCode} on ${tag}, with one JSON error on stderr`,
-      () =>
-        Effect.gen(function* () {
-          const result = yield* kiln(
-            ["whoami", "--json", "--url", HEARTH, "--token", TOKEN],
-            refusal(tag, status)
-          )
-          assert.strictEqual(result.exitCode, exitCode)
-          assert.strictEqual(result.stdout, "")
-          assert.deepStrictEqual(JSON.parse(result.stderr), {
-            error: {
-              code,
-              message: `${tag} for the test`,
-              retryable: false,
-              requestId: "6f1c3f6e-3d0b-4a53-9a3e-5b8f1f2c9d10",
-            },
-          })
-        })
-    )
-  }
 
   it.effect(
     "says to update when a newer Hearth answers what it can't read",
