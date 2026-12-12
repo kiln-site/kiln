@@ -273,20 +273,21 @@ Hearth with its reason. Files are a game server's and an App's; a database
 has none to browse. Ports are a game server's and an App's. A game server's
 Brick and startup and its console are a game server's alone.
 
+`kiln servers create`, `kiln apps create` and `kiln databases create` make
+an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
+can create from and the variables each takes, which `--variable` sets. An
+App whose Brick builds a file takes it from a GitHub repository with
+`--repo` (one a source of yours includes, `kiln sources repos`) or from a
+local file with `--file` (`-` for standard input). Pick one source.
+
 If several of your GitHub sources can read repositories, run
 `kiln sources list` and pick the account that has access to the repository.
 Check with `kiln sources repos <source-id>`, then pass that ID with
 `--source <source-id>` to `kiln apps create`. With one usable GitHub
 source of your own, you can leave out `--source`.
 
-`kiln servers create`, `kiln apps create` and `kiln databases create` make
-an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
-can create from and the variables each takes, which `--variable` sets. An
-App whose Brick builds a file takes it from a GitHub repository with
-`--repo` (one a source of yours includes, `kiln sources repos`) or from a
-local file with `--file` (`-` for standard input), not both. `--new-database
-<brick>` makes a database for it, and `--database <id>` connects one. A
-repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
+`--new-database <brick>` makes a database for it, and `--database <id>`
+connects one. A repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
 `--repo` with `--kiln-file follow` or `--kiln-file init` makes the App the
 file describes, with the databases it names: `--kiln-database
 key=<database-id>` uses one already on the Relay for one of them, and
