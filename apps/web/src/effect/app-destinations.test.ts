@@ -26,6 +26,7 @@ vi.spyOn(S3Client.prototype, "send").mockImplementation(async () => ({}))
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 import { saveBackupStorageEffect } from "@/backups/destinations/s3"
 import { relayStorageSyncSchema } from "@workspace/contracts"
+import { deletePersistedRelayEffect } from "@/lib/relay-registry"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { afterAll } from "vite-plus/test"
 afterAll(() => disposeAppRuntime())
@@ -207,6 +208,38 @@ describeMysql("App destinations", () => {
               }
             )
           }
+        })
+    )
+    it.effect(
+      "keeps a removed Relay from blocking rotation on the remaining trusted Relay",
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          const second = "4".repeat(12)
+          yield* insertRelay(second, { enabled: 0, name: "Relay B" })
+          yield* addAppDestination("owner", other, {
+            ...storage,
+            name: "Both",
+            relayScope: [relayId, second],
+          })
+          const rotate = { accessKeyId: "new", secretAccessKey: "rotated" }
+          const required = destinationAccess("owner", other, rotate)
+          assert.deepStrictEqual((yield* required)?.relayScope, [
+            relayId,
+            second,
+          ])
+          yield* deletePersistedRelayEffect(second)
+          assert.deepStrictEqual((yield* required)?.relayScope, [relayId])
+          yield* changeAppDestination("owner", other, rotate)
+          const saved = (yield* listAppDestinations("owner")).find(
+            (row) => row.id === other
+          )
+          assert.deepStrictEqual(saved?.relayScope, [relayId])
+          yield* deletePersistedRelayEffect(relayId)
+          yield* Effect.flip(required)
+          assert.isNull(
+            yield* destinationAccess("owner", other, { enabled: false })
+          )
         })
     )
     it.effect(

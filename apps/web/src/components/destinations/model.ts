@@ -116,7 +116,7 @@ export function destinationRows(
           : a.relayScope === "account"
             ? "All my Relays"
             : a.relayScope.map((id) => relayNames.get(id) ?? id).join(", ") ||
-              "—",
+              (a.legacy ? "—" : "Relays removed"),
       status: a.legacy
         ? "Legacy"
         : a.pending
@@ -131,7 +131,8 @@ export function destinationRows(
           ? capabilities.isPlatformAdmin
           : a.relayScope === "account"
             ? relays.some((r) => canManageApps(capabilities, r.relayId))
-            : a.relayScope.every((id) => canManageApps(capabilities, id))),
+            : a.relayScope.length > 0 &&
+              a.relayScope.every((id) => canManageApps(capabilities, id))),
     })
   }
   return rows

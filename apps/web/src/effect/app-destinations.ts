@@ -33,6 +33,7 @@ import {
   appDestinationSchema,
   includesRelay,
   type Destination,
+  type RelayScope,
 } from "@/lib/app-destination"
 
 interface Row extends RowDataPacket {
@@ -88,6 +89,26 @@ function open(row: Row) {
       }),
   })
 }
+
+// Deleted IDs are never reused. Keep the sealed selection intact, but only
+// ask for permission on existing Relays, including paused and offline ones.
+const existingRelayScopes = Effect.fnUntraced(function* (scopes: RelayScope[]) {
+  const ids = [
+    ...new Set(scopes.flatMap((scope) => (Array.isArray(scope) ? scope : []))),
+  ]
+  if (!ids.length) return scopes
+  const db = yield* Database
+  const relays = yield* db.queryRows<RowDataPacket & { id: string }>(
+    "app_destination_relays",
+    `SELECT id FROM ${databaseTable("relay")} WHERE id IN (${ids.map(() => "?").join(", ")})`,
+    ids
+  )
+  const existing = new Set(relays.map((relay) => relay.id))
+  return scopes.map((scope) =>
+    Array.isArray(scope) ? scope.filter((id) => existing.has(id)) : scope
+  )
+})
+
 export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
   owner: string,
   admin = false
@@ -122,7 +143,10 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
     WHERE s.owner_id=? ORDER BY s.name,s.id`,
     [owner]
   )
-  return rows.map((row) => ({
+  const scopes = yield* existingRelayScopes(
+    rows.map((row) => readRelayScope(row.relay_scope))
+  )
+  return rows.map((row, index) => ({
     allocations: allocations
       .filter((s) => s.resource_root === row.resource_root)
       .map((s) => ({
@@ -136,7 +160,7 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
     id: row.id,
     name: row.name,
     kind: row.kind,
-    relayScope: readRelayScope(row.relay_scope),
+    relayScope: scopes[index]!,
     objectPrefix: row.resource_root?.slice(65) ?? "",
     legacy: !row.resource_root,
     enabled: !!row.resource_root && !!row.enabled,
@@ -279,7 +303,13 @@ export const destinationAccess = Effect.fn("AppDestinations.access")(function* (
   )
     return null
   const { relayScope, allowPrivateNetwork } = yield* open(row)
-  return { relayScope, allowPrivateNetwork }
+  const [current] = yield* existingRelayScopes([relayScope])
+  if (!current?.length)
+    return yield* new InvalidRequestError({
+      message:
+        "All selected Relays have been removed. Create a new destination.",
+    })
+  return { relayScope: current, allowPrivateNetwork }
 })
 
 const accessible = Effect.fn("AppDestinations.load")(function* (

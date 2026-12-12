@@ -22,7 +22,7 @@ export const Route = createFileRoute("/_app/backups")({
   validateSearch: backupSearchSchema,
   beforeLoad: async ({ context, location }) => {
     // Owners can withdraw private keys even if they lost their last Relay.
-    if (location.pathname === "/backups/destinations") {
+    if (location.pathname.replace(/\/$/u, "") === "/backups/destinations") {
       const capabilities = await routeAccessCapabilities(context.queryClient)
       if (canAccessBackups(capabilities)) return
       const saved =
