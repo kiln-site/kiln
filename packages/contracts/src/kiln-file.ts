@@ -4,6 +4,11 @@ import { z } from "zod"
 // inside functions: the index re-exports this module.
 import { appServiceNameSchema } from "./app-keys.js"
 import {
+  appEnvironmentAssignment,
+  appVariableReference,
+  databaseReference,
+} from "./app-environment.js"
+import {
   brickConnectionTemplateNames,
   brickIdSchema,
   brickInputValuesSchema,
@@ -166,6 +171,7 @@ const fileSchema = z.strictObject({
       (variables) => Object.keys(variables).length <= KILN_FILE_MAX_VARIABLES,
       `Too many variables: a file sets ${KILN_FILE_MAX_VARIABLES} at most`
     )
+    .or(z.string())
     .optional(),
   healthcheck: z.unknown().optional(),
   limits: limitsSchema.optional(),
@@ -371,11 +377,40 @@ export function readKilnFile(
     return problemOf(healthcheck.error, ["healthcheck"])
   }
   const environment: Record<string, string> = {}
-  for (const [name, value] of Object.entries(read.data.environment ?? {})) {
+  const raw = read.data.environment
+  const entries: Array<[string, string | number | boolean]> = []
+  if (typeof raw === "string") {
+    const seen = new Set<string>()
+    for (const [index, line] of raw.split("\n").entries()) {
+      if (!line.trim() || line.trim().startsWith("#")) continue
+      const entry = appEnvironmentAssignment(line)
+      if (
+        !entry ||
+        !variableNameSchema.safeParse(entry.name).success ||
+        entry.name === "__proto__"
+      )
+        return {
+          problem: "environment line " + (index + 1) + ": Expected NAME=value",
+        }
+      if (seen.has(entry.name))
+        return {
+          problem: "environment: The file sets " + entry.name + " twice",
+        }
+      seen.add(entry.name)
+      entries.push([entry.name, entry.value])
+    }
+  } else entries.push(...Object.entries(raw ?? {}))
+  for (const [name, value] of entries) {
     const line = String(value)
     if (/[\r\n]/u.test(line)) {
       return { problem: `environment.${name}: A variable is one line` }
     }
+    if (
+      /^\{\{\s*(?:var|database)\./u.test(line) &&
+      !appVariableReference(line) &&
+      !databaseReference(line)
+    )
+      return { problem: "environment." + name + ": Invalid variable reference" }
     environment[name] = line
   }
   // Its databases, and what its App gets for reaching each.
@@ -421,6 +456,30 @@ export function readKilnFile(
       }
     }
     connect[key] = { ...variables }
+  }
+  // A database placeholder is the same grant as a whole-field connect
+  // entry. It can only refer to a database declared by this file.
+  for (const [name, value] of Object.entries(environment)) {
+    const ref = databaseReference(value)
+    if (!ref) continue
+    if (
+      !Object.hasOwn(databases, ref.key) ||
+      !brickConnectionTemplateNames.some((f) => f === ref.field)
+    )
+      return {
+        problem:
+          "environment." +
+          name +
+          ": Unknown database or field " +
+          ref.key +
+          "." +
+          ref.field,
+      }
+    const fields = Object.hasOwn(connect, ref.key)
+      ? connect[ref.key]!
+      : (connect[ref.key] = {})
+    fields[name] = "{{ " + ref.field + " }}"
+    delete environment[name]
   }
   if (given.size > KILN_FILE_MAX_VARIABLES) {
     return {

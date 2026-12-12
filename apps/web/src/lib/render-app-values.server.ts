@@ -3,6 +3,7 @@ import {
   appConfigSchema,
   appEnvironmentHolds,
   appEnvironmentVariables,
+  appVariableReference,
   appEnvironmentWith,
   type AppConfig,
 } from "@workspace/contracts"
@@ -19,7 +20,22 @@ export function renderAppValues(
       throw new InvalidRequestError({
         message: `${name} can't fit on one environment line.`,
       })
-  const environment = appEnvironmentWith(config.environment, [], values)
+  const resolved = new Map(values)
+  for (const [name, text] of appEnvironmentVariables(config.environment)) {
+    if (values.has(name)) continue
+    const input = appVariableReference(text)
+    if (!input) continue
+    // Only the original set of grants is readable. Never recurse into a
+    // resolved credential or look up a new source by a repository's name.
+    const value = values.get(input)
+    if (value === undefined)
+      throw new InvalidRequestError({
+        message:
+          "Choose a source for " + input + " in Environment before deploying.",
+      })
+    resolved.set(name, value)
+  }
+  const environment = appEnvironmentWith(config.environment, [], resolved)
   if (!appConfigSchema.shape.environment.safeParse(environment).success)
     throw new InvalidRequestError({
       message: "The environment is too large.",

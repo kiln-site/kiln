@@ -1,13 +1,15 @@
-import {
-  ValuePicker,
-  useEnvironmentAnnotations,
-  EnvironmentSources,
-} from "@/components/shared-values"
+import { ValuePicker } from "@/components/shared-values"
 import * as React from "react"
 import {
   environmentDocument,
+  syncBindings,
   type EnvironmentLinks,
 } from "@/lib/environment-document"
+import {
+  EnvironmentRows,
+  EnvironmentView,
+} from "@/components/app/environment-rows"
+import { appEnvironmentUnreadLine } from "@workspace/contracts"
 import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -30,10 +32,7 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
-import type {
-  EditorAnnotations,
-  SyntaxCodeEditorHandle,
-} from "@/components/syntax-code-editor"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 
 import {
   showAppOperationError,
@@ -281,31 +280,13 @@ export function AppDocumentDialog({
   | { kind: "environment"; environmentLinks: EnvironmentLinks }
   | { kind: Exclude<AppDocumentKind, "environment">; environmentLinks?: never }
 )) {
-  const [environment] = React.useState(() =>
-    kind === "environment"
-      ? environmentDocument(
-          props.saved,
-          environmentLinks.filter((l) => l.installed).map((l) => l.name)
-        )
-      : undefined
-  )
-  const { annotations, sources } = useEnvironmentAnnotations(
-    props.app,
-    environmentLinks,
-    environment?.positions
-  )
   return (
-    <EnvironmentSources value={sources}>
-      <AppCodeDialog
-        {...props}
-        saved={environment?.text ?? props.saved}
-        annotations={annotations}
-        saveAs={{
-          config: (draft) => ({ [kind]: environment?.restore(draft) ?? draft }),
-        }}
-        document={appDocuments[kind]}
-      />
-    </EnvironmentSources>
+    <AppCodeDialog
+      {...props}
+      environmentLinks={environmentLinks}
+      saveAs={{ config: (draft) => ({ [kind]: draft }) }}
+      document={appDocuments[kind]}
+    />
   )
 }
 
@@ -316,7 +297,7 @@ export function AppCodeDialog({
   canManage,
   saveAs,
   deploying,
-  annotations,
+  environmentLinks,
   document,
   cursorAt,
   notice,
@@ -325,7 +306,7 @@ export function AppCodeDialog({
 }: {
   app: Pick<App, "containers" | "id" | "permissions" | "relayId">
   canManage: boolean
-  annotations?: EditorAnnotations | undefined
+  environmentLinks?: EnvironmentLinks | undefined
   saveAs:
     | { config: (draft: string) => Partial<EditableAppConfig> }
     | { mounts: (draft: string) => ReadonlyArray<AppMountChange> }
@@ -345,17 +326,48 @@ export function AppCodeDialog({
   saved: string
 }) {
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
-  const [draft, setDraft] = React.useState(saved)
-  const isEnvironment = document === appDocuments.environment
+  const [initial] = React.useState(saved)
+  const environment = React.useMemo(
+    () => environmentLinks && environmentDocument(initial, environmentLinks),
+    [initial, environmentLinks]
+  )
+  const original = environment?.text ?? saved
+  const [edit, setEdit] = React.useState({
+    draft: original,
+    links: environmentLinks,
+  })
+  if (environmentLinks && edit.links && edit.links !== environmentLinks) {
+    setEdit({
+      draft: syncBindings(edit.draft, edit.links, environmentLinks),
+      links: environmentLinks,
+    })
+  }
+  const { draft } = edit
+  const setDraft = (next: string) =>
+    setEdit({ draft: next, links: environmentLinks })
+  const [standard, setStandard] = React.useState(true)
   const saveConfig = useAppConfigSave(app)
   const saveMounts = useAppMountsSave(app)
   const submit = async (next: SaveNext) => {
+    if (environment) {
+      const line = appEnvironmentUnreadLine(draft)
+      const problem = line
+        ? "Check line " + line + " in Developer."
+        : environment.problem(draft)
+      if (problem) {
+        showToast({ type: "error", message: problem })
+        return
+      }
+    }
     // The mutation reports failures; the dialog stays open for them.
     const done = await recoverPromise(
       () =>
         ("mounts" in saveAs
           ? saveMounts.mutateAsync({ changes: saveAs.mounts(draft), next })
-          : saveConfig.mutateAsync({ config: saveAs.config(draft), next })
+          : saveConfig.mutateAsync({
+              config: saveAs.config(environment?.restore(draft) ?? draft),
+              next,
+            })
         ).then(() => true),
       () => false
     )
@@ -380,7 +392,7 @@ export function AppCodeDialog({
             canManage ? (
               <>
                 <Button
-                  disabled={pending !== null || draft === saved}
+                  disabled={pending !== null || draft === original}
                   size="sm"
                   type="button"
                   variant="outline"
@@ -410,12 +422,27 @@ export function AppCodeDialog({
             ) : null
           }
           content={draft}
-          annotations={annotations}
+          viewControl={
+            environment ? (
+              <EnvironmentView standard={standard} change={setStandard} />
+            ) : null
+          }
+          alternateView={
+            environment && standard ? (
+              <EnvironmentRows
+                app={app}
+                draft={draft}
+                change={setDraft}
+                source={environment.source}
+                canManage={canManage}
+              />
+            ) : null
+          }
           edit={
             canManage
               ? {
-                  original: saved,
-                  placeholder: annotations ? "" : document.placeholder,
+                  original,
+                  placeholder: document.placeholder,
                   onChange: setDraft,
                 }
               : undefined
@@ -428,11 +455,12 @@ export function AppCodeDialog({
             canManage ? (
               <ValuePicker
                 target={
-                  isEnvironment
+                  environment
                     ? app
                     : { id: appFileRootId(app.id), relayId: app.relayId }
                 }
-                environment={isEnvironment ? draft : undefined}
+                environment={environment ? draft : undefined}
+                standard={!!environment && standard}
                 editorRef={editorRef}
               />
             ) : null

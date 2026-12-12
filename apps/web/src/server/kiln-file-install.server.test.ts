@@ -420,6 +420,9 @@ mounts:
   - path: /etc/stats.conf
     template: true
     content: "network={{ env.NETWORK }}"
+environment: |
+  NETWORK={{ var.NETWORK }}
+  PLUGIN_NETWORK={{ var.NETWORK }}
 `
           const { id: sourceId } = yield* runOperation(
             changeVariable,
@@ -431,6 +434,10 @@ mounts:
             },
             { user }
           )
+          const missing = yield* create()
+          assert.isNull(missing.created)
+          assert.include(missing.refused ?? "", "NETWORK")
+          assert.isEmpty(yield* apps)
           const { id } = yield* Effect.promise(() =>
             createAppFromKilnFile(
               { user },
@@ -454,6 +461,10 @@ mounts:
             type: "file",
             content: "network=pinewood",
           })
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("PLUGIN_NETWORK"),
+            "pinewood"
+          )
           assert.isFalse(
             appEnvironmentVariables(sent.environment).has("NETWORK_NAME")
           )
@@ -465,6 +476,9 @@ mounts:
         Effect.gen(function* () {
           yield* seed(["app.create", "app.manage", "database.create"])
 
+          kilnFile =
+            mainOnly.split("connect:")[0] +
+            "environment: |\n  DB_HOST={{ database.main.host }}\n  DB_PASS={{ database.main.password }}\n"
           const { created, refused } = yield* create()
           assert.isNull(refused)
           const appId = created?.id ?? ""

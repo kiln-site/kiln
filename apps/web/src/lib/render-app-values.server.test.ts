@@ -31,3 +31,20 @@ it("refuses missing inputs and values that inject more environment lines", () =>
     renderAppValues(config, new Map([["FIRST", "anything\nOTHER=value"]]))
   ).toThrow(/FIRST/u)
 })
+
+it("resolves only approved App inputs in environment assignments and never expands their values twice", () => {
+  const request = {
+    ...defaultAppConfig,
+    environment: "NETWORK={{ var.NETWORK }}\nALIAS={{ var.NETWORK }}",
+  }
+  expect(() => renderAppValues(request, new Map())).toThrow(/NETWORK/u)
+  const sent = renderAppValues(
+    request,
+    new Map([
+      ["NETWORK", "{{ var.PRIVATE }}"],
+      ["PRIVATE", "secret"],
+    ])
+  )
+  expect(sent.environment).toContain("ALIAS={{ var.PRIVATE }}")
+  expect(sent.environment).toContain("NETWORK={{ var.PRIVATE }}")
+})

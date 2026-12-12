@@ -18,10 +18,7 @@ import {
   TooltipTrigger,
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
-import type {
-  EditorAnnotations,
-  SyntaxCodeEditorHandle,
-} from "@/components/syntax-code-editor"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 import { loadSyntaxCodeEditorModule } from "@/lib/syntax-editor-module-preload"
 
 const SyntaxCodeEditor = React.lazy(async () => {
@@ -43,7 +40,8 @@ export function CodeDocumentPanel({
   edit,
   cursorAt,
   footer,
-  annotations,
+  alternateView,
+  viewControl,
   editorActions,
   editorRef,
   languagePath,
@@ -67,7 +65,8 @@ export function CodeDocumentPanel({
   }
   // Buttons from the page, below the document.
   footer?: React.ReactNode
-  annotations?: EditorAnnotations | undefined
+  alternateView?: React.ReactNode
+  viewControl?: React.ReactNode
   editorActions?: React.ReactNode
   editorRef?: React.Ref<SyntaxCodeEditorHandle>
   languagePath: string
@@ -152,6 +151,7 @@ export function CodeDocumentPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {viewControl}
           {editorActions}
           {onShare ? (
             <Tooltip>
@@ -253,6 +253,7 @@ export function CodeDocumentPanel({
               <Button
                 type="button"
                 size="icon-sm"
+                disabled={!!alternateView}
                 variant={wrapLines ? "secondary" : "ghost"}
                 aria-label={
                   wrapLines ? "Disable line wrapping" : "Enable line wrapping"
@@ -277,28 +278,29 @@ export function CodeDocumentPanel({
       ) : null}
 
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-        <React.Suspense fallback={<CodeViewerLoadingState />}>
-          <SyntaxCodeEditor
-            ref={editorRef}
-            annotations={annotations}
-            ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
-            disabled={false}
-            fontSize={edit ? 13 : 12}
-            cursorAt={cursorAt}
-            onChange={edit?.onChange ?? ignoreEditorChange}
-            onSearchOpenChange={ignoreSearchOpenChange}
-            originalValue={edit?.original ?? content}
-            path={languagePath}
-            placeholder={edit?.placeholder}
-            redactSensitive={false}
-            readOnly={!edit}
-            searchOpen={false}
-            searchQuery=""
-            showChanges={false}
-            value={content}
-            wrapLines={wrapLines}
-          />
-        </React.Suspense>
+        {alternateView ?? (
+          <React.Suspense fallback={<CodeViewerLoadingState />}>
+            <SyntaxCodeEditor
+              ref={editorRef}
+              ariaLabel={edit ? `Edit ${title}` : `View ${title}`}
+              disabled={false}
+              fontSize={edit ? 13 : 12}
+              cursorAt={cursorAt}
+              onChange={edit?.onChange ?? ignoreEditorChange}
+              onSearchOpenChange={ignoreSearchOpenChange}
+              originalValue={edit?.original ?? content}
+              path={languagePath}
+              placeholder={edit?.placeholder}
+              redactSensitive={false}
+              readOnly={!edit}
+              searchOpen={false}
+              searchQuery=""
+              showChanges={false}
+              value={content}
+              wrapLines={wrapLines}
+            />
+          </React.Suspense>
+        )}
       </div>
 
       {footer ? (

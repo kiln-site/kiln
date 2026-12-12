@@ -1,4 +1,5 @@
 import * as React from "react"
+import { appEnvironmentVariables } from "@workspace/contracts"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
@@ -227,12 +228,10 @@ function environmentSummary({
   environmentLinks: EnvironmentLinks
   environmentHidden: boolean
 }) {
-  const count = config.environment.split("\n").filter((line) => {
-    const trimmed = line.trim()
-    return trimmed && !trimmed.startsWith("#") && trimmed.includes("=")
-  }).length
+  const names = new Set(appEnvironmentVariables(config.environment).keys())
+  for (const link of environmentLinks) names.add(link.name)
   return {
-    count: count + environmentLinks.filter((l) => !l.installed).length,
+    count: names.size,
     environmentLinks,
     environment: config.environment,
     // The variables its Kiln file set, which stay as they are.

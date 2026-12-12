@@ -64,7 +64,7 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 | `build`       | The source's build file              | `type`: `dockerfile` or `compose`; `path` |
 | `command`     | Start command                        | For a Dockerfile                          |
 | `healthcheck` | Health check                         | `{ command }`, for a Dockerfile           |
-| `environment` | Variables, a name to a value         | Other variables are its owner's           |
+| `environment` | A mapping or a block of `.env` text  | Other variables are its owner's           |
 | `ports`       | Published ports                      | For a Dockerfile                          |
 | `mounts`      | Volumes, files and paths on the node | See below                                 |
 | `limits`      | Memory and CPU                       | See below                                 |
@@ -80,6 +80,35 @@ A Kiln file never holds a secret. A secret is a variable its owner sets in
 Hearth, which the file leaves alone because it doesn't name it, or one
 Kiln fills in for it, as a database's password. A file sets 1,024
 variables at most, its `connect` ones among them.
+
+### Using the Developer view
+
+Copy the lines from **Environment → Developer** into a YAML block. Keep
+literal secrets out of the repository.
+
+```yaml
+format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: mysql }
+environment: |
+  LOG_LEVEL=info
+  DB_HOST={{ database.main.host }}
+  DB_PASS={{ database.main.password }}
+  NETWORK_NAME={{ var.NETWORK_NAME }}
+```
+
+Here `main` is a key under `databases`. During setup, choose an existing
+database for that key or let Kiln create one. The App keeps that choice by
+instance ID. A database placeholder is equivalent to a whole field in
+`connect`. Use one form per variable. Unknown keys and fields are rejected.
+
+`var.NETWORK_NAME` requests an input you assign to the App. Choose its
+source in **Environment variables** during setup. A later commit can use
+an input already granted to that App. If it requests a new input, add it
+in **Environment → Variables** before deployment. A missing input stops
+deployment. A reference takes the entire value and is expanded once.
+The mapping form accepts the same placeholders in quoted strings.
 
 ### Ports
 

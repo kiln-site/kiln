@@ -21,15 +21,30 @@ In **Environment → Variables**, choose how the App should get the value.
   **Password**. Set the name the App expects, like `STATS_PASSWORD`,
   and choose **Add**. Kiln saves that choice immediately.
 
-In the `.env` editor, select the source after `=` to reveal or copy the
-value the App would receive on its next deploy. Turn off **Update on every
-deploy** to save an encrypted copy of the current source value for this
-App. A pin marks that choice. Turn updates back on to discard the copy
+**Standard** and **Developer** share one draft. In Standard, select the
+source on a row to reveal or copy the value the App would receive on its
+next deploy. Turn off **Update on every deploy** to save an encrypted
+copy of the current source value for this App. A pin marks that choice. Turn updates back on to discard the copy
 and follow the source again. The switch saves immediately.
 
-Copying the editor text leaves recipe values blank. Variables added
-through **Every deploy** appear below the editable lines and stay out of
-the file and its copies. Values pasted as plain text remain visible.
+Developer shows the same variables as copyable `.env` text. For example,
+an App that follows a Kiln file with a database called `main` might have
+these lines.
+
+```dotenv
+DB_HOST={{ database.main.host }}
+DB_PASS={{ database.main.password }}
+NETWORK_NAME={{ var.NETWORK_NAME }}
+PLUGIN_NETWORK={{ var.NETWORK_NAME }}
+```
+
+`main` identifies the database selected for that key when the App was
+created. Standard shows its actual name. `var.NETWORK_NAME` uses the
+source chosen for this App's `NETWORK_NAME`. For a standalone recipe with
+one bound database, Developer uses `main` as the export key. Declare that
+key under `databases` in the destination file. Other inputs use `var`. Copying keeps
+references intact. **Literal values are copied as plain text**, including
+anything entered with **Paste once**. Check those before committing.
 
 Check the private network in the picker too. Choosing a database field
 doesn't connect the App to the network.
@@ -45,10 +60,11 @@ To set a name directly in the file, select its source and choose
 **Remove** first. For an App-scoped variable, delete it on the App's
 row in **Kiln → Info → Variables**.
 
-When adding an App from a [Kiln file](kiln-file.md), choose group or Relay
-variables before the first deployment, whether you initialize the App or
-follow the file. These choices stay with the App when its file changes.
-The repository can't select other variables by name.
+Paste the Developer text into the `environment` block of a
+[Kiln file](kiln-file.md). During setup, Kiln lists the inputs it needs.
+Choose a group or Relay source for each before initializing or following
+the file. An existing App needs a source in **Environment → Variables**
+for any new input. A repository cannot grant itself access to a source.
 
 For installs that connect a database, a whole field like
 `DB_PASS: "{{ password }}"` uses the current password on deployment.

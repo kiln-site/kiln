@@ -1,5 +1,6 @@
 import {
   appEnvironmentVariables,
+  appVariableReference,
   appEnvironmentHolds,
   primaryWebRoute,
   relaySubject,
@@ -457,10 +458,14 @@ export const changeVariable = operation<Change>()<
           })
         if (input.action === "create") {
           const existing = yield* appValueLinks(scope.id)
+          const current = appEnvironmentVariables(app.config.environment).get(
+            input.name
+          )
           if (
             existing.length >= 1024 ||
             existing.some((l) => l.name === input.name) ||
-            appEnvironmentVariables(app.config.environment).has(input.name)
+            (current !== undefined &&
+              appVariableReference(current) !== input.name)
           )
             return yield* new StateConflictError({
               message: "Choose an unused environment name.",

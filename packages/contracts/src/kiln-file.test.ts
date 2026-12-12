@@ -186,3 +186,34 @@ describe("readKilnFile", () => {
     )
   })
 })
+
+it("reads the raw editor format and connects only declared database keys", () => {
+  const databases = { main: { brick: "mysql" } }
+  const file = read({
+    databases,
+    environment:
+      '# production\nPORT=3000\nexport NETWORK_NAME={{ var.NETWORK_NAME }}\nDB_HOST="{{ database.main.host }}"\n',
+  })
+  assert.deepEqual(file.environment, {
+    PORT: "3000",
+    NETWORK_NAME: "{{ var.NETWORK_NAME }}",
+  })
+  assert.deepEqual(file.connect, { main: { DB_HOST: "{{ host }}" } })
+  assert.isNotNull(
+    problem({ databases, environment: "DB_HOST={{ database.other.host }}" })
+  )
+  assert.isNotNull(
+    problem({ databases, environment: "DB_PASS={{ database.main.bad }}" })
+  )
+  assert.isNotNull(problem({ databases, environment: "DB_PASS={{ var. }}" }))
+  assert.isNotNull(problem({ environment: "BAD LINE" }))
+  assert.isNotNull(problem({ environment: "X=one\nX=two" }))
+  assert.isNotNull(problem({ environment: "__proto__=x" }))
+  assert.isNotNull(
+    problem({
+      databases,
+      environment: "DB_PASS={{ database.main.password }}",
+      connect: { main: { DB_PASS: "abc" } },
+    })
+  )
+})

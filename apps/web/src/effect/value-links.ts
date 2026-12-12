@@ -1,6 +1,9 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
-import { appEnvironmentVariables } from "@workspace/contracts"
+import {
+  appEnvironmentVariables,
+  appVariableReference,
+} from "@workspace/contracts"
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { StateConflictError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
@@ -49,7 +52,10 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   const keep = new Set<string>()
   for (const link of links) {
     if (!link.installed) {
-      if (next.has(link.name))
+      if (
+        next.has(link.name) &&
+        appVariableReference(next.get(link.name)) !== link.name
+      )
         return yield* new StateConflictError({
           message: `Remove ${link.name} from Variables before setting it directly.`,
         })

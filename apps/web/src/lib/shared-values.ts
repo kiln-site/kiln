@@ -96,6 +96,12 @@ export type InstalledLink = {
 }
 // Only a whole field is a direct link. A composed value is still the
 // recipe's to evaluate with its own inputs and escaping rules.
+export function connectionField(name: string, template: string) {
+  const match = /^\{\{\s*(\w+)\s*\}\}$/u.exec(template)
+  if (!match || !variableName.safeParse(name).success) return
+  return brickConnectionTemplateNames.find((f) => f === match[1])
+}
+
 export function connectionLinks(
   connect: Readonly<Record<string, Readonly<Record<string, string>>>>,
   bound: Readonly<Record<string, string>>
@@ -105,10 +111,8 @@ export function connectionLinks(
     const sourceId = bound[key]
     if (!sourceId) continue
     for (const [name, template] of Object.entries(entries)) {
-      const match = /^\{\{\s*(\w+)\s*\}\}$/u.exec(template)
-      const field = brickConnectionTemplateNames.find((f) => f === match?.[1])
-      if (field && variableName.safeParse(name).success)
-        links.push({ name, sourceId, field })
+      const field = connectionField(name, template)
+      if (field) links.push({ name, sourceId, field })
     }
   }
   return links

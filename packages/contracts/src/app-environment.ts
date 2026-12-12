@@ -34,6 +34,25 @@ const assigned = (line: string) => {
   return text.startsWith("#") ? null : (assignment.exec(text) ?? null)
 }
 
+/** One assignment with the same quoting rules as the container environment. */
+export function appEnvironmentAssignment(line: string) {
+  const match = assigned(line)
+  if (match?.[1] === undefined) return
+  return { name: match[1], value: unquoted(match[2] ?? "") }
+}
+
+/** A whole-value reference names an input explicitly granted to this App. */
+export function appVariableReference(value: string | undefined) {
+  return value?.match(/^\{\{\s*var\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/u)?.[1]
+}
+
+export function databaseReference(value: string) {
+  const match = /^\{\{\s*database\.([a-z][a-z0-9-]*)\.([a-z]+)\s*\}\}$/u.exec(
+    value
+  )
+  if (match?.[1] && match[2]) return { key: match[1], field: match[2] }
+}
+
 // Its line, quoted when reading it back bare would give another value.
 const written = (name: string, value: string) =>
   `${name}=${unquoted(value) === value ? value : `"${value}"`}`
@@ -58,9 +77,8 @@ export function appEnvironmentVariables(
 ): Map<string, string> {
   const variables = new Map<string, string>()
   for (const line of environment.split("\n")) {
-    const match = assigned(line)
-    if (match?.[1] !== undefined)
-      variables.set(match[1], unquoted(match[2] ?? ""))
+    const entry = appEnvironmentAssignment(line)
+    if (entry) variables.set(entry.name, entry.value)
   }
   return variables
 }

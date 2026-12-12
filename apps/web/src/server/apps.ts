@@ -122,11 +122,38 @@ export const getAppConfig = createServerFn({ method: "GET" })
     const links = saved.environmentHidden
       ? []
       : await runAppEffect("apps.config.links", appValueLinks(data.appId))
+    // A stand-alone recipe with one bound database can be exported under
+    // "main". Only its existing field grants participate. Reading a repository
+    // still requires an explicit databases.main declaration.
+    const keys = new Map(
+      Object.entries(saved.kilnFile?.databases ?? {}).map(([key, id]) => [
+        id,
+        key,
+      ])
+    )
+    if (!saved.kilnFile) {
+      const installed = new Set(
+        links.filter((l) => l.installed).map((l) => l.source_id)
+      )
+      const [only] = installed
+      if (installed.size === 1 && only) keys.set(only, "main")
+    }
+    // Separate assignments of one field may have different fixed values.
+    const counts = new Map<string, number>()
+    for (const l of links) {
+      const field = l.source_id + "." + l.field
+      counts.set(field, (counts.get(field) ?? 0) + 1)
+    }
     return {
       ...saved,
       environmentLinks: links.map((l) => ({
         name: l.name,
         installed: Boolean(l.installed),
+        field: l.field,
+        database:
+          l.installed && counts.get(l.source_id + "." + l.field) === 1
+            ? (keys.get(l.source_id) ?? null)
+            : null,
       })),
     }
   })

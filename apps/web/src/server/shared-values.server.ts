@@ -1,5 +1,6 @@
 import {
   appEnvironmentVariables,
+  appVariableReference,
   type AppConfig,
   type GroupConnection,
 } from "@workspace/contracts"
@@ -137,10 +138,13 @@ export const changeLink = resourceOperation({
           return
         }
         yield* requireSource(catalog, source, relayId)
+        const current = appEnvironmentVariables(app.config.environment).get(
+          name
+        )
         if (
           existing.length >= 1024 ||
           existing.some((l) => l.name === name) ||
-          appEnvironmentVariables(app.config.environment).has(name)
+          (current !== undefined && appVariableReference(current) !== name)
         )
           return yield* new StateConflictError({
             message: "Choose an unused environment name.",

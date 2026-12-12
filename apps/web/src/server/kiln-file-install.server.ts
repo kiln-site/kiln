@@ -1,7 +1,9 @@
 import { requireSource, valueCatalog } from "@/server/value-catalog.server"
-import { connectionLinks } from "@/lib/shared-values"
+import { connectionField, connectionLinks } from "@/lib/shared-values"
 import {
   appEnvironmentWith,
+  appEnvironmentVariables,
+  appVariableReference,
   defaultAppConfig,
   type AppGitHubBuild,
   type DatabaseEngine,
@@ -96,12 +98,26 @@ export interface KilnFilePreview {
       key: string
     }>
     environment: Array<string>
+    requiredVariables: string[]
     healthcheck: boolean
     limits: boolean
     mounts: Array<{ path: string; what: string }>
     ports: Array<string>
     routes: Array<string>
   } | null
+}
+
+function requiredVariables(file: KilnFile) {
+  const supplied = new Set<string>()
+  for (const fields of Object.values(file.connect))
+    for (const [name, template] of Object.entries(fields))
+      if (connectionField(name, template)) supplied.add(name)
+  const requested = new Set<string>()
+  for (const text of Object.values(file.environment)) {
+    const name = appVariableReference(text)
+    if (name && !supplied.has(name)) requested.add(name)
+  }
+  return [...requested]
 }
 
 function previewOf(
@@ -118,6 +134,7 @@ function previewOf(
       key,
     })),
     environment: Object.keys(file.environment),
+    requiredVariables: requiredVariables(file),
     healthcheck: file.healthcheck !== undefined,
     limits: Object.keys(file.limits).length > 0,
     mounts: file.mounts.map((mount) => ({
@@ -381,7 +398,14 @@ const createKilnApp = operation<PreparedKilnApp>()({
           "kilnFile.install.variables",
           Effect.gen(function* () {
             const catalog = yield* valueCatalog(person)
-            const taken = new Set(input.made.held.environment)
+            const environment = appEnvironmentVariables(
+              input.made.config.environment
+            )
+            const taken = new Set(
+              input.made.held.environment.filter(
+                (name) => appVariableReference(environment.get(name)) !== name
+              )
+            )
             for (const { name, sourceId } of input.variables) {
               if (taken.has(name))
                 return yield* new StateConflictError({
@@ -665,6 +689,13 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       key,
     })
   }
+  const selected = new Set(data.variables?.map((v) => v.name))
+  for (const name of requiredVariables(file))
+    if (!selected.has(name))
+      throw new KilnFileError({
+        message:
+          path + ": Choose a source for " + name + " in Environment variables.",
+      })
   const made = kilnConfiguration({
     app: { id, name: data.name },
     config: { ...defaultAppConfig, sourceType: "github" },

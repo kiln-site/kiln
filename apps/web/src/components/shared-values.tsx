@@ -3,6 +3,7 @@ import * as React from "react"
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
 import {
   appEnvironmentVariables,
+  appVariableReference,
   fileRootOwner,
   type DatabaseConnectionMember,
 } from "@workspace/contracts"
@@ -23,7 +24,6 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { Switch } from "@workspace/ui/components/switch"
 import { VariableValue } from "@/components/variable-value"
-import type { EnvironmentLinks } from "@/lib/environment-document"
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
@@ -35,10 +35,7 @@ import {
 } from "@/components/drawer-popover"
 import { InstancePickerContent } from "@/components/instance-picker"
 import { notALoginField } from "@/lib/not-a-login-field"
-import type {
-  EditorAnnotations,
-  SyntaxCodeEditorHandle,
-} from "@/components/syntax-code-editor"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 import {
   fail,
   library,
@@ -64,6 +61,7 @@ type Editor = {
   target: Target
   editorRef: React.RefObject<SyntaxCodeEditorHandle | null>
   environment?: string
+  standard?: boolean
   disabled?: boolean
 }
 type Mode = "paste" | "add"
@@ -121,13 +119,14 @@ export function ValuePicker({ disabled, ...props }: Editor) {
 function EditorValues({
   editorRef,
   environment: draft,
+  standard,
   target,
   open,
   close,
 }: Editor & { open: boolean; close: (paste: boolean) => void }) {
   const query = useQuery(library)
   const environment = draft !== undefined
-  const [mode, setMode] = React.useState<Mode>("paste")
+  const [mode, setMode] = React.useState<Mode>(standard ? "add" : "paste")
   const [choice, choose] = React.useState<ValueSource>()
   const drawer = useDrawerPopoverIsDrawer()
   const list = React.useRef<HTMLDivElement>(null)
@@ -145,7 +144,8 @@ function EditorValues({
   const taken = React.useMemo(() => {
     const names = new Set(links.map((l) => l.name))
     if (draft)
-      for (const name of appEnvironmentVariables(draft).keys()) names.add(name)
+      for (const [name, value] of appEnvironmentVariables(draft))
+        if (appVariableReference(value) !== name) names.add(name)
     return names
   }, [links, draft])
   const owner = environment ? target.id : fileRootOwner(target.id).id
@@ -185,7 +185,7 @@ function EditorValues({
   })
   return (
     <div className={cn(body, environment && "h-[28rem]")}>
-      {environment ? (
+      {environment && !standard ? (
         <div className="grid shrink-0 grid-cols-2 border-b border-border/70 p-1.5">
           {(["paste", "add"] as const).map((m) => (
             <button
@@ -483,117 +483,89 @@ function SourceFields({
 
 type DeploymentVariable = Library["links"][number]
 
-// Source changes flow through the portal without rebuilding CodeMirror's
-// widgets. Toggling updates must leave the popover and cursor in place.
-export const EnvironmentSources = React.createContext(
-  new Map<
-    string,
-    {
-      link: DeploymentVariable
-      source: ValueSource | undefined
-    }
-  >()
-)
-
-export function useEnvironmentAnnotations(
-  { id, relayId }: Target,
-  links: EnvironmentLinks | undefined,
-  positions: EditorAnnotations["positions"] | undefined
-) {
-  const { data } = useQuery({ ...library, enabled: !!links?.length })
-  const sources = React.useMemo(() => {
-    const byId = new Map(data?.sources.map((s) => [s.id, s]))
-    return new Map(
-      data?.links
-        .filter((l) => l.appId === id)
-        .map((link) => [link.name, { link, source: byId.get(link.sourceId) }])
-    )
-  }, [id, data])
-  const annotations = React.useMemo<EditorAnnotations | undefined>(() => {
-    if (!links?.length || !positions) return
-    return {
-      items: links.map(({ name, installed }) => ({
-        key: name,
-        inline: installed,
-        content: (
-          <DeploymentSource
-            target={{ id, relayId }}
-            name={name}
-            installed={installed}
-          />
-        ),
-      })),
-      positions,
-    }
-  }, [id, relayId, links, positions])
-  return { sources, annotations }
-}
-
-function DeploymentSource({
+export const DeploymentSource = React.memo(function DeploymentSource({
   target,
   name,
-  installed,
+  link,
+  source,
+  loading,
+  canManage,
 }: {
   target: Target
+  canManage: boolean
   name: string
-  installed: boolean
+  link: DeploymentVariable | undefined
+  source: ValueSource | undefined
+  loading: boolean
 }) {
   const [open, setOpen] = React.useState(false)
-  const item = React.useContext(EnvironmentSources).get(name)
-  const source = item?.source
-  const link = item?.link
-  const label = !link
-    ? "Loading…"
-    : !source
-      ? "Unavailable"
-      : source.scope
-        ? source.context + (name === source.label ? "" : " · " + source.label)
-        : source.label + " · " + fieldLabels[link.field]
   return (
-    <>
-      {!installed ? <span>{name}=</span> : null}
-      <DrawerPopover open={open} onOpenChange={setOpen}>
-        <DrawerPopoverTrigger asChild>
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            className="max-w-[min(62vw,25rem)] align-middle font-sans text-primary-ink"
-            disabled={!link}
-            aria-label={"Source for " + name}
-            title={label}
-          >
-            {link?.updateOnDeploy === false ? <Pin /> : <RefreshCw />}
-            <span className="truncate">{label}</span>
-            <ChevronDown />
-          </Button>
-        </DrawerPopoverTrigger>
-        <DrawerPopoverContent
-          title={name}
-          className="z-[70] w-80 overflow-hidden p-0"
-          align="start"
+    <DrawerPopover open={open} onOpenChange={setOpen}>
+      <DrawerPopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-12 min-w-0 flex-1 justify-start gap-2 px-2 text-left"
+          disabled={!link}
+          aria-label={"Source for " + name}
         >
-          {link && open ? (
-            <DeploymentSourceDetails
-              key={link.sourceId + link.field}
-              target={target}
-              link={link}
-              source={source}
-              close={() => setOpen(false)}
-            />
+          {source ? (
+            <SourceCard source={source} />
+          ) : (
+            <span className="type-control-sm min-w-0 flex-1 truncate text-muted-foreground">
+              {loading
+                ? "Loading…"
+                : link
+                  ? "Unavailable"
+                  : "Choose " + name + " in Variables"}
+            </span>
+          )}
+          {link && !source?.scope ? (
+            <span className="type-control-sm shrink-0 text-muted-foreground sm:w-28">
+              {fieldLabels[link.field]}
+            </span>
           ) : null}
-        </DrawerPopoverContent>
-      </DrawerPopover>
-    </>
+          {link ? (
+            <span className="type-meta hidden w-32 items-center gap-1.5 text-muted-foreground md:flex">
+              {link.updateOnDeploy ? (
+                <RefreshCw className="size-3.5" />
+              ) : (
+                <Pin className="size-3.5" />
+              )}
+              {link.updateOnDeploy ? "Every deploy" : "Fixed"}
+            </span>
+          ) : null}
+          <ChevronDown className="size-4 text-muted-foreground" />
+        </Button>
+      </DrawerPopoverTrigger>
+      <DrawerPopoverContent
+        title={name}
+        className="z-[70] w-80 overflow-hidden p-0"
+        align="start"
+      >
+        {link && open ? (
+          <DeploymentSourceDetails
+            key={link.sourceId + link.field}
+            editable={canManage && name === link.name}
+            target={target}
+            link={link}
+            source={source}
+            close={() => setOpen(false)}
+          />
+        ) : null}
+      </DrawerPopoverContent>
+    </DrawerPopover>
   )
-}
+})
 
 function DeploymentSourceDetails({
   target,
   link,
   source,
   close,
+  editable,
 }: {
+  editable: boolean
   target: Target
   link: DeploymentVariable
   source: ValueSource | undefined
@@ -618,7 +590,7 @@ function DeploymentSourceDetails({
     onError: fail,
   })
   const updating = mode.isPending ? mode.variables : link.updateOnDeploy
-  const managed = link.installed || source?.scope?.kind === "app"
+  const managed = !editable || link.installed || source?.scope?.kind === "app"
   return (
     <div className="flex flex-col">
       <div className="flex h-14 items-center px-3">
@@ -652,7 +624,7 @@ function DeploymentSourceDetails({
         </span>
         <Switch
           aria-label="Update on every deploy"
-          disabled={!source || mode.isPending || change.isPending}
+          disabled={!editable || !source || mode.isPending || change.isPending}
           checked={updating}
           onCheckedChange={(checked) => mode.mutate(checked)}
         />
@@ -803,9 +775,11 @@ export function DatabaseValueUses({ id }: { id: string }) {
 }
 
 export function InitialVariables({
+  missing,
   links,
   onChange,
 }: {
+  missing: string[]
   links: InitialLink[]
   onChange: (links: InitialLink[]) => void
 }) {
@@ -821,7 +795,9 @@ export function InitialVariables({
           <Variable />
           Environment variables
           <span className="ml-auto text-muted-foreground tabular-nums">
-            {links.length} added
+            {missing.length
+              ? missing.length + " required"
+              : links.length + " added"}
           </span>
         </Button>
       </DrawerPopoverTrigger>
@@ -830,15 +806,17 @@ export function InitialVariables({
         className={frame}
         align="start"
       >
-        <InitialPicker links={links} onChange={onChange} />
+        <InitialPicker missing={missing} links={links} onChange={onChange} />
       </DrawerPopoverContent>
     </DrawerPopover>
   )
 }
 function InitialPicker({
+  missing,
   links,
   onChange,
 }: {
+  missing: string[]
   links: InitialLink[]
   onChange: (links: InitialLink[]) => void
 }) {
@@ -893,6 +871,14 @@ function InitialPicker({
         </>
       ) : (
         <>
+          {missing.length ? (
+            <p
+              className="type-meta shrink-0 truncate border-b px-3 py-2"
+              title={missing.join(", ")}
+            >
+              Choose a source for <code>{missing[0]}</code>
+            </p>
+          ) : null}
           <div className="flex min-h-0 flex-1 flex-col [&_[role=listbox]]:flex-1">
             <InstancePickerContent
               filters="none"
@@ -910,7 +896,11 @@ function InitialPicker({
               selectedKeys={new Set(links.map((l) => l.sourceId))}
               onSelect={(item) => {
                 setSource(item.source)
-                rename(item.name)
+                rename(
+                  missing.includes(item.name)
+                    ? item.name
+                    : (missing[0] ?? item.name)
+                )
               }}
             />
           </div>

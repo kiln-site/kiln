@@ -531,6 +531,11 @@ function NewAppForm({
   // Whether the App is to be made from it.
   const kiln = choice !== "ignore"
   const kilnFileDatabases = kiln ? (preview?.reads?.databases ?? []) : []
+  const missingVariables = kiln
+    ? (preview?.reads?.requiredVariables ?? []).filter(
+        (name) => !kilnVariables.some((l) => l.name === name)
+      )
+    : []
   const blocked =
     pending ||
     brick === null ||
@@ -540,6 +545,7 @@ function NewAppForm({
     !connected ||
     // Until it's known whether the repository has a Kiln file to make it from.
     kilnFile.isLoading ||
+    missingVariables.length > 0 ||
     (!kiln &&
       (installed === null ||
         "problem" in installed ||
@@ -664,7 +670,11 @@ function NewAppForm({
         }}
       />
       {relayId && kiln ? (
-        <InitialVariables links={kilnVariables} onChange={setKilnVariables} />
+        <InitialVariables
+          missing={missingVariables}
+          links={kilnVariables}
+          onChange={setKilnVariables}
+        />
       ) : null}
       {relayId && kilnFileDatabases.length > 0 ? (
         <AddAppKilnDatabases
