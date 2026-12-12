@@ -410,10 +410,13 @@ function VersionPreview({
       })
     },
     onMutate: () => setSaving(true),
-    onError: () => {
+    onError: (error) => {
+      // Never retry a refused patch from the same stale preview.
       void client.invalidateQueries({
         queryKey: ["configuration-history", target],
       })
+      back()
+      showToast({ type: "error", message: error.message })
     },
     onSettled: () => setSaving(false),
     onSuccess: () => {
@@ -527,11 +530,6 @@ function VersionPreview({
               : "These settings already match."}
           </p>
         )}
-        {restore.isError ? (
-          <p role="alert" className="type-support text-destructive">
-            {restore.error.message}
-          </p>
-        ) : null}
       </div>
       <DialogFooter className="mx-0 mb-0">
         <Button variant="outline" disabled={saving} onClick={back}>

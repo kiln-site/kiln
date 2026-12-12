@@ -88,7 +88,7 @@ interface Row extends RowDataPacket {
 export const staleConfiguration = () =>
   new InvalidRequestError({
     message:
-      "These settings have changed. Refresh history and review the changes again.",
+      "These settings have changed. Review the latest version before restoring.",
   })
 
 // The section's write lane is already held. Persist the reversible part
