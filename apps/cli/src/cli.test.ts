@@ -200,6 +200,38 @@ const refusal = (tag: string, status: number) => ({
 })
 
 describe("kiln", () => {
+  it.effect(
+    "finds nested help after global flags without treating their values as commands",
+    () =>
+      Effect.gen(function* () {
+        const expected = yield* kiln(["database", "query", "--help"], {
+          unreachable: true,
+        })
+        assert.strictEqual(expected.exitCode, 0)
+        for (const prefix of [
+          ["--profile", "work"],
+          ["--json", "--profile=work"],
+          ["--url", HEARTH, "--token", TOKEN, "--json", "false"],
+        ]) {
+          const help = yield* kiln([...prefix, "help", "database", "query"], {
+            unreachable: true,
+          })
+          assert.strictEqual(help.exitCode, 0)
+          assert.strictEqual(help.stdout, expected.stdout)
+          assert.strictEqual(help.stderr, "")
+        }
+        const account = yield* kiln(
+          ["--url", HEARTH, "--token", "help", "whoami", "--json"],
+          {
+            status: 200,
+            body: whoami,
+          }
+        )
+        assert.strictEqual(account.exitCode, 0)
+        assert.deepStrictEqual(JSON.parse(account.stdout), whoami)
+      })
+  )
+
   for (const [tag, status, exitCode, code] of [
     ["CliUnauthenticated", 401, 3, "authentication_required"],
   ] as const) {

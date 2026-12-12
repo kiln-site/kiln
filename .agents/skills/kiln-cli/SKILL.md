@@ -139,8 +139,11 @@ Use `--profile <name>` on any command to select a saved profile, or `--url` and
 `KILN_CONFIG` support isolated automation, but prefer the user's existing
 authenticated profile for interactive work.
 
-Other options any command takes: `help`, `--help` or `-h` (`kiln help
-<command>` too); `--version` or `-v`; `--completions <shell>` prints a shell
+Use `kiln help <command>`, `--help` or `-h` for usage. Global flags can
+come first. For example, `kiln --profile work help database query` shows
+the same help as `kiln database query --help`.
+
+`--version` or `-v` prints the version. `--completions <shell>` prints a shell
 completion script. `--limit` caps the rows: logs 1–5000 (default 2000, the
 most a Relay keeps of a console), activity 1–2000 (default 100, the most
 Hearth reads from each Relay), backups 1–1000 (default 50).
