@@ -4,6 +4,7 @@ import {
   relayBrowserPreviewLeaseMs,
   relayConsoleReadActions,
   appIdFromFileRoot,
+  cliLoginSessionId,
   databaseIdFromFileRoot,
   fileRootOwner,
   fileTransferAction,
@@ -210,7 +211,7 @@ export function prepareConsoleCapabilityForUser(input: {
       resolveBrowserMetadata: false,
       resource: input.resource,
       identity: Effect.succeed({
-        sessionId: `cli:${input.credentialId}`,
+        sessionId: cliLoginSessionId(input.credentialId),
         user: input.user,
       }),
     })
@@ -245,7 +246,7 @@ export function prepareFileTransferCapabilityForUser(input: {
       resolveBrowserMetadata: false,
       resource: fileRootResource(input.rootId),
       identity: Effect.succeed({
-        sessionId: `cli:${input.credentialId}`,
+        sessionId: cliLoginSessionId(input.credentialId),
         user: input.user,
       }),
     }).pipe(Effect.map((prepared) => prepared.capability))

@@ -444,7 +444,10 @@ kiln activity list --limit 200
 
 Activity is scoped server-side. Missing entries may belong to resources the
 current account cannot access. Its `TARGET` column names the instance of
-any kind an entry is about.
+any kind an entry is about. `SOURCE` shows CLI, Web or Kiln system. In
+`--json`, system events have `actor.id` set to `system`. For a person,
+`source` is `cli` or `web`. A database dump upload and a completed import
+are separate events. An upload alone does not confirm that the import ran.
 
 ## Inspect an instance
 

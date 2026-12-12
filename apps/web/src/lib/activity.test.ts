@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vite-plus/test"
-import type { RelayAuditRecord } from "@workspace/contracts"
+import { databaseFileRootId, type RelayAuditRecord } from "@workspace/contracts"
 
 import {
   activitySourceForAudit,
+  auditDatabaseId,
+  auditInstanceId,
   auditUserId,
   scopeAllowsAudit,
 } from "@/lib/activity"
@@ -22,6 +24,29 @@ function audit(
 }
 
 describe("activity", () => {
+  it("keeps dump transfers out of game server history, including a Relay-wide game server grant", () => {
+    const databaseId = "d".repeat(12)
+    const instanceId = databaseFileRootId(databaseId)
+    const scope = {
+      relayAudit: false,
+      allInstances: true,
+      instanceIds: new Set<string>(),
+    }
+    for (const event of ["browser.file.upload", "browser.file.download"]) {
+      const transfer = audit({ instanceId }, event)
+      expect(scopeAllowsAudit(scope, transfer)).toBe(false)
+      expect(scopeAllowsAudit({ ...scope, relayAudit: true }, transfer)).toBe(
+        true
+      )
+      expect(auditDatabaseId(transfer)).toBe(databaseId)
+      expect(auditInstanceId(transfer)).toBeNull()
+    }
+    const connection = audit({ instanceId: "server-a", databaseId })
+    expect(scopeAllowsAudit(scope, connection)).toBe(true)
+    expect(auditInstanceId(connection)).toBe("server-a")
+    expect(auditDatabaseId(connection)).toBe(databaseId)
+  })
+
   it("never exposes unknown or other-server scope to an instance-only user", () => {
     const scope = {
       relayAudit: false,
