@@ -38,11 +38,11 @@ const serverId = "a".repeat(12)
 // it saves an upload once it has all of it, and the dumps it was asked to
 // import.
 const relay = vi.hoisted(() => ({
-  audits: [] as Array<RelayAuditRecord>,
   busy: false,
   offline: false,
   files: new Map<string, string>(),
   imported: [] as Array<Record<string, unknown>>,
+  audits: [] as Array<RelayAuditRecord>,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -95,9 +95,6 @@ vi.mock("@/lib/relay-browser-passthrough.server", () => ({
     if (relay.busy) {
       return Response.json({ error: "Too many transfers" }, { status: 429 })
     }
-    const path = new URL(request.url).searchParams.get("path") ?? ""
-    const text = await request.text()
-    relay.files.set(`${route}/${path}`, text)
     const header = request.headers.get("authorization") ?? ""
     const encoded = header.slice("Kiln ".length).split(".")[0]!
     const capability = Schema.decodeUnknownSync(RelayBrowserCapabilitySchema)(
@@ -115,6 +112,9 @@ vi.mock("@/lib/relay-browser-passthrough.server", () => ({
         permission: capability.actions[0],
       },
     })
+    const path = new URL(request.url).searchParams.get("path") ?? ""
+    const text = await request.text()
+    relay.files.set(`${route}/${path}`, text)
     return Response.json({
       modifiedAt: "2026-01-01T00:00:00.000Z",
       path,
@@ -159,10 +159,10 @@ const grant = (
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   relay.busy = false
-  relay.audits.length = 0
   relay.offline = false
   relay.files.clear()
   relay.imported.length = 0
+  relay.audits.length = 0
   const { privateKey } = generateKeyPairSync("ed25519")
   yield* insertRelay(relayId, {
     client_private_key_ciphertext: encryptPrivateKey(
