@@ -64,10 +64,7 @@ export function GatewayFields({
             const id = event.currentTarget.value
             onChange(
               Object.fromEntries(
-                inputs.map((input) => [
-                  input.key,
-                  id ? `gateway:${id}:${input.gatewayPrefix ?? input.key}` : "",
-                ])
+                inputs.map((input) => [input.key, id ? `gateway:${id}` : ""])
               )
             )
           }}
@@ -87,38 +84,62 @@ export function GatewayFields({
         </select>
       </label>
       <p className="text-muted-foreground">
-        The Relay gives each App a local key to read, write and delete files in
-        its own folder.{" "}
+        Kiln creates separate storage for each App automatically. Each App gets
+        its own local key. Deleting an App keeps its data.{" "}
         <Link className="underline" target="_blank" to="/backups/destinations">
           Manage App destinations
         </Link>
       </p>
-      {selected &&
-        inputs.map((input) => (
-          <label className="block space-y-1" key={input.key}>
-            {input.label} folder
-            <span className="mt-1 flex items-center gap-1">
-              <span className="break-all text-muted-foreground">
-                {selected.objectPrefix}/
-              </span>
-              <Input
-                className="min-w-20 flex-1"
-                required
-                maxLength={255 - selected.objectPrefix.length}
-                autoComplete="off"
-                value={
-                  gatewaySelection(String(variables[input.key] ?? ""))
-                    ?.prefix ?? ""
-                }
-                onChange={(e) =>
-                  onChange({
-                    [input.key]: `gateway:${selected.id}:${e.currentTarget.value}`,
-                  })
-                }
-              />
-            </span>
-          </label>
-        ))}
+      {selected && selected.allocations.length > 0 && (
+        <details>
+          <summary className="cursor-pointer font-medium">
+            Use existing storage
+          </summary>
+          <p className="mt-2 text-muted-foreground">
+            Only reuse compatible data. Each storage location allows one writer.
+          </p>
+          {inputs.map((input) => {
+            const picked = gatewaySelection(String(variables[input.key] ?? ""))
+            const fresh = `gateway:${selected.id}`
+            return (
+              <label className="mt-2 block" key={input.key}>
+                {input.label}
+                <select
+                  className="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                  value={
+                    picked?.allocationId ? String(variables[input.key]) : fresh
+                  }
+                  onChange={(e) =>
+                    onChange({ [input.key]: e.currentTarget.value })
+                  }
+                >
+                  <option value={fresh}>Create new storage</option>
+                  {selected.allocations.map((s) => (
+                    <optgroup key={s.id} label={s.name + " · " + s.id}>
+                      <option
+                        disabled={!!s.writer || s.pending}
+                        value={fresh + ":" + s.id + ":write"}
+                      >
+                        {s.name} ·{" "}
+                        {s.pending
+                          ? "Waiting for Relay"
+                          : s.writer
+                            ? "Writer attached"
+                            : "Read and write"}
+                      </option>
+                      {!input.requiresWrite && (
+                        <option value={fresh + ":" + s.id + ":read"}>
+                          {s.name} · Read only
+                        </option>
+                      )}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+            )
+          })}
+        </details>
+      )}
     </fieldset>
   )
 }
@@ -141,7 +162,11 @@ export function AppDestinations({
   const { data, error } = useQuery({
     ...destinations,
     refetchInterval: (query) =>
-      query.state.data?.some((d) => d.pending) ? 5000 : false,
+      query.state.data?.some(
+        (d) => d.pending || d.allocations.some((a) => a.pending)
+      )
+        ? 5000
+        : false,
   })
   const [adding, setAdding] = React.useState(false)
   const [source, setSource] = React.useState("")
@@ -209,11 +234,12 @@ export function AppDestinations({
         </Button>
       </div>
       <p className="type-support text-muted-foreground">
-        Use a separate provider key restricted to the App folder. Hearth sends
-        it to the selected Relay when an App needs it. Apps get local keys.
-        Pauses and key changes take effect when the Relay confirms them. Use a
-        compatible Brick such as Loki or Tempo. Check bucket retention and
-        replication before sharing storage with backups.
+        Use a separate provider key restricted to kiln/storage/ or the folder in
+        advanced settings. Hearth sends it to the selected Relay when an App
+        needs it. Apps get local keys. Pauses and key changes take effect when
+        the Relay confirms them. Use a compatible Brick such as Loki or Tempo.
+        Check bucket retention and replication before sharing storage with
+        backups.
       </p>
       {error && <p className="text-destructive">{error.message}</p>}
       {data?.map((d) => (
@@ -281,6 +307,27 @@ export function AppDestinations({
               Forget
             </Button>
           </div>
+          {d.allocations.length > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer font-medium">
+                Storage ({d.allocations.length})
+              </summary>
+              <ul className="mt-2 space-y-2">
+                {d.allocations.map((s) => (
+                  <li key={s.id} className="break-all">
+                    <span className="font-medium">{s.name}</span> ·{" "}
+                    {s.pending
+                      ? "Waiting for Relay"
+                      : s.writer
+                        ? "Writer " + s.writer
+                        : "Available to reuse"}{" "}
+                    · {s.readers} read-only
+                    <code className="block text-muted-foreground">{s.id}</code>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {rotating === d.id && (
             <form
               className="flex flex-wrap items-end gap-2"
@@ -334,7 +381,7 @@ export function AppDestinations({
               data: {
                 kind: "s3",
                 relayId: field("relayId"),
-                objectPrefix: field("objectPrefix"),
+                objectPrefix: field("objectPrefix") || "kiln/storage",
                 name: field("name"),
                 endpoint: field("endpoint"),
                 bucket: field("bucket"),
@@ -388,7 +435,6 @@ export function AppDestinations({
               [
                 ["name", "Connection name", ""],
                 ["bucket", "Bucket", ""],
-                ["objectPrefix", "App folder", "kiln/observability"],
                 ["endpoint", "HTTPS endpoint", preset?.endpoint ?? ""],
                 ["region", "Region", preset?.region ?? "us-east-1"],
                 ["accessKeyId", "Access key ID", ""],
@@ -426,6 +472,24 @@ export function AppDestinations({
               </label>
             )}
           </fieldset>
+          <details>
+            <summary className="cursor-pointer font-medium">
+              Advanced storage settings
+            </summary>
+            <label className="mt-2 block space-y-1">
+              Root folder
+              <Input
+                name="objectPrefix"
+                defaultValue="kiln/storage"
+                maxLength={190}
+                disabled={add.isPending}
+              />
+            </label>
+            <p className="mt-1 text-muted-foreground">
+              Use the folder allowed by your provider key, without a trailing
+              slash. Keep backups outside it.
+            </p>
+          </details>
           <Button type="submit" disabled={add.isPending}>
             {add.isPending ? "Verifying…" : "Verify and save"}
           </Button>

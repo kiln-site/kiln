@@ -10,15 +10,16 @@ outage affects both ingestion and queries. Monitor the node separately.
 
 1. Choose an empty folder in a private S3-compatible bucket near the Relay.
    For example, keep backups under `kiln/backups/` and give a **new** B2
-   application key access only to `kiln/observability/`. Include the final
+   application key access only to `kiln/storage/`. Include the final
    slash in the provider's key restriction. Allow listing, reading, writing,
    deleting and multipart uploads there. A backup destination using the
    whole bucket rules out sharing it. Never change the path of an existing
    backup repository to make room.
 2. In **Backups → Destinations → App destinations**, choose **Add App
-   destination**. Select the trusted Relay and enter the bucket, App folder
-   (`kiln/observability`, without a trailing slash), application key ID
-   and application key. An existing backup can supply endpoint, region and
+   destination**. Select the trusted Relay and enter the bucket, application
+   key ID and application key. If the key is restricted to another root,
+   use **Advanced storage settings** to change `kiln/storage`. Omit the
+   trailing slash here. An existing backup can supply endpoint, region and
    addressing style only. For B2, use the bucket's HTTPS S3 endpoint, its
    region and path-style requests. Hearth writes, checks and removes a probe.
    Private network access requires storage management permission. Both
@@ -32,7 +33,8 @@ outage affects both ingestion and queries. Monitor the node separately.
    backup protections intact. Deleting live telemetry by age can leave
    unreadable indexes.
    In **Add App → Observability**, choose that Relay and select the App
-   destination once. Check the proposed `loki` and `tempo` subfolders.
+   destination once. Hearth gives Loki and Tempo separate storage
+   automatically, each under a random ID. No folder names are required.
    Choose retention and the Prometheus size limit. Budget local space for
    its WAL and compaction above that limit,
    Loki's WAL, indexes and cache, Tempo's WAL, PostgreSQL and Grafana.
@@ -40,7 +42,7 @@ outage affects both ingestion and queries. Monitor the node separately.
    336 hours for traces and 30 days or 10 GB for Prometheus.
 4. Confirm every deployment succeeded. If creation stops partway, inspect
    the existing group before retrying. Its members and their data survive.
-   Repair those members in place or choose fresh folders for a new group.
+   Repair those members in place or use fresh storage for a new group.
    Never run a second Loki or Tempo compactor against the same folder.
    The collector waits for all three backends at startup. After the first
    successful check, monitor each backend separately. When
@@ -128,11 +130,22 @@ synthetic writes, pagination, range reads, compaction and deletes before
 adopting new images. Updating the Relay image restarts the gateway. Check
 for retried requests and unfinished multipart uploads afterward.
 
-Hearth reserves each path, including ancestors and descendants, while an
-App exists. Stopping it, pausing access or detaching the Brick preserves
-that reservation. Deleting it leaves remote data intact. Hearth waits for
-the Relay to acknowledge revocation before releasing the path. A saved
-destination in use cannot be forgotten. Endpoint aliases, other panels and
+Each storage ID belongs to the owner and the bucket location. It survives
+renames, key rotation and App deletion. See **Storage** under the destination
+for the original App name, ID of the storage, writer and reader count.
+When installing a replacement choose **Use existing storage**. Reuse only
+compatible data. The previous writer's Relay must confirm revocation first.
+Loki and Tempo require write access. Other compatible Bricks can attach
+read-only to an allocation even while it has a writer. Each App gets one
+connection. Grafana queries the services directly.
+
+Deleting an App keeps the remote objects and reserves their path against
+overlapping backups. Forgetting an unused connection removes the credential.
+Save another connection under the same account with the same endpoint,
+bucket and root to see the storage again. A [move](resource-migrations.md#apps)
+uses the same storage ID. Duplicating creates fresh storage.
+
+Endpoint aliases, other panels and
 manual installs can bypass the checks. Before removing a Relay, revoke its
 provider keys and ensure its old containers cannot restart. Wait for
 pending deletions to finish first. Removing the Relay before it acknowledges

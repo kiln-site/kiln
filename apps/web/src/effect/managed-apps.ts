@@ -1,7 +1,11 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
 
-import { checkStoragePath, advanceStorage } from "./storage-paths"
+import {
+  claimAppStorage,
+  advanceStorage,
+  type GatewayGrant,
+} from "./storage-paths"
 import type { AppConfig } from "@workspace/contracts"
 import {
   APP_SERVICE,
@@ -69,6 +73,7 @@ interface AppBrickRow extends RowDataPacket {
 
 interface AppConfigRow extends AppRow {
   holds_destination?: number
+  gateway_active?: number
   gateway_storage_id?: string | null
   /** Only where it was asked for. */
   brick_ciphertext?: string | null
@@ -255,8 +260,7 @@ const kilnFileText = (kilnFile: AppKilnFile | null | undefined) => {
 export const createAppRecordEffect = Effect.fn("apps.create")(
   function* (input: {
     appId: string
-    destinationResource?: string | undefined
-    gatewayGrant?: { storageId: string; secret: string } | undefined
+    gatewayGrant?: GatewayGrant | undefined
     peers?: string[] | undefined
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord
@@ -317,8 +321,8 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
       "app_create",
       `INSERT INTO ${databaseTable("app")}
       (app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-       kiln_file, destination_resource, gateway_storage_id,gateway_secret, created_by, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       kiln_file, gateway_allocation_id, gateway_active, gateway_read_only, gateway_storage_id,gateway_secret, created_by, owner_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.appId,
         input.relayId,
@@ -326,7 +330,9 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
         ciphertext,
         input.brick ? yield* encryptBrick(input.brick) : null,
         kilnFile,
-        input.destinationResource ?? null,
+        input.gatewayGrant?.allocationId ?? null,
+        input.gatewayGrant?.replaces ? 0 : 1,
+        input.gatewayGrant?.readOnly ? 1 : 0,
         input.gatewayGrant?.storageId ?? null,
         input.gatewayGrant?.secret ?? null,
         input.createdBy,
@@ -335,18 +341,16 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
         now,
       ]
     )
-    const path = input.destinationResource
-    const create = path
+    const grant = input.gatewayGrant
+    const create = grant
       ? database.transaction("app_storage_claim", (tx) =>
-          checkStoragePath(
+          claimAppStorage(
             tx,
-            path,
-            "app",
-            input.gatewayGrant && {
-              storageId: input.gatewayGrant.storageId,
-              owner: input.createdBy,
-              relayId: input.relayId,
-            }
+            grant,
+            input.appId,
+            input.name,
+            input.createdBy,
+            input.relayId
           ).pipe(
             Effect.andThen(insert),
             Effect.andThen(advanceStorage(tx, input.relayId))
@@ -365,7 +369,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_config",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            kiln_file, gateway_storage_id,destination_resource IS NOT NULL AS holds_destination, created_by, created_at
+            kiln_file, gateway_storage_id,gateway_active,destination_resource IS NOT NULL AS holds_destination, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ?
       LIMIT 1`,
@@ -381,6 +385,9 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   return {
     ...toRecord(row),
     ...(peers ? { peers } : {}),
+    ...(row.gateway_storage_id && !row.gateway_active
+      ? { storageInactive: true as const }
+      : {}),
     ...(row.gateway_storage_id ? { storageGateway: true as const } : {}),
     ...(row.holds_destination ? { holdsDestination: true } : {}),
     brick: yield* decryptBrick(row),
@@ -915,17 +922,29 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
   const revoked = yield* database.transaction("app_delete", (tx) =>
     Effect.gen(function* () {
       const [row] = yield* tx.queryRows<
-        RowDataPacket & { destination_resource: string | null }
+        RowDataPacket & { gateway_allocation_id: string }
       >(
-        `SELECT destination_resource FROM ${databaseTable("app")} WHERE relay_id=? AND app_id=? AND gateway_storage_id IS NOT NULL FOR UPDATE`,
+        `SELECT gateway_allocation_id FROM ${databaseTable("app")} WHERE relay_id=? AND app_id=? AND gateway_storage_id IS NOT NULL FOR UPDATE`,
         [relayId, appId]
       )
-      if (row?.destination_resource) {
-        yield* advanceStorage(tx, relayId)
-        yield* tx.execute(
-          `INSERT INTO ${databaseTable("storage_retired")} (resource,relay_id,revision) SELECT ?,relay_id,revision FROM ${databaseTable("storage_revision")} WHERE relay_id=?`,
-          [row.destination_resource, relayId]
+      if (row) {
+        const [writer] = yield* tx.queryRows<
+          RowDataPacket & { resource: string }
+        >(
+          `SELECT resource FROM ${databaseTable("app_storage")} WHERE id=? AND writer_id=? FOR UPDATE`,
+          [row.gateway_allocation_id, appId]
         )
+        yield* advanceStorage(tx, relayId)
+        if (writer) {
+          yield* tx.execute(
+            `UPDATE ${databaseTable("app_storage")} SET writer_id=NULL WHERE id=?`,
+            [row.gateway_allocation_id]
+          )
+          yield* tx.execute(
+            `INSERT INTO ${databaseTable("storage_retired")} (resource,relay_id,revision) SELECT ?,relay_id,revision FROM ${databaseTable("storage_revision")} WHERE relay_id=? ON DUPLICATE KEY UPDATE resource=VALUES(resource)`,
+            [writer.resource, relayId]
+          )
+        }
       }
       yield* tx.execute(
         `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,

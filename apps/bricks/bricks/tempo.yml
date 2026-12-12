@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   tags: [monitoring, observability]
 inputs:
-  - { key: trace_store, label: Trace storage, type: text, destination: s3, gatewayPrefix: tempo }
+  - { key: trace_store, label: Trace storage, type: text, destination: s3, requiresWrite: true }
   - { key: trace_hours, label: Trace retention in hours, type: number, min: 1, max: 87600, default: 336 }
 deploy:
   type: compose

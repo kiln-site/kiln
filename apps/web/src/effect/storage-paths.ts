@@ -26,8 +26,8 @@ export function pathsOverlap(a: string, b: string) {
 export const checkStoragePath = Effect.fn("storage.checkPath")(function* (
   transaction: DatabaseTransaction,
   path: string,
-  use: "destination" | "backup" | "app" | "preflight",
-  grant?: { storageId: string; owner: string; relayId: string }
+  use: "destination" | "backup" | "app" | "preflight" | "attach",
+  grant?: { storageId: string; owner: string; relayId: string; root: string }
 ) {
   const root = path.slice(0, 64)
   if (use !== "preflight") {
@@ -43,18 +43,24 @@ export const checkStoragePath = Effect.fn("storage.checkPath")(function* (
       `SELECT resource_root FROM ${databaseTable("app_destination")} WHERE id=? AND owner_id=? AND relay_id=? AND enabled=1 FOR UPDATE`,
       [grant.storageId, grant.owner, grant.relayId]
     )
-    if (!source || !path.startsWith(source.resource_root + "/"))
+    if (
+      !source ||
+      source.resource_root !== grant.root ||
+      !path.startsWith(source.resource_root + "/")
+    )
       return yield* new StateConflictError({
         message: "Storage changed while installing this App.",
       })
   }
+  if (use === "attach") return
   if (use !== "destination") {
     const apps = yield* transaction.queryRows<
       RowDataPacket & { destination_resource: string }
     >(
       `SELECT destination_resource FROM ${databaseTable("app")} WHERE destination_resource LIKE ?
+      UNION ALL SELECT resource FROM ${databaseTable("app_storage")} WHERE resource LIKE ?
       UNION ALL SELECT resource FROM ${databaseTable("storage_retired")} WHERE resource LIKE ?`,
-      [root + "%", root + "%"]
+      [root + "%", root + "%", root + "%"]
     )
     if (apps.some((row) => pathsOverlap(path, row.destination_resource)))
       return yield* new StateConflictError({ message: destinationInUseMessage })
@@ -94,3 +100,64 @@ export function advanceStorage(tx: DatabaseTransaction, relayId: string) {
     [relayId]
   )
 }
+
+export interface GatewayGrant {
+  storageId: string
+  allocationId: string
+  root: string
+  resource: string
+  secret: string
+  readOnly: boolean
+  existing: boolean
+  // Only the migration workflow can stage a replacement writer.
+  replaces?: string
+}
+
+export const storageUnavailable = () =>
+  new StateConflictError({
+    message:
+      "Storage is unavailable or still has a writer. Check the destination and wait for the previous Relay to release it.",
+  })
+
+export const claimAppStorage = Effect.fn("storage.claim")(function* (
+  tx: DatabaseTransaction,
+  grant: GatewayGrant,
+  appId: string,
+  name: string,
+  owner: string,
+  relayId: string
+) {
+  yield* checkStoragePath(
+    tx,
+    grant.resource,
+    grant.existing ? "attach" : "app",
+    { storageId: grant.storageId, owner, relayId, root: grant.root }
+  )
+  const table = databaseTable("app_storage")
+  if (!grant.existing) {
+    yield* tx.execute(
+      `INSERT INTO ${table} (id,owner_id,name,resource_root,resource,writer_id) VALUES (?,?,?,?,?,?)`,
+      [grant.allocationId, owner, name, grant.root, grant.resource, appId]
+    )
+    return
+  }
+  const [row] = yield* tx.queryRows<
+    RowDataPacket & { writer_id: string | null }
+  >(
+    `SELECT writer_id FROM ${table} WHERE id=? AND owner_id=? AND resource_root=? AND resource=? FOR UPDATE`,
+    [grant.allocationId, owner, grant.root, grant.resource]
+  )
+  if (!row) return yield* storageUnavailable()
+  if (grant.readOnly) return
+  const [pending] = yield* tx.queryRows<RowDataPacket>(
+    `SELECT 1 FROM ${databaseTable("storage_retired")} WHERE resource=? FOR UPDATE`,
+    [grant.resource]
+  )
+  if (pending || row.writer_id !== (grant.replaces ?? null))
+    return yield* storageUnavailable()
+  if (!grant.replaces)
+    yield* tx.execute(`UPDATE ${table} SET writer_id=? WHERE id=?`, [
+      appId,
+      grant.allocationId,
+    ])
+})

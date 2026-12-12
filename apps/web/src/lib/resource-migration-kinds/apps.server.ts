@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 
 import {
   RELAY_VOLUME_NAME_MAX_LENGTH,
+  appEnvironmentWith,
   appFileRootId,
   appVolumeFileRootId,
   imageDigestSchema,
@@ -21,6 +22,7 @@ import {
   loadAppGitHubSourceEffect,
   saveAppGitHubSourceEffect,
 } from "@/effect/app-deployments"
+import { storageForCopy, transferAppStorage } from "@/effect/app-destinations"
 import { reserveInstanceIdEffect } from "@/effect/instance-ids"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
@@ -87,7 +89,8 @@ export const apps: MigratedKind = {
       ...(config.mounts.some((mount) => mount.source.type === "host")
         ? (["relay.files.write"] as const)
         : []),
-      ...(config.ports.length > 0 ||
+      ...(record.storageGateway ||
+      config.ports.length > 0 ||
       config.compose.trim() !== "" ||
       config.dockerfile.trim() !== ""
         ? (["app.manage"] as const)
@@ -172,6 +175,14 @@ export const apps: MigratedKind = {
       ],
       { concurrency: 2 }
     )
+    const storage = record.storageGateway
+      ? yield* storageForCopy(
+          actor.id,
+          migration.source,
+          migration.destination,
+          migration.mode === "migrate"
+        )
+      : null
     const { environment, mounts, ...deploys } = record.config
     const names = new Map(
       carried.mounted.map((volume) => [volume.id, volume.name])
@@ -196,7 +207,14 @@ export const apps: MigratedKind = {
             // for, and one on another Relay can't be reached at all.
             databaseIds: [],
             deploys,
-            environment,
+            environment: storage
+              ? appEnvironmentWith(
+                  environment,
+                  Object.keys(storage.environment),
+                  storage.environment
+                )
+              : environment,
+            gatewayGrant: storage?.grant,
             id: migration.destination.id,
             mounts: mounts.map((mount) =>
               mount.source.type === "volume"
@@ -335,6 +353,7 @@ export const apps: MigratedKind = {
         : []
     )
   }),
+  transferStorage: transferAppStorage,
   // As the old one last deployed: the commit it was built from, or the
   // digest its image is run by, so a move never also updates it.
   deploy: {
@@ -490,6 +509,13 @@ export const apps: MigratedKind = {
         : []
     return {
       duplicate: [
+        ...(record.storageGateway
+          ? [
+              warns(
+                "The copy gets empty object storage and a new local key. Local volumes are still copied. Check their contents before deploying."
+              ),
+            ]
+          : []),
         "The copy isn't deployed: deploy it once you've checked its settings.",
         ...both,
         ...(config.ports.length > 0 || hostPaths > 0
@@ -506,6 +532,13 @@ export const apps: MigratedKind = {
           : []),
       ],
       migrate: [
+        ...(record.storageGateway
+          ? [
+              warns(
+                "The storage owner needs one matching destination on the new Relay. The old Relay must confirm removal of write access before the new App can write."
+              ),
+            ]
+          : []),
         ...both,
         ...elsewhere,
         "The old one is stopped and stays on its Relay with its volumes, until you delete them.",

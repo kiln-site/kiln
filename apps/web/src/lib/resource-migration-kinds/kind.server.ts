@@ -257,6 +257,11 @@ export interface MigratedKind {
     migration: Migration,
     actor: AuthenticatedUser
   ) => Effect.Effect<ReadonlyArray<string>, unknown, Database>
+  /** Switch a storage grant once stopped and copied. Reversible before finish. */
+  readonly transferStorage?: (
+    from: MigrationSide,
+    to: MigrationSide
+  ) => Effect.Effect<boolean, unknown, Database>
   /**
    * Runs a move's copy once it's filled, as the old one ran, before anything
    * is handed to it: for a kind whose copy is made without running. Its

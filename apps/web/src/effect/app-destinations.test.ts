@@ -11,6 +11,8 @@ import {
   reconcileRelayStorage,
   rebindRelayStorage,
   storageSnapshot,
+  storageForCopy,
+  transferAppStorage,
   syncRelayStorage,
   addAppDestination,
   appDestinationConnection,
@@ -30,28 +32,30 @@ const relay = vi.hoisted(() => ({
   revision: "0",
   conflict: false,
   active: [] as string[],
+  second: { revision: "0", active: [] as string[], online: true },
   delayNext: null as null | (() => Promise<void>),
 }))
 vi.mock("@/lib/relay-connection", () => ({
   relayRpc: async (
-    _endpoint: unknown,
+    endpoint: { id: string },
     _operation: string,
     payload: unknown
   ) => {
-    if (!relay.online) throw new Error("Offline")
+    const node = endpoint.id === relayId ? relay : relay.second
+    if (!node.online) throw new Error("Offline")
     const snapshot = relayStorageSyncSchema.parse(payload)
     const delay = relay.delayNext
     relay.delayNext = null
     if (delay) await delay()
     if (
-      BigInt(relay.revision) > BigInt(snapshot.revision) ||
-      (relay.conflict && relay.revision === snapshot.revision)
+      BigInt(node.revision) > BigInt(snapshot.revision) ||
+      (relay.conflict && node.revision === snapshot.revision)
     )
-      return { status: "superseded", revision: relay.revision }
-    relay.revision = snapshot.revision
-    relay.active = snapshot.grants.map((g) => g.appId)
+      return { status: "superseded", revision: node.revision }
+    node.revision = snapshot.revision
+    node.active = snapshot.grants.map((g) => g.appId)
     relay.conflict = false
-    return { status: "applied", revision: relay.revision }
+    return { status: "applied", revision: node.revision }
   },
 }))
 
@@ -72,11 +76,20 @@ const storage = {
   forcePathStyle: true,
   allowPrivateNetwork: false,
 }
-const connect = (prefix: string, destination = id) =>
-  appDestinationConnection("owner", destination, "s3", relayId, appId, prefix)
+const connect = (
+  allocationId: string | null = null,
+  destination = id,
+  app = appId,
+  readOnly = false
+) =>
+  appDestinationConnection("owner", destination, "s3", relayId, app, {
+    allocationId,
+    readOnly,
+  })
 const setup = Effect.gen(function* () {
   yield* resetDatabase
   relay.delayNext = null
+  relay.second = { revision: "0", active: [], online: true }
   relay.online = false
   relay.revision = "0"
   relay.conflict = false
@@ -88,17 +101,86 @@ const setup = Effect.gen(function* () {
 describeMysql("App destinations", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "stages moves without granting access, waits for revocation and reverses an interrupted transfer",
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          const source = { id: appId, relayId }
+          const target = { id: "c".repeat(12), relayId: "4".repeat(12) }
+          yield* insertRelay(target.relayId, { enabled: 1, name: "Relay B" })
+          const first = yield* connect()
+          yield* createAppRecordEffect({
+            appId,
+            name: "Logs",
+            relayId,
+            createdBy: "owner",
+            gatewayGrant: first.grant,
+          })
+          yield* Effect.flip(storageForCopy("owner", source, target, true))
+          yield* addAppDestination("owner", other, {
+            ...storage,
+            relayId: target.relayId,
+            name: "On B",
+            accessKeyId: "provider-b",
+          })
+          yield* Effect.flip(storageForCopy("bob", source, target, true))
+          const clone = yield* storageForCopy("owner", source, target, false)
+          assert.notStrictEqual(clone.resource, first.resource)
+          assert.notStrictEqual(
+            clone.environment.AWS_SECRET_ACCESS_KEY,
+            first.environment.AWS_SECRET_ACCESS_KEY
+          )
+          const next = yield* storageForCopy("owner", source, target, true)
+          assert.strictEqual(next.resource, first.resource)
+          yield* createAppRecordEffect({
+            appId: target.id,
+            name: "New",
+            relayId: target.relayId,
+            createdBy: "owner",
+            gatewayGrant: next.grant,
+          })
+          relay.online = true
+          yield* syncRelayStorage(relayId)
+          yield* syncRelayStorage(target.relayId)
+          assert.deepStrictEqual(relay.active, [appId])
+          assert.isEmpty(relay.second.active)
+          relay.online = false
+          yield* Effect.flip(transferAppStorage(source, target))
+          yield* syncRelayStorage(target.relayId)
+          assert.isEmpty(relay.second.active)
+          relay.online = true
+          yield* transferAppStorage(target, source)
+          assert.deepStrictEqual(relay.active, [appId])
+          yield* transferAppStorage(source, target)
+          assert.isEmpty(relay.active)
+          assert.deepStrictEqual(relay.second.active, [target.id])
+          assert.strictEqual(
+            (yield* storageSnapshot(target.relayId))!.destinations[0]
+              ?.accessKeyId,
+            "provider-b"
+          )
+          relay.second.online = false
+          yield* Effect.flip(transferAppStorage(target, source))
+          yield* syncRelayStorage(relayId)
+          assert.isEmpty(relay.active)
+          relay.second.online = true
+          yield* reconcileRelayStorage(target.relayId, true)
+          yield* reconcileRelayStorage(relayId, true)
+          assert.isEmpty(relay.second.active)
+          assert.deepStrictEqual(relay.active, [appId])
+        })
+    )
+    it.effect(
       "a replacement link gets previously acknowledged grants and retries an interrupted handoff",
       () =>
         Effect.gen(function* () {
           yield* setup
-          const first = yield* connect("logs")
+          const first = yield* connect()
           yield* createAppRecordEffect({
             appId,
             name: "Loki",
             relayId,
             createdBy: "owner",
-            destinationResource: first.resource,
             gatewayGrant: first.grant,
           })
           relay.online = true
@@ -123,13 +205,12 @@ describeMysql("App destinations", () => {
       () =>
         Effect.gen(function* () {
           yield* setup
-          const first = yield* connect("logs")
+          const first = yield* connect()
           yield* createAppRecordEffect({
             appId,
             name: "Loki",
             relayId,
             createdBy: "owner",
-            destinationResource: first.resource,
             gatewayGrant: first.grant,
           })
           relay.online = true
@@ -161,13 +242,12 @@ describeMysql("App destinations", () => {
           // A restore can even predate the first grant on this Relay.
           yield* reconcileRelayStorage(relayId, false)
           assert.isEmpty(relay.active)
-          const first = yield* connect("logs")
+          const first = yield* connect()
           yield* createAppRecordEffect({
             appId,
             name: "Loki",
             relayId,
             createdBy: "owner",
-            destinationResource: first.resource,
             gatewayGrant: first.grant,
           })
           relay.revision = (yield* storageSnapshot(relayId))!.revision
@@ -197,7 +277,7 @@ describeMysql("App destinations", () => {
           )
           assert.isTrue(legacy?.legacy)
           assert.isFalse(legacy?.enabled)
-          yield* Effect.flip(connect("logs", other))
+          yield* Effect.flip(connect(null, other))
           yield* forgetAppDestination("owner", other)
           assert.isFalse(
             (yield* listAppDestinations("owner")).some(
@@ -207,43 +287,63 @@ describeMysql("App destinations", () => {
         })
     )
     it.effect(
-      "reserves nested paths across installs and keys until the Relay acknowledges revocation",
+      "retains an allocation through deletion and only reassigns its writer after acknowledgement",
       () =>
         Effect.gen(function* () {
           yield* setup
-          yield* addAppDestination("owner", other, {
-            ...storage,
-            name: "Another key",
-            accessKeyId: "another",
-          })
-          const first = yield* connect("logs")
-          const second = yield* connect("logs/child", other)
-          yield* createAppRecordEffect({
-            appId,
-            name: "Loki",
-            relayId,
-            createdBy: "owner",
-            destinationResource: first.resource,
-            gatewayGrant: first.grant,
-          })
-          const conflict = yield* Effect.flip(
+          const first = yield* connect()
+          const allocate = (app: string, grant: typeof first.grant) =>
             createAppRecordEffect({
-              appId: "b".repeat(12),
-              name: "Duplicate",
+              appId: app,
+              name: app,
               relayId,
               createdBy: "owner",
-              destinationResource: second.resource,
-              gatewayGrant: second.grant,
+              gatewayGrant: grant,
             })
+          yield* allocate(appId, first.grant)
+          const allocation = first.grant.allocationId
+          assert.notStrictEqual((yield* connect()).resource, first.resource)
+          yield* Effect.flip(connect(allocation))
+          const reader = "b".repeat(12)
+          const read = yield* connect(allocation, id, reader, true)
+          yield* allocate(reader, read.grant)
+          const grants = (yield* storageSnapshot(relayId))!.grants
+          assert.deepStrictEqual(
+            grants.map((g) => g.readOnly),
+            [false, true]
           )
-          assert.instanceOf(conflict, StateConflictError)
-          yield* connect("logs2")
+          assert.strictEqual(grants[0]!.path, grants[1]!.path)
+          assert.notStrictEqual(grants[0]!.secret, grants[1]!.secret)
           yield* Effect.flip(forgetAppDestination("owner", id))
           yield* deleteAppRecordEffect(relayId, appId)
-          yield* Effect.flip(connect("logs", other))
+          yield* Effect.flip(connect(allocation))
           relay.online = true
           yield* syncRelayStorage(relayId)
-          yield* connect("logs", other)
+          const one = "c".repeat(12),
+            two = "d".repeat(12)
+          const a = yield* connect(allocation, id, one),
+            b = yield* connect(allocation, id, two)
+          yield* allocate(one, a.grant)
+          assert.instanceOf(
+            yield* Effect.flip(allocate(two, b.grant)),
+            StateConflictError
+          )
+          assert.strictEqual(a.resource, first.resource)
+          assert.notStrictEqual(
+            a.environment.AWS_SECRET_ACCESS_KEY,
+            first.environment.AWS_SECRET_ACCESS_KEY
+          )
+          yield* deleteAppRecordEffect(relayId, one)
+          yield* deleteAppRecordEffect(relayId, reader)
+          yield* forgetAppDestination("owner", id)
+          yield* addAppDestination("owner", other, {
+            ...storage,
+            name: "New key",
+          })
+          assert.strictEqual(
+            (yield* connect(allocation, other)).resource,
+            first.resource
+          )
         })
     )
     it.effect(
@@ -253,14 +353,20 @@ describeMysql("App destinations", () => {
           yield* setup
           assert.isEmpty(yield* listAppDestinations("bob"))
           yield* Effect.flip(
-            appDestinationConnection("bob", id, "s3", relayId, appId, "logs")
+            appDestinationConnection("bob", id, "s3", relayId, appId, {
+              allocationId: null,
+              readOnly: false,
+            })
           )
           yield* Effect.flip(
-            appDestinationConnection("owner", id, "s3", other, appId, "logs")
+            appDestinationConnection("owner", id, "s3", other, appId, {
+              allocationId: null,
+              readOnly: false,
+            })
           )
           yield* Effect.flip(connect("../backups"))
           yield* forgetAppDestination("bob", id)
-          const first = yield* connect("logs")
+          const first = yield* connect()
           assert.isFalse(
             JSON.stringify([
               first,
@@ -274,7 +380,6 @@ describeMysql("App destinations", () => {
             name: "Loki",
             relayId,
             createdBy: "owner",
-            destinationResource: first.resource,
             gatewayGrant: first.grant,
           })
           assert.isNull(yield* storageSnapshot(other))
@@ -287,7 +392,7 @@ describeMysql("App destinations", () => {
           )
           assert.strictEqual(
             snapshot.grants[0]?.path,
-            "kiln/observability/logs"
+            "kiln/observability/" + first.grant.allocationId
           )
           yield* changeAppDestination("owner", id, {
             accessKeyId: "new",
@@ -303,7 +408,7 @@ describeMysql("App destinations", () => {
           const paused = yield* storageSnapshot(relayId)
           assert.isEmpty(paused!.destinations)
           assert.isEmpty(paused!.grants)
-          yield* Effect.flip(connect("traces"))
+          yield* Effect.flip(connect())
           yield* changeAppDestination("owner", id, { enabled: true })
           assert.deepStrictEqual(
             (yield* storageSnapshot(relayId))?.grants,

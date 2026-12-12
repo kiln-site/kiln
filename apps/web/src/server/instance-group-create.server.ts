@@ -1,3 +1,4 @@
+import type { GatewayGrant } from "@/effect/storage-paths"
 import {
   appEnvironmentWith,
   connectedGroupApp,
@@ -219,7 +220,7 @@ type AppDestinations = Record<
   {
     environment: Record<string, string>
     resource: string
-    grant: { storageId: string; secret: string }
+    grant: GatewayGrant
   }
 >
 
@@ -241,14 +242,17 @@ async function createInstanceGroupHandler(
         app.destination.kind,
         relay.id,
         app.id,
-        app.destination.prefix
+        app.destination
       )
     )
-    if (resources.some((path) => pathsOverlap(path, resource)))
+    if (
+      !grant.readOnly &&
+      resources.some((path) => pathsOverlap(path, resource))
+    )
       throw new InvalidRequestError({
-        message: "Choose non-overlapping storage paths for each App.",
+        message: "Choose different storage for each writer.",
       })
-    resources.push(resource)
+    if (!grant.readOnly) resources.push(resource)
     destinations[app.key] = { environment, resource, grant }
   }
   // Before anything is made: a name already taken leaves nothing behind.
@@ -401,7 +405,6 @@ async function makeMembers(
             ...destinations[app.key]?.environment,
           }),
           ...(connected.peers.length ? { peers: connected.peers } : {}),
-          destinationResource: destinations[app.key]?.resource,
           gatewayGrant: destinations[app.key]?.grant,
           id: app.id,
           name: app.name,

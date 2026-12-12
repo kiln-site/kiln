@@ -483,6 +483,11 @@ const migrationSteps = (input: ResourceMigrationInput, operationId: string) =>
       )
     }
     if (stops && kind.copiedRunning && input.mode === "migrate") yield* stop
+    const transfer = kind.transferStorage
+    if (input.mode === "migrate" && transfer)
+      yield* step(input, "transferStorage", () =>
+        transfer(input.source, input.destination)
+      )
     const deploy =
       options.deployCopy && input.mode === "migrate" ? kind.deploy : undefined
     const deployed = deploy
@@ -1049,6 +1054,34 @@ const endMigrationEffect = (
       )
       publishMigrationChange(row.requested_by)
       yield* discardTransfers(row)
+      let restart = true
+      if (row.mode === "migrate" && kind.transferStorage) {
+        const migration = migrationOf(row)
+        // Once finish begins the copy keeps what it was handed. Earlier,
+        // restore access before removing the copy or restarting the source.
+        if (row.step !== "finish") {
+          yield* kind
+            .transferStorage(migration.destination, migration.source)
+            .pipe(
+              Effect.catch((cause) =>
+                Effect.sync(() => {
+                  restart = false
+                  cleanup.push(
+                    "Storage handoff incomplete. Check both Relays before restarting the source. " +
+                      messageOf(cause)
+                  )
+                })
+              )
+            )
+        } else {
+          const [inactive] = yield* database.queryRows<RowDataPacket>(
+            "migration_storage_moved",
+            `SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND gateway_active=0`,
+            [row.source_id]
+          )
+          restart = !inactive
+        }
+      }
       if (
         row.step !== "finish" &&
         (yield* kind.recorded(row.destination_relay_id, row.destination_id))
@@ -1084,15 +1117,16 @@ const endMigrationEffect = (
           )
         )
       }
-      yield* restartSource(id, null).pipe(
-        Effect.catch((cause) =>
-          Effect.sync(() => {
-            cleanup.push(
-              `${row.source_name} couldn't be started again: ${messageOf(cause)}`
-            )
-          })
+      if (restart)
+        yield* restartSource(id, null).pipe(
+          Effect.catch((cause) =>
+            Effect.sync(() => {
+              cleanup.push(
+                `${row.source_name} couldn't be started again: ${messageOf(cause)}`
+              )
+            })
+          )
         )
-      )
     }
     const message = [error, ...cleanup].filter(Boolean).join(". ") || null
     yield* database.execute(

@@ -112,14 +112,15 @@ it("binds inherited inputs and connects private members in dependency order with
     groupBrickInstall(expanded, { store: "gateway:abcdef123456:../backups" })
   ).toHaveProperty("problem")
   const result = groupBrickInstall(expanded, {
-    store: "gateway:abcdef123456:logs",
+    store: "gateway:abcdef123456",
   })
   if ("problem" in result) throw new Error(result.problem)
   const [storage, query] = result.install.apps
   expect(storage?.destination).toEqual({
     id: "abcdef123456",
     kind: "s3",
-    prefix: "logs",
+    allocationId: null,
+    readOnly: false,
   })
   expect(storage?.ports).toBeUndefined()
   expect(storage?.web).toBeUndefined()

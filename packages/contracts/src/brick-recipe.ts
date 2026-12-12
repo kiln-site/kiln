@@ -88,18 +88,14 @@ export type BrickSuggestRule = z.infer<typeof brickSuggestRuleSchema>
 
 const selectOptionSchema = brickInputValueSchema
 
-export const gatewayPrefixSchema = z
-  .string()
-  .max(256)
-  .regex(/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/u)
 export const brickInputSchema = z.strictObject({
   key: inputKeySchema,
   label: z.string().min(1).max(80),
   type: z.enum(["text", "number", "boolean", "select", "secret"]),
   /** An explicit choice of a saved connection the App will receive. */
   destination: z.literal("s3").optional(),
-  /** Suggested path for a Compose App that supports the private S3 gateway. */
-  gatewayPrefix: gatewayPrefixSchema.optional(),
+  /** This App cannot run with read-only storage. */
+  requiresWrite: z.literal(true).optional(),
   /** A line under the field. */
   help: z.string().min(1).max(280).optional(),
   default: brickInputValueSchema.optional(),
@@ -563,11 +559,8 @@ function checkInputs(
     if (keys.has(input.key))
       issue([...at, "key"], `Duplicate input ${input.key}`)
     keys.add(input.key)
-    if (input.gatewayPrefix && !input.destination)
-      issue(
-        [...at, "gatewayPrefix"],
-        "Only a storage destination takes a prefix"
-      )
+    if (input.requiresWrite && !input.destination)
+      issue([...at, "requiresWrite"], "Only a destination can require writes")
     if (
       input.destination &&
       (input.type !== "text" ||

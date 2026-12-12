@@ -17,7 +17,7 @@ const key = z.string().min(1).max(2048).refine(appEnvironmentHolds)
 export const appDestinationSchema = z.strictObject({
   kind: z.literal("s3"),
   relayId: instanceIdSchema,
-  objectPrefix: storagePathSchema.max(190),
+  objectPrefix: storagePathSchema.max(190).default("kiln/storage"),
   name: z.string().trim().min(1).max(100),
   endpoint: z.string().trim().min(1).max(2048),
   bucket: resticS3BucketSchema,

@@ -14,7 +14,13 @@ import {
   StateConflictError,
 } from "@/effect/errors"
 import { promiseEffect } from "@/effect/promise"
-import { advanceStorage, checkStoragePath, storagePath } from "./storage-paths"
+import {
+  advanceStorage,
+  checkStoragePath,
+  storagePath,
+  storageUnavailable,
+  type GatewayGrant,
+} from "./storage-paths"
 import { databaseTable } from "@/lib/database-config"
 import { betterAuthSecrets } from "@/lib/environment"
 import {
@@ -76,7 +82,34 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
     `SELECT d.id,d.name,d.kind,d.relay_id,d.resource_root,d.enabled,r.revision>r.acknowledged AS pending FROM ${table()} d LEFT JOIN ${revisions()} r ON d.relay_id=r.relay_id WHERE owner_id=? ORDER BY name,id`,
     [owner]
   )
+  const allocations = yield* db.queryRows<
+    RowDataPacket & {
+      id: string
+      resource_root: string
+      name: string
+      writer_id: string | null
+      pending: number
+      readers: number
+    }
+  >(
+    "app_storage_list",
+    `SELECT s.id,s.resource_root,s.name,s.writer_id,
+    (t.resource IS NOT NULL) AS pending,
+    (SELECT COUNT(*) FROM ${databaseTable("app")} a WHERE a.gateway_allocation_id=s.id AND a.gateway_read_only=1 AND a.gateway_active=1) AS readers
+    FROM ${databaseTable("app_storage")} s LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
+    WHERE s.owner_id=? ORDER BY s.name,s.id`,
+    [owner]
+  )
   return rows.map((row) => ({
+    allocations: allocations
+      .filter((s) => s.resource_root === row.resource_root)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        writer: s.writer_id,
+        pending: !!s.pending,
+        readers: Number(s.readers),
+      })),
     id: row.id,
     name: row.name,
     kind: row.kind,
@@ -194,32 +227,64 @@ export const appDestinationConnection = Effect.fn("AppDestinations.connect")(
     kind: string,
     relayId: string,
     appId: string,
-    prefix: string
+    selection: { allocationId: string | null; readOnly: boolean },
+    replaces?: string
   ) {
     const db = yield* Database
     const row = yield* owned(owner, id)
-    const path = row.resource_root.slice(65) + "/" + prefix
-    if (
-      !row.enabled ||
-      row.kind !== kind ||
-      row.relay_id !== relayId ||
-      !storagePathSchema.safeParse(path).success
-    )
+    if (!row.enabled || row.kind !== kind || row.relay_id !== relayId)
       return yield* new InvalidRequestError({
-        message:
-          "Choose an active destination on this Relay and a valid storage path.",
+        message: "Choose an active destination on this Relay.",
       })
-    const resource = row.resource_root + "/" + prefix
-    yield* db.transaction("app_destination_preflight", (tx) =>
-      checkStoragePath(tx, resource, "preflight")
+    const root = row.resource_root
+    const allocationId =
+      selection.allocationId ?? randomBytes(16).toString("hex")
+    let resource = root + "/" + allocationId
+    if (selection.allocationId !== null) {
+      const [existing] = yield* db.queryRows<
+        RowDataPacket & {
+          resource: string
+          writer_id: string | null
+          busy: number
+        }
+      >(
+        "app_storage_attach",
+        `SELECT s.resource,s.writer_id,(t.resource IS NOT NULL) AS busy
+        FROM ${databaseTable("app_storage")} s LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
+        WHERE s.id=? AND s.owner_id=? AND s.resource_root=?`,
+        [allocationId, owner, root]
+      )
+      if (
+        !existing ||
+        (!selection.readOnly &&
+          (existing.busy || existing.writer_id !== (replaces ?? null)))
+      )
+        return yield* storageUnavailable()
+      resource = existing.resource
+    } else {
+      if (selection.readOnly || replaces) return yield* storageUnavailable()
+      yield* db.transaction("app_destination_preflight", (tx) =>
+        checkStoragePath(tx, resource, "preflight")
+      )
+    }
+    if (
+      !resource.startsWith(root + "/") ||
+      !storagePathSchema.safeParse(resource.slice(65)).success
     )
+      return yield* storageUnavailable()
     const secret = randomBytes(32).toString("hex")
     return {
       resource,
       grant: {
         storageId: id,
+        root,
+        resource,
+        allocationId,
+        existing: selection.allocationId !== null,
+        readOnly: selection.readOnly,
+        ...(replaces ? { replaces } : {}),
         secret: yield* seal(secret, grantPurpose(appId)),
-      },
+      } satisfies GatewayGrant,
       environment: {
         AWS_ACCESS_KEY_ID: appId,
         AWS_SECRET_ACCESS_KEY: secret,
@@ -287,12 +352,16 @@ export const storageSnapshot = Effect.fn("AppDestinations.snapshot")(function* (
       app_id: string
       gateway_secret: string
       destination_resource: string
+      gateway_read_only: number
     }
   >(
     "app_storage_snapshot",
-    `SELECT CAST(r.revision AS CHAR) AS revision,a.app_id,a.gateway_secret,a.destination_resource,d.id,d.configuration,d.owner_id,d.enabled,d.relay_id,d.resource_root
+    `SELECT CAST(r.revision AS CHAR) AS revision,a.app_id,a.gateway_secret,s.resource AS destination_resource,a.gateway_read_only,d.id,d.configuration,d.owner_id,d.enabled,d.relay_id,d.resource_root
  FROM ${revisions()} r LEFT JOIN ${databaseTable("app")} a ON a.relay_id=r.relay_id AND a.gateway_storage_id IS NOT NULL
- LEFT JOIN ${table()} d ON d.id=a.gateway_storage_id
+ LEFT JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+ LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
+ LEFT JOIN ${table()} d ON d.id=a.gateway_storage_id AND a.gateway_active=1 AND d.owner_id=s.owner_id AND d.resource_root=s.resource_root
+ AND (a.gateway_read_only=1 OR (s.writer_id=a.app_id AND t.resource IS NULL))
  WHERE r.relay_id=? ORDER BY a.app_id`,
     [relayId]
   )
@@ -361,7 +430,7 @@ export const storageSnapshot = Effect.fn("AppDestinations.snapshot")(function* (
       destinationId: row.id,
       secret,
       path: row.destination_resource.slice(65),
-      readOnly: false,
+      readOnly: !!row.gateway_read_only,
     })
   }
   return snapshot
@@ -468,6 +537,20 @@ export const syncRelayStorage = Effect.fn("AppDestinations.sync")(function* (
           `UPDATE ${revisions()} SET acknowledged=GREATEST(acknowledged,?) WHERE relay_id=?`,
           [snapshot.revision, relayId]
         )
+        // A transfer publishes the replacement writer only after this
+        // exact revocation was applied. Wake its Relay even after a crash.
+        const released = yield* tx.queryRows<
+          RowDataPacket & { relay_id: string }
+        >(
+          `
+          SELECT DISTINCT a.relay_id FROM ${databaseTable("storage_retired")} t
+          JOIN ${databaseTable("app_storage")} s ON s.resource=t.resource
+          JOIN ${databaseTable("app")} a ON a.app_id=s.writer_id
+          WHERE t.relay_id=? AND t.revision<=? FOR UPDATE`,
+          [relayId, snapshot.revision]
+        )
+        for (const writer of released)
+          yield* advanceStorage(tx, writer.relay_id)
         yield* tx.execute(
           `DELETE FROM ${databaseTable("storage_retired")} WHERE relay_id=? AND revision<=?`,
           [relayId, snapshot.revision]
@@ -481,3 +564,111 @@ export const syncRelayStorage = Effect.fn("AppDestinations.sync")(function* (
       "Could not synchronize storage grants. Retry after the Relay reconnects.",
   })
 })
+
+// A move needs a credential the owner has explicitly trusted on the new
+// Relay. Never copy a provider key to another host on the owner's behalf.
+type AppSide = { id: string; relayId: string }
+export const storageForCopy = Effect.fn("AppDestinations.copy")(function* (
+  owner: string,
+  source: AppSide,
+  target: AppSide,
+  move: boolean
+) {
+  const db = yield* Database
+  const rows = yield* db.queryRows<
+    RowDataPacket & { id: string; allocation: string; reader: number }
+  >(
+    "app_storage_copy",
+    `SELECT d.id,s.id AS allocation,a.gateway_read_only AS reader
+    FROM ${databaseTable("app")} a JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+    JOIN ${table()} d ON d.resource_root=s.resource_root AND d.owner_id=s.owner_id
+    WHERE a.app_id=? AND a.relay_id=? AND a.gateway_active=1 AND s.owner_id=? AND d.enabled=1 AND d.relay_id=?
+    ORDER BY (d.id=a.gateway_storage_id) DESC,d.id`,
+    [source.id, source.relayId, owner, target.relayId]
+  )
+  const row = rows[0]
+  if (!row || (rows.length > 1 && target.relayId !== source.relayId))
+    return yield* new InvalidRequestError({
+      message:
+        "The storage owner needs one active App destination for the same bucket and root folder on the target Relay.",
+    })
+  return yield* appDestinationConnection(
+    owner,
+    row.id,
+    "s3",
+    target.relayId,
+    target.id,
+    {
+      allocationId: move ? row.allocation : null,
+      readOnly: move && !!row.reader,
+    },
+    move ? source.id : undefined
+  )
+})
+
+// A stopped copy starts with a fresh local secret and no grant. On a move
+// the old writer's revocation is a durable barrier, including during undo.
+// No provider objects are copied. Replaying this step is safe.
+export const transferAppStorage = Effect.fn("AppDestinations.transfer")(
+  function* (from: AppSide, to: AppSide) {
+    const db = yield* Database
+    const storage = databaseTable("app_storage"),
+      apps = databaseTable("app"),
+      retired = databaseTable("storage_retired")
+    const result = yield* db.transaction("app_storage_transfer", (tx) =>
+      Effect.gen(function* () {
+        const [pair] = yield* tx.queryRows<
+          RowDataPacket & {
+            resource: string
+            writer_id: string | null
+            reader: number
+            active: number
+            pending: string | null
+          }
+        >(
+          `SELECT s.resource,s.writer_id,a.gateway_read_only AS reader,a.gateway_active AS active,t.relay_id AS pending
+      FROM ${apps} a JOIN ${apps} b ON b.gateway_allocation_id=a.gateway_allocation_id AND b.gateway_read_only=a.gateway_read_only
+      JOIN ${storage} s ON s.id=a.gateway_allocation_id
+      LEFT JOIN ${retired} t ON t.resource=s.resource
+      WHERE a.app_id=? AND a.relay_id=? AND b.app_id=? AND b.relay_id=? FOR UPDATE`,
+          [from.id, from.relayId, to.id, to.relayId]
+        )
+        if (!pair) return false
+        if (!pair.active) return true
+        if (!pair.reader && pair.writer_id !== from.id)
+          return yield* storageUnavailable()
+        yield* advanceStorage(tx, from.relayId)
+        if (!pair.reader) {
+          if (pair.pending) {
+            // Undo before the original revocation was acknowledged. The
+            // staged writer has never received a grant, so nothing to revoke.
+            if (pair.pending !== to.relayId) return yield* storageUnavailable()
+            yield* tx.execute(`DELETE FROM ${retired} WHERE resource=?`, [
+              pair.resource,
+            ])
+          } else {
+            yield* tx.execute(
+              `INSERT INTO ${retired} (resource,relay_id,revision)
+          SELECT ?,relay_id,revision FROM ${revisions()} WHERE relay_id=?`,
+              [pair.resource, from.relayId]
+            )
+          }
+          yield* tx.execute(
+            `UPDATE ${storage} SET writer_id=? WHERE resource=?`,
+            [to.id, pair.resource]
+          )
+        }
+        yield* tx.execute(
+          `UPDATE ${apps} SET gateway_active=(app_id=?) WHERE app_id IN (?,?)`,
+          [to.id, from.id, to.id]
+        )
+        yield* advanceStorage(tx, to.relayId)
+        return true
+      })
+    )
+    if (!result) return false
+    yield* syncRelayStorage(from.relayId)
+    yield* syncRelayStorage(to.relayId)
+    return true
+  }
+)

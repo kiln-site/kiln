@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   tags: [monitoring, observability]
 inputs:
-  - { key: log_store, label: Log storage, type: text, destination: s3, gatewayPrefix: loki }
+  - { key: log_store, label: Log storage, type: text, destination: s3, requiresWrite: true }
   - { key: log_days, label: Log retention in days, type: number, min: 1, max: 3650, default: 30 }
 deploy:
   type: compose
