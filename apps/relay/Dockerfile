@@ -77,6 +77,12 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
   && GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/kiln-database-gate .
 
+COPY apps/relay/storage-gate /src/storage-gate
+RUN --mount=type=cache,target=/root/.cache/go-build \
+  cd /src/storage-gate && go test ./... \
+  && GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/kiln-storage-gate .
+
 # The standalone Compose and buildx binaries the Relay runs for app
 # deployments (Compose v5.5.1 and buildx v0.37.2, as docker:29.8.2-cli
 # bundled them), pinned by checksum for each architecture.
@@ -108,6 +114,7 @@ COPY --from=compose /docker-buildx /usr/local/libexec/docker/cli-plugins/docker-
 COPY --from=restic /usr/bin/restic /usr/bin/restic
 COPY --from=syft /syft /usr/local/bin/syft
 COPY --from=healthcheck /out/kiln-relay-healthcheck /usr/local/bin/kiln-relay-healthcheck
+COPY --from=database-gate /out/kiln-storage-gate /usr/local/bin/kiln-storage-gate
 COPY --from=database-gate /out/kiln-database-gate /usr/local/bin/kiln-database-gate
 
 # The Relay on Node, which Relays ran before the AOT image. Build it with
