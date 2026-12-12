@@ -273,6 +273,12 @@ Hearth with its reason. Files are a game server's and an App's; a database
 has none to browse. Ports are a game server's and an App's. A game server's
 Brick and startup and its console are a game server's alone.
 
+If several of your GitHub sources can read repositories, run
+`kiln sources list` and pick the account that has access to the repository.
+Check with `kiln sources repos <source-id>`, then pass that ID with
+`--source <source-id>` to `kiln apps create`. With one usable GitHub
+source of your own, you can leave out `--source`.
+
 `kiln servers create`, `kiln apps create` and `kiln databases create` make
 an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
 can create from and the variables each takes, which `--variable` sets. An
@@ -290,12 +296,6 @@ for, whose Kiln file's routes couldn't be saved, or that couldn't be put in
 a group is still made: the command exits 0 and warns on stderr, and
 `--json` answers `sourceError`, `deployError`, `routeError` and
 `groupError`.
-
-If several of your GitHub sources can read repositories, run
-`kiln sources list` and pick the account that has access to the repository.
-Check with `kiln sources repos <source-id>`, then pass that ID with
-`--source <source-id>` to `kiln apps create`. With one usable GitHub
-source of your own, you can leave out `--source`.
 
 A variable's value is written as it is, `port=80` or `debug=true`: Hearth
 reads it as the Brick's input holds it. `kiln app auto-deploy <id> on|off`

@@ -309,8 +309,8 @@ export const createApp = Command.make(
     },
     {
       command:
-        "kiln apps create <relay-id> dockerfile --name api --repo owner/api --branch main",
-      description: "A Dockerfile from a GitHub repository",
+        "kiln apps create <relay-id> dockerfile --name api --repo owner/api --source <source-id> --branch main",
+      description: "A Dockerfile from a selected GitHub source",
     },
     {
       command:
@@ -319,9 +319,8 @@ export const createApp = Command.make(
     },
     {
       command:
-        "kiln apps create <relay-id> --name site --repo owner/site --source <source-id> --kiln-file follow",
-      description:
-        "Choose a GitHub source and follow the repository's Kiln file",
+        "kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow",
+      description: "From the Kiln file in a repository, following it",
     },
     {
       command:

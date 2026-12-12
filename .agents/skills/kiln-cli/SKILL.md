@@ -698,6 +698,10 @@ it doesn't declare or a required one left out. A Brick that builds a file (`dock
 - `--file <path>` sends a local Compose file or Dockerfile, at most 400,000
   characters, or standard input with `-`, saved as the App's own.
 
+With several usable GitHub sources, choose the ID from `kiln sources list`
+and check the repository with `kiln sources repos <source-id>`. With just
+one usable source of your own, you can omit `--source`.
+
 `--repo` and `--file` exclude each other, as `--database` and
 `--new-database` do, and `--source`, `--branch`, `--path` and
 `--no-auto-deploy` need `--repo`; each is refused (exit 2) before anything
@@ -717,10 +721,6 @@ kiln apps create <relay-id> --name site --repo owner/site --kiln-file init \
 kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow \
   --kiln-database main=<database-id> --no-group
 ```
-
-With several usable GitHub sources, choose the ID from `kiln sources list`
-and check the repository with `kiln sources repos <source-id>`. With just
-one usable source of your own, you can omit `--source`.
 
 `--kiln-file follow` reads the file again at every commit the App deploys,
 and what it sets stays the file's; `init` reads it once to set the App up,
