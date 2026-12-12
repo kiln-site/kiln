@@ -1,0 +1,41 @@
+format: kiln.brick/v2
+kind: app
+metadata:
+  id: otel-collector
+  name: OpenTelemetry Collector
+  revision: 1
+  summary: Receive bearer-authenticated OTLP over HTTP and forward logs, traces and metrics to private backends.
+  author: Kiln
+  tags: [monitoring, observability]
+inputs:
+  - key: loki_host
+    label: Loki host
+    help: Private DNS name or IPv4 address reachable from the collector on 3100.
+    type: text
+    pattern: "^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$"
+  - key: tempo_host
+    label: Tempo host
+    help: Private DNS name or IPv4 address reachable from the collector on 3200 and 4318.
+    type: text
+    pattern: "^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$"
+  - key: prometheus_host
+    label: Prometheus host
+    help: Private DNS name or IPv4 address reachable from the collector on 9090.
+    type: text
+    pattern: "^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$"
+  - key: ingest_token
+    type: secret
+    label: OTLP bearer token
+    help: Kiln generates one when blank. Use 16 to 128 letters, digits, hyphens or underscores.
+    generate: true
+    pattern: "^[a-zA-Z0-9_-]{16,128}$"
+deploy:
+  type: compose
+  file: ./otel-collector.kiln.compose.yaml
+  env:
+    LOKI_HOST: "{{ loki_host }}"
+    TEMPO_HOST: "{{ tempo_host }}"
+    PROMETHEUS_HOST: "{{ prometheus_host }}"
+    INGEST_TOKEN: "{{ ingest_token }}"
+  ports:
+    - { name: otlp, service: collector, port: 4318, expose: http }

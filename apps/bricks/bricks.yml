@@ -24,3 +24,8 @@ recipes:
   - bricks/wordpress.yml
   - bricks/beszel.yml
   - bricks/beszel-agent.yml
+  - bricks/loki.yml
+  - bricks/tempo.yml
+  - bricks/prometheus.yml
+  - bricks/otel-collector.yml
+  - bricks/grafana.yml

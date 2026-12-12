@@ -1,0 +1,42 @@
+services:
+  tempo:
+    image: grafana/tempo:2.10.11
+    command: ["-config.file=/etc/tempo.yaml"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:?}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?}
+    volumes: [tempo_data:/var/tempo]
+    configs:
+      - { source: tempo_config, target: /etc/tempo.yaml }
+    restart: unless-stopped
+volumes:
+  tempo_data:
+configs:
+  tempo_config:
+    content: |
+      server:
+        http_listen_port: 3200
+      distributor:
+        receivers:
+          otlp:
+            protocols:
+              http:
+                endpoint: 0.0.0.0:4318
+      ingester:
+        max_block_duration: 30m
+      compactor:
+        compaction:
+          block_retention: ${TRACE_HOURS:-336}h
+      storage:
+        trace:
+          backend: s3
+          wal:
+            path: /var/tempo/wal
+          s3:
+            bucket: ${S3_BUCKET:?}
+            endpoint: ${S3_ENDPOINT:?}
+            region: ${AWS_REGION:?}
+            forcepathstyle: ${S3_FORCE_PATH_STYLE:-true}
+            insecure: false
+      usage_report:
+        reporting_enabled: false
