@@ -134,6 +134,11 @@
             "type": "string",
             "const": "s3"
           },
+          "gatewayPrefix": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^[A-Za-z0-9_-]+(?:\\/[A-Za-z0-9_-]+)*$"
+          },
           "help": {
             "type": "string",
             "minLength": 1,

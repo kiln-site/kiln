@@ -3,7 +3,7 @@ kind: group
 metadata:
   id: observability
   name: Observability
-  revision: 1
+  revision: 2
   summary: Grafana and PostgreSQL, an authenticated OTLP collector, private Loki and Tempo on object storage, and local Prometheus.
   author: Kiln
   tags: [monitoring, observability]

@@ -1,4 +1,5 @@
-import { isInstanceId } from "./instance-id.js"
+import { gatewayPrefixSchema } from "./brick-recipe.js"
+
 import {
   brickAnswers,
   brickAnswersProblem,
@@ -49,7 +50,7 @@ export type AppBrickDeploy = (
     }
 ) & {
   /** A connection explicitly picked by the installer, resolved only by Hearth. */
-  destination?: { kind: "s3"; id: string }
+  destination?: { kind: "s3"; id: string; prefix: string }
   /**
    * The variables the Brick sets, each with its template filled in. They
    * are how an answer reaches a file the Brick carries: a Compose file
@@ -402,16 +403,19 @@ export function appBrickDeploy(
     )
   const storage = inputs.find((input) => input.key === deploy.destination)
   const id = storage && given[storage.key]
+  const gateway = typeof id === "string" ? gatewaySelection(id) : null
   if (
     deploy.destination &&
-    (!storage?.destination || typeof id !== "string" || !isInstanceId(id))
-  ) {
-    return { problem: "Select an App destination" }
-  }
+    (!storage?.destination ||
+      !gateway ||
+      !gatewayPrefixSchema.safeParse(gateway.prefix).success)
+  )
+    return { problem: "Select an App destination and a valid storage path" }
   const destination =
-    storage?.destination && typeof id === "string"
-      ? { destination: { kind: storage.destination, id } }
+    storage?.destination && gateway
+      ? { destination: { kind: storage.destination, ...gateway } }
       : {}
+
   const environment: Record<string, string> = {}
   for (const [name, template] of Object.entries(deploy.env ?? {})) {
     const value = filled(template)
@@ -463,4 +467,11 @@ export function appBrickDeploy(
       ...web,
     },
   }
+}
+
+// The installation answer carries a reference and the operator's chosen
+// path. The storage provider's credentials never enter a Brick answer.
+export function gatewaySelection(value: string) {
+  const match = /^gateway:([0-9a-f]{12}):(.*)$/u.exec(value)
+  return match && match[1] ? { id: match[1], prefix: match[2] ?? "" } : null
 }

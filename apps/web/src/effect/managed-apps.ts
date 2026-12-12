@@ -1,8 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
 
-import { isSqlError } from "effect/sql/SqlError"
-import { destinationInUseMessage } from "@/lib/app-destination"
+import { checkStoragePath, advanceStorage } from "./storage-paths"
 import type { AppConfig } from "@workspace/contracts"
 import {
   APP_SERVICE,
@@ -70,6 +69,7 @@ interface AppBrickRow extends RowDataPacket {
 
 interface AppConfigRow extends AppRow {
   holds_destination?: number
+  gateway_storage_id?: string | null
   /** Only where it was asked for. */
   brick_ciphertext?: string | null
   config_ciphertext: string
@@ -256,6 +256,7 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
   function* (input: {
     appId: string
     destinationResource?: string | undefined
+    gatewayGrant?: { storageId: string; secret: string } | undefined
     peers?: string[] | undefined
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord
@@ -312,41 +313,47 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
             input.appId,
             input.subject
           ).pipe(Effect.catchCause(() => Effect.void))
-    yield* database
-      .execute(
-        "app_create",
-        `INSERT INTO ${databaseTable("app")}
+    const insert = database.execute(
+      "app_create",
+      `INSERT INTO ${databaseTable("app")}
       (app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-       kiln_file, destination_resource, created_by, owner_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          input.appId,
-          input.relayId,
-          input.name,
-          ciphertext,
-          input.brick ? yield* encryptBrick(input.brick) : null,
-          kilnFile,
-          input.destinationResource ?? null,
-          input.createdBy,
-          input.createdBy,
-          now,
-          now,
-        ]
-      )
-      .pipe(
-        Effect.tapError(() => unkept),
-        Effect.mapError((error) => {
-          // A concurrent install may have claimed the same bucket after
-          // preflight. MySQL can qualify the index with its table name.
-          const { cause } = error
-          return input.destinationResource &&
-            isSqlError(cause) &&
-            cause.reason._tag === "UniqueViolation" &&
-            cause.reason.constraint.split(".").at(-1) === "destination_resource"
-            ? new StateConflictError({ message: destinationInUseMessage })
-            : error
-        })
-      )
+       kiln_file, destination_resource, gateway_storage_id,gateway_secret, created_by, owner_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.appId,
+        input.relayId,
+        input.name,
+        ciphertext,
+        input.brick ? yield* encryptBrick(input.brick) : null,
+        kilnFile,
+        input.destinationResource ?? null,
+        input.gatewayGrant?.storageId ?? null,
+        input.gatewayGrant?.secret ?? null,
+        input.createdBy,
+        input.createdBy,
+        now,
+        now,
+      ]
+    )
+    const path = input.destinationResource
+    const create = path
+      ? database.transaction("app_storage_claim", (tx) =>
+          checkStoragePath(
+            tx,
+            path,
+            "app",
+            input.gatewayGrant && {
+              storageId: input.gatewayGrant.storageId,
+              owner: input.createdBy,
+              relayId: input.relayId,
+            }
+          ).pipe(
+            Effect.andThen(insert),
+            Effect.andThen(advanceStorage(tx, input.relayId))
+          )
+        )
+      : insert
+    yield* create.pipe(Effect.tapError(() => unkept))
   }
 )
 
@@ -358,7 +365,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   const rows = yield* database.queryRows<AppConfigRow>(
     "app_config",
     `SELECT app_id, relay_id, name, config_ciphertext, brick_ciphertext,
-            kiln_file, destination_resource IS NOT NULL AS holds_destination, created_by, created_at
+            kiln_file, gateway_storage_id,destination_resource IS NOT NULL AS holds_destination, created_by, created_at
        FROM ${databaseTable("app")}
       WHERE relay_id = ? AND app_id = ?
       LIMIT 1`,
@@ -374,6 +381,7 @@ export const loadAppConfigEffect = Effect.fn("apps.config")(function* (
   return {
     ...toRecord(row),
     ...(peers ? { peers } : {}),
+    ...(row.gateway_storage_id ? { storageGateway: true as const } : {}),
     ...(row.holds_destination ? { holdsDestination: true } : {}),
     brick: yield* decryptBrick(row),
     config,
@@ -904,11 +912,34 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
   appId: string
 ) {
   const database = yield* Database
-  yield* database.execute(
-    "app_delete",
-    `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
-    [relayId, appId]
+  const revoked = yield* database.transaction("app_delete", (tx) =>
+    Effect.gen(function* () {
+      const [row] = yield* tx.queryRows<
+        RowDataPacket & { destination_resource: string | null }
+      >(
+        `SELECT destination_resource FROM ${databaseTable("app")} WHERE relay_id=? AND app_id=? AND gateway_storage_id IS NOT NULL FOR UPDATE`,
+        [relayId, appId]
+      )
+      if (row?.destination_resource) {
+        yield* advanceStorage(tx, relayId)
+        yield* tx.execute(
+          `INSERT INTO ${databaseTable("storage_retired")} (resource,relay_id,revision) SELECT ?,relay_id,revision FROM ${databaseTable("storage_revision")} WHERE relay_id=?`,
+          [row.destination_resource, relayId]
+        )
+      }
+      yield* tx.execute(
+        `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
+        [relayId, appId]
+      )
+      return !!row
+    })
   )
+  if (revoked) {
+    const { syncRelayStorage } = yield* Effect.promise(
+      () => import("./app-destinations")
+    )
+    yield* syncRelayStorage(relayId).pipe(Effect.ignore)
+  }
   yield* removeIconsEffect({ kind: "app", relayId, id: appId })
 })
 

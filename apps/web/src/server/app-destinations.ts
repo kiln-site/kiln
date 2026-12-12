@@ -4,15 +4,28 @@ import { z } from "zod"
 import { instanceIdSchema } from "@workspace/contracts"
 import { appDestinationSchema } from "@/lib/app-destination"
 import {
+  changeAppDestination,
+  destinationAccess,
   listAppDestinations,
   addAppDestination,
   forgetAppDestination,
 } from "@/effect/app-destinations"
-import { PermissionDeniedError } from "@/effect/errors"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import type { Database } from "@/effect/database"
+import {
+  PermissionDeniedError,
+  type CredentialError,
+  type DatabaseError,
+  type InvalidRequestError,
+  type BackupStorageError,
+} from "@/effect/errors"
 import { runAppEffect } from "@/effect/runtime"
 import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { promiseEffect } from "@/effect/promise"
-import { hasPlatformPermission } from "@/lib/access-control"
+import {
+  hasPlatformPermission,
+  requireRelayPermissionEffect,
+} from "@/lib/access-control"
 import { exclusive } from "@/operations/lanes"
 import {
   operation,
@@ -30,20 +43,31 @@ export const getAppDestinations = createServerFn({ method: "GET" }).handler(
   }
 )
 
+const authorizeStorage = Effect.fnUntraced(function* (
+  person: AuthenticatedUser,
+  input: { relayId: string; allowPrivateNetwork: boolean }
+) {
+  yield* requireRelayPermissionEffect({
+    user: person,
+    relayId: input.relayId,
+    permission: "app.manage",
+  })
+  if (
+    input.allowPrivateNetwork &&
+    !hasPlatformPermission(person, "platform.backups.manage-storage")
+  )
+    return yield* new PermissionDeniedError({
+      message: "Private network access requires storage management permission",
+    })
+})
+
 const createDestination = operation<z.infer<typeof appDestinationSchema>>()({
   name: "appDestination.create",
   doing: "Verifying an App destination",
   authorize: ({ user, input }) =>
     Effect.gen(function* () {
       const person = yield* signedIn(user)
-      if (
-        input.allowPrivateNetwork &&
-        !hasPlatformPermission(person, "platform.backups.manage-storage")
-      )
-        return yield* new PermissionDeniedError({
-          message:
-            "Private network access requires storage management permission",
-        })
+      yield* authorizeStorage(person, input)
       return {
         owner: person.id,
         id: yield* promiseEffect(() => reserveInstanceId("destination")),
@@ -63,6 +87,8 @@ export const createAppDestination = createServerFn({ method: "POST" })
     })
   )
 
+// Owners may erase an unused saved key even after losing Relay access.
+// The transaction refuses to remove any connection an App still holds.
 const forgetDestination = operation<{ id: string }>()({
   name: "appDestination.forget",
   doing: "Forgetting an App destination",
@@ -75,6 +101,47 @@ export const deleteAppDestination = createServerFn({ method: "POST" })
   .validator(z.strictObject({ id: instanceIdSchema }))
   .handler(async ({ data }) =>
     runOperationPromise(forgetDestination, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+
+const changeSchema = z.strictObject({
+  id: instanceIdSchema,
+  change: z.union([
+    z.strictObject({ enabled: z.boolean() }),
+    appDestinationSchema.pick({ accessKeyId: true, secretAccessKey: true }),
+  ]),
+})
+const changeDestination = operation<z.infer<typeof changeSchema>>()<
+  { synced: boolean },
+  | CredentialError
+  | DatabaseError
+  | InvalidRequestError
+  | PermissionDeniedError
+  | BackupStorageError,
+  Database,
+  AuthenticatedUser
+>({
+  name: "appDestination.change",
+  doing: "Updating App storage access",
+  authorize: ({ user, input }) =>
+    Effect.gen(function* () {
+      const person = yield* signedIn(user)
+      yield* authorizeStorage(
+        person,
+        yield* destinationAccess(person.id, input.id)
+      )
+      return person
+    }),
+  locks: ({ context }) => [exclusive(`app-destinations:${context.id}`)],
+  run: ({ context, input }) =>
+    changeAppDestination(context.id, input.id, input.change),
+  audit: ({ input }) => ({ id: input.id, kind: "app-destination" }),
+})
+export const updateAppDestination = createServerFn({ method: "POST" })
+  .validator(changeSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(changeDestination, data, {
       user: await requireEligibleResourceUser(),
     })
   )

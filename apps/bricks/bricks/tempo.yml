@@ -3,12 +3,12 @@ kind: app
 metadata:
   id: tempo
   name: Tempo
-  revision: 1
-  summary: Search traces held in a dedicated S3-compatible bucket. The write-ahead log stays local.
+  revision: 2
+  summary: Search traces held in an S3-compatible bucket or prefix. The write-ahead log stays local.
   author: Kiln
   tags: [monitoring, observability]
 inputs:
-  - { key: trace_store, label: Trace storage, type: text, destination: s3 }
+  - { key: trace_store, label: Trace storage, type: text, destination: s3, gatewayPrefix: tempo }
   - { key: trace_hours, label: Trace retention in hours, type: number, min: 1, max: 87600, default: 336 }
 deploy:
   type: compose

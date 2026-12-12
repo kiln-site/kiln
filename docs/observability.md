@@ -8,33 +8,40 @@ outage affects both ingestion and queries. Monitor the node separately.
 
 ## Before installing
 
-1. Create two empty, private S3-compatible buckets, one for logs and one for
-   traces. Give each its own application key, restricted to that bucket, with
-   permission to list, read, write and delete objects, including multipart
-   uploads. Use a region close to the Relay. For Backblaze B2 use the
-   bucket's S3 endpoint, for example `https://s3.us-west-004.backblazeb2.com`,
-   region `us-west-004`, path-style requests, the application key ID as the
-   access key ID and the application key as the secret. Enable default
-   bucket encryption before the first write. For these two dedicated B2
-   buckets, set [Lifecycle Rules](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules)
-   to **Keep only the last version of the file** so hidden versions expire.
-   Apply this only to new telemetry buckets. Leave live object expiry to
-   each service. Deleting live objects by age can leave unreadable indexes.
-2. In **Backups → Destinations → App destinations**, add both connections.
-   The page requires App read access on an App or Relay, backup read
-   access, or administrator access. A saved backup destination can supply the endpoint, region and addressing
-   style. Keep its bucket and key dedicated to backups. Verification writes,
-   checks and removes a probe from Hearth. The Relay also needs HTTPS access.
-   Only a storage administrator can allow verification on a private network.
-3. Choose the Relay, both connections, retention and the Prometheus size
-   limit. Budget local space for its WAL and compaction above that limit,
+1. Choose an empty folder in a private S3-compatible bucket near the Relay.
+   For example, keep backups under `kiln/backups/` and give a **new** B2
+   application key access only to `kiln/observability/`. Include the final
+   slash in the provider's key restriction. Allow listing, reading, writing,
+   deleting and multipart uploads there. A backup destination using the
+   whole bucket rules out sharing it. Never change the path of an existing
+   backup repository to make room.
+2. In **Backups → Destinations → App destinations**, choose **Add App
+   destination**. Select the trusted Relay and enter the bucket, App folder
+   (`kiln/observability`, without a trailing slash), application key ID
+   and application key. An existing backup can supply endpoint, region and
+   addressing style only. For B2, use the bucket's HTTPS S3 endpoint, its
+   region and path-style requests. Hearth writes, checks and removes a probe.
+   Private network access requires storage management permission. Both
+   Hearth and the Relay need HTTPS access to the provider.
+3. Check encryption, replication and retention before sharing a bucket.
+   [Object Lock](https://www.backblaze.com/docs/cloud-storage-object-lock)
+   with default retention can prevent compaction from reclaiming space.
+   Review [lifecycle rules](https://www.backblaze.com/docs/cloud-storage-lifecycle-rules)
+   covering the whole bucket, including expiry of hidden versions. Use a
+   separate bucket if the backup policy conflicts with telemetry. Keep
+   backup protections intact. Deleting live telemetry by age can leave
+   unreadable indexes.
+   In **Add App → Observability**, choose that Relay and select the App
+   destination once. Check the proposed `loki` and `tempo` subfolders.
+   Choose retention and the Prometheus size limit. Budget local space for
+   its WAL and compaction above that limit,
    Loki's WAL, indexes and cache, Tempo's WAL, PostgreSQL and Grafana.
    Reserve headroom and alert on disk usage. Defaults are 30 days for logs,
    336 hours for traces and 30 days or 10 GB for Prometheus.
 4. Confirm every deployment succeeded. If creation stops partway, inspect
    the existing group before retrying. Its members and their data survive.
-   Repair those members in place or choose fresh buckets for a new group.
-   Never run a second Loki or Tempo compactor against the same bucket.
+   Repair those members in place or choose fresh folders for a new group.
+   Never run a second Loki or Tempo compactor against the same folder.
    The collector waits for all three backends at startup. After the first
    successful check, monitor each backend separately. When
    cold image pulls exceed its startup window, deploy the collector again
@@ -57,7 +64,7 @@ outage affects both ingestion and queries. Monitor the node separately.
 - Check for HTTP 401 on an unauthenticated POST to `/v1/logs`. Send a
   tagged test for each of `/v1/logs`, `/v1/traces` and `/v1/metrics`
   through the authenticated route. Check the records in Grafana Explore,
-  then verify new objects in both buckets and repeat after a restart.
+  then verify new objects under both prefixes and repeat after a restart.
   A successful OTLP response alone only proves the collector accepted it.
 - The Kiln folder covers adoption, usage, reliability, infrastructure and
   observability health. Installation counts are reporting IDs seen in the
@@ -69,21 +76,69 @@ outage affects both ingestion and queries. Monitor the node separately.
 
 ## Ownership and standalone Apps
 
-Only the owner selects a saved App destination. Installation copies its
-credentials to that App's encrypted environment. Trust the Brick, Relay and
-everyone who can inspect or change that App. Forgetting a saved connection
-leaves deployed copies intact. For rotation, change the App variables,
-redeploy, verify reads and writes, then revoke the old key and replace the
-saved connection. Do the same for the collector and all its senders when
-rotating the bearer token. Group deletion leaves the remote buckets intact.
+Only the owner selects a saved connection. Hearth binds a separate local
+key to each App at install. Loki and Tempo each see a path-style S3 endpoint
+at `http://kilnstorage:9000`, region `us-east-1` and bucket `kiln-data`.
+The Relay runs one private gateway with no published ports. It authenticates
+each request, restricts it to the assigned folder and signs the upstream
+HTTPS request. The B2 key never enters an App environment. Anyone who can
+read an App's variables can use its **local** key from a reachable network.
+Trust the Relay, the Docker host and anyone who can deploy arbitrary Compose
+files, mount host files or run privileged containers. The private hop uses
+HTTP. Treat folder names as visible to Apps, since listing tokens may
+encode them.
 
-Hearth reserves the endpoint and bucket for one App until that App is
-deleted. Detaching the Brick, forgetting a key or stopping the App keeps
-the reservation. Install a fresh App with a different bucket to duplicate
-or move it. The check covers this panel's saved destinations only. Endpoint
-aliases, manual edits to bucket variables and other panels can bypass it.
-Removing a Relay releases its reservations. Confirm its old containers
-are offline and cannot restart before reusing any bucket.
+Hearth owns assignments and sends a versioned replacement to each Relay.
+The Relay stores an authenticated encrypted copy and a separate local key.
+Protect both in node backups. They allow the gateway to keep working after
+a restart without Hearth. No request needs a round trip to the panel.
+Restore `storage.key` and `storage-gate/state` together. If the key is
+missing, the Relay refuses to overwrite the encrypted grants. Restore the
+matching key and restart the gateway before reconciling with Hearth.
+
+A temporary disconnect preserves grants. Revoking a Hearth link schedules
+their removal. The confirmation means the Relay saved the revocation.
+Gateway cleanup runs separately and needs the Relay running. It checks
+for CLI revocations and retries interrupted cleanup every five seconds.
+When replacing a link, Hearth revokes the previous link and resends the
+grants. Storage can pause briefly during the handoff. If the join reports
+it could not confirm removal, retry the join. Check that the destination
+is no longer pending and verify reads and writes.
+If an App network was removed manually and a deploy recreated it, deploy
+again to reconnect the gateway.
+
+New deployments and changes need Hearth. **Pause** revokes all local keys
+for the destination once applied. **Resume** restores them. **Rotate key**
+verifies the replacement, then updates the gateway without redeploying Apps.
+Wait for the pending indicator to clear, verify reads and writes, then revoke
+the old provider key. For immediate emergency revocation while disconnected,
+disable the provider key directly. In-flight operations may still finish.
+
+Restoring Hearth restores its assignments, including previously active
+keys. Before reconnecting a restored panel, revoke any obsolete keys at
+the provider. Hearth reconciles its restored assignments even when the
+Relay has seen a newer revision.
+
+The gateway implements the S3 operations used by these Loki and Tempo
+versions. It supports object reads, writes, deletes, listings, copies
+within one App folder, signed upload chunks and multipart uploads.
+Conditional operations, versioned
+reads, tag updates and batch deletes are unsupported. Test upgrades with
+synthetic writes, pagination, range reads, compaction and deletes before
+adopting new images. Updating the Relay image restarts the gateway. Check
+for retried requests and unfinished multipart uploads afterward.
+
+Hearth reserves each path, including ancestors and descendants, while an
+App exists. Stopping it, pausing access or detaching the Brick preserves
+that reservation. Deleting it leaves remote data intact. Hearth waits for
+the Relay to acknowledge revocation before releasing the path. A saved
+destination in use cannot be forgotten. Endpoint aliases, other panels and
+manual installs can bypass the checks. Before removing a Relay, revoke its
+provider keys and ensure its old containers cannot restart. Wait for
+pending deletions to finish first. Removing the Relay before it acknowledges
+them can leave those paths reserved indefinitely. Direct-key
+destinations from the previous release require a new connection and a fresh
+installation. Retire any previously copied keys at the provider.
 
 Each service also installs separately. Loki and Tempo take a destination
 of kind `s3`. Other destination types, such as file transfer services, need
@@ -113,7 +168,7 @@ Proceed only when the projected disk relief, latency and cost are acceptable.
    database state and free disk space. Take restorable backups of the
    old configuration, Grafana database and persistent volumes. Avoid
    making another full copy on a nearly full disk.
-2. Deploy into fresh buckets and a separate PostgreSQL database. Verify
+2. Deploy into fresh folders and a separate PostgreSQL database. Verify
    the synthetic checks above. Recreate required Grafana users, service
    accounts, alerts and custom dashboards. Test permissions and token
    consumers before moving the Grafana hostname.

@@ -2126,6 +2126,10 @@ function selectBackupRelays(
 
 export const BackupDestinationsPage = React.memo(
   function BackupDestinationsPage() {
+    const { data: relays } = useSuspenseQuery({
+      ...relaySnapshotQueryOptions(),
+      select: selectBackupRelays,
+    })
     const { data: storage } = useSuspenseQuery(backupStorageQueryOptions())
     const { data: capabilities } = useSuspenseQuery(
       accessCapabilitiesQueryOptions()
@@ -2280,6 +2284,7 @@ export const BackupDestinationsPage = React.memo(
         </section>
         {!editor && (
           <AppDestinations
+            relays={relays}
             sources={storage}
             privateNetwork={capabilities.canManageBackupStorage}
           />
@@ -2675,14 +2680,12 @@ function restoreDestinations(
         target.id !== backup.targetId &&
         (target.relayId === backup.relayId || inBucket)
     )
-    .map(
-      ({ id, name, relayId, relayName }): RestoreDestination => ({
-        id,
-        name,
-        relayId,
-        ...(relayId === backup.relayId ? {} : { relayName }),
-      })
-    )
+    .map(({ id, name, relayId, relayName }): RestoreDestination => ({
+      id,
+      name,
+      relayId,
+      ...(relayId === backup.relayId ? {} : { relayName }),
+    }))
     .sort(
       (left, right) =>
         Number(left.relayName !== undefined) -

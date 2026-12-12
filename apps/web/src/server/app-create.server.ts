@@ -413,7 +413,10 @@ async function createAppHandler(
         appDestinationConnection(
           user.id,
           deploys.destination.id,
-          deploys.destination.kind
+          deploys.destination.kind,
+          relay.id,
+          id,
+          deploys.destination.prefix
         )
       )
     : undefined
@@ -446,6 +449,7 @@ async function createAppHandler(
   const made = await provisionApp(caller, relay, {
     brick: follows,
     destinationResource: destination?.resource,
+    gatewayGrant: destination?.grant,
     databaseIds: databaseId === null ? [] : [databaseId],
     deploys,
     environment,
@@ -481,6 +485,7 @@ export async function provisionApp(
     /** The Brick it follows, when it follows one. */
     brick?: AppBrickRecord | undefined
     destinationResource?: string | undefined
+    gatewayGrant?: { storageId: string; secret: string } | undefined
     peers?: string[] | undefined
     /** Databases on its Relay it starts connected to. */
     databaseIds: ReadonlyArray<string>
@@ -499,6 +504,7 @@ export async function provisionApp(
   return provisionConfiguredApp(caller, relay, {
     brick: app.brick,
     destinationResource: app.destinationResource,
+    gatewayGrant: app.gatewayGrant,
     peers: app.peers,
     databaseIds: app.databaseIds,
     deploys: {
@@ -545,6 +551,7 @@ export async function provisionConfiguredApp(
   app: {
     brick?: AppBrickRecord | undefined
     destinationResource?: string | undefined
+    gatewayGrant?: { storageId: string; secret: string } | undefined
     peers?: string[] | undefined
     databaseIds: ReadonlyArray<string>
     deploys: NonNullable<AppRecordInput["deploys"]>
@@ -588,6 +595,7 @@ export async function provisionConfiguredApp(
     createAppRecordEffect({
       appId: id,
       destinationResource: app.destinationResource,
+      gatewayGrant: app.gatewayGrant,
       peers: app.peers,
       ...(app.brick ? { brick: app.brick } : {}),
       ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),

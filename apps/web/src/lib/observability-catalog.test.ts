@@ -33,7 +33,10 @@ it("keeps each credential in its intended service when installing the official o
   let serial = 0
   const answers = brickInstallAnswers(
     group,
-    { log_store: "111111111111", trace_store: "222222222222" },
+    {
+      log_store: "gateway:111111111111:loki",
+      trace_store: "gateway:111111111111:tempo",
+    },
     () => `unique_secret_value_${++serial}`
   )
   const made = groupBrickInstall(group, answers)
@@ -54,14 +57,22 @@ it("keeps each credential in its intended service when installing the official o
     apps.map((app) => {
       const installed = connectedGroupApp(app, apps, ids, { database }, answers)
       if ("problem" in installed) throw new Error(installed.problem)
-      return [app.key, { ...installed, destination: app.destination?.id }]
+      return [app.key, { ...installed, destination: app.destination }]
     })
   )
   expect(bound.collector?.environment.LOKI_HOST).toBe(
     `loki.app-${ids.get("loki")}`
   )
-  expect(bound.loki?.destination).toBe(answers.log_store)
-  expect(bound.tempo?.destination).toBe(answers.trace_store)
+  expect(bound.loki?.destination).toEqual({
+    id: "111111111111",
+    kind: "s3",
+    prefix: "loki",
+  })
+  expect(bound.tempo?.destination).toEqual({
+    id: "111111111111",
+    kind: "s3",
+    prefix: "tempo",
+  })
   expect(bound.grafana?.environment.GF_DATABASE_PASSWORD).toBe(
     database.password
   )

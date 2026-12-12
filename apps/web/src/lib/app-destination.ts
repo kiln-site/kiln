@@ -3,10 +3,12 @@ import {
   resticS3BucketSchema,
   resticS3RegionSchema,
   appEnvironmentHolds,
+  storagePathSchema,
+  instanceIdSchema,
 } from "@workspace/contracts"
 
 export const destinationInUseMessage =
-  "An App already uses this bucket. Choose a separate bucket or remove the existing App first."
+  "This storage path overlaps an existing App or backup destination. Choose a separate prefix or bucket."
 
 const key = z.string().min(1).max(2048).refine(appEnvironmentHolds)
 
@@ -14,6 +16,8 @@ const key = z.string().min(1).max(2048).refine(appEnvironmentHolds)
 // can issue an App environment. Backup credentials never enter this registry.
 export const appDestinationSchema = z.strictObject({
   kind: z.literal("s3"),
+  relayId: instanceIdSchema,
+  objectPrefix: storagePathSchema.max(190),
   name: z.string().trim().min(1).max(100),
   endpoint: z.string().trim().min(1).max(2048),
   bucket: resticS3BucketSchema,
