@@ -146,7 +146,7 @@ const kindPresentation: Record<
   tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
-  variable: { Icon: Variable, label: "Saved value", plural: "saved values" },
+  variable: { Icon: Variable, label: "Variable", plural: "variables" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
 }
 

@@ -2,7 +2,11 @@ import { Variable, UserRound } from "lucide-react"
 import { showToast } from "@workspace/ui/components/sonner"
 import { InstanceCard } from "@/components/instance-card"
 import { PickerCard } from "@/components/instance-picker-field"
-import { GroupKindIcon, RelayKindIcon } from "@/components/instance-kind-icon"
+import {
+  AppKindIcon,
+  GroupKindIcon,
+  RelayKindIcon,
+} from "@/components/instance-kind-icon"
 import type { AnyPickerItem } from "@/lib/instance-picker-filters"
 import { fieldLabels, type ValueSource } from "@/lib/shared-values"
 import { getValueLibrary } from "@/server/shared-values"
@@ -25,14 +29,11 @@ export function fail(error: unknown) {
   })
 }
 export function saved(source: ValueSource) {
-  return (
-    source.kind === "personal" ||
-    source.kind === "relay" ||
-    source.kind === "group"
-  )
+  return source.scope !== undefined
 }
 export function sourceIdentity(s: ValueSource): AnyPickerItem["identity"] {
   if (
+    !s.scope &&
     s.relayId &&
     (s.kind === "node" ||
       s.kind === "app" ||
@@ -90,11 +91,13 @@ export function sourceItem(source: ValueSource) {
 export const none = new Set<string>()
 export function ScopeCard({ scope }: { scope: Scope }) {
   const Icon =
-    scope.kind === "group"
-      ? GroupKindIcon
-      : scope.kind === "relay"
-        ? RelayKindIcon
-        : UserRound
+    scope.kind === "app"
+      ? AppKindIcon
+      : scope.kind === "group"
+        ? GroupKindIcon
+        : scope.kind === "relay"
+          ? RelayKindIcon
+          : UserRound
   return (
     <PickerCard
       icon={<Icon className="size-4" />}
@@ -103,7 +106,13 @@ export function ScopeCard({ scope }: { scope: Scope }) {
       meta={
         scope.kind === "personal"
           ? "Only you · Paste only"
-          : (scope.kind === "relay" ? "Relay" : "Group") + " · " + scope.id
+          : (scope.kind === "relay"
+              ? "Relay"
+              : scope.kind === "app"
+                ? "App"
+                : "Group") +
+            " · " +
+            scope.id
       }
     />
   )

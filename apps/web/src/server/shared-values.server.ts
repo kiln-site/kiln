@@ -69,7 +69,7 @@ export const changeLink = resourceOperation({
   kind: "app",
   id: (input: z.infer<typeof linkChange>) => input.appId,
   name: "app.variable.link",
-  doing: "Changing a linked variable",
+  doing: "Changing an environment variable",
   permission: () => "app.manage",
   lock: { part: "config" },
   alsoLocks: (input) =>
@@ -83,12 +83,21 @@ export const changeLink = resourceOperation({
         const db = yield* Database
         const table = databaseTable("value_link")
         if (!source) {
+          const scoped = yield* db.queryRows(
+            "app_variable",
+            `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE scope_kind='app' AND scope_id=? AND name=?`,
+            [appId, name]
+          )
+          if (scoped.length)
+            return yield* new StateConflictError({
+              message: "Delete this App variable in Variables.",
+            })
           if (
             app.kilnFile?.environment.includes(name) ||
             app.brick?.environment.includes(name)
           )
             return yield* new StateConflictError({
-              message: "This link is managed by the App’s recipe.",
+              message: "The App’s recipe manages this variable.",
             })
           yield* db.execute(
             "unlink",
@@ -132,7 +141,7 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
       () => import("@/server/kiln-file-apply.server")
     )
     const person = yield* promiseEffect(() =>
-      owner(relayId, appId, "linked variables")
+      owner(relayId, appId, "environment variables")
     )
     yield* requireRelayPermissionEffect({
       user: person,
@@ -149,12 +158,12 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
       const value = yield* (
         link.installed || !catalog
           ? connectedField(person, relayId, ref, connections)
-          : readValue(catalog, ref, connections, relayId)
+          : readValue(catalog, ref, connections, relayId, appId)
       ).pipe(
         Effect.mapError(
           () =>
             new InvalidRequestError({
-              message: `The App owner cannot read the source for ${link.name}. Check its link and permissions.`,
+              message: `The App owner cannot read the source for ${link.name}. Check the source and its permissions.`,
             })
         )
       )

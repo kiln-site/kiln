@@ -388,7 +388,9 @@ export function AppCodeDialog({
                     ? app
                     : { id: appFileRootId(app.id), relayId: app.relayId }
                 }
-                environment={document === appDocuments.environment}
+                environment={
+                  document === appDocuments.environment ? draft : undefined
+                }
                 editorRef={editorRef}
               />
             ) : null

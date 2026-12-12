@@ -1,47 +1,50 @@
 # Shared variables
 
-Open **Kiln → Info → Variables** to find a value. A source can be a saved
-variable or a field Kiln already knows about, such as a database login, a
-game server's address or an App's URL. Check the source name, group, Relay
-and ID before choosing the field. Kiln keeps links by ID. Renaming a source
-keeps the link, and creating another source with the old name won't repair
-a missing link.
+Open **Kiln → Info → Variables**. Select a source name to visit its page,
+or choose **Variables** on its row to view the fields. Use the eye to
+reveal one value and the copy button to copy it. Database credentials,
+game server addresses and App URLs come from the instances themselves.
 
-Use **Add saved value** to store a setting or secret of your own. Choose
-a name, a scope and a value. Kiln already supplies instance fields such as
-database logins.
+Choose **Add Variable** to store a setting or secret of your own. Select
+an App as the scope to give it that environment variable on every deploy.
+For example, add `API_KEY` to **Stats** and deploy Stats. You can change
+or delete it in **Variables** on the Stats row.
 
-## Give an App a value
+## Give an App a value from another source
 
-In the App's **Environment**, open **Variables → Link**, select a source and
-field, and give it a local environment name like `STATS_PASSWORD`. If
-connecting to a database, check the private network in the picker too.
-Network access and a login are separate. Linking a field doesn't connect
-the network.
+In **Environment → Variables**, choose how the App should get the value.
 
-Choose **Linked** to inspect or remove links. **Paste** inserts the current
-value at the cursor as ordinary text.
+- **Paste once** writes plain text at the cursor. Save the file to keep it.
+  Later changes to the source won't change this copy.
+- **Every deploy** lists the environment variables Kiln supplies at deploy
+  time. Choose **Add from variable or instance**, then a source such as
+  **Pinewood MySQL** and a field such as **Password**. Set the name the
+  App expects, like `STATS_PASSWORD`, and choose **Add**. Kiln saves that
+  choice immediately. The password stays out of the file.
 
-Links save immediately. Deploy to apply a new or changed value. A restart
-alone doesn't refresh the environment. On each deployment Hearth checks
-the App owner's access to the linked sources. A missing source or lost
-access stops the deployment. Anyone who can change the code the App runs
-can use its environment. Link only what you trust that code to read.
+Check the private network in the picker too. Choosing a database field
+doesn't connect the App to the network.
 
-A manual link reserves its environment name. Unlink it before assigning
-that name directly. When adding an App from a [Kiln file](kiln-file.md),
-you can also choose saved variables before the first deployment, whether
-you initialize the App or follow the file. These links stay with the App
-when its file changes. The repository can't select other saved variables
-by name.
+Deploy to apply a change. A restart alone doesn't refresh the environment.
+On each deployment, Hearth checks the App owner's access to the source by
+ID. A rename is safe. A missing source or lost access stops the deployment.
+Anyone who can change the code the App runs can use its environment.
 
-New installs that connect a database can create links automatically.
-A whole field such as `DB_PASS: "{{ password }}"` keeps the connection to
-that database. The installed environment still contains a snapshot. The
-link supplies the current value on deployment. Editing an unlocked line
-detaches it. A followed recipe controls its own lines. Composed expressions
-retain the recipe's normal evaluation schedule. Existing plain text values
-are never matched to credentials by looking at their contents.
+Remove a variable under **Every deploy** before setting the same name
+directly in the file. For an App-scoped variable, delete it on the App's
+row in **Kiln → Info → Variables**.
+
+When adding an App from a [Kiln file](kiln-file.md), choose group or Relay
+variables before the first deployment, whether you initialize the App or
+follow the file. These choices stay with the App when its file changes.
+The repository can't select other variables by name.
+
+For installs that connect a database, a whole field like
+`DB_PASS: "{{ password }}"` uses the current password on deployment.
+The installed environment still contains a snapshot. Editing an unlocked
+line replaces that automatic value. A followed recipe controls its own
+lines. Composed expressions retain the recipe's normal evaluation schedule.
+Kiln never matches plain text to credentials by inspecting its contents.
 
 ## Paste a login into a game server
 
@@ -53,12 +56,14 @@ plugin's key names and quoting, then save the file.
 
 This writes plain text. Everyone who can read the file or its backups may
 see the login. After rotating a password, update pasted copies yourself.
-**Used by** lists links to Apps you can manage. It can't list pasted copies.
+**Used by** lists Apps you manage that use these variables at deployment. It can't list pasted copies.
 
 ## Who can use a value
 
 - Personal variables belong to the signed-in person. They can be copied
   or pasted. App deployments can't use them as live sources.
+- App variables are available to people who can manage that App. They
+  belong to that App alone and are deleted with it.
 - Relay variables are available to people who can configure that Relay.
 - Group variables are available to the group's creator while they can
   manage grouping for every member, and to platform administrators.
@@ -66,11 +71,10 @@ see the login. After rotating a password, update pasted copies yourself.
   require read access to their source. A private database connection in the
   picker stays on the same Relay.
 
-A scope controls who can select a value. Links are explicit, with no
-inheritance or name precedence. Unlink saved variables before deleting
-their scope. Deleting a source can leave an App unable to deploy.
+Group and Relay variables are never inherited automatically. Remove them
+from the Apps that use them before deleting their scope.
 
 Hearth encrypts saved variables with its keyring. Browsing returns names
-and field descriptions. Copy and paste read the requested value through
+and field descriptions. Reveal, copy and paste read the requested value through
 an audited operation. Pasting or deploying moves the value beyond Hearth's
 encrypted store.

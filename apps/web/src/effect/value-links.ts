@@ -47,7 +47,7 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
     if (!link.installed) {
       if (next.has(link.name))
         return yield* new StateConflictError({
-          message: `Unlink ${link.name} in Environment before setting it directly.`,
+          message: `Remove ${link.name} from Variables before setting it directly.`,
         })
       continue
     }

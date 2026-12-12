@@ -1,4 +1,6 @@
 import {
+  appEnvironmentVariables,
+  appEnvironmentHolds,
   primaryWebRoute,
   relaySubject,
   brickConnectionTemplateNames,
@@ -18,7 +20,11 @@ import {
 } from "@/effect/errors"
 import { listInstanceGroupsEffect } from "@/effect/instance-groups"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
-import { listAppRecordsEffect } from "@/effect/managed-apps"
+import { appValueLinks } from "@/effect/value-links"
+import {
+  listAppRecordsEffect,
+  loadAppConfigEffect,
+} from "@/effect/managed-apps"
 import { promiseEffect } from "@/effect/promise"
 import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
 import {
@@ -43,6 +49,8 @@ import type {
 import {
   exclusive,
   instanceGroupKey,
+  lockAs,
+  resourceKey,
   relayKey,
   shared,
 } from "@/operations/lanes"
@@ -75,7 +83,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     permission: Parameters<typeof grantsAllowPermission>[1],
     target: Parameters<typeof grantsAllowPermission>[2]
   ) => admin || grantsAllowPermission(grants, permission, target)
-  const scopes: Array<ValueScope & { label: string }> = [
+  const scopes: Array<ValueScope & { label: string; relayId?: string }> = [
     { id: user.id, kind: "personal", label: "Personal" },
   ]
   const sources: ValueSource[] = []
@@ -128,27 +136,6 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     [memberGroups.get(id), relayNames.get(relay) ?? relay]
       .filter(Boolean)
       .join(" · ")
-  const rows = yield* db.queryRows<VariableRow>(
-    "shared_variables",
-    `SELECT id,name,scope_kind,scope_id FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
-    [user.id]
-  )
-  for (const row of rows) {
-    const scope = scopes.find(
-      (s) => s.kind === row.scope_kind && s.id === row.scope_id
-    )
-    if (scope)
-      sources.push({
-        id: row.id,
-        kind: scope.kind,
-        label: row.name,
-        context:
-          scope.kind === "personal"
-            ? "Personal"
-            : `${scope.kind === "relay" ? "Relay" : "Group"} · ${scope.label}`,
-        fields: ["value"],
-      })
-  }
   for (const {
     databaseId: id,
     relayId,
@@ -199,7 +186,10 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   const apps = new Map<string, string>()
   const tunnels = yield* loadPrimaryTunnelNamesEffect("app")
   for (const { appId: id, relayId, name } of yield* listAppRecordsEffect()) {
-    if (can("app.manage", { relayId, appId: id })) apps.set(id, name)
+    if (can("app.manage", { relayId, appId: id })) {
+      apps.set(id, name)
+      scopes.push({ id, kind: "app", relayId, label: name })
+    }
     if (!can("app.read", { relayId, appId: id })) continue
     const address = tunnels.find((t) => t.instanceId === id)?.name
     output.set(id, { id, title: name, ...(address ? { address } : {}) })
@@ -212,6 +202,30 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       fields: ["id", "title", "url", ...(address ? ["address" as const] : [])],
     })
   }
+  const rows = yield* db.queryRows<VariableRow>(
+    "shared_variables",
+    `SELECT id,name,scope_kind,scope_id FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
+    [user.id]
+  )
+  const accessible = new Map(
+    scopes.map((scope) => [scope.kind + "/" + scope.id, scope])
+  )
+  for (const row of rows) {
+    const scope = accessible.get(row.scope_kind + "/" + row.scope_id)
+    if (scope)
+      sources.push({
+        id: row.id,
+        kind: scope.kind,
+        scope: { id: scope.id, kind: scope.kind },
+        relayId: scope.relayId,
+        label: row.name,
+        context:
+          scope.kind === "personal"
+            ? "Personal"
+            : `${scope.kind === "relay" ? "Relay" : scope.kind === "app" ? "App" : "Group"} · ${scope.label}`,
+        fields: ["value"],
+      })
+  }
   return { sources, scopes, apps, output, user }
 })
 
@@ -219,12 +233,18 @@ type Catalog = Effect.Success<ReturnType<typeof valueCatalog>>
 export const requireSource = (
   catalog: Catalog,
   ref: ValueReference,
-  relayId?: string
+  relayId?: string,
+  appId?: string
 ) => {
   const source = catalog.sources.find(
     (s) => s.id === ref.id && s.fields.includes(ref.field)
   )
-  if (!source || (relayId !== undefined && source.kind === "personal"))
+  if (
+    !source ||
+    (relayId !== undefined &&
+      (source.kind === "personal" ||
+        (source.scope?.kind === "app" && source.scope.id !== appId)))
+  )
     return Effect.fail(denied())
   if (relayId && source.kind === "database" && source.relayId !== relayId)
     return Effect.fail(
@@ -264,9 +284,10 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
   catalog: Catalog,
   ref: ValueReference,
   connections: Map<string, GroupConnection>,
-  relayId?: string
+  relayId?: string,
+  appId?: string
 ) {
-  const source = yield* requireSource(catalog, ref, relayId)
+  const source = yield* requireSource(catalog, ref, relayId, appId)
   if (source.kind === "database" && source.relayId) {
     return yield* connectedField(catalog.user, source.relayId, ref, connections)
   }
@@ -317,7 +338,7 @@ export const changeVariable = operation<Change>()<
   { id: string },
   AppError,
   Database,
-  { scope: ValueScope; id: null } | { scope: null; id: string }
+  { scope: Catalog["scopes"][number]; id: string | null }
 >({
   name: "variable.change",
   doing: "Saving a variable",
@@ -325,47 +346,79 @@ export const changeVariable = operation<Change>()<
     Effect.gen(function* () {
       const person = yield* signedIn(user)
       const catalog = yield* valueCatalog(person)
-      if (input.action === "create") {
-        const scope = catalog.scopes.find(
-          (s) => s.id === input.scope.id && s.kind === input.scope.kind
-        )
-        if (!scope) return yield* denied()
-        return { scope, id: null }
-      }
-      yield* requireSource(catalog, { id: input.id, field: "value" })
-      return { scope: null, id: input.id }
+      const target =
+        input.action === "create"
+          ? input.scope
+          : (yield* requireSource(catalog, { id: input.id, field: "value" }))
+              .scope
+      const scope = catalog.scopes.find(
+        (s) => s.id === target?.id && s.kind === target.kind
+      )
+      if (!scope) return yield* denied()
+      return { scope, id: input.action === "create" ? null : input.id }
     }),
-  locks: ({ context: { scope, id } }) =>
-    scope
+  locks: ({ context: { scope, id } }) => [
+    exclusive(
+      id ? "variable:" + id : "variables:" + scope.kind + "/" + scope.id
+    ),
+    ...(scope.kind === "app" && scope.relayId
       ? [
-          exclusive("variables:" + scope.kind + "/" + scope.id),
-          ...(scope.kind === "relay"
-            ? [shared(relayKey(scope.id))]
-            : scope.kind === "group"
-              ? [shared(instanceGroupKey(scope.id))]
-              : []),
+          lockAs(resourceKey("app", scope.relayId, scope.id), {
+            part: "config",
+          }),
         ]
-      : [exclusive("variable:" + id)],
-  run: ({ input }) =>
+      : scope.kind === "relay"
+        ? [shared(relayKey(scope.id))]
+        : scope.kind === "group"
+          ? [shared(instanceGroupKey(scope.id))]
+          : []),
+  ],
+  run: ({ input, context: { scope } }) =>
     Effect.gen(function* () {
       const db = yield* Database
       const now = yield* Clock.currentTimeMillis
+      const links = databaseTable("value_link")
       if (input.action === "delete") {
-        const used = yield* db.queryRows<RowDataPacket>(
-          "variable_uses",
-          `SELECT 1 FROM ${databaseTable("value_link")} l JOIN ${databaseTable("app")} a ON a.app_id=l.app_id WHERE l.source_id=? LIMIT 1`,
-          [input.id]
-        )
-        if (used.length)
-          return yield* new StateConflictError({
-            message: "Unlink this variable from every App before deleting it.",
+        yield* db.transaction("variable_delete", (tx) =>
+          Effect.gen(function* () {
+            if (scope.kind === "app")
+              yield* tx.execute(
+                `DELETE FROM ${links} WHERE app_id=? AND source_id=?`,
+                [scope.id, input.id]
+              )
+            const used = yield* tx.queryRows<RowDataPacket>(
+              `SELECT 1 FROM ${links} l JOIN ${databaseTable("app")} a ON a.app_id=l.app_id WHERE l.source_id=? LIMIT 1`,
+              [input.id]
+            )
+            if (used.length)
+              return yield* new StateConflictError({
+                message:
+                  "Remove this variable from each App’s environment before deleting it.",
+              })
+            yield* tx.execute(`DELETE FROM ${table()} WHERE id=?`, [input.id])
           })
-        yield* db.execute(
-          "variable_delete",
-          `DELETE FROM ${table()} WHERE id=?`,
-          [input.id]
         )
         return { id: input.id }
+      }
+      if (scope.kind === "app") {
+        if (!scope.relayId) return yield* denied()
+        const app = yield* loadAppConfigEffect(scope.relayId, scope.id)
+        if (!app) return yield* denied()
+        if (!appEnvironmentHolds(input.value))
+          return yield* new InvalidRequestError({
+            message: "An App variable must fit on one environment line.",
+          })
+        if (input.action === "create") {
+          const existing = yield* appValueLinks(scope.id)
+          if (
+            existing.length >= 1024 ||
+            existing.some((l) => l.name === input.name) ||
+            appEnvironmentVariables(app.config.environment).has(input.name)
+          )
+            return yield* new StateConflictError({
+              message: "Choose an unused environment name.",
+            })
+        }
       }
       const id = input.action === "create" ? crypto.randomUUID() : input.id
       const ciphertext = yield* Effect.try({
@@ -388,10 +441,18 @@ export const changeVariable = operation<Change>()<
           return yield* new StateConflictError({
             message: "That scope already has a variable with this name.",
           })
-        yield* db.execute(
-          "variable_create",
-          `INSERT INTO ${table()} (id,scope_kind,scope_id,name,ciphertext,updated_at) VALUES (?,?,?,?,?,?)`,
-          [id, input.scope.kind, input.scope.id, input.name, ciphertext, now]
+        yield* db.transaction("variable_create", (tx) =>
+          Effect.gen(function* () {
+            yield* tx.execute(
+              `INSERT INTO ${table()} (id,scope_kind,scope_id,name,ciphertext,updated_at) VALUES (?,?,?,?,?,?)`,
+              [id, scope.kind, scope.id, input.name, ciphertext, now]
+            )
+            if (scope.kind === "app")
+              yield* tx.execute(
+                `INSERT INTO ${links} (app_id,name,source_id,field,installed,updated_at) VALUES(?,?,?,'value',0,?)`,
+                [scope.id, input.name, id, now]
+              )
+          })
         )
       } else
         yield* db.execute(

@@ -111,7 +111,7 @@ none for every service.
 
 Add `template: true` to a `file` or `content` mount to substitute the App's
 environment at deployment. For example, use the database connection from
-the example above and link a [shared variable](shared-variables.md) as
+the example above and add a [shared variable](shared-variables.md) as
 `NETWORK_NAME` when adding the App.
 
 ```yaml

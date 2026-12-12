@@ -55,6 +55,83 @@ const seed = Effect.gen(function* () {
 describeMysql("Shared values", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "keeps App variables private to their App and applies them without a second step",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const other = "bbbbbbbbbbbb"
+          yield* createAppRecordEffect({
+            appId: other,
+            relayId,
+            name: "Other",
+            createdBy: alice.id,
+          })
+          const input = {
+            action: "create",
+            scope: { kind: "app", id: appId },
+            name: "TOKEN",
+            value: "app-secret",
+          } as const
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(changeVariable, input, { user: bob })
+            )
+          )
+          const { id } = yield* runOperation(changeVariable, input, {
+            user: alice,
+          })
+          const ref = { id, field: "value" as const }
+          const token = (target: string) =>
+            deploymentValues(relayId, target, defaultAppConfig).pipe(
+              Effect.map((config) =>
+                appEnvironmentVariables(config.environment).get("TOKEN")
+              )
+            )
+          assert.equal(yield* token(appId), "app-secret")
+          assert.isUndefined(yield* token(other))
+          assert.notInclude(JSON.stringify(yield* valueLibrary(bob)), id)
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(revealValue, ref, { user: bob })
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { relayId, appId: other, name: "TOKEN", source: ref },
+                { user: alice }
+              )
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { relayId, appId, name: "TOKEN", source: null },
+                { user: alice }
+              )
+            )
+          )
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "updated" },
+            { user: alice }
+          )
+          assert.equal(yield* token(appId), "updated")
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id },
+            { user: alice }
+          )
+          assert.isUndefined(yield* token(appId))
+          yield* runOperation(changeVariable, input, { user: alice })
+          yield* deleteAppRecordEffect(relayId, appId)
+          assert.isEmpty(yield* selectRows("shared_variable"))
+          assert.isEmpty(yield* selectRows("value_link"))
+        })
+    )
+    it.effect(
       "keeps personal values private and refuses personal links, even for their owner",
       () =>
         Effect.gen(function* () {

@@ -386,7 +386,8 @@ const createKilnApp = operation<PreparedKilnApp>()({
               if (taken.has(name))
                 return yield* new StateConflictError({
                   message:
-                    name + " is already set by the Kiln file or another link.",
+                    name +
+                    " is already set by the Kiln file or another variable.",
                 })
               taken.add(name)
               yield* requireSource(

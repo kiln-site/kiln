@@ -14,7 +14,7 @@ export const variableName = z
   .regex(APP_ENVIRONMENT_NAME_PATTERN)
   .refine((name) => !appEnvironmentReserved(name), "Reserved environment name")
 export const scopeSchema = z.strictObject({
-  kind: z.enum(["personal", "group", "relay"]),
+  kind: z.enum(["personal", "group", "relay", "app"]),
   id: z.string().min(1).max(64),
 })
 export const variableChange = z.discriminatedUnion("action", [
@@ -57,8 +57,9 @@ export const linkChange = z.strictObject({
 })
 export interface ValueSource {
   id: string
-  kind: ValueScope["kind"] | "database" | "server" | "app" | "node"
+  kind: ValueScope["kind"] | "database" | "server" | "node"
   label: string
+  scope?: ValueScope
   context: string
   relayId?: string
   fields: Array<ValueReference["field"]>

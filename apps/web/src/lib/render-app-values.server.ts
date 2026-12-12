@@ -22,7 +22,7 @@ export function renderAppValues(
   const environment = appEnvironmentWith(config.environment, [], values)
   if (!appConfigSchema.shape.environment.safeParse(environment).success)
     throw new InvalidRequestError({
-      message: "The linked environment is too large.",
+      message: "The environment is too large.",
     })
   const variables = appEnvironmentVariables(environment)
   const mounts = config.mounts.map((mount) => {

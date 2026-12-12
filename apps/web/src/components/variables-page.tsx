@@ -2,11 +2,12 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import {
-  ChevronDown,
+  Eye,
+  EyeOff,
   Copy,
   EllipsisVertical,
   KeyRound,
-  Link2,
+  AppWindow,
   LoaderCircle,
   Pencil,
   Plus,
@@ -66,11 +67,11 @@ import {
   type ValueSource,
   type ValueReference,
 } from "@/lib/shared-values"
+import { queryKeys } from "@/lib/query-options"
 import { getValueForPaste, saveVariable } from "@/server/shared-values"
 import {
   library,
   fail,
-  saved,
   sharedValuesKey,
   SourceCard,
   ScopeCard,
@@ -79,14 +80,28 @@ import {
 } from "@/components/value-source"
 
 type Edit =
-  | { action: "create" }
+  | { action: "create"; scope?: Scope }
   | { action: "replace" | "delete"; source: ValueSource }
-type Row = { source: ValueSource; links: Library["links"] }
+
+type Field = {
+  source: ValueSource
+  field: ValueReference["field"]
+  label: string
+}
+type Row = {
+  key: string
+  label: string
+  type: string
+  instance?: ValueSource
+  scope?: Scope
+  fields: Field[]
+  links: Library["links"]
+}
 const helper = createDataTableColumnHelper<Row>()
 const kinds = {
-  personal: "Saved value",
-  relay: "Saved value",
-  group: "Saved value",
+  personal: "Personal",
+  relay: "Relay",
+  group: "Group",
   database: "Database",
   node: "Relay",
   app: "App",
@@ -95,28 +110,63 @@ const kinds = {
 const searchFields = [
   (r: Row) =>
     [
-      r.source.label,
-      r.source.context,
-      r.source.id,
-      kinds[r.source.kind],
-      ...r.source.fields.map((f) => fieldLabels[f]),
+      r.label,
+      r.type,
+      r.instance?.context,
+      r.instance?.id,
+      ...r.fields.map((f) => f.label),
       ...r.links.map((l) => l.appName + " " + l.name),
     ].join(" "),
 ]
 function rowsOf(data: Library) {
-  const bySource = new Map<string, Library["links"]>()
-  for (const link of data.links) {
-    const list = bySource.get(link.sourceId)
-    if (list) list.push(link)
-    else bySource.set(link.sourceId, [link])
+  const rows = new Map<string, Row>()
+  const bySource = new Map<string, Row>()
+  for (const scope of data.scopes) {
+    const key = scope.kind + "/" + scope.id
+    rows.set(key, {
+      key,
+      label: scope.label,
+      type: kinds[scope.kind],
+      scope,
+      fields: [],
+      links: [],
+    })
   }
-  return data.sources
-    .map((source) => ({ source, links: bySource.get(source.id) ?? [] }))
-    .sort((a, b) => Number(saved(b.source)) - Number(saved(a.source)))
+  for (const source of data.sources) {
+    const key = source.scope
+      ? source.scope.kind + "/" + source.scope.id
+      : (source.kind === "node" ? "relay" : source.kind) + "/" + source.id
+    const row: Row = rows.get(key) ?? {
+      key,
+      label: source.label,
+      type: kinds[source.kind],
+      fields: [],
+      links: [],
+    }
+    if (!source.scope) row.instance = source
+    for (const field of source.fields) {
+      const entry = {
+        source,
+        field,
+        label: field === "value" ? source.label : fieldLabels[field],
+      }
+      row.fields.push(entry)
+    }
+    rows.set(key, row)
+    bySource.set(source.id, row)
+  }
+  for (const link of data.links) bySource.get(link.sourceId)?.links.push(link)
+  // Put user-defined names ahead of built-in instance fields.
+  for (const row of rows.values())
+    row.fields.sort(
+      (a, b) => Number(!!b.source.scope) - Number(!!a.source.scope)
+    )
+  return Array.from(rows.values())
 }
 
 export function VariablesPage() {
   const [searchStore] = React.useState(() => createDataTableSearchStore())
+  const [view, setView] = React.useState<string>()
   const [edit, setEdit] = React.useState<Edit>()
   const { data, error, isPending, refetch } = useQuery(library)
   const source = React.useMemo<DataTableSource<Row>>(
@@ -133,24 +183,23 @@ export function VariablesPage() {
     }),
     [data, error, isPending, refetch]
   )
+  const selected = source.rows.find((r) => r.key === view)
   const definition = React.useMemo(
     () =>
       defineDataTable({
         ariaLabel: "Variables",
-        getRowId: (r) => r.source.id,
+        getRowId: (r) => r.key,
         search: { fields: searchFields },
         virtualization: true,
         columns: helper.columns([
-          helper.accessor((r) => r.source.label, {
+          helper.accessor((r) => r.label, {
             id: "name",
             header: "Source",
             sortFn: "text",
             meta: dataTableColumnMeta({ width: "minmax(0,1.4fr)" }),
-            cell: ({ row }) => (
-              <SourceButton source={row.original.source} edit={setEdit} />
-            ),
+            cell: ({ row }) => <SourceName row={row.original} view={setView} />,
           }),
-          helper.accessor((r) => kinds[r.source.kind], {
+          helper.accessor((r) => r.type, {
             id: "kind",
             header: "Type",
             sortFn: "text",
@@ -159,21 +208,38 @@ export function VariablesPage() {
               <span className="type-control-sm">{getValue()}</span>
             ),
           }),
-          helper.display({
-            id: "values",
-            header: "Values",
-            enableSorting: false,
+          helper.accessor((r) => r.fields.length, {
+            id: "variables",
+            header: "Variables",
             meta: dataTableColumnMeta({
               width: "minmax(0,1fr)",
               hideBelow: "sm",
             }),
-            cell: ({ row }) => <FieldSummary source={row.original.source} />,
+            cell: ({ row }) => (
+              <button
+                type="button"
+                onClick={() => setView(row.original.key)}
+                className="type-control-sm flex max-w-full min-w-0 items-center gap-1.5 hover:underline"
+              >
+                <span className="truncate">
+                  {row.original.fields
+                    .slice(0, 2)
+                    .map((f) => f.label)
+                    .join(", ") || "None"}
+                </span>
+                {row.original.fields.length > 2 ? (
+                  <span className="type-meta shrink-0 text-muted-foreground">
+                    +{row.original.fields.length - 2}
+                  </span>
+                ) : null}
+              </button>
+            ),
           }),
           helper.display({
             id: "used",
             header: "Used by",
             enableSorting: false,
-            meta: dataTableColumnMeta({ width: { base: "5rem", sm: "8rem" } }),
+            meta: dataTableColumnMeta({ width: "7rem", hideBelow: "md" }),
             cell: ({ row }) => <Uses row={row.original} />,
           }),
           helper.display({
@@ -181,11 +247,24 @@ export function VariablesPage() {
             header: () => <span className="sr-only">Actions</span>,
             enableSorting: false,
             meta: dataTableColumnMeta(
-              { width: "5.5rem" },
+              { width: "9rem" },
               { cellClassName: "px-2" }
             ),
             cell: ({ row }) => (
-              <Actions source={row.original.source} edit={setEdit} />
+              <DataTableActionGroup>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={"View variables for " + row.original.label}
+                  onClick={() => setView(row.original.key)}
+                >
+                  <Variable />
+                  Variables{" "}
+                  <span className="text-muted-foreground tabular-nums">
+                    {row.original.fields.length}
+                  </span>
+                </Button>
+              </DataTableActionGroup>
             ),
           }),
         ]),
@@ -204,12 +283,12 @@ export function VariablesPage() {
             }}
             actions={
               <Button
-                aria-label="Add saved value"
+                aria-label="Add Variable"
                 disabled={!data}
                 onClick={() => setEdit({ action: "create" })}
               >
                 <Plus />
-                <span className="hidden sm:inline">Add saved value</span>
+                <span className="hidden sm:inline">Add Variable</span>
               </Button>
             }
           />
@@ -226,12 +305,19 @@ export function VariablesPage() {
               description={
                 searchActive
                   ? "Try a name, field or Relay."
-                  : "Save a value or add an instance to see its fields here."
+                  : "Add a variable or an instance to get started."
               }
             />
           )}
         />
       </DataTableWorkspace>
+      {selected ? (
+        <ViewVariables
+          row={selected}
+          close={() => setView(undefined)}
+          edit={setEdit}
+        />
+      ) : null}
       {data && edit ? (
         <ChangeVariable
           edit={edit}
@@ -243,168 +329,256 @@ export function VariablesPage() {
   )
 }
 
-function SourceButton({
-  source,
+function SourceName({ row, view }: { row: Row; view: (key: string) => void }) {
+  const card = row.instance ? (
+    <SourceCard source={row.instance} />
+  ) : row.scope ? (
+    <ScopeCard scope={row.scope} />
+  ) : null
+  const className =
+    "flex w-full min-w-0 items-center rounded-md text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+  const id = row.instance?.id ?? row.scope?.id
+  if (!id) return card
+  switch (row.instance?.kind ?? row.scope?.kind) {
+    case "node":
+    case "relay":
+      return (
+        <Link
+          className={className}
+          to="/relay/$relayId"
+          params={{ relayId: id }}
+        >
+          {card}
+        </Link>
+      )
+    case "app":
+      return (
+        <Link
+          className={className}
+          to="/app/$appId/info"
+          params={{ appId: id }}
+        >
+          {card}
+        </Link>
+      )
+    case "group":
+      return (
+        <Link
+          className={className}
+          to="/infra/groups/$groupId"
+          params={{ groupId: id }}
+        >
+          {card}
+        </Link>
+      )
+    case "database":
+      return (
+        <Link
+          className={className}
+          to="/db/$databaseId"
+          params={{ databaseId: id }}
+        >
+          {card}
+        </Link>
+      )
+    case "server":
+      return (
+        <Link
+          className={className}
+          to="/server/$serverId/console"
+          params={{ serverId: id }}
+        >
+          {card}
+        </Link>
+      )
+    default:
+      return (
+        <button
+          type="button"
+          className={className}
+          onClick={() => view(row.key)}
+        >
+          {card}
+        </button>
+      )
+  }
+}
+
+function ViewVariables({
+  row,
+  close,
   edit,
 }: {
-  source: ValueSource
-  edit: (value: Edit) => void
+  row: Row
+  close: () => void
+  edit: (action: Edit) => void
 }) {
-  const card = <SourceCard source={source} />
-  const className =
-    "flex w-full min-w-0 items-center gap-1 rounded-md text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
-  if (saved(source))
-    return (
-      <button
-        type="button"
-        className={className}
-        onClick={() => edit({ action: "replace", source })}
-      >
-        {card}
-      </button>
-    )
-  return (
-    <Fields source={source}>
-      <button type="button" className={className}>
-        {card}
-        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-      </button>
-    </Fields>
+  const heading = React.useRef<HTMLHeadingElement>(null)
+  const [visibleRows] = React.useState(() =>
+    Math.max(3, Math.min(6, row.fields.length))
   )
-}
-function FieldSummary({ source }: { source: ValueSource }) {
-  if (saved(source))
-    return (
-      <span
-        aria-label="Hidden value"
-        className="type-meta text-muted-foreground"
-      >
-        ••••••••
-      </span>
-    )
-  const names = source.fields.map((f) => fieldLabels[f])
   return (
-    <Fields source={source}>
-      <button
-        type="button"
-        className="type-meta flex w-full min-w-0 items-center gap-1.5 text-muted-foreground hover:text-foreground"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close()
+      }}
+    >
+      <DialogContent
+        initialFocus={heading}
+        className="gap-0 overflow-hidden p-0 sm:max-w-lg"
       >
-        <span className="truncate">{names.slice(0, 2).join(", ")}</span>
-        {names.length > 2 ? (
-          <span className="shrink-0 tabular-nums">+{names.length - 2}</span>
+        <DialogHeader className="border-b px-5 py-4 pr-10">
+          <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
+            Variables
+          </DialogTitle>
+          <DialogDescription className="truncate">
+            {row.label}
+            {row.instance ? " · " + row.instance.id : ""}
+          </DialogDescription>
+        </DialogHeader>
+        <div
+          style={{ height: visibleRows * 4 + "rem" }}
+          className="max-h-[55dvh] min-w-0 divide-y overflow-y-auto"
+        >
+          {!row.fields.length ? (
+            <p className="type-support p-6 text-center text-muted-foreground">
+              No variables yet.
+            </p>
+          ) : null}
+          {row.fields.map((item) => (
+            <VariableRow
+              key={item.source.id + item.field}
+              item={item}
+              edit={edit}
+            />
+          ))}
+        </div>
+        {row.scope ? (
+          <DialogFooter className="m-0 border-t p-3">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => edit({ action: "create", scope: row.scope })}
+            >
+              <Plus />
+              Add Variable
+            </Button>
+          </DialogFooter>
         ) : null}
-      </button>
-    </Fields>
+      </DialogContent>
+    </Dialog>
   )
 }
 
-function useCopy() {
-  return useMutation({
-    mutationFn: async (ref: ValueReference) => {
-      const value = await getValueForPaste({ data: ref })
-      await navigator.clipboard.writeText(value)
-    },
-    onError: fail,
-    onSuccess: () => showToast({ type: "success", message: "Value copied" }),
-  })
-}
-function Fields({
-  source,
-  children,
-}: {
-  source: ValueSource
-  children: React.ReactElement
-}) {
-  const copy = useCopy()
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent className="w-60" align="start">
-        {source.fields.map((field) => (
-          <DropdownMenuItem
-            key={field}
-            onSelect={() => copy.mutate({ id: source.id, field })}
-          >
-            <Copy />
-            {fieldLabels[field]}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-function Actions({
-  source,
+function VariableRow({
+  item: { source, field, label },
   edit,
 }: {
-  source: ValueSource
-  edit: (value: Edit) => void
+  item: Field
+  edit: (action: Edit) => void
 }) {
-  const copy = useCopy()
-  if (!saved(source))
-    return (
-      <DataTableActionGroup>
-        <Fields source={source}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={"Copy a field from " + source.label}
-          >
-            <Copy />
-          </Button>
-        </Fields>
-      </DataTableActionGroup>
-    )
+  const [value, setValue] = React.useState<string>()
+  const read = useMutation({
+    mutationFn: async (action: "copy" | "reveal") => {
+      const text = await getValueForPaste({ data: { id: source.id, field } })
+      if (action === "copy") {
+        await navigator.clipboard.writeText(text)
+        showToast({ type: "success", message: "Value copied" })
+      } else setValue(text)
+    },
+    onError: fail,
+  })
+  const metadata =
+    field === "id" ? source.id : field === "title" ? source.label : undefined
+  const shown = value !== undefined
+  const reveal = (shown ? "Hide " : "Reveal ") + label
   return (
-    <DataTableActionGroup>
+    <div className="flex h-16 min-w-0 items-center gap-1 px-4">
+      <div className="min-w-0 flex-1">
+        <div className="type-control-sm truncate" title={label}>
+          {label}
+        </div>
+        <div className="type-meta overflow-x-auto font-mono whitespace-pre text-muted-foreground">
+          {metadata ?? value ?? "••••••••••••"}
+        </div>
+      </div>
+      {metadata === undefined ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={reveal}
+              aria-pressed={shown}
+              disabled={read.isPending}
+              onClick={() =>
+                shown ? setValue(undefined) : read.mutate("reveal")
+              }
+            >
+              {read.isPending && read.variables === "reveal" ? (
+                <LoaderCircle className="animate-spin" />
+              ) : shown ? (
+                <EyeOff />
+              ) : (
+                <Eye />
+              )}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{reveal}</TooltipContent>
+        </Tooltip>
+      ) : null}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            disabled={copy.isPending}
-            aria-label={"Copy " + source.label}
-            onClick={() => copy.mutate({ id: source.id, field: "value" })}
+            aria-label={"Copy " + label}
+            disabled={read.isPending}
+            onClick={() => read.mutate("copy")}
           >
-            {copy.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <Copy />
-            )}
+            <Copy />
           </Button>
         </TooltipTrigger>
         <TooltipContent>Copy value</TooltipContent>
       </Tooltip>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={"Actions for " + source.label}
-          >
-            <EllipsisVertical />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            onSelect={() => edit({ action: "replace", source })}
-          >
-            <Pencil />
-            Replace value
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            variant="destructive"
-            onSelect={() => edit({ action: "delete", source })}
-          >
-            <Trash2 />
-            Delete value
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </DataTableActionGroup>
+      {source.scope ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={"Actions for " + label}
+            >
+              <EllipsisVertical />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onSelect={() => {
+                setValue(undefined)
+                edit({ action: "replace", source })
+              }}
+            >
+              <Pencil />
+              Edit variable
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              variant="destructive"
+              onSelect={() => {
+                setValue(undefined)
+                edit({ action: "delete", source })
+              }}
+            >
+              <Trash2 />
+              Delete variable
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </div>
   )
 }
 
@@ -420,12 +594,12 @@ function Uses({ row }: { row: Row }) {
           type="button"
           className="type-control-sm flex items-center gap-1.5 hover:underline"
         >
-          <Link2 className="size-3.5 text-muted-foreground" />
+          <AppWindow className="size-3.5 text-muted-foreground" />
           {count} {count === 1 ? "App" : "Apps"}
         </button>
       </DrawerPopoverTrigger>
       <DrawerPopoverContent
-        title="Linked Apps"
+        title="Apps using these variables"
         className="w-80 overflow-hidden p-0"
         align="end"
       >
@@ -440,7 +614,12 @@ function Uses({ row }: { row: Row }) {
               <div className="min-w-0 flex-1">
                 <p className="type-control-sm truncate">{l.appName}</p>
                 <p className="type-meta truncate text-muted-foreground">
-                  {fieldLabels[l.field]} → <code>{l.name}</code>
+                  {
+                    row.fields.find(
+                      (f) => f.source.id === l.sourceId && f.field === l.field
+                    )?.label
+                  }{" "}
+                  → <code>{l.name}</code>
                 </p>
               </div>
               {l.pending ? (
@@ -468,7 +647,15 @@ function ChangeVariable({
 }) {
   const [name, setName] = React.useState("")
   const [value, setValue] = React.useState("")
-  const [scope, setScope] = React.useState<Scope | undefined>(scopes[0])
+  const [shown, setShown] = React.useState(false)
+  const [scope, setScope] = React.useState<Scope | undefined>(
+    edit.action === "create"
+      ? (edit.scope ?? scopes[0])
+      : scopes.find(
+          (s) =>
+            s.kind === edit.source.scope?.kind && s.id === edit.source.scope.id
+        )
+  )
   const client = useQueryClient()
   const save = useMutation({
     mutationFn: async () => {
@@ -493,9 +680,15 @@ function ChangeVariable({
     onError: fail,
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: sharedValuesKey })
+      if (scope?.kind === "app" && scope.relayId)
+        void client.invalidateQueries({
+          queryKey: queryKeys.apps.config(scope.relayId, scope.id),
+        })
       showToast({
         type: "success",
-        message: edit.action === "delete" ? "Value deleted" : "Value saved",
+        message:
+          (edit.action === "delete" ? "Variable deleted" : "Variable saved") +
+          (scope?.kind === "app" ? ". Deploy to apply." : ""),
       })
       close()
     },
@@ -509,7 +702,7 @@ function ChangeVariable({
             identity: {
               kind: s.kind === "personal" ? ("variable" as const) : s.kind,
               id: s.id,
-              relayId: s.id,
+              relayId: s.relayId ?? s.id,
             },
             name: s.label,
             meta: s.kind + " " + s.id,
@@ -521,10 +714,10 @@ function ChangeVariable({
   )
   const title =
     edit.action === "create"
-      ? "Add saved value"
+      ? "Add Variable"
       : edit.action === "replace"
-        ? "Replace value"
-        : "Delete value"
+        ? "Edit variable"
+        : "Delete variable"
   const valid =
     edit.action === "delete" ||
     (!!value &&
@@ -542,10 +735,10 @@ function ChangeVariable({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
             {edit.action === "create"
-              ? "Save a setting or secret to paste into files. Group and Relay values can also be linked to Apps."
+              ? "Choose where this variable belongs."
               : edit.action === "replace"
-                ? "Linked Apps receive the new value on their next deploy. Pasted copies stay unchanged."
-                : "This permanently deletes the saved value. Pasted copies stay unchanged."}
+                ? "Apps receive the new value on their next deploy. Pasted copies stay unchanged."
+                : "This permanently deletes the variable. Pasted copies stay unchanged."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -592,6 +785,13 @@ function ChangeVariable({
                   </div>
                 )}
               </InstancePickerField>
+              <p className="type-meta -mt-2 flex min-h-10 items-start text-muted-foreground">
+                {scope?.kind === "app"
+                  ? "Added to this App’s environment on every deploy."
+                  : scope?.kind === "personal"
+                    ? "Only you can copy or paste this variable."
+                    : "Available to paste into files or use in an App’s environment."}
+              </p>
             </>
           ) : (
             <SourceCard source={edit.source} />
@@ -602,14 +802,33 @@ function ChangeVariable({
                 Value
               </label>
               <div className="flex items-center gap-2">
-                <Input
-                  id="saved-value"
-                  type="password"
-                  autoComplete="new-password"
-                  maxLength={8192}
-                  value={value}
-                  onChange={(e) => setValue(e.target.value)}
-                />
+                <div className="relative min-w-0 flex-1">
+                  <Input
+                    id="saved-value"
+                    placeholder={
+                      edit.action === "replace"
+                        ? "Enter a new value"
+                        : undefined
+                    }
+                    className="pr-10 font-mono"
+                    type={shown ? "text" : "password"}
+                    autoComplete="new-password"
+                    maxLength={8192}
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                  />
+                  <Button
+                    aria-label={shown ? "Hide value" : "Reveal value"}
+                    aria-pressed={shown}
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="absolute top-1/2 right-1 -translate-y-1/2"
+                    onClick={() => setShown((v) => !v)}
+                  >
+                    {shown ? <EyeOff /> : <Eye />}
+                  </Button>
+                </div>
                 <Button
                   type="button"
                   variant="outline"
@@ -644,7 +863,7 @@ function ChangeVariable({
               ) : (
                 <KeyRound />
               )}
-              {edit.action === "create" ? "Save value" : title}
+              {edit.action === "create" ? "Save variable" : title}
             </Button>
           </DialogFooter>
         </form>

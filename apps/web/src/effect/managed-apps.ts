@@ -977,6 +977,10 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
         }
       }
       yield* tx.execute(
+        `DELETE FROM ${databaseTable("shared_variable")} WHERE scope_kind='app' AND scope_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
+        [appId, appId, relayId]
+      )
+      yield* tx.execute(
         `DELETE FROM ${databaseTable("value_link")} WHERE app_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
         [appId, appId, relayId]
       )

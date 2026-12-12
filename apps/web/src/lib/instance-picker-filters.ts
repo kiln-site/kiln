@@ -128,7 +128,7 @@ export const instancePickerFilters: ReadonlyArray<InstancePickerFilter> = [
   {
     group: "type",
     id: "variable",
-    label: "Saved values",
+    label: "Variables",
     matches: (item) => item.identity.kind === "variable",
   },
   favoriteInstancePickerFilter,
