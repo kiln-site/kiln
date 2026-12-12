@@ -525,7 +525,7 @@ state, beside what it was asked to be where that differs, such as
 pulls a game server's or a database's image anew and replaces its container,
 leaving it running or stopped as it was asked to be; an App's deployment is
 queued and follows on its own, and `--no-cache` rebuilds every layer.
-Hearth keeps one waiting deployment per App. If the first deployment
+Hearth keeps one waiting deployment per App. If a deployment
 is still queued, a manual `kiln deploy` updates that request. If a deploy
 is already running, it continues and the latest request runs next.
 

@@ -400,10 +400,6 @@ answer in time, and 130 when interrupted. `relays list` shows no count of
 game servers (`kiln list --relay <id>` does), and `activity list` names the
 `TARGET` of any kind.
 
-Run `kiln help` for the complete command reference.
-
-Fork maintainers can find [distribution publishing instructions here](../../docs/forking.md).
-
 ## Moving an existing App
 
 ### Prepare the database
@@ -444,7 +440,13 @@ Command-line assignments override the file and can appear in shell history.
 
 ### Check deployment progress
 
-Use `kiln info <app-id>` to check the deployment after creation. If the
-first deploy is still queued, `kiln deploy <app-id>` updates that request.
-If a deployment is running, it finishes and the latest waiting request
-runs next. Two deploy requests can therefore produce one build.
+Use `kiln info <app-id>` to check the deployment after creation. If a
+deployment is queued, `kiln deploy <app-id>` updates that request. Both
+requests can produce a single build. If a deployment is already running,
+it finishes before the latest waiting request runs.
+
+---
+
+Run `kiln help` for the complete command reference.
+
+Fork maintainers can find [distribution publishing instructions](../../docs/forking.md).
