@@ -12,7 +12,15 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto"
 import { mkdir, rm, statfs } from "node:fs/promises"
 import { hostname } from "node:os"
 import { join, relative } from "node:path"
-import { Cause, Effect, Fiber, Predicate, Redacted, Schema } from "effect"
+import {
+  Cause,
+  Effect,
+  Fiber,
+  Predicate,
+  Redacted,
+  Result,
+  Schema,
+} from "effect"
 import { logException } from "@workspace/telemetry"
 
 import {
@@ -109,6 +117,7 @@ import {
   relayProxyTrialInputSchema,
   relayProxyTrialResultSchema,
   type RelayProxyTrialInput,
+  relayStorageSyncSchema,
   relayVolumeCreateSchema,
   relayVolumeDeleteSchema,
   relayDockerCleanupRequestSchema,
@@ -205,6 +214,7 @@ import {
   type PushTerminalOutput,
 } from "./container-terminal.js"
 import { AppDriver } from "./apps.js"
+import { revokeStorage, syncStorage } from "./storage-gateway.js"
 import { appIdFromRouteOwner, appRouteOwner } from "./relay-resources.js"
 import {
   isPlatformHostname,
@@ -1079,6 +1089,43 @@ await runRelayEffect(
   "relay.tailscale.reconcileFirewalls.initial",
   reconcileTailscaleFirewalls
 )
+// Control revocations run this immediately. The same operation drains
+// CLI revocations and interrupted work, including while the Relay is paused.
+const drainStorageRevocations = revokeStorage(
+  config,
+  relayEngine,
+  () => lifecycle.hostDataDirectory(),
+  startup.state
+)
+const removeStorageGrants = operation<void>()({
+  name: "relay.storage.revoke",
+  locks: () => [exclusive(laneKeys.storage)],
+  carriesOnWhilePaused: true,
+  run: () => drainStorageRevocations,
+})
+const storageRevocationFiber = forkRelayEffect(
+  "relay.storage.revocations",
+  Effect.gen(function* () {
+    let failures = 0
+    for (;;) {
+      const result = yield* Effect.result(
+        startup.state.storageRevocations().pipe(
+          Effect.flatMap((pending) =>
+            pending.length
+              ? runOperation(lanes, removeStorageGrants, undefined, {
+                  kind: "timer",
+                })
+              : Effect.void
+          )
+        )
+      )
+      if (Result.isSuccess(result)) failures = 0
+      else if (++failures === 1 || failures % 60 === 0)
+        reportRelayError(result.failure, { operation: "relay.storage.revoke" })
+      yield* Effect.sleep("5 seconds")
+    }
+  })
+)
 const tailscaleFirewallFiber = forkRelayEffect(
   "relay.tailscale.reconcileFirewalls",
   Effect.sleep("10 seconds").pipe(
@@ -1932,6 +1979,7 @@ const sftpServer = await Effect.runPromise(
     ),
     Effect.onError(() =>
       Effect.sync(() => {
+        storageRevocationFiber.interruptUnsafe()
         tailscaleFirewallFiber.interruptUnsafe()
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
@@ -2303,6 +2351,7 @@ function shutdownRelay(signal: NodeJS.Signals): Promise<void> {
         console.log(`Received ${signal}; shutting down relay`)
         healthServer?.close()
         healthServer?.closeAllConnections()
+        storageRevocationFiber.interruptUnsafe()
         tailscaleFirewallFiber.interruptUnsafe()
         capacityMetricsFiber.interruptUnsafe()
         nodeMetricsFiber.interruptUnsafe()
@@ -2959,6 +3008,27 @@ async function executeControlRequest(
           relayDockerCleanupRequestSchema.parse(request.payload)
         )
       )
+    case "relay.storage.sync": {
+      const parsed = relayStorageSyncSchema.safeParse(request.payload)
+      if (!parsed.success) throw new Error("Invalid storage grants")
+      // Drain before accepting a fresh snapshot from a re-paired Hearth.
+      // This request already holds the storage lane. If cleanup cannot
+      // finish, fail closed and retry the whole snapshot on the next sync.
+      const active = await runRelayEffect(
+        "relay.storage.authorize",
+        drainStorageRevocations.pipe(
+          Effect.andThen(startup.state.findClientById(client.id))
+        )
+      )
+      if (!active) throw new Error("Hearth link revoked")
+      return syncStorage(
+        config,
+        relayEngine,
+        await lifecycle.hostDataDirectory(),
+        client.id,
+        parsed.data
+      )
+    }
     case "relay.volumes.create": {
       const input = relayVolumeCreateSchema.parse(request.payload)
       return runRelayEffect(
@@ -3132,6 +3202,15 @@ async function executeControlRequest(
         })
         browserSocket.revokeClient(clientId)
         scheduleClientRevocation(clientId)
+        // The durable removal is committed. A busy lane or Docker outage
+        // must not turn a successful link revocation into an RPC timeout.
+        // The timer reports and retries any outstanding cleanup.
+        forkRelayEffect(
+          "relay.control.storage.revoke",
+          runOperation(lanes, removeStorageGrants, undefined, {
+            kind: "worker",
+          }).pipe(Effect.ignore)
+        )
       }
       return { clientId, revoked }
     }

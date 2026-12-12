@@ -1035,6 +1035,13 @@ export class RelayStateStore extends Context.Service<
       clientId: string,
       origins: ReadonlyArray<string>
     ) => Effect.Effect<void, RelayStateError>
+    readonly storageRevocations: () => Effect.Effect<
+      ReadonlyArray<{ key: string; clientId: string }>,
+      RelayStateError
+    >
+    readonly finishStorageRevocation: (
+      key: string
+    ) => Effect.Effect<void, RelayStateError>
     readonly revokeClient: (
       clientId: string,
       revokedAt: number
@@ -5062,6 +5069,21 @@ const makeRelayStateStore = Effect.gen(function* () {
           WHERE id = ${clientId}
         `.pipe(Effect.asVoid)
       ),
+    storageRevocations: () =>
+      runUntraced(
+        "storage_revocations",
+        sql<{ key: string; clientId: string }>`
+          SELECT key, value AS clientId FROM relay_metadata
+          WHERE key GLOB 'storage.revoke.*'
+        `
+      ),
+    finishStorageRevocation: (key) =>
+      run(
+        "finish_storage_revocation",
+        sql`DELETE FROM relay_metadata WHERE key = ${key} AND key GLOB 'storage.revoke.*'`.pipe(
+          Effect.asVoid
+        )
+      ),
     revokeClient: (clientId, revokedAt) =>
       run(
         "revoke_client",
@@ -5079,6 +5101,11 @@ const makeRelayStateStore = Effect.gen(function* () {
               SET revoked_at = ${revokedAt}
               WHERE id = ${clientId} AND revoked_at IS NULL
             `
+            // The CLI shares SQLite with the running Relay, but only the
+            // latter owns the storage lane. Keep each removal until applied,
+            // even if the client pairs again or the Relay restarts.
+            yield* sql`INSERT INTO relay_metadata (key, value)
+              VALUES (${"storage.revoke." + randomUUID()}, ${clientId})`
             // A revoked Hearth no longer holds the Relay paused.
             yield* sql`DELETE FROM relay_pause_holds WHERE client_id = ${clientId}`
             return true

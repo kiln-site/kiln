@@ -78,6 +78,7 @@ export const relayControlOperations = [
   "relay.volumes.read",
   "relay.docker.storage",
   "relay.docker.cleanup",
+  "relay.storage.sync",
   "relay.volumes.create",
   "relay.volumes.rename",
   "relay.volumes.delete",
@@ -208,6 +209,7 @@ const auditedRelayControlOperations = new Set<RelayControlOperation>([
   "relay.clients.update",
   "relay.clients.revoke",
   "relay.docker.cleanup",
+  "relay.storage.sync",
   "relay.volumes.create",
   "relay.volumes.rename",
   "relay.volumes.delete",
@@ -375,6 +377,7 @@ export function relayControlOperationChanges(
     case "relay.proxy.trial":
     case "relay.certificates.check":
     case "relay.certificates.release":
+    case "relay.storage.sync":
     case "relay.volumes.create":
     case "relay.volumes.rename":
     case "relay.volumes.delete":
