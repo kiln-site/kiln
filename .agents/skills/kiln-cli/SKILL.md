@@ -1282,6 +1282,13 @@ again, the CLI prints a `--- New log: ... ---` marker and the new log's
 latest lines; `--json` passes that on as a `reset` event, and prints the
 first batch as a `history` event.
 
+If the connection breaks, `--follow` automatically retries up to three times
+and resumes after the last event. If Hearth can't find that position, the
+CLI warns that lines may be missing and shows the latest lines. In `--json`
+this is another `history` event with `truncated: true`. A persistent read
+failure exits 5 (`network_error`). An unreadable event ends the command
+immediately with `invalid_response`.
+
 An App has two logs:
 
 - `--service <name>`: a service's container output.

@@ -482,19 +482,31 @@ export const CliLogs = Schema.Struct({
   truncated: Schema.Boolean,
 })
 
+// The log session and the last line read (empty for an empty log).
+// Only these digests travel back in the URL, never log content or Relay IDs.
+export const CliLogCursor = Schema.String.check(
+  Schema.isPattern(/^[a-f0-9]{32}\.(?:[a-f0-9]{32})?$/u)
+)
+
 /**
  * What a followed log sends: its latest lines when following starts
  * (`history`), then each new line. A `reset` is a new log that replaced it,
  * such as a new deployment's or a container's that started again, with its
- * latest lines; lines already sent are never sent again.
+ * latest lines. On resume, a second `history` is empty at the same
+ * cursor or truncated when the position is no longer available.
  */
 export const CliLogEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literals(["history", "reset"]),
+    cursor: CliLogCursor,
     lines: Schema.Array(CliLogLine),
     truncated: Schema.Boolean,
   }),
-  Schema.Struct({ type: Schema.Literal("line"), line: CliLogLine }),
+  Schema.Struct({
+    type: Schema.Literal("line"),
+    cursor: CliLogCursor,
+    line: CliLogLine,
+  }),
 ])
 export type CliLogEvent = typeof CliLogEvent.Type
 

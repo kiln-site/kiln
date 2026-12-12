@@ -4,13 +4,9 @@ import { join } from "node:path"
 
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Fiber, Layer, Sink, Stdio, Stream } from "effect"
+import { Effect, Fiber, Layer, Option, Sink, Stdio, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import {
-  HttpClient,
-  HttpClientResponse,
-  type HttpClientRequest,
-} from "effect/http"
+import { HttpClient, HttpClientResponse, HttpClientRequest } from "effect/http"
 import { afterEach, beforeEach, vi } from "vite-plus/test"
 
 import { runCli } from "./cli.js"
@@ -314,6 +310,133 @@ describe("kiln power --wait", () => {
   )
 })
 
+const cursor = (n: number) => `${"a".repeat(32)}.${String(n).padStart(32, "0")}`
+
+describe("kiln logs --follow", () => {
+  const line = (text: string) => ({ text, timestamp: null, level: "info" })
+  const first = {
+    type: "history",
+    lines: [line("building")],
+    truncated: false,
+  }
+
+  const queryOf = (request: HttpClientRequest.HttpClientRequest) =>
+    Option.getOrThrow(HttpClientRequest.toUrl(request)).searchParams
+
+  // Break off mid-record after the preceding events have been delivered.
+  const log = (events: ReadonlyArray<unknown>, broken = false): Reply => {
+    const encoder = new TextEncoder()
+    let next = 0
+    return {
+      stream: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (next < events.length) {
+            const value = events[next++]
+            const encoded =
+              typeof value === "string" ? value : JSON.stringify(value)
+            controller.enqueue(encoder.encode(`${encoded}\n`))
+          } else if (!broken) controller.close()
+          else if (next++ === events.length) {
+            controller.enqueue(
+              encoder.encode(`{"type":"line","line":{"text":"${TOKEN}`)
+            )
+          } else controller.error(new Error(`socket closed: ${TOKEN}`))
+        },
+      }),
+    }
+  }
+
+  it.effect(
+    "resumes after the last complete event when the response breaks",
+    () =>
+      Effect.gen(function* () {
+        const second = { type: "line", line: line("step 2") }
+        const third = { type: "line", line: line("step 3") }
+        const result = yield* kilnOverTime(
+          ["logs", ID, "--deployment", "--follow", "--json"],
+          (request) => {
+            const query = queryOf(request)
+            if (!query.has("after"))
+              return log(
+                [
+                  { ...first, cursor: cursor(1) },
+                  { ...second, cursor: cursor(2) },
+                ],
+                true
+              )
+            return query.get("after") === cursor(2) &&
+              query.get("source") === "deployment"
+              ? log([{ ...third, cursor: cursor(3) }])
+              : notFound
+          }
+        )
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        assert.strictEqual(result.stderr, "")
+        assert.deepStrictEqual(
+          result.stdout
+            .trim()
+            .split("\n")
+            .map((s) => JSON.parse(s)),
+          [first, second, third]
+        )
+      })
+  )
+
+  it.effect(
+    "still refuses a malformed or oversized event after valid lines",
+    () =>
+      Effect.gen(function* () {
+        for (const invalid of [
+          `{"malformed":"${TOKEN}`,
+          { type: "line", line: { text: TOKEN }, cursor: cursor(2) },
+          { type: "line", line: line(TOKEN.repeat(40_000)), cursor: cursor(2) },
+        ]) {
+          const result = yield* kilnOverTime(
+            ["logs", ID, "-f", "--json"],
+            (request) =>
+              queryOf(request).has("after")
+                ? notFound
+                : log([{ ...first, cursor: cursor(1) }, invalid])
+          )
+          assert.deepStrictEqual(JSON.parse(result.stdout), first)
+          assert.strictEqual(
+            JSON.parse(result.stderr).error.code,
+            "invalid_response"
+          )
+          assert.notInclude(result.stderr, TOKEN)
+        }
+      })
+  )
+
+  it.effect(
+    "stops safely when a quiet log keeps disconnecting without progress",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* kilnOverTime(
+          ["logs", ID, "-f", "--json"],
+          (request) =>
+            log(
+              [
+                {
+                  ...first,
+                  lines: queryOf(request).has("after") ? [] : first.lines,
+                  cursor: cursor(1),
+                },
+              ],
+              true
+            )
+        )
+        assert.deepStrictEqual(JSON.parse(result.stdout), first)
+        assert.strictEqual(result.exitCode, 5)
+        assert.strictEqual(
+          JSON.parse(result.stderr).error.code,
+          "network_error"
+        )
+        assert.notInclude(result.stderr, TOKEN)
+      })
+  )
+})
+
 describe("kiln console --wait", () => {
   const logLine = (text: string) => ({
     timestamp: "2026-12-09T10:00:00.000Z",
@@ -331,7 +454,11 @@ describe("kiln console --wait", () => {
           if (pathOf(request) === `/instances/${ID}/console`) {
             for (const follower of followers) {
               follower.send(
-                ...reply.map((text) => ({ type: "line", line: logLine(text) }))
+                ...reply.map((text, index) => ({
+                  type: "line",
+                  cursor: cursor(index + 1),
+                  line: logLine(text),
+                }))
               )
             }
             return { status: 200, body: { command: "plugins" } }
@@ -339,6 +466,7 @@ describe("kiln console --wait", () => {
           const follower = streamed()
           follower.send({
             type: "history",
+            cursor: cursor(0),
             lines: [logLine("before the command")],
             truncated: true,
           })

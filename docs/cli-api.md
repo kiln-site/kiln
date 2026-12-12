@@ -132,6 +132,15 @@ deployment's while one runs or there are no services, else the first
 service. `?since=` and `?grep=` (a plain substring, not a pattern) narrow
 the lines as `followedLog` gathers them, so `?limit=` counts the lines kept.
 
+Each streamed event carries an opaque `cursor` that the CLI keeps out of
+its output. It identifies the log by its stream and start time and the
+position by the Relay's line ID. On a broken response body, the CLI opens
+a new authenticated request with the same selection and `?after=` set to
+the last cursor. Hearth sends the missed lines as `line` events, even if
+there are more than `limit`, or acknowledges a quiet log with an empty
+`history` at that cursor. If the position is gone, a truncated `history`
+signals a possible gap. A different log still starts with a `reset`.
+
 An instance's info (`/instances/:id`) reads its parts at once; a part its
 Relay can't give in time, as an App's volumes or its domains, is null
 rather than holding up the rest. `?details=skip` leaves those parts out,
