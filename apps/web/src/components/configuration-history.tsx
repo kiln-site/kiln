@@ -7,13 +7,13 @@ import {
 } from "@tanstack/react-query"
 import {
   Bookmark,
-  ArrowLeft,
+  EllipsisVertical,
   ArrowRight,
   History,
   RotateCcw,
-  GitCompareArrows,
   LoaderCircle,
 } from "lucide-react"
+import { RelativeTime } from "@/components/relative-time"
 import { InstanceCard } from "@/components/instance-card"
 import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"
@@ -26,12 +26,12 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import {
-  Select,
-  SelectTrigger,
-  SelectContent,
-  SelectItem,
-  SelectValue,
-} from "@workspace/ui/components/select"
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "@workspace/ui/components/dropdown-menu"
+import { useRowMenuDialogs } from "@/components/data-table"
 import {
   Tooltip,
   TooltipTrigger,
@@ -62,11 +62,6 @@ type Subject = HistoryTarget & { name: string }
 type Revision = Awaited<
   ReturnType<typeof getConfigurationHistory>
 >["revisions"][number]
-type View =
-  | { mode: "history" }
-  | { mode: "compare"; version: number; against: number }
-  | { mode: "restore"; version: number; revert?: Change[] }
-
 function value(path: string, amount: Change["before"]) {
   if (typeof amount === "string") return amount
   if (path.endsWith("cpuMillis")) return formatCpuLimit(amount)
@@ -110,13 +105,11 @@ export function HistoryButton({ target }: { target: Subject }) {
   )
 }
 
-export function useConfigurationHistory(
-  target: HistoryTarget,
-  section: Section
-) {
+function useConfigurationHistory(target: HistoryTarget, section: Section) {
   const { id, kind, relayId } = target
   const data = { id, kind, relayId, section }
   return useInfiniteQuery({
+    enabled: kind !== "relay" || section === "name",
     queryKey: ["configuration-history", data],
     initialPageParam: undefined as number | undefined,
     queryFn: ({ pageParam }) =>
@@ -128,83 +121,71 @@ export function useConfigurationHistory(
   })
 }
 
+type ActivityRevision = Pick<
+  Revision,
+  "version" | "at" | "actor" | "source" | "from" | "changes"
+>
+type Restore = { version: number; revert?: Change[] }
+
 export function HistoryDialog({
   target,
   initialSection = "name",
-  initialVersion,
-  revert,
+  event,
   onClose,
 }: {
   target: Subject
   initialSection?: Section
-  initialVersion?: number
-  revert?: { version: number; changes: Change[] }
+  event?: ActivityRevision
   onClose: () => void
 }) {
   const [section, setSection] = React.useState<Section>(initialSection)
-  const [view, setView] = React.useState<View>(() =>
-    revert
-      ? { mode: "restore", version: revert.version - 1, revert: revert.changes }
-      : { mode: "history" }
-  )
-  const [saving, setSaving] = React.useState(false)
-  const { id, kind, relayId } = target
-  const data = { id, kind, relayId, section }
-  const history = useConfigurationHistory(target, section)
-  const revisions = history.data?.pages.flatMap((page) => page.revisions) ?? []
-  const writable = history.data?.pages[0]?.writable
-  const back = () => setView({ mode: "history" })
-  const [selected, setSelected] = React.useState(initialVersion)
   const titleRef = React.useRef<HTMLHeadingElement>(null)
-  const active = revisions.find((r) => r.version === selected) ?? revisions[0]
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !saving) onClose()
+        if (!open) onClose()
       }}
     >
       <DialogContent
         initialFocus={titleRef}
-        showCloseButton={!saving}
-        className="flex h-[min(36rem,calc(100dvh-2rem))] min-w-0 flex-col gap-0 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] p-0 sm:max-w-xl"
+        className="flex h-[min(34rem,calc(100dvh-2rem))] min-w-0 flex-col gap-0 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] p-0 sm:max-w-[min(45rem,calc(100%-2rem))] data-[nested-dialog-open]:[&>button.absolute]:invisible"
       >
-        <DialogHeader className="shrink-0 gap-3 border-b px-5 py-4 [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:py-2">
-          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">
-            {view.mode === "history"
-              ? "Configuration history"
-              : view.mode === "compare"
-                ? "Compare versions"
-                : view.revert
-                  ? "Revert change"
-                  : "Restore version"}
+        <DialogHeader className="shrink-0 gap-3 px-4 py-4 sm:px-5">
+          <DialogTitle
+            ref={titleRef}
+            tabIndex={-1}
+            className="pr-7 outline-none"
+          >
+            Configuration history
           </DialogTitle>
           <DialogDescription className="sr-only">
             {target.name} · {sectionLabel[section]}
           </DialogDescription>
-          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <InstanceCard
-              className="min-w-0 flex-1 basis-36"
+              className="min-w-0 sm:flex-1"
               instance={target}
               name={target.name}
-              meta={id}
+              meta={target.id}
               metaClassName="font-mono"
               showFavorite={false}
               showStatus={false}
             />
-            {view.mode === "history" && kind !== "relay" ? (
-              <div className="flex gap-0.5 rounded-md border bg-background/45 p-0.5">
+            {target.kind !== "relay" ? (
+              <div
+                role="group"
+                aria-label="Settings"
+                className="flex shrink-0 gap-0.5 rounded-md border bg-background/45 p-0.5"
+              >
                 {(Object.keys(sectionLabel) as Section[]).map((s) => (
                   <Button
                     key={s}
                     variant={section === s ? "secondary" : "ghost"}
                     size="sm"
-                    className="h-7 px-2 text-xs aria-pressed:text-primary-ink"
+                    className="h-7 flex-1 px-2 text-xs aria-pressed:text-primary-ink"
                     aria-pressed={section === s}
-                    onClick={() => {
-                      setSection(s)
-                      setSelected(undefined)
-                    }}
+                    onClick={() => setSection(s)}
                   >
                     {sectionLabel[s]}
                   </Button>
@@ -213,178 +194,300 @@ export function HistoryDialog({
             ) : null}
           </div>
         </DialogHeader>
-        {view.mode === "history" ? (
-          <>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3" key={section}>
-              {history.isPending ? (
-                <Message>Loading history…</Message>
-              ) : history.isError ? (
-                <Message>{history.error.message}</Message>
-              ) : !revisions.length ? (
-                <Message>
-                  Changes to {sectionLabel[section].toLowerCase()} will appear
-                  here.
-                </Message>
-              ) : (
-                revisions.map((revision, i) => (
-                  <button
-                    key={revision.operationId}
-                    type="button"
-                    className="mb-1 flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md border border-transparent p-3 text-left transition-colors outline-none hover:bg-muted/30 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:border-primary/25 aria-pressed:bg-primary/5"
-                    aria-pressed={active === revision}
-                    onClick={() => setSelected(revision.version)}
-                  >
-                    <span className="flex h-8 min-w-9 shrink-0 items-center justify-center rounded-md border bg-background/45 px-1 font-mono text-xs text-muted-foreground in-aria-pressed:text-primary-ink">
-                      v{revision.version}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5 text-[0.8125rem] font-semibold">
-                        {revision.checkpoint ? (
-                          <Bookmark className="size-3.5 shrink-0 text-primary-ink" />
-                        ) : null}
-                        <span className="truncate">
-                          {revision.checkpoint ??
-                            (revision.from !== null
-                              ? "Restored from " + versionName(revision.from)
-                              : revision.actor)}
-                        </span>
-                        {i === 0 ? (
-                          <span className="type-meta shrink-0 text-primary-ink">
-                            Latest
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="type-meta block truncate text-muted-foreground">
-                        {revision.checkpoint || revision.from !== null
-                          ? revision.actor + " · "
-                          : null}
-                        {revision.source === "observed"
-                          ? "Detected "
-                          : revision.source === "cli"
-                            ? "CLI · "
-                            : ""}
-                        {new Date(revision.at).toLocaleString(undefined, {
-                          dateStyle: "medium",
-                          timeStyle: "short",
-                        })}
-                      </span>
-                    </span>
-                    <span className="type-meta max-w-[35%] truncate text-muted-foreground">
-                      {revision.changes.length === 1 && revision.changes[0]
-                        ? value(
-                            revision.changes[0].path,
-                            revision.changes[0].after
-                          )
-                        : revision.changes.length + " changes"}
-                    </span>
-                  </button>
-                ))
-              )}
-              {history.hasNextPage ? (
-                <Button
-                  className="m-2"
-                  variant="outline"
-                  size="sm"
-                  disabled={history.isFetchingNextPage}
-                  onClick={() => void history.fetchNextPage()}
-                >
-                  Load older versions
-                </Button>
-              ) : null}
-            </div>
-            {active ? (
-              <>
-                <div className="flex h-[min(9rem,25dvh)] shrink-0 flex-col gap-2 border-t px-4 py-3">
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <h3 className="truncate text-[0.8125rem] font-semibold">
-                      Changes in v{active.version}
-                    </h3>
-                    <span className="type-meta truncate text-muted-foreground">
-                      {active.from !== null
-                        ? "Restored from " + versionName(active.from)
-                        : active.actor}
-                    </span>
-                  </div>
-                  <div key={active.version} className="min-h-0 overflow-y-auto">
-                    <ChangeList changes={active.changes} />
-                  </div>
-                </div>
-                <DialogFooter className="mx-0 mb-0 shrink-0 flex-row flex-wrap items-center gap-1 px-3 py-3 sm:justify-start">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setView({
-                        mode: "compare",
-                        version: active.version,
-                        against: active.version - 1,
-                      })
-                    }
-                  >
-                    <GitCompareArrows />
-                    Compare
-                  </Button>
-                  {writable && !active.checkpoint ? (
-                    <CheckpointButton target={data} version={active.version} />
-                  ) : null}
-                  {writable ? (
-                    <>
-                      <Button
-                        className="ml-auto"
-                        variant={active === revisions[0] ? "default" : "ghost"}
-                        size="sm"
-                        onClick={() =>
-                          setView({
-                            mode: "restore",
-                            version: active.version - 1,
-                            revert: active.changes,
-                          })
-                        }
-                      >
-                        <RotateCcw />
-                        Revert
-                      </Button>
-                      {active !== revisions[0] ? (
-                        <Button
-                          size="sm"
-                          onClick={() =>
-                            setView({
-                              mode: "restore",
-                              version: active.version,
-                            })
-                          }
-                        >
-                          Restore v{active.version}
-                        </Button>
-                      ) : null}
-                    </>
-                  ) : null}
-                </DialogFooter>
-              </>
-            ) : null}
-          </>
-        ) : (
-          <VersionPreview
-            key={JSON.stringify(view)}
-            view={view}
-            target={data}
-            revisions={revisions}
-            writable={Boolean(writable)}
-            setView={setView}
-            back={back}
-            saving={saving}
-            setSaving={setSaving}
-            onClose={onClose}
-          />
-        )}
+        <HistoryTable
+          target={target}
+          section={section}
+          event={section === initialSection ? event : undefined}
+          onClose={onClose}
+        />
       </DialogContent>
     </Dialog>
   )
 }
 
+function HistoryTable({
+  target,
+  section,
+  event,
+  onClose,
+}: {
+  target: Subject
+  section: Section
+  event?: ActivityRevision
+  onClose: () => void
+}) {
+  const { id, kind, relayId } = target
+  const data = { id, kind, relayId, section }
+  // Keep both sections available only for the lifetime of this dialog.
+  const names = useConfigurationHistory(target, "name")
+  const limits = useConfigurationHistory(target, "limits")
+  const history = section === "name" ? names : limits
+  const rows = history.data?.pages.flatMap((page) => page.revisions) ?? []
+  const writable = history.data?.pages[0]?.writable
+  const [restore, setRestore] = React.useState<Restore>()
+  const [checkpoint, setCheckpoint] = React.useState<number>()
+  const scroll = React.useRef<HTMLDivElement>(null)
+  const highlighted = React.useRef<HTMLTableRowElement>(null)
+  const positions = React.useRef<Partial<Record<Section, number>>>({})
+  const loaded = !history.isPending
+  React.useLayoutEffect(() => {
+    if (!loaded || !scroll.current) return
+    const top = positions.current[section]
+    scroll.current.scrollTop = top ?? 0
+    if (top === undefined)
+      highlighted.current?.scrollIntoView({ block: "nearest" })
+  }, [section, loaded])
+
+  // An Activity event can predate the oldest loaded page or outlive the
+  // instance. Its recorded diff remains readable even without history access.
+  const outsidePage =
+    event && loaded && !rows.some((row) => row.version === event.version)
+  const latest = rows[0]
+  function renderRevision(
+    row: ActivityRevision & { checkpoint?: string | null }
+  ) {
+    const active = row.version === event?.version
+    const when = (
+      <RelativeTime
+        timestamp={row.at}
+        className="type-meta text-muted-foreground"
+      />
+    )
+    const origin =
+      row.source === "observed"
+        ? "Detected "
+        : row.source === "cli"
+          ? "CLI · "
+          : ""
+    const currentName = latest?.changes[0]?.after
+    const canRestore =
+      row.version !== latest?.version &&
+      (section !== "name" || row.changes[0]?.after !== currentName)
+    const canRevert =
+      section !== "name" || row.changes[0]?.before !== currentName
+    return (
+      <tr
+        key={row.version}
+        ref={active ? highlighted : undefined}
+        aria-current={active ? "true" : undefined}
+        className="scroll-mt-10 align-middle hover:bg-muted/20 aria-[current=true]:bg-primary/7 aria-[current=true]:shadow-[inset_2px_0_var(--primary)]"
+      >
+        <td className="pl-3 font-mono text-xs wrap-anywhere text-muted-foreground sm:pl-5">
+          v{row.version}
+        </td>
+        <td className="py-3 pr-2">
+          {row.checkpoint ? (
+            <div className="mb-1 flex items-center gap-1.5 font-medium wrap-anywhere text-primary-ink">
+              <Bookmark className="size-3.5 shrink-0" />
+              {row.checkpoint}
+            </div>
+          ) : null}
+          <div className="space-y-1">
+            {row.changes.map((change) => (
+              <div
+                key={change.path}
+                className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+              >
+                {section === "limits" ? (
+                  <span className="type-meta wrap-anywhere text-muted-foreground">
+                    {fieldLabel(change.path)}
+                  </span>
+                ) : null}
+                <ChangeValues change={change} />
+              </div>
+            ))}
+          </div>
+          {row.from !== null ? (
+            <div className="type-meta mt-1 text-muted-foreground">
+              Restored from {versionName(row.from)}
+            </div>
+          ) : null}
+          <div className="type-meta mt-1 flex flex-wrap gap-x-1 text-muted-foreground sm:hidden">
+            <span className="wrap-anywhere">{row.actor}</span>
+            <span>
+              · {origin}
+              {when}
+            </span>
+          </div>
+        </td>
+        <td className="hidden py-2 pr-2 sm:table-cell">
+          <div className="wrap-anywhere">{row.actor}</div>
+          <div className="type-meta text-muted-foreground">
+            {origin}
+            {when}
+          </div>
+        </td>
+        <td className="pr-2 text-right sm:pr-3">
+          {writable && latest ? (
+            <RevisionMenu
+              version={row.version}
+              restore={
+                canRestore
+                  ? () => setRestore({ version: row.version })
+                  : undefined
+              }
+              revert={
+                canRevert
+                  ? () =>
+                      setRestore({
+                        version: row.version - 1,
+                        revert: row.changes,
+                      })
+                  : undefined
+              }
+              checkpoint={
+                row.checkpoint !== null
+                  ? undefined
+                  : () => setCheckpoint(row.version)
+              }
+            />
+          ) : null}
+        </td>
+      </tr>
+    )
+  }
+  return (
+    <>
+      <div
+        className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto overscroll-contain border-t"
+        ref={scroll}
+        onScroll={(e) => {
+          positions.current[section] = e.currentTarget.scrollTop
+        }}
+      >
+        <table
+          aria-label={sectionLabel[section] + " history"}
+          className="w-full table-fixed border-separate border-spacing-0 text-left text-[0.8125rem] [&_td]:border-b [&_td]:border-border/60"
+        >
+          <thead className="type-technical-label sticky top-0 z-10 bg-background text-muted-foreground uppercase shadow-[0_1px_0_var(--border)]">
+            <tr className="h-9 bg-muted/20">
+              <th className="w-14 pl-3 font-medium sm:w-24 sm:pl-5">
+                <span className="max-sm:sr-only">Version</span>
+                <span aria-hidden className="sm:hidden">
+                  Ver.
+                </span>
+              </th>
+              <th className="font-medium">Change</th>
+              <th className="hidden w-44 font-medium sm:table-cell">
+                Changed by
+              </th>
+              <th className="w-11 sm:w-12">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {history.isPending
+              ? [1, 2, 3, 4, 5].map((n) => (
+                  <tr key={n} aria-hidden className="h-16">
+                    <td className="pl-3 sm:pl-5">
+                      <div className="h-3 w-5 rounded bg-muted/40" />
+                    </td>
+                    <td>
+                      <div className="h-3 w-2/3 rounded bg-muted/40" />
+                    </td>
+                    <td className="hidden sm:table-cell">
+                      <div className="h-3 w-24 rounded bg-muted/40" />
+                    </td>
+                    <td />
+                  </tr>
+                ))
+              : rows.map(renderRevision)}
+            {outsidePage ? renderRevision(event) : null}
+            {history.hasNextPage ? (
+              <tr>
+                <td colSpan={4} className="p-2 text-center">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={history.isFetchingNextPage}
+                    onClick={() => void history.fetchNextPage()}
+                  >
+                    Load older versions
+                  </Button>
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+        {history.isError ? (
+          <Message>{history.error.message}</Message>
+        ) : loaded && !rows.length && !event ? (
+          <Message>
+            Changes to {sectionLabel[section].toLowerCase()} will appear here.
+          </Message>
+        ) : null}
+      </div>
+      {restore ? (
+        <RestoreDialog
+          view={restore}
+          target={data}
+          onCancel={() => setRestore(undefined)}
+          onClose={onClose}
+        />
+      ) : null}
+      {checkpoint !== undefined ? (
+        <CheckpointDialog
+          target={data}
+          version={checkpoint}
+          onClose={() => setCheckpoint(undefined)}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function RevisionMenu({
+  version,
+  restore,
+  revert,
+  checkpoint,
+}: {
+  version: number
+  restore?: () => void
+  revert?: () => void
+  checkpoint?: () => void
+}) {
+  const menu = useRowMenuDialogs()
+  if (!restore && !revert && !checkpoint) return null
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`Actions for v${version}`}
+        >
+          <EllipsisVertical />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onCloseAutoFocus={menu.onCloseAutoFocus}>
+        {restore ? (
+          <DropdownMenuItem onSelect={menu.openAfterClose(restore)}>
+            <History />
+            Restore this version
+          </DropdownMenuItem>
+        ) : null}
+        {revert ? (
+          <DropdownMenuItem onSelect={menu.openAfterClose(revert)}>
+            <RotateCcw />
+            Revert this change
+          </DropdownMenuItem>
+        ) : null}
+        {checkpoint ? (
+          <DropdownMenuItem onSelect={menu.openAfterClose(checkpoint)}>
+            <Bookmark />
+            Name checkpoint
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 function Message({ children }: { children: React.ReactNode }) {
   return (
-    <div className="type-support grid h-full place-content-center p-6 text-center text-muted-foreground">
+    <div className="type-support grid place-content-center p-6 text-center text-muted-foreground">
       {children}
     </div>
   )
@@ -394,41 +497,27 @@ function versionName(version: number) {
   return version === 0 ? "Original" : `v${version}`
 }
 
-function VersionPreview({
+function RestoreDialog({
   view,
   target,
-  revisions,
-  writable,
-  back,
-  setView,
-  saving,
-  setSaving,
+  onCancel,
   onClose,
 }: {
-  view: Exclude<View, { mode: "history" }>
+  view: Restore
   target: HistoryTarget & { section: Section }
-  revisions: Revision[]
-  writable: boolean
-  back: () => void
-  setView: (v: View) => void
-  saving: boolean
-  setSaving: (saving: boolean) => void
+  onCancel: () => void
   onClose: () => void
 }) {
   const client = useQueryClient()
-  const { version } = view
-  const compare = view.mode === "compare"
-  const against = compare ? view.against : undefined
+  const { version, revert } = view
   const [toggled, setToggled] = React.useState<string[]>([])
   const result = useQuery({
-    queryKey: ["configuration-compare", target, version, against],
-    queryFn: () =>
-      compareConfiguration({ data: { ...target, version, against } }),
+    queryKey: ["configuration-compare", target, version],
+    queryFn: () => compareConfiguration({ data: { ...target, version } }),
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
-  const revert = compare ? undefined : view.revert
   const changes = (result.data?.changes ?? []).filter(
     (c) => !revert || revert.some((row) => row.path === c.path)
   )
@@ -448,16 +537,14 @@ function VersionPreview({
         data: { ...target, version, head: result.data.head, paths },
       })
     },
-    onMutate: () => setSaving(true),
     onError: (error) => {
       // Never retry a refused patch from the same stale preview.
       void client.invalidateQueries({
         queryKey: ["configuration-history", target],
       })
-      back()
+      onCancel()
       showToast({ type: "error", message: error.message })
     },
-    onSettled: () => setSaving(false),
     onSuccess: () => {
       const keys = [
         ["activity"],
@@ -475,131 +562,118 @@ function VersionPreview({
       onClose()
     },
   })
-  const options = [
-    ...new Set([...revisions.map((r) => r.version), version, against ?? 0, 0]),
-  ].sort((a, b) => b - a)
-  const picker = (side: "version" | "against", n: number) => (
-    <Select
-      value={String(n)}
-      onValueChange={(v) => {
-        if (compare) setView({ ...view, [side]: Number(v) })
+  const title = React.useRef<HTMLHeadingElement>(null)
+  const saving = restore.isPending
+  const multiple = changes.length > 1
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !saving) onCancel()
       }}
     >
-      <SelectTrigger
-        className="max-w-[46%] min-w-0 [&>span]:truncate"
-        aria-label={side === "version" ? "To version" : "From version"}
+      <DialogContent
+        initialFocus={title}
+        showCloseButton={!saving}
+        className="flex h-[min(20rem,calc(100dvh-2rem))] flex-col gap-4 overflow-hidden bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)]"
       >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((option) => (
-          <SelectItem key={option} value={String(option)}>
-            {versionName(option)}{" "}
-            {revisions.find((r) => r.version === option)?.checkpoint}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
-  return (
-    <>
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
-        {compare ? (
-          <div className="flex items-center gap-2">
-            {picker("against", view.against)}
-            <ArrowRight className="size-4 text-muted-foreground" />
-            {picker("version", version)}
-          </div>
-        ) : (
-          <p className="type-support">
-            Restore selected settings from{" "}
-            <strong>{versionName(version)}</strong> as a new version. Other
-            settings will stay as they are.
-          </p>
-        )}
-        {result.isPending ? (
-          <Message>Comparing settings…</Message>
-        ) : result.isError ? (
-          <p role="alert">{result.error.message}</p>
-        ) : changes.length ? (
-          <>
-            {conflicts.length ? (
-              <p role="alert" className="type-support text-amber-500">
-                Edited again since this change. Review the current values for{" "}
-                {conflicts.map((c) => fieldLabel(c.path)).join(", ")} before
-                restoring.
-              </p>
-            ) : null}
-            <ChangeList
-              changes={changes}
-              {...(!compare && {
-                selection: {
-                  paths,
-                  toggle: (path: string) =>
-                    setToggled((old) =>
-                      old.includes(path)
-                        ? old.filter((p) => p !== path)
-                        : [...old, path]
-                    ),
-                  saving,
-                },
-              })}
-            />
-            {!compare && target.section === "limits" ? (
-              <p className="type-support text-muted-foreground">
-                {target.kind === "server"
-                  ? "The server will use these limits on its next restart."
-                  : target.kind === "app"
-                    ? removesLimit
-                      ? "Removing a CPU or memory limit takes effect on the next deployment."
-                      : "The Relay will apply these limits to the running containers."
-                    : removesLimit
-                      ? "Removing a CPU or memory limit recreates the database container and can interrupt connections."
-                      : "The Relay will apply these limits to the database."}
-              </p>
-            ) : null}
-          </>
-        ) : (
-          <p className="type-support text-muted-foreground">
-            {compare
-              ? "These versions have the same settings."
-              : "These settings already match."}
-          </p>
-        )}
-      </div>
-      <DialogFooter className="mx-0 mb-0">
-        <Button variant="outline" disabled={saving} onClick={back}>
-          <ArrowLeft />
-          History
-        </Button>
-        {writable ? (
-          compare ? (
-            <Button
-              disabled={!changes.length}
-              onClick={() => setView({ mode: "restore", version })}
-            >
-              Review restore
-            </Button>
+        <DialogHeader className="shrink-0">
+          <DialogTitle ref={title} tabIndex={-1} className="outline-none">
+            {revert ? "Revert change" : "Restore version"}
+          </DialogTitle>
+          <DialogDescription>
+            {revert
+              ? `Undo the changes made in v${version + 1}.`
+              : `Restore ${sectionLabel[target.section].toLowerCase()} from ${versionName(version)}.`}{" "}
+            This creates a new version.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+          {result.isPending ? (
+            <Message>Loading settings…</Message>
+          ) : result.isError ? (
+            <p role="alert">{result.error.message}</p>
+          ) : changes.length ? (
+            <>
+              {conflicts.length ? (
+                <p role="alert" className="type-support text-amber-500">
+                  Edited again since this change. Review the current values for{" "}
+                  {conflicts.map((c) => fieldLabel(c.path)).join(", ")} before
+                  restoring.
+                </p>
+              ) : null}
+              <ChangeList
+                changes={changes}
+                {...((multiple || conflicts.length > 0) && {
+                  selection: {
+                    paths,
+                    toggle: (path: string) =>
+                      setToggled((old) =>
+                        old.includes(path)
+                          ? old.filter((p) => p !== path)
+                          : [...old, path]
+                      ),
+                    saving,
+                  },
+                })}
+              />
+              {target.section === "limits" ? (
+                <p className="type-support text-muted-foreground">
+                  {target.kind === "server"
+                    ? "The server will use these limits on its next restart."
+                    : target.kind === "app"
+                      ? removesLimit
+                        ? "Removing a CPU or memory limit takes effect on the next deployment."
+                        : "The Relay will apply these limits to the running containers."
+                      : removesLimit
+                        ? "Removing a CPU or memory limit recreates the database container and can interrupt connections."
+                        : "The Relay will apply these limits to the database."}
+                </p>
+              ) : null}
+            </>
           ) : (
-            <Button
-              disabled={!paths.length || saving || result.isFetching}
-              onClick={() => restore.mutate()}
-            >
-              {saving ? (
-                <LoaderCircle className="animate-spin" />
-              ) : (
-                <RotateCcw />
-              )}
-              Restore selected
-            </Button>
-          )
-        ) : null}
-      </DialogFooter>
-    </>
+            <p className="type-support text-muted-foreground">
+              These settings already match.
+            </p>
+          )}
+        </div>
+        <DialogFooter className="shrink-0 flex-row justify-end">
+          <Button variant="outline" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button
+            disabled={
+              !paths.length || saving || result.isFetching || result.isError
+            }
+            onClick={() => restore.mutate()}
+          >
+            {saving ? <LoaderCircle className="animate-spin" /> : <RotateCcw />}
+            {revert ? "Revert" : "Restore"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 
-export function ChangeList({
+function ChangeValues({ change }: { change: Change }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2 wrap-anywhere tabular-nums">
+      <span className="text-muted-foreground">
+        {value(change.path, change.before)}
+      </span>
+      <ArrowRight
+        aria-label="changed to"
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
+      <span className="font-medium text-foreground">
+        {value(change.path, change.after)}
+      </span>
+    </span>
+  )
+}
+
+function ChangeList({
   changes,
   selection,
 }: {
@@ -631,18 +705,7 @@ export function ChangeList({
             <span className="wrap-anywhere text-muted-foreground">
               {fieldLabel(c.path)}
             </span>
-            <span className="flex min-w-0 items-center gap-2 text-right wrap-anywhere tabular-nums">
-              <span className="text-muted-foreground">
-                {value(c.path, c.before)}
-              </span>
-              <ArrowRight
-                aria-label="changed to"
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <span className="font-medium text-foreground">
-                {value(c.path, c.after)}
-              </span>
-            </span>
+            <ChangeValues change={c} />
           </div>
         </div>
       ))}
@@ -650,20 +713,21 @@ export function ChangeList({
   )
 }
 
-function CheckpointButton({
+function CheckpointDialog({
   target,
   version,
+  onClose,
 }: {
   target: HistoryTarget & { section: Section }
   version: number
+  onClose: () => void
 }) {
-  const [open, setOpen] = React.useState(false)
   const [name, setName] = React.useState("")
   const client = useQueryClient()
   const save = useMutation({
     mutationFn: () => nameCheckpoint({ data: { ...target, version, name } }),
     onSuccess: () => {
-      setOpen(false)
+      onClose()
       void client.invalidateQueries({
         queryKey: ["configuration-history", target],
       })
@@ -671,54 +735,42 @@ function CheckpointButton({
     },
   })
   return (
-    <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Name checkpoint v${version}`}
-            onClick={() => setOpen(true)}
-          >
-            <Bookmark />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Name checkpoint</TooltipContent>
-      </Tooltip>
-      {open ? (
-        <Dialog open onOpenChange={setOpen}>
-          <DialogContent className="sm:max-w-sm">
-            <DialogHeader>
-              <DialogTitle>Name checkpoint</DialogTitle>
-              <DialogDescription>
-                Save a name for {sectionLabel[target.section].toLowerCase()} at
-                v{version}.
-              </DialogDescription>
-            </DialogHeader>
-            <form
-              className="space-y-4"
-              onSubmit={(event) => {
-                event.preventDefault()
-                save.mutate()
-              }}
-            >
-              <Input
-                aria-label="Checkpoint name"
-                placeholder="Before upgrade"
-                maxLength={80}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              {save.isError ? <p role="alert">{save.error.message}</p> : null}
-              <DialogFooter>
-                <Button type="submit" disabled={!name.trim() || save.isPending}>
-                  Save checkpoint
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        </Dialog>
-      ) : null}
-    </>
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !save.isPending) onClose()
+      }}
+    >
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Name checkpoint</DialogTitle>
+          <DialogDescription>
+            Save a name for {sectionLabel[target.section].toLowerCase()} at v
+            {version}.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault()
+            save.mutate()
+          }}
+        >
+          <Input
+            aria-label="Checkpoint name"
+            placeholder="Before upgrade"
+            maxLength={80}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          {save.isError ? <p role="alert">{save.error.message}</p> : null}
+          <DialogFooter>
+            <Button type="submit" disabled={!name.trim() || save.isPending}>
+              Save checkpoint
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

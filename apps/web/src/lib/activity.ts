@@ -261,7 +261,8 @@ export function activityTypeForAudit(audit: RelayAuditRecord): ActivityType {
   const operation = auditOperation(audit)
   if (
     audit.event === "browser.console.write" ||
-    operation === "instance.console.write"
+    operation === "instance.console.write" ||
+    operation === "terminal.attach"
   ) {
     return "console"
   }
@@ -385,6 +386,7 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   ) {
     return "Ended a copy between Relays"
   }
+  if (operation === "terminal.attach") return "Connected to the terminal"
   if (operation === "instance.console.write") return "Sent a console command"
   if (operation === "instance.network.ports.write") {
     return "Updated game server port allocations"
@@ -400,6 +402,9 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   if (operation === "app.volumes.write") {
     return "Changed an App’s configuration"
   }
+  if (operation === "relay.storage.sync") return "Synced Relay storage"
+  if (operation === "relay.volumes.references.import")
+    return "Imported Relay volume references"
   if (operation === "relay.rename") return "Renamed a Relay"
   if (operation === "relay.proxy.write") return "Updated Relay proxy settings"
   if (operation === "relay.proxy.trial") return "Tried a Relay's public route"

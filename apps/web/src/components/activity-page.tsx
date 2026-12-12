@@ -10,8 +10,6 @@ import {
   ChevronRight,
   CircleGauge,
   EllipsisVertical,
-  History,
-  RotateCcw,
   SlidersHorizontal,
   TextCursorInput,
   FileClock,
@@ -29,7 +27,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@workspace/ui/components/dialog"
@@ -56,10 +53,8 @@ import {
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
-  ChangeList,
   changeSummary,
   HistoryDialog,
-  useConfigurationHistory,
 } from "@/components/configuration-history"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
@@ -1426,14 +1421,18 @@ const ActivityTable = React.memo(function ActivityTable({
     ),
     [filtered]
   )
+  // A live event must never add a column or reset the current sort.
+  const scopedId = filters.app ?? filters.server ?? filters.database
   return (
     <ActivityDetailsHost>
-      <DataTable
-        definition={activityTableDefinition}
-        emptyState={emptyState}
-        searchStore={searchStore}
-        source={source}
-      />
+      <ActivityScopeId.Provider value={scopedId}>
+        <DataTable
+          definition={scopedId ? scopedActivityTable : activityTableDefinition}
+          emptyState={emptyState}
+          searchStore={searchStore}
+          source={source}
+        />
+      </ActivityScopeId.Provider>
     </ActivityDetailsHost>
   )
 })
@@ -1475,7 +1474,7 @@ const activityTableDefinition = defineDataTable({
       ),
       meta: dataTableColumnMeta({ hideBelow: "md", width: "minmax(0,0.9fr)" }),
     }),
-    activityColumnHelper.accessor(activityTitle, {
+    activityColumnHelper.accessor((entry) => entry.label, {
       id: "action",
       header: "Action",
       sortFn: "text",
@@ -1502,7 +1501,6 @@ const activityTableDefinition = defineDataTable({
   model: { initialState: { sorting: [{ desc: true, id: "time" }] } },
   search: {
     fields: [
-      activityTitle,
       (entry) => entry.label,
       (entry) => entry.summary,
       (entry) =>
@@ -1517,6 +1515,14 @@ const activityTableDefinition = defineDataTable({
     ],
   },
   virtualization: true,
+})
+
+const ActivityScopeId = React.createContext<string | undefined>(undefined)
+const scopedActivityTable = defineDataTable<ActivityEntry>({
+  ...activityTableDefinition,
+  columns: activityTableDefinition.columns.filter(
+    (column) => column.id !== "where"
+  ),
 })
 
 // The instance an event acted on, or its Relay for Relay-wide events.
@@ -1632,15 +1638,6 @@ function ActivityDetailsHost({ children }: { children: React.ReactNode }) {
   )
 }
 
-function activityTitle(entry: ActivityEntry) {
-  if (!entry.revision) return entry.label
-  const action = entry.revision.from === null ? "Changed" : "Restored"
-  return (
-    action +
-    (entry.revision.section === "name" ? " display name" : " resource limits")
-  )
-}
-
 function activityPresentation(entry: ActivityEntry) {
   if (!entry.revision) return typeDetails[entry.type]
   return {
@@ -1656,7 +1653,20 @@ const ActivityAction = React.memo(function ActivityAction({
   entry: ActivityEntry
 }) {
   const open = React.useContext(OpenActivity)
-  const { icon: Icon, label } = activityPresentation(entry)
+  const scopedId = React.useContext(ActivityScopeId)
+  // Database links and inherited events can point to a different instance.
+  const related =
+    scopedId && scopedId !== entry.target?.id ? activityWhereName(entry) : null
+  const { icon: Icon } = activityPresentation(entry)
+  const from = entry.revision?.from
+  const detail = [
+    related,
+    from != null
+      ? "Restored from " + (from === 0 ? "original" : "v" + from)
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ")
   return (
     <button
       type="button"
@@ -1667,19 +1677,20 @@ const ActivityAction = React.memo(function ActivityAction({
       <IdentityName
         className="min-w-0 flex-1 max-md:gap-2"
         icon={<Icon className="size-4" />}
-        iconClassName="transition-colors group-hover/action:border-primary/35 group-hover/action:bg-primary/10 group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
+        iconClassName="border-primary/18 bg-primary/7 text-primary-ink/85 transition-colors group-hover/action:border-primary/35 group-hover/action:bg-primary/10 group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
         nameClassName="transition-colors max-md:[&>span]:line-clamp-2 max-md:[&>span]:whitespace-normal group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
-        name={activityTitle(entry)}
+        name={entry.label}
+        metaClassName={detail ? undefined : "md:hidden"}
         meta={
           <>
             <span className="md:hidden">
-              {activityWhereName(entry)} · {entry.actor.name}
+              {scopedId && !related ? null : activityWhereName(entry) + " · "}
+              {entry.actor.name}
             </span>
-            <span className="hidden md:inline">{label}</span>
+            {detail ? <span className="hidden md:inline">{detail}</span> : null}
           </>
         }
       />
-      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/50 transition-colors group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink max-md:hidden" />
     </button>
   )
 })
@@ -1692,9 +1703,6 @@ function ActivityDetails({
   onClose: () => void
 }) {
   const { actor, revision, target, relay } = entry
-  const [view, setView] = React.useState<"event" | "history" | "revert">(
-    "event"
-  )
   const subject = {
     ...activityWhereIdentity(entry),
     name: activityWhereName(entry),
@@ -1702,13 +1710,17 @@ function ActivityDetails({
   const { icon: Icon, label } = activityPresentation(entry)
   const titleRef = React.useRef<HTMLHeadingElement>(null)
   const time = new Date(entry.occurredAt)
-  if (revision && view !== "event")
+  if (revision)
     return (
       <HistoryDialog
         target={subject}
         initialSection={revision.section}
-        initialVersion={revision.version}
-        revert={view === "revert" ? revision : undefined}
+        event={{
+          ...revision,
+          actor: actor.name,
+          at: entry.occurredAt,
+          source: entry.source,
+        }}
         onClose={onClose}
       />
     )
@@ -1733,7 +1745,7 @@ function ActivityDetails({
               tabIndex={-1}
               className="wrap-anywhere outline-none"
             >
-              {activityTitle(entry)}
+              {entry.label}
             </DialogTitle>
             <DialogDescription>
               <time dateTime={time.toISOString()}>
@@ -1755,20 +1767,6 @@ function ActivityDetails({
           />
           <ActivityUser actor={actor} source={entry.source} />
         </div>
-        {revision ? (
-          <div className="min-w-0 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-medium">Changes</h3>
-              <span className="type-meta text-muted-foreground">
-                {revision.from !== null
-                  ? `Restored from ${revision.from ? "v" + revision.from : "original"} · `
-                  : null}
-                v{revision.version}
-              </span>
-            </div>
-            <ChangeList changes={revision.changes} />
-          </div>
-        ) : null}
         <dl className="type-support grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-right wrap-anywhere [&_dt]:text-left [&_dt]:text-muted-foreground">
           {entry.summary ? (
             <>
@@ -1784,71 +1782,21 @@ function ActivityDetails({
                 ? "CLI"
                 : "Web"}
           </dd>
-          {!revision ? (
+          <dt>Category</dt>
+          <dd>{label}</dd>
+          <dt>Event</dt>
+          <dd className="font-mono text-xs">{entry.rawEvent}</dd>
+          {entry.permission ? (
             <>
-              <dt>Category</dt>
-              <dd>{label}</dd>
-              <dt>Event</dt>
-              <dd className="font-mono text-xs">{entry.rawEvent}</dd>
-              {entry.permission ? (
-                <>
-                  <dt>Permission</dt>
-                  <dd className="font-mono text-xs">{entry.permission}</dd>
-                </>
-              ) : null}
+              <dt>Permission</dt>
+              <dd className="font-mono text-xs">{entry.permission}</dd>
             </>
           ) : null}
           <dt>{target ? targetIdLabels[target.kind] : "Relay ID"}</dt>
           <dd className="font-mono text-xs">{subject.id}</dd>
         </dl>
-        {revision ? (
-          <ActivityRevisionActions
-            target={subject}
-            revision={revision}
-            setView={setView}
-          />
-        ) : null}
       </DialogContent>
     </Dialog>
-  )
-}
-
-function ActivityRevisionActions({
-  target,
-  revision,
-  setView,
-}: {
-  target: React.ComponentProps<typeof HistoryDialog>["target"]
-  revision: NonNullable<ActivityEntry["revision"]>
-  setView: (view: "history" | "revert") => void
-}) {
-  const history = useConfigurationHistory(target, revision.section)
-  const access = history.data?.pages[0]
-  return (
-    <DialogFooter className="flex-row items-center justify-between sm:justify-between">
-      {history.isError || (access && !access.revisions.length) ? (
-        <p className="type-support text-muted-foreground">
-          Configuration history is unavailable for this event.
-        </p>
-      ) : (
-        <>
-          <Button
-            variant="outline"
-            disabled={!access}
-            onClick={() => setView("history")}
-          >
-            <History />
-            View history
-          </Button>
-          {access?.writable ? (
-            <Button onClick={() => setView("revert")}>
-              <RotateCcw />
-              Revert
-            </Button>
-          ) : null}
-        </>
-      )}
-    </DialogFooter>
   )
 }
 
@@ -1884,7 +1832,7 @@ const ActivityRowActions = React.memo(function ActivityRowActions({
             label="Timestamp"
             value={new Date(entry.occurredAt).toISOString()}
           />
-          <CopyIdentifierMenuItem label="Action" value={activityTitle(entry)} />
+          <CopyIdentifierMenuItem label="Action" value={entry.label} />
           <DropdownMenuSeparator />
           {target ? (
             <CopyIdentifierMenuItem
