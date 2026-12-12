@@ -17,6 +17,7 @@ import { recoverPromise } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
 import {
   activityForOperation,
+  describeConfiguration,
   activityLabelForAudit,
   activityPermissionForAudit,
   activitySourceForAudit,
@@ -25,6 +26,7 @@ import {
   auditDatabaseId,
   auditInstanceId,
   auditUserId,
+  isConfigurationAudit,
   scopeAllowsAudit,
 } from "@/lib/activity"
 import type {
@@ -612,7 +614,8 @@ export async function getActivityForUser(
         ? (relayById.get(copy.relayId) ?? recordedRelay)
         : recordedRelay
       const actorId = item.userId
-      const actor = actorId ? userById.get(actorId) : undefined
+      const actor =
+        actorId === user.id ? user : actorId ? userById.get(actorId) : undefined
       return {
         actor: actorId
           ? {
@@ -633,7 +636,10 @@ export async function getActivityForUser(
           : `${recordedRelay.id}:${item.key}`,
         // The copies this event is history of, besides its own server.
         inheritedBy: heirs,
+        revision: copy ? null : (item.revision ?? null),
         label: item.label,
+        configuration: item.configuration,
+        summary: item.summary ?? null,
         occurredAt: item.occurredAt,
         permission: item.permission,
         rawEvent: item.rawEvent,
@@ -692,6 +698,9 @@ interface VisibleAudit {
  * Hearth's of a change it owns (`activityForOperation`).
  */
 interface ActivityItem {
+  readonly configuration: boolean
+  readonly summary?: string
+  readonly revision?: ActivityAuditEvent["revision"]
   /** Unique on its Relay: a Relay record's ID, or `hearth:` and Hearth's. */
   readonly key: string
   readonly occurredAt: number
@@ -710,6 +719,7 @@ interface ActivityItem {
 function relayItem(record: RelayAuditRecord): ActivityItem {
   return {
     key: record.id,
+    configuration: isConfigurationAudit(record),
     occurredAt: record.occurredAt,
     instanceId: auditInstanceId(record),
     appId: auditAppId(record),
@@ -725,6 +735,11 @@ function relayItem(record: RelayAuditRecord): ActivityItem {
 
 // Whether a Relay's record is about the instance Hearth's record is.
 function sameTarget(record: RelayAuditRecord, target: AuditTarget): boolean {
+  if (target.kind === "relay")
+    return (
+      record.event === "relay.renamed" ||
+      record.details.operation === "relay.rename"
+    )
   if (!Schema.is(ResourceType)(target.kind)) return false
   const kind = instanceKind(target.kind)
   const id =
@@ -744,7 +759,10 @@ function hearthItem(event: ActivityAuditEvent): ActivityItem {
     ? instanceKind(event.target.kind)
     : null
   const shown = activityForOperation(event.action, kind ?? "server")
+  const summary = event.summary ? describeConfiguration(event.summary) : ""
   return {
+    revision: event.revision,
+    configuration: shown.configuration,
     key: `hearth:${event.id}`,
     occurredAt: event.occurredAt,
     instanceId: kind === "server" ? event.target.id : null,
@@ -753,6 +771,7 @@ function hearthItem(event: ActivityAuditEvent): ActivityItem {
     userId: event.actor.userId,
     source: event.actor.kind === "cli" ? "cli" : "web",
     label: shown.label,
+    summary,
     type: shown.type,
     permission: null,
     rawEvent: event.action,

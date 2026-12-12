@@ -4612,6 +4612,9 @@ async function executeControlRequest(
       await renameRelay(requiredString(payload, "name"))
       await snapshotHub.refresh()
       await appendRelayAudit("relay.renamed", client.id, request.id, {
+        ...(request.parent && {
+          hearthOperationId: request.parent.operationId,
+        }),
         name: relayIdentity.name,
       })
       return { id: relayIdentity.id, name: relayIdentity.name }

@@ -13,6 +13,11 @@ import {
   type AppPort,
   type RelayApp,
 } from "@workspace/contracts"
+import {
+  stageRevision,
+  recordRename,
+  serviceFields,
+} from "@/lib/configuration-revisions.server"
 import { Effect } from "effect"
 import { z } from "zod"
 
@@ -170,6 +175,14 @@ export const apps = {
       // Saved once the Relay applies them, so limits it refuses aren't used
       // by the next deployment, and into the config saved by then, so other
       // edits made meanwhile stay.
+      const revision = yield* stageRevision(
+        asker,
+        target,
+        "limits",
+        serviceFields(saved.config.serviceLimits),
+        serviceFields(limits.serviceLimits),
+        input.restore
+      )
       const app = yield* askRelay(
         relay,
         "instance.limits.write",
@@ -183,8 +196,10 @@ export const apps = {
         (config) => ({ ...config, ...limits }),
         asker.subject
       )
+      yield* revision.confirm
       publishAppChange(relay.id, false)
       return {
+        changed: revision.changed,
         app,
         kind: "app" as const,
         name: saved.name,
@@ -199,17 +214,24 @@ export const apps = {
     doing: "Renaming this App",
     permission: () => "app.manage",
     lock: { part: "name" },
-    run: Effect.fnUntraced(function* (_asker, target, input) {
+    run: Effect.fnUntraced(function* (asker, target, input) {
       const { name } = yield* asked(
         nameSchema,
         input,
         `An App's name is 1 to ${MAXIMUM_RESOURCE_NAME_LENGTH} characters`
       )
       const relay = yield* relayOf(target)
-      yield* savedApp(target)
-      yield* renameAppRecordEffect(relay.id, target.id, name)
+      const saved = yield* savedApp(target)
+      const changed = yield* recordRename(
+        asker,
+        target,
+        saved.name,
+        name,
+        input.restore,
+        renameAppRecordEffect(relay.id, target.id, name)
+      )
       publishAppChange(relay.id, true)
-      return { kind: "app" as const, name }
+      return { changed, kind: "app" as const, name }
     }),
   }),
 

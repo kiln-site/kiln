@@ -23,6 +23,7 @@ import {
   type LaneLock,
   type LockPolicy,
 } from "@/operations/lanes"
+import type { RestoreGuard } from "@/lib/configuration-revisions.server"
 import type { Asker } from "@/operations/operation"
 
 // What every instance can be asked to do (docs/instances.md): power, deploy
@@ -74,6 +75,7 @@ export interface DeployInput {
 }
 
 export interface RenameInput {
+  readonly restore?: RestoreGuard
   readonly name: string
 }
 
@@ -120,6 +122,7 @@ export type DeleteVerb<Kind extends InstanceLocation["kind"]> = (
  * patch of one of them (`service`, `limits`).
  */
 export interface LimitsInput {
+  readonly restore?: RestoreGuard
   readonly limits?: unknown
   readonly service?: unknown
   readonly serviceLimits?: unknown

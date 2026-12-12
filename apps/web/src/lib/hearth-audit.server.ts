@@ -15,6 +15,13 @@ import type {
   RelayOperationLookup,
 } from "@workspace/contracts"
 
+import {
+  changesSchema,
+  historySection,
+  type Change,
+  type Section,
+} from "@/lib/configuration-history"
+import { configurationSummary, type ConfigurationSummary } from "@/lib/activity"
 import { Database } from "@/effect/database"
 import { RelayUnavailableError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
@@ -47,7 +54,9 @@ export interface AuditTarget {
 export interface AuditEvent {
   readonly action: string
   readonly actor: AuditActor
-  readonly details: Readonly<Record<string, string>> | null
+  readonly details: Readonly<
+    Record<string, string | ConfigurationSummary>
+  > | null
   readonly errorCode: string | null
   readonly finishedAt: number | null
   readonly id: string
@@ -327,6 +336,7 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
   function* (input: {
     readonly action: string
     readonly activity: boolean
+    readonly summary?: ConfigurationSummary | undefined
     readonly actor: AuditActor
     readonly errorCode?: string | undefined
     readonly finishedAt: number
@@ -342,8 +352,8 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
       `INSERT INTO ${databaseTable("audit_event")}
          (id, occurred_at, finished_at, actor_kind, actor_user_id,
           actor_credential_id, action, target_kind, target_id, relay_id,
-          operation_id, outcome, error_code, activity)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          operation_id, outcome, error_code, activity, details)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         randomUUID(),
         input.occurredAt,
@@ -359,6 +369,11 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
         input.outcome,
         input.errorCode?.slice(0, 64) ?? null,
         input.activity,
+        input.summary
+          ? JSON.stringify({
+              configuration: configurationSummary.parse(input.summary),
+            })
+          : null,
       ]
     )
   }
@@ -366,6 +381,13 @@ export const recordOperationAudit = Effect.fn("audit.recordOperation")(
 
 /** One of Hearth's audit records that Activity shows (`activity`). */
 export interface ActivityAuditEvent {
+  readonly summary: ConfigurationSummary | null
+  readonly revision: {
+    section: Section
+    version: number
+    from: number | null
+    changes: Change[]
+  } | null
   readonly action: string
   readonly actor: AuditActor
   readonly id: string
@@ -398,6 +420,11 @@ export interface ActivityAuditQuery {
 }
 
 interface ActivityAuditRow extends RowDataPacket {
+  summary: string | null
+  section: string | null
+  version: number | null
+  restored_from: number | null
+  changes: string | null
   action: string
   actor_credential_id: string | null
   actor_kind: AuditActor["kind"]
@@ -424,16 +451,19 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
     const rows = yield* database.queryRows<ActivityAuditRow>(
       "audit.listActivity",
       `SELECT id, finished_at, actor_kind, actor_user_id,
-              actor_credential_id, action, target_kind, target_id, relay_id,
-              operation_id
-         FROM ${databaseTable("audit_event")}
-        WHERE activity = 1 AND relay_id = ?
+              actor_credential_id, action, a.target_kind, a.target_id, a.relay_id,
+              JSON_UNQUOTE(JSON_EXTRACT(a.details,'$.configuration')) AS summary,
+              a.operation_id, r.version, r.section, r.restored_from,
+              CAST(r.changes AS CHAR) AS changes
+         FROM ${databaseTable("audit_event")} a
+         LEFT JOIN ${databaseTable("configuration_revision")} r ON r.operation_id=a.operation_id AND r.confirmed=1
+        WHERE activity = 1 AND a.relay_id = ?
           ${query.from === undefined ? "" : "AND finished_at >= ?"}
           ${query.to === undefined ? "" : "AND finished_at <= ?"}
-          ${reach.kind === "relay" ? "" : "AND target_kind = ?"}
+          ${reach.kind === "relay" ? "" : "AND a.target_kind = ?"}
           ${
             reach.kind === "server"
-              ? `AND target_id IN (${reach.ids.map(() => "?").join(", ")})`
+              ? `AND a.target_id IN (${reach.ids.map(() => "?").join(", ")})`
               : ""
           }
         ORDER BY finished_at DESC, id DESC
@@ -448,6 +478,18 @@ export const listActivityAuditEvents = Effect.fn("audit.listActivity")(
       ]
     )
     return rows.map((row): ActivityAuditEvent => ({
+      summary: row.summary
+        ? configurationSummary.parse(JSON.parse(row.summary))
+        : null,
+      revision:
+        row.version && row.changes
+          ? {
+              section: historySection.parse(row.section),
+              version: row.version,
+              from: row.restored_from,
+              changes: changesSchema.parse(JSON.parse(row.changes)),
+            }
+          : null,
       action: row.action,
       actor: {
         credentialId: row.actor_credential_id,
@@ -613,7 +655,7 @@ export const listAuditEvents = Effect.fn("audit.list")(function* (options: {
       userId: row.actor_user_id,
     },
     details: Predicate.isObject(row.details)
-      ? (row.details as Record<string, string>)
+      ? (row.details as Record<string, string | ConfigurationSummary>)
       : null,
     errorCode: row.error_code,
     finishedAt: row.finished_at === null ? null : Number(row.finished_at),

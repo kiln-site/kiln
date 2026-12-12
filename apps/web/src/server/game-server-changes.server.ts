@@ -23,6 +23,7 @@ import {
   hasPlatformPermission,
   requireRelayPermission,
 } from "@/lib/access-control"
+import type { ConfigurationSummary } from "@/lib/activity"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
   hydrateBrickIcon,
@@ -205,6 +206,7 @@ export const changeInstanceStartup = resourceOperation({
   doing: "Changing this game server's startup",
   permission: () => "instance.configuration.read",
   run: updateInstanceStartupHandler,
+  summary: ({ summary }) => summary,
 })
 
 async function updateInstanceStartupHandler(
@@ -307,7 +309,17 @@ async function updateInstanceStartupHandler(
         )
       : await apply()
   )
-  return instanceReplaced(relay, instance)
+  const before = existing.variables ?? {}
+  const after = instance.variables ?? {}
+  const summary: ConfigurationSummary = {
+    fields: recipeChanged ? ["brick"] : [],
+    variables: [
+      ...new Set([...Object.keys(before), ...Object.keys(after)]),
+    ].filter((key) => before[key] !== after[key]).length,
+  }
+  if (!summary.fields.length && !summary.variables)
+    summary.fields.push("rebuild")
+  return { ...(await instanceReplaced(relay, instance)), summary }
 }
 
 // A person's own custom Bricks take their Brick library, as their catalog

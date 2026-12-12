@@ -5,13 +5,19 @@ import {
   instancePowerPermission,
   relayDatabaseNameSchema,
   relayManagedDatabaseSchema,
+  resolveResourceLimits,
   resourceLimitsInputSchema,
 } from "@workspace/contracts"
+import {
+  stageRevision,
+  recordRename,
+} from "@/lib/configuration-revisions.server"
 import { Effect } from "effect"
 import { z } from "zod"
 
 import { InvalidRequestError, ResourceNotFoundError } from "@/effect/errors"
 import {
+  loadManagedDatabaseRecordEffect,
   listManagedDatabaseRecordsEffect,
   renameManagedDatabaseRecordEffect,
 } from "@/effect/managed-databases"
@@ -107,6 +113,29 @@ export const databases = {
         "A database takes the limits that change"
       )
       const relay = yield* relayOf(target)
+      const current = yield* databaseDetail(relay, target.id, asker.subject)
+      if (
+        current?.database?.provisioning ||
+        current?.observedState === "provisioning"
+      )
+        return yield* new InvalidRequestError({
+          message:
+            "Wait until the database is ready before changing its limits",
+        })
+      if (!current?.database || current.database.id !== target.id)
+        return yield* ResourceNotFoundError.make({
+          message: "Database not found",
+          resource: "database",
+        })
+      const before = current.database.limits
+      const revision = yield* stageRevision(
+        asker,
+        target,
+        "limits",
+        before,
+        resolveResourceLimits(before, limits),
+        input.restore
+      )
       const database = yield* askRelay(
         relay,
         "instance.limits.write",
@@ -114,8 +143,10 @@ export const databases = {
         relayManagedDatabaseSchema.parse,
         asker
       )
+      yield* revision.confirm
       publishDatabaseChange(relay.id, false)
       return {
+        changed: revision.changed,
         database: yield* promiseEffect(() =>
           databaseForViewer(asker.person, relay.id, database)
         ),
@@ -130,16 +161,29 @@ export const databases = {
     doing: "Renaming this database",
     permission: () => "database.delete",
     lock: { part: "name" },
-    run: Effect.fnUntraced(function* (_asker, target, input) {
+    run: Effect.fnUntraced(function* (asker, target, input) {
       const { name } = yield* asked(
         nameSchema,
         input,
         `A database's name is 1 to ${MAXIMUM_RESOURCE_NAME_LENGTH} characters`
       )
       const relay = yield* relayOf(target)
-      yield* renameManagedDatabaseRecordEffect(relay.id, target.id, name)
+      const saved = yield* loadManagedDatabaseRecordEffect(relay.id, target.id)
+      if (!saved)
+        return yield* ResourceNotFoundError.make({
+          message: "Database not found",
+          resource: "database",
+        })
+      const changed = yield* recordRename(
+        asker,
+        target,
+        saved.name,
+        name,
+        input.restore,
+        renameManagedDatabaseRecordEffect(relay.id, target.id, name)
+      )
       publishDatabaseChange(relay.id, true)
-      return { kind: "database" as const, name }
+      return { changed, kind: "database" as const, name }
     }),
   }),
 
@@ -200,7 +244,11 @@ export const databases = {
 // nothing, a provisioning job, or the database in its observed state. Only
 // this database: its detail tells a failed provisioning job from a database
 // that exists but failed, which share an observed state.
-const onRelay = (relay: PersistedRelay, databaseId: string, subject: string) =>
+const databaseDetail = (
+  relay: PersistedRelay,
+  databaseId: string,
+  subject: string
+) =>
   promiseEffect(() =>
     databaseRpc(
       relay,
@@ -221,6 +269,12 @@ const onRelay = (relay: PersistedRelay, databaseId: string, subject: string) =>
             .loose()
         )
         .parse(answer)
+      return item
+    })
+  )
+const onRelay = (relay: PersistedRelay, databaseId: string, subject: string) =>
+  databaseDetail(relay, databaseId, subject).pipe(
+    Effect.map((item) => {
       if (!item) return "missing"
       return item.database?.provisioning ? "provisioning" : item.observedState
     })

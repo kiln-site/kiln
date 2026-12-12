@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util"
 import type { RowDataPacket } from "mysql2/promise"
 import {
   APP_ENVIRONMENT_NAME_PATTERN,
   appConfigSchema,
   appEnvironmentHolds,
+  appEnvironmentVariables,
   appEnvironmentReserved,
   changeAppEnvironment,
   permissionRelayReach,
@@ -30,6 +32,7 @@ import {
   requireRelayPermission,
   requireRelayPermissionEffect,
 } from "@/lib/access-control"
+import type { ConfigurationSummary } from "@/lib/activity"
 import type { AccessGrant } from "@/lib/access-control"
 import type { AppMountChange } from "@/lib/app-mount-changes"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -254,6 +257,37 @@ export function changedAppEnvironment(
   return changed
 }
 
+// Compare the actual saved values, but retain only the names of known
+// sections and how many environment variables changed.
+function configSummary(
+  before: AppConfig,
+  after: AppConfig
+): ConfigurationSummary {
+  const fields: ConfigurationSummary["fields"] = []
+  for (const key of [
+    "command",
+    "compose",
+    "dockerfile",
+    "image",
+    "sourceType",
+  ] as const) {
+    if (before[key] !== after[key]) fields.push(key)
+  }
+  if (before.healthcheck?.command !== after.healthcheck?.command)
+    fields.push("healthcheck")
+  if (!isDeepStrictEqual(before.ports, after.ports)) fields.push("ports")
+  if (!isDeepStrictEqual(before.mounts, after.mounts)) fields.push("mounts")
+  let variables = 0
+  if (before.environment !== after.environment) {
+    const old = appEnvironmentVariables(before.environment),
+      next = appEnvironmentVariables(after.environment)
+    for (const name of new Set([...old.keys(), ...next.keys()]))
+      if (old.get(name) !== next.get(name)) variables++
+    if (!variables) fields.push("environment")
+  }
+  return { fields, variables }
+}
+
 /**
  * Saves only the fields an edit changes, into the config saved now.
  * Variables named in `variables` are changed in the environment saved
@@ -276,6 +310,7 @@ export async function updateAppConfigHandler(
   /** How its Relay is told who asked, as their operation has it. */
   subject?: string
 ): Promise<{
+  summary: ConfigurationSummary
   /** False when a change by name found everything as asked, and saved nothing. */
   changed: boolean
   config: AppConfig
@@ -327,6 +362,7 @@ export async function updateAppConfigHandler(
     ) {
       return {
         changed: false,
+        summary: { fields: [], variables: 0 },
         config: app.config,
         ports: port,
         variables: change && what(change),
@@ -335,10 +371,11 @@ export async function updateAppConfigHandler(
   }
   // As the save found it, holding the App's row.
   const saved: {
+    before: AppConfig
     change: AppEnvironmentChange | null
     mounts: AppMountsChanged | null
     ports: AppPortsChanged | null
-  } = { change: null, mounts: null, ports: null }
+  } = { before: app.config, change: null, mounts: null, ports: null }
   const config = await runAppEffect(
     "apps.config.save",
     updateAppConfigEffect(
@@ -348,6 +385,7 @@ export async function updateAppConfigHandler(
         const change = variables
           ? changedAppEnvironment(current.environment, variables)
           : null
+        saved.before = current
         saved.change = change
         saved.ports = ports ? changedAppPorts(current.ports, ports) : null
         saved.mounts = mounts
@@ -427,6 +465,7 @@ export async function updateAppConfigHandler(
   )
   return {
     changed: true,
+    summary: configSummary(saved.before, config),
     config,
     ports: saved.ports,
     variables: saved.change && what(saved.change),
@@ -661,14 +700,12 @@ export const changeAppConfig = resourceOperation({
   doing: "Changing this App's configuration",
   permission: () => "app.manage",
   run: async (user, data, subject) => {
-    const { changed, config, variables } = await updateAppConfigHandler(
-      user,
-      data,
-      subject
-    )
+    const { changed, config, variables, summary } =
+      await updateAppConfigHandler(user, data, subject)
     publishAppChange(data.relayId, false)
-    return { changed, config, variables }
+    return { changed, config, variables, summary }
   },
+  summary: ({ summary }) => summary,
   // Variables named as they already stand save nothing, and change nothing.
   changed: ({ changed }) => changed,
 })

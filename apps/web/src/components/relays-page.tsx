@@ -7,6 +7,7 @@ import {
   resourceInvitationScopeKey,
   type PendingInvitationCells,
 } from "@/components/pending-resource-invitations"
+import { HistoryDialog } from "@/components/configuration-history"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -116,6 +117,7 @@ import { InstanceCard, InstanceStatus } from "@/components/instance-card"
 import { statusColumnWidth } from "@/components/instance-name-presentation"
 import { UserIdentity } from "@/components/user-identity"
 import { relaysCollectionOptions } from "@/lib/collections/relays"
+import { canAccessRelayPermission } from "@/lib/navigation-destinations"
 import { relayAddress } from "@/lib/relay-route"
 import {
   accessCapabilitiesQueryOptions,
@@ -702,7 +704,15 @@ const RelayActions = React.memo(function RelayActions({
   onEdit: (relayId: string) => void
 }) {
   const menu = useRowMenuDialogs()
-  const [dialog, setDialog] = React.useState<"pause" | "remove" | null>(null)
+  const { data: canReadHistory } = useSuspenseQuery({
+    ...accessCapabilitiesQueryOptions(),
+    select: (capabilities) =>
+      canAccessRelayPermission(capabilities, relay.id, "relay.audit.read") ||
+      canAccessRelayPermission(capabilities, relay.id, "relay.configure"),
+  })
+  const [dialog, setDialog] = React.useState<
+    "history" | "pause" | "remove" | null
+  >(null)
   const pause = useRelayPauseToggle(relay)
   const togglePaused = () =>
     relay.enabled ? setDialog("pause") : void pause.toggle()
@@ -756,6 +766,13 @@ const RelayActions = React.memo(function RelayActions({
             favorite={{ id: relay.id, kind: "relay", relayId: relay.id }}
           />
           <DropdownMenuSeparator />
+          {canReadHistory ? (
+            <DropdownMenuItem
+              onSelect={menu.openAfterClose(() => setDialog("history"))}
+            >
+              Display name history
+            </DropdownMenuItem>
+          ) : null}
           <CopyIdentifierMenuItem label="Relay ID" value={relay.id} />
           <DataTablePhoneMenuItems>
             <DropdownMenuSeparator />
@@ -768,6 +785,18 @@ const RelayActions = React.memo(function RelayActions({
           </DataTablePhoneMenuItems>
         </DropdownMenuContent>
       </DropdownMenu>
+      {dialog === "history" ? (
+        <HistoryDialog
+          section="name"
+          target={{
+            kind: "relay",
+            id: relay.id,
+            relayId: relay.id,
+            name: relay.name,
+          }}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
       {dialog === "pause" ? (
         <RelayPauseDialog relay={relay} onClose={() => setDialog(null)} />
       ) : null}

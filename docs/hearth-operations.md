@@ -353,3 +353,64 @@ and connection shared. See [GitHub sync](github-sync.md#when-a-sync-runs).
 For a step several features share that must not interleave with itself,
 such as a DNS update, `inLanes(name, doing, locks, effect)` runs it as an
 operation of whatever runs it.
+
+## Configuration history
+
+A rename or resource limit save records the changed fields under the same
+operation ID as Activity. Hearth keeps a separate sequence for each resource,
+Relay and settings section. The first entry and each subsequent block of 50
+entries include the state before the block. Version zero is the original state.
+History starts on the first tracked change and stays in Hearth's database,
+independently of audit retention.
+
+The Activity link on Info selects the instance and its Relay. The Configuration
+toggle narrows the current Activity results to settings changes, including
+changes without rollback. For older versions, the history menu beside Change
+scope reads the selected instance's revisions directly. It works even when
+the relevant audit events have dropped out of the results.
+
+Only display names and numeric limits belong in these revisions. App configuration
+and game server startup edits can put allowlisted categories and variable counts
+in Activity. Keep variable names, values, command text, files and raw request
+bodies out of both records.
+
+Hearth commits local App and database renames with their revisions. For a
+Relay write, Hearth stages the change under the operation lane and confirms it
+after success. The next save checks any unfinished proposal against the state it
+reads. Unconfirmed entries are hidden. If the current settings differ from the
+last confirmed version, Hearth records the difference as an external change
+at the time it was detected. A restore that discovers this difference stops
+there so the person can review the new version and retry.
+
+A restore selects fields from a historical version. Hearth derives their values,
+checks the current version and live settings, then applies the change through
+the same authorized operation as an ordinary edit. A restore appends a revision.
+It keeps newer changes to other fields and leaves earlier versions available.
+
+An instance reader can see its saved values. As in Activity, a game server
+reader can see the author and source. App, database and Relay history hides
+those details without Relay audit access. Opening Relay history itself takes
+audit or configuration access.
+
+Startup saves preserve the game server's current or pending numeric limits.
+The separate startup limits permission check covers Brick templates and
+their inputs. Changes outside the tracked operations, such as applying
+service limits from a Kiln file, appear when Hearth next detects them.
+
+### Extending history
+
+A section defines its own field identities and maps them back to a validated
+operation. Each change has a path, a before value and an after value. For App
+limits, `web/cpuMillis` identifies the CPU limit for the service named `web`.
+A null value means there is no limit. A snapshot contains the same paths and
+values, so reading a version needs at most 50 changesets.
+
+For future sections, use a stable identity such as an App port's public port
+and protocol (`8080-tcp/containerPort`). A change of identity would remove
+the old entry and add a new one together. Only support partial restores where
+the existing operation can safely apply and validate the selection.
+
+For environments and startup variables, the only stored detail today is a
+count such as `{"fields":[],"variables":2}` in the audit event. Such an event
+has no restorable fields. Restoring secret values would require separately
+protected versioned secrets with explicit access and retention rules.

@@ -10,6 +10,8 @@ import {
   ChevronRight,
   CircleGauge,
   EllipsisVertical,
+  SlidersHorizontal,
+  TextCursorInput,
   FileClock,
   FolderClock,
   KeyRound,
@@ -21,6 +23,13 @@ import {
   X,
 } from "lucide-react"
 
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@workspace/ui/components/dialog"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -41,8 +50,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
+import {
+  changeSummary,
+  HistoryDialog,
+  HistoryMenu,
+} from "@/components/configuration-history"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
   DataTableActionGroup,
@@ -55,7 +74,7 @@ import {
 } from "@/components/data-table-workspace"
 import { IdentityName } from "@/components/identity-name"
 import { InfraSyncButton } from "@/components/infra-sync-button"
-import { InstanceCard, type InstanceIdentity } from "@/components/instance-card"
+import { InstanceCard } from "@/components/instance-card"
 import { RelayKindIcon, ServerKindIcon } from "@/components/instance-kind-icon"
 import { RelativeTime } from "@/components/relative-time"
 import {
@@ -94,6 +113,7 @@ import type { ActivityData, ActivityEntry } from "@/server/activity"
 
 export interface ActivityFilters {
   app?: string
+  configuration?: boolean
   database?: string
   from?: string
   q?: string
@@ -374,6 +394,10 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
     <DataTableToolbar
       controls={
         <>
+          <ConfigurationFilter
+            filterStore={filterStore}
+            onFiltersChange={onFiltersChange}
+          />
           <ActivityFiltersMenu
             dataStore={dataStore}
             filterStore={filterStore}
@@ -392,6 +416,33 @@ const ActivityToolbar = React.memo(function ActivityToolbar({
       leading={<ActivitySyncButtonController filterStore={filterStore} />}
       search={search}
     />
+  )
+})
+
+const ConfigurationFilter = React.memo(function ConfigurationFilter({
+  filterStore,
+  onFiltersChange,
+}: Pick<ActivityPageProps, "filterStore" | "onFiltersChange">) {
+  const active = useActivityFilterValue(filterStore, "configuration") ?? false
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          aria-label="Configuration changes only"
+          aria-pressed={active}
+          className="aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary-ink"
+          onClick={() =>
+            onFiltersChange({ configuration: active ? undefined : true })
+          }
+        >
+          <SlidersHorizontal />
+          <span className="hidden lg:inline">Configuration</span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>Configuration changes only</TooltipContent>
+    </Tooltip>
   )
 })
 
@@ -574,6 +625,7 @@ const clearedActivityFilters: {
   [Key in keyof Required<ActivityFilters>]: undefined
 } = {
   app: undefined,
+  configuration: undefined,
   database: undefined,
   from: undefined,
   q: undefined,
@@ -598,9 +650,10 @@ const ActivityClearFilters = React.memo(function ActivityClearFilters({
     filterStore.getActiveCountSnapshot,
     filterStore.getActiveCountSnapshot
   )
-  if (activeFilterCount === 0) return null
   return (
     <Button
+      disabled={activeFilterCount === 0}
+      className="tabular-nums disabled:invisible sm:w-22"
       aria-label={`Clear ${activeFilterCount} ${activeFilterCount === 1 ? "filter" : "filters"}`}
       type="button"
       size="sm"
@@ -744,6 +797,20 @@ const ActivityScopeController = React.memo(function ActivityScopeController({
       chooseLabel="Choose scope"
       emptyMessage="No accessible instances found."
       selectedKind={selected ? null : scope}
+      manageSettingsTooltip="Configuration history"
+      manageSettingsControl={
+        selected?.kind && selected.kind !== "relay" ? (
+          <HistoryMenu
+            key={selected.id}
+            target={{
+              id: selected.id,
+              kind: selected.kind,
+              relayId: selected.relayId,
+              name: selected.name,
+            }}
+          />
+        ) : null
+      }
       selectedServer={selected}
       servers={options}
       onSelect={select}
@@ -924,7 +991,10 @@ const ActivityDateRange = React.memo(function ActivityDateRange({
           className="justify-start font-normal data-[empty=true]:text-muted-foreground"
         >
           <CalendarDays />
-          <span className="max-w-44 truncate" suppressHydrationWarning>
+          <span
+            className="max-w-44 truncate max-sm:sr-only"
+            suppressHydrationWarning
+          >
             {dateRangeLabel(from, to)}
           </span>
         </Button>
@@ -1409,12 +1479,14 @@ const ActivityTable = React.memo(function ActivityTable({
     [filtered]
   )
   return (
-    <DataTable
-      definition={activityTableDefinition}
-      emptyState={emptyState}
-      searchStore={searchStore}
-      source={source}
-    />
+    <ActivityDetailsHost>
+      <DataTable
+        definition={activityTableDefinition}
+        emptyState={emptyState}
+        searchStore={searchStore}
+        source={source}
+      />
+    </ActivityDetailsHost>
   )
 })
 
@@ -1436,16 +1508,6 @@ const activityTableDefinition = defineDataTable({
       ),
       meta: dataTableColumnMeta({ width: { base: "7rem", lg: "8rem" } }),
     }),
-    activityColumnHelper.accessor(activityWhereName, {
-      id: "where",
-      header: "Where",
-      sortFn: "text",
-      cell: ({ row }) => <ActivityWhere entry={row.original} />,
-      meta: dataTableColumnMeta(
-        { hideBelow: "md", width: "minmax(0,1fr)" },
-        { cellClassName: "px-0" }
-      ),
-    }),
     activityColumnHelper.accessor((entry) => entry.actor.name, {
       id: "user",
       header: "User",
@@ -1455,14 +1517,27 @@ const activityTableDefinition = defineDataTable({
       ),
       meta: dataTableColumnMeta({ hideBelow: "md", width: "minmax(0,0.9fr)" }),
     }),
+    activityColumnHelper.accessor(activityWhereName, {
+      id: "where",
+      header: "Scope",
+      sortFn: "text",
+      cell: ({ row }) => <ActivityWhere entry={row.original} />,
+      meta: dataTableColumnMeta(
+        { hideBelow: "md", width: "minmax(0,1fr)" },
+        { cellClassName: "px-0" }
+      ),
+    }),
     activityColumnHelper.accessor((entry) => entry.label, {
       id: "action",
       header: "Action",
       sortFn: "text",
       cell: ({ row }) => <ActivityAction entry={row.original} />,
-      meta: dataTableColumnMeta({
-        width: { base: "minmax(0,1fr)", md: "minmax(0,1.4fr)" },
-      }),
+      meta: dataTableColumnMeta(
+        {
+          width: { base: "minmax(0,1fr)", md: "minmax(0,1.4fr)" },
+        },
+        { cellClassName: "px-0" }
+      ),
     }),
     activityColumnHelper.display({
       id: "actions",
@@ -1480,6 +1555,9 @@ const activityTableDefinition = defineDataTable({
   search: {
     fields: [
       (entry) => entry.label,
+      (entry) => entry.summary,
+      (entry) =>
+        entry.revision ? changeSummary(entry.revision.changes) : undefined,
       (entry) => entry.rawEvent,
       (entry) => entry.actor.name,
       (entry) => entry.actor.email,
@@ -1512,7 +1590,7 @@ const ActivityWhere = React.memo(function ActivityWhere({
     />
   )
   const className =
-    "group/where-link flex min-h-14 w-full min-w-0 items-center px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
+    "group/where-link relative z-10 flex min-h-14 w-full min-w-0 items-center px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
   switch (target?.kind) {
     case "server":
       return (
@@ -1587,44 +1665,176 @@ const ActivityUser = React.memo(function ActivityUser({
   )
 })
 
-// What happened: its type's icon, the event, and its type and permission.
-// Narrow screens hide Where and User, so their names stand in for the type.
+// Keep the dialog outside the virtualized rows. New events can move its
+// trigger offscreen while someone is reading the details.
+const OpenActivity = React.createContext<(entry: ActivityEntry) => void>(
+  () => {}
+)
+
+function ActivityDetailsHost({ children }: { children: React.ReactNode }) {
+  const [entry, setEntry] = React.useState<ActivityEntry | null>(null)
+  return (
+    <OpenActivity.Provider value={setEntry}>
+      {children}
+      {entry ? (
+        <ActivityDetails entry={entry} onClose={() => setEntry(null)} />
+      ) : null}
+    </OpenActivity.Provider>
+  )
+}
+
+function activityPresentation(entry: ActivityEntry) {
+  if (!entry.revision) return typeDetails[entry.type]
+  return {
+    icon:
+      entry.revision.section === "name" ? TextCursorInput : SlidersHorizontal,
+    label: "Configuration",
+  }
+}
+
 const ActivityAction = React.memo(function ActivityAction({
   entry,
 }: {
   entry: ActivityEntry
 }) {
-  const details = typeDetails[entry.type]
-  const Icon = details.icon
+  const open = React.useContext(OpenActivity)
+  const { icon: Icon } = activityPresentation(entry)
+  const from = entry.revision?.from
   return (
-    <IdentityName
-      icon={<Icon className="size-3.5" />}
-      iconClassName="border-primary/18 bg-primary/7 text-primary-ink/85"
-      meta={
-        <>
-          <span className="md:hidden">
-            {activityWhereName(entry)} · {entry.actor.name}
-          </span>
-          <span className="hidden md:inline">
-            <span className="tracking-[0.06em] text-primary-ink uppercase">
-              {details.label}
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      className="group/action flex h-full w-full min-w-0 cursor-pointer items-center gap-2 pr-1 pl-0 text-left outline-none before:absolute before:inset-0 before:transition-colors hover:before:bg-primary/5 focus-visible:before:bg-primary/5 focus-visible:before:ring-2 focus-visible:before:ring-ring/50 focus-visible:before:ring-inset md:px-3"
+      onClick={() => open(entry)}
+    >
+      <IdentityName
+        className="min-w-0 flex-1 max-md:gap-2"
+        icon={<Icon className="size-4" />}
+        iconClassName="border-primary/18 bg-primary/7 text-primary-ink/85 transition-colors group-hover/action:border-primary/35 group-hover/action:bg-primary/10 group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
+        nameClassName="transition-colors max-md:[&>span]:line-clamp-2 max-md:[&>span]:whitespace-normal group-hover/action:text-primary-ink group-focus-visible/action:text-primary-ink"
+        name={entry.label}
+        metaClassName={from != null ? undefined : "md:hidden"}
+        meta={
+          <>
+            <span className="md:hidden">
+              {activityWhereName(entry)} · {entry.actor.name}
             </span>
-            {entry.permission ? (
-              <>
-                <span aria-hidden="true" className="px-1">
-                  /
-                </span>
-                <code>{entry.permission}</code>
-              </>
+            {from != null ? (
+              <span className="hidden md:inline">
+                Restored from {from === 0 ? "original" : "v" + from}
+              </span>
             ) : null}
-          </span>
-        </>
-      }
-      metaClassName="font-mono"
-      name={entry.label}
-    />
+          </>
+        }
+      />
+    </button>
   )
 })
+
+function ActivityDetails({
+  entry,
+  onClose,
+}: {
+  entry: ActivityEntry
+  onClose: () => void
+}) {
+  const { actor, revision, target, relay } = entry
+  const subject = {
+    ...activityWhereIdentity(entry),
+    name: activityWhereName(entry),
+  }
+  const { icon: Icon, label } = activityPresentation(entry)
+  const titleRef = React.useRef<HTMLHeadingElement>(null)
+  const time = new Date(entry.occurredAt)
+  if (revision)
+    return (
+      <HistoryDialog
+        target={subject}
+        section={revision.section}
+        event={{
+          ...revision,
+          actor: actor.name,
+          at: entry.occurredAt,
+          source: entry.source,
+        }}
+        onClose={onClose}
+      />
+    )
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+    >
+      <DialogContent
+        initialFocus={titleRef}
+        className="min-w-0 gap-4 bg-[color-mix(in_oklab,var(--surface-overlay)_97%,transparent)] sm:max-w-lg"
+      >
+        <DialogHeader className="flex-row items-center gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-md border border-primary/20 bg-primary/8 text-primary-ink">
+            <Icon className="size-5" />
+          </span>
+          <div className="min-w-0 space-y-1">
+            <DialogTitle
+              ref={titleRef}
+              tabIndex={-1}
+              className="wrap-anywhere outline-none"
+            >
+              {entry.label}
+            </DialogTitle>
+            <DialogDescription>
+              <time dateTime={time.toISOString()}>
+                {time.toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "medium",
+                })}
+              </time>
+            </DialogDescription>
+          </div>
+        </DialogHeader>
+        <div className="grid min-w-0 gap-4 border-y border-border/70 py-4 sm:grid-cols-2">
+          <InstanceCard
+            instance={subject}
+            name={subject.name}
+            meta={target ? relay.name : "Relay-wide"}
+            showFavorite={false}
+            showStatus={false}
+          />
+          <ActivityUser actor={actor} source={entry.source} />
+        </div>
+        <dl className="type-support grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-right wrap-anywhere [&_dt]:text-left [&_dt]:text-muted-foreground">
+          {entry.summary ? (
+            <>
+              <dt>Changed</dt>
+              <dd>{entry.summary}</dd>
+            </>
+          ) : null}
+          <dt>Source</dt>
+          <dd>
+            {actor.id === systemActorId
+              ? "Kiln system"
+              : entry.source === "cli"
+                ? "CLI"
+                : "Web"}
+          </dd>
+          <dt>Category</dt>
+          <dd>{label}</dd>
+          <dt>Event</dt>
+          <dd className="font-mono text-xs">{entry.rawEvent}</dd>
+          {entry.permission ? (
+            <>
+              <dt>Permission</dt>
+              <dd className="font-mono text-xs">{entry.permission}</dd>
+            </>
+          ) : null}
+          <dt>{target ? targetIdLabels[target.kind] : "Relay ID"}</dt>
+          <dd className="font-mono text-xs">{subject.id}</dd>
+        </dl>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 const targetIdLabels = {
   app: "App ID",
@@ -1641,7 +1851,7 @@ const ActivityRowActions = React.memo(function ActivityRowActions({
   // The Kiln system acts without an account.
   const person = actor.id !== systemActorId
   return (
-    <DataTableActionGroup>
+    <DataTableActionGroup className="relative z-10">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -1700,13 +1910,10 @@ function activityWhereName({ relay, target }: ActivityEntry): string {
   return target?.name ?? relay.name
 }
 
-function activityWhereIdentity({
-  relay,
-  target,
-}: ActivityEntry): InstanceIdentity {
+function activityWhereIdentity({ relay, target }: ActivityEntry) {
   return target
     ? { id: target.id, kind: target.kind, relayId: relay.id }
-    : { id: relay.id, kind: "relay", relayId: relay.id }
+    : { id: relay.id, kind: "relay" as const, relayId: relay.id }
 }
 
 function activityActors(data: ActivityData): Array<ActivityEntry["actor"]> {
@@ -1720,6 +1927,7 @@ function activityActors(data: ActivityData): Array<ActivityEntry["actor"]> {
 function activityFilterCount(filters: ActivityFilters): number {
   return [
     filters.app,
+    filters.configuration,
     filters.database,
     filters.scope,
     filters.q,
@@ -1869,6 +2077,7 @@ function filterActivity(
     const { target } = entry
     if (from !== undefined && entry.occurredAt < from) return false
     if (to !== undefined && entry.occurredAt > to) return false
+    if (filters.configuration && !entry.configuration) return false
     if (filters.type && entry.type !== filters.type) return false
     if (filters.user && entry.actor.id !== filters.user) return false
     if (filters.source && entry.source !== filters.source) return false

@@ -12,8 +12,17 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
+import {
+  readHistory,
+  restoreFields,
+  compareVersions,
+} from "./configuration-history.server"
 import { InstanceDirectory } from "@/effect/instance-ids"
-import { createAppRecordEffect } from "@/effect/managed-apps"
+import {
+  createAppRecordEffect,
+  loadAppConfigEffect,
+  renameAppRecordEffect,
+} from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -315,6 +324,179 @@ describeMysql("what every instance can be asked to do", () => {
         assert.strictEqual(refused, "PermissionDeniedError")
         assert.strictEqual(asked("instance.deploy").length, 0)
       })
+    )
+
+    it.effect(
+      "restores only selected service limits, checks authority and refuses stale previews",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const user = sessionUser("configurer")
+          const target = {
+            id: appId,
+            relayId,
+            kind: "app",
+            section: "limits",
+          } as const
+          assert.strictEqual(
+            yield* refusal(() => readHistory(user, target)),
+            "InstanceNotFoundError"
+          )
+          yield* grant("configurer", { id: relayId, type: "relay" }, [
+            "app.read",
+            "instance.limits.write",
+          ])
+          yield* grant("deployer", { id: relayId, type: "relay" }, ["app.read"])
+          const save = (cpuMillis: number, memoryBytes: number) =>
+            Effect.promise(() =>
+              runOperationPromise(
+                instanceLimits,
+                {
+                  id: appId,
+                  serviceLimits: { "web.app": { cpuMillis, memoryBytes } },
+                },
+                as("configurer")
+              )
+            )
+          const memory = 256 * 1024 ** 2
+          yield* save(500, memory)
+          yield* save(1000, 2 * memory)
+          yield* save(1000, 2 * memory)
+          const history = yield* Effect.promise(() => readHistory(user, target))
+          assert.deepStrictEqual(
+            history.revisions.map((row) => row.version),
+            [2, 1]
+          )
+          const viewer = sessionUser("deployer")
+          const redacted = yield* Effect.promise(() =>
+            readHistory(viewer, target)
+          )
+          assert.deepStrictEqual(
+            redacted.revisions.map((row) => row.changes),
+            history.revisions.map((row) => row.changes)
+          )
+          for (const row of redacted.revisions) {
+            assert.notStrictEqual(row.actor, user.name)
+            assert.notStrictEqual(row.source, "web")
+          }
+          const auditor = sessionUser("database-operator")
+          yield* grant(auditor.id, { id: relayId, type: "relay" }, [
+            "app.read",
+            "relay.audit.read",
+          ])
+          const audited = yield* Effect.promise(() =>
+            readHistory(auditor, target)
+          )
+          assert.strictEqual(audited.revisions[0]?.actor, user.name)
+          assert.strictEqual(audited.revisions[0]?.source, "web")
+          const paths = ["web.app/memoryBytes"]
+          assert.strictEqual(
+            yield* refusal(() => restoreFields(auditor, target, 1, 2, paths)),
+            "PermissionDeniedError"
+          )
+          assert.strictEqual(
+            yield* refusal(() => restoreFields(user, target, 0, 1, paths)),
+            "InvalidRequestError"
+          )
+          yield* Effect.promise(() => restoreFields(user, target, 1, 2, paths))
+          const updated = yield* loadAppConfigEffect(relayId, appId)
+          assert.deepStrictEqual(updated?.config.serviceLimits, {
+            "web.app": { cpuMillis: 1000, memoryBytes: memory },
+          })
+          const current = yield* compareVersions(target, 0)
+          assert.strictEqual(current.head, 3)
+          assert.deepStrictEqual(
+            current.changes.map((c) => c.before),
+            [1000, memory]
+          )
+          const restored = yield* Effect.promise(() =>
+            readHistory(user, target)
+          )
+          assert.strictEqual(restored.revisions[0]?.from, 1)
+          assert.strictEqual(restored.revisions[1]?.changes.length, 2)
+        })
+    )
+    it.effect(
+      "reconstructs original names and versions across snapshot boundaries",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          yield* grant("configurer", { id: relayId, type: "relay" }, [
+            "app.read",
+            "app.manage",
+          ])
+          const target = {
+            id: appId,
+            relayId,
+            kind: "app",
+            section: "name",
+          } as const
+          for (let n = 1; n <= 52; n++) {
+            yield* Effect.promise(() =>
+              runOperationPromise(
+                instanceRename,
+                { id: appId, name: "Site " + n },
+                as("configurer")
+              )
+            )
+          }
+          const original = yield* compareVersions(target, 0, 51)
+          assert.deepStrictEqual(original.changes, [
+            { path: "name", before: "Site 51", after: "Site" },
+          ])
+          const previous = yield* compareVersions(target, 50)
+          assert.deepStrictEqual(previous.changes, [
+            { path: "name", before: "Site 52", after: "Site 50" },
+          ])
+          yield* Effect.promise(() =>
+            restoreFields(sessionUser("configurer"), target, 0, 52, ["name"])
+          )
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.name,
+            "Site"
+          )
+          // An out-of-band change must never be overwritten by a stale
+          // restore, or attributed to the next person who edits the name.
+          yield* renameAppRecordEffect(relayId, appId, "Outside Hearth")
+          const user = sessionUser("configurer")
+          assert.strictEqual(
+            yield* refusal(() => restoreFields(user, target, 51, 53, ["name"])),
+            "InvalidRequestError"
+          )
+          const history = yield* Effect.promise(() => readHistory(user, target))
+          assert.strictEqual(history.revisions[0]?.source, "observed")
+          assert.strictEqual(history.revisions[0]?.from, null)
+          assert.strictEqual(history.revisions[0]?.version, 54)
+          assert.isTrue(history.more)
+          const older = yield* Effect.promise(() =>
+            readHistory(user, target, history.revisions.at(-1)?.version)
+          )
+          assert.isFalse(older.more)
+          assert.deepStrictEqual(
+            [...history.revisions, ...older.revisions].map(
+              (row) => row.version
+            ),
+            Array.from({ length: 54 }, (_, index) => 54 - index)
+          )
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.name,
+            "Outside Hearth"
+          )
+          yield* Effect.promise(() =>
+            restoreFields(user, target, 51, 54, ["name"])
+          )
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.name,
+            "Site 51"
+          )
+          yield* Effect.promise(() =>
+            restoreFields(user, target, 54, 55, ["name"])
+          )
+          assert.strictEqual(
+            (yield* loadAppConfigEffect(relayId, appId))?.name,
+            "Outside Hearth"
+          )
+        })
     )
 
     // The directory says what an ID is, so one operation reaches whichever
