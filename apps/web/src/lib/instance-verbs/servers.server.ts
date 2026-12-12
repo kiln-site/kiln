@@ -11,6 +11,7 @@ import {
   type AccessPermission,
   type RelayInstance,
 } from "@workspace/contracts"
+import { stageRevision } from "@/lib/configuration-revisions.server"
 import { Effect } from "effect"
 import { z } from "zod"
 
@@ -216,6 +217,14 @@ export const servers = {
         resolveResourceLimits(current.pendingLimits ?? current.limits, patch),
         "A game server's limits can't be that"
       )
+      const revision = yield* stageRevision(
+        asker,
+        target,
+        "limits",
+        current.pendingLimits ?? current.limits,
+        limits,
+        input.restore
+      )
       const instance = yield* askRelay(
         relay,
         "instance.limits.write",
@@ -224,8 +233,9 @@ export const servers = {
         asker,
         240_000
       )
+      yield* revision.confirm
       yield* serverChanged(relay, instance)
-      return answered(relay, instance)
+      return { ...answered(relay, instance), changed: revision.changed }
     }),
   }),
 
@@ -240,6 +250,17 @@ export const servers = {
         `A game server's name is 1 to ${MAXIMUM_INSTANCE_NAME_LENGTH} characters`
       )
       const relay = yield* relayOf(target)
+      const current = yield* promiseEffect(() =>
+        requiredRelayInstance(relay, target.id)
+      )
+      const revision = yield* stageRevision(
+        asker,
+        target,
+        "name",
+        { name: current.name },
+        { name },
+        input.restore
+      )
       const instance = yield* askRelay(
         relay,
         "instance.rename",
@@ -247,9 +268,10 @@ export const servers = {
         relayInstanceSchema.parse,
         asker
       )
+      yield* revision.confirm
       yield* updateInstanceSourceNameEffect(relay.id, instance)
       yield* serverChanged(relay, instance)
-      return answered(relay, instance)
+      return { ...answered(relay, instance), changed: revision.changed }
     }),
   }),
 

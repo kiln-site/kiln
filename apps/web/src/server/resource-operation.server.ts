@@ -1,6 +1,7 @@
 import type { ResourceType } from "@workspace/contracts"
 import { Effect } from "effect"
 
+import type { ConfigurationSummary } from "@/lib/activity"
 import { promiseEffect } from "@/effect/promise"
 import { requireRelayPermission } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -42,6 +43,7 @@ export const resourceOperation = <
   ) => Promise<A>
   /** Whether a run that succeeded changed anything (`Operation.changed`). */
   readonly changed?: (result: A) => boolean
+  readonly summary?: (result: A) => ConfigurationSummary
 }) =>
   operation<Input>()({
     name: definition.name,
@@ -75,6 +77,7 @@ export const resourceOperation = <
           user: person,
         })
       ),
+    ...(definition.summary ? { summary: definition.summary } : {}),
     ...(definition.changed ? { changed: definition.changed } : {}),
     audit: ({ input }) => ({
       id: definition.id(input),

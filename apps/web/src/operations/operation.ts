@@ -16,7 +16,7 @@ import { Cause, Clock, Duration, Effect, Exit, Metric, Schema } from "effect"
 
 import { Database } from "@/effect/database"
 import { runAppEffect } from "@/effect/runtime"
-import { shownInActivity } from "@/lib/activity"
+import { shownInActivity, type ConfigurationSummary } from "@/lib/activity"
 import { publishActivity } from "@/lib/activity-realtime.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import {
@@ -129,6 +129,7 @@ export interface Operation<Input, Context, A, E, R> {
    * shown. Left out, every run that succeeded did.
    */
   readonly changed?: (result: A) => boolean
+  readonly summary?: (result: A) => ConfigurationSummary
   /** What the audit records it changed, if anything worth recording. */
   readonly audit?: (
     args: OperationArgs<Input> & { readonly context: Context }
@@ -710,6 +711,9 @@ const afterRun = <Input, Context, A, E>(
                 (definition.changed?.(exit.value) ?? true) &&
                 Boolean(target.relayId),
               actor: args.actor,
+              summary: Exit.isSuccess(exit)
+                ? definition.summary?.(exit.value)
+                : undefined,
               errorCode,
               finishedAt: timing.finishedAt,
               occurredAt: timing.admittedAt,

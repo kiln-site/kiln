@@ -101,6 +101,7 @@ export function ServerProfile({
   const provisioning = Boolean(instance.provisioning)
   return (
     <InstanceProfile
+      history={{ kind: "server", relayId: instance.relayId }}
       brick={
         <InstanceProfileBrick
           icon={

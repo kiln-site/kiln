@@ -1,5 +1,6 @@
 import * as React from "react"
 
+import { HistoryButton } from "@/components/configuration-history"
 import { InfoCopyValue } from "@/components/info-page"
 
 // What an instance is, the same for every kind: on the left its icon, name,
@@ -11,6 +12,7 @@ export function InstanceProfile({
   brickAction,
   children,
   favorite,
+  history,
   icon,
   id,
   idLabel,
@@ -24,6 +26,7 @@ export function InstanceProfile({
   /** Its Brick's facts, as `InfoFact`s. */
   children?: React.ReactNode
   favorite: React.ReactNode
+  history?: { kind: "app" | "database" | "server"; relayId: string }
   icon: React.ReactNode
   id: string
   // Lowercase noun, for example "server ID".
@@ -46,6 +49,9 @@ export function InstanceProfile({
                   {name}
                 </h3>
                 {rename}
+                {history ? (
+                  <HistoryButton target={{ ...history, id, name }} />
+                ) : null}
               </div>
               <div className="type-meta mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground">
                 <span className="shrink-0">Kiln ID</span>

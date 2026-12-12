@@ -25,6 +25,7 @@ import type {
   PortRemoveInput,
   PortUpdateInput,
   Prepared,
+  RenameInput,
   Verb,
 } from "@/lib/instance-verbs/kind.server"
 import {
@@ -191,7 +192,7 @@ export const instanceLimits = instanceVerb<
 
 /** Renames an instance. */
 export const instanceRename = instanceVerb<
-  InstanceTarget & { readonly name: string },
+  InstanceTarget & RenameInput,
   InstanceRenameAnswer
 >({
   name: "instance.rename",

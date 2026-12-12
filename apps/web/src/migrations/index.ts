@@ -114,6 +114,7 @@ import { storagePrefixes } from "./0112_storage_prefixes"
 import { storageGrants } from "./0113_storage_grants"
 import { appStorage } from "./0114_app_storage"
 import { destinationScopes } from "./0115_destination_scopes"
+import { configurationHistory } from "./0116_configuration_history"
 
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [
@@ -230,4 +231,5 @@ export const migrations: ReadonlyArray<Migration> = [
   storageGrants,
   appStorage,
   destinationScopes,
+  configurationHistory,
 ]

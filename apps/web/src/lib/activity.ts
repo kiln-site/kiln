@@ -7,6 +7,47 @@ import {
 } from "@workspace/contracts"
 import { z } from "zod"
 
+// Only categories and counts may cross from secret-bearing saves into
+// Activity. Neither field values nor user-defined variable names belong here.
+export const configurationSummary = z.strictObject({
+  fields: z.array(
+    z.enum([
+      "command",
+      "compose",
+      "dockerfile",
+      "healthcheck",
+      "image",
+      "sourceType",
+      "environment",
+      "brick",
+      "mounts",
+      "ports",
+    ])
+  ),
+  variables: z.number().int().nonnegative(),
+})
+export type ConfigurationSummary = z.infer<typeof configurationSummary>
+const fieldNames = {
+  command: "start command",
+  compose: "Compose file",
+  dockerfile: "Dockerfile",
+  healthcheck: "health check",
+  image: "image",
+  sourceType: "source type",
+  environment: "environment",
+  brick: "Brick",
+  mounts: "mounts",
+  ports: "ports",
+}
+export function describeConfiguration(summary: ConfigurationSummary) {
+  const labels: string[] = summary.fields.map((field) => fieldNames[field])
+  if (summary.variables)
+    labels.push(
+      `${summary.variables} ${summary.variables === 1 ? "variable" : "variables"}`
+    )
+  return labels.join(", ")
+}
+
 export const activityTypes = [
   "server",
   "power",
@@ -102,6 +143,12 @@ const operationActivity: Readonly<
     }
   >
 > = {
+  "instance.startup.update": {
+    label: () => "Updated game server startup settings",
+    type: "server",
+  },
+  "instance.rename": { label: (noun) => `Renamed ${noun}`, type: "server" },
+  "relay.rename": { label: () => "Renamed a Relay", type: "relay" },
   "instance.port.add": {
     label: (noun) => `Added a port to ${noun}`,
     type: "network",

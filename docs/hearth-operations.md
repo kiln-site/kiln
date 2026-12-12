@@ -353,3 +353,29 @@ and connection shared. See [GitHub sync](github-sync.md#when-a-sync-runs).
 For a step several features share that must not interleave with itself,
 such as a DNS update, `inLanes(name, doing, locks, effect)` runs it as an
 operation of whatever runs it.
+
+## Configuration history
+
+A rename or resource limit save records the changed fields under the same
+operation ID as Activity. Hearth keeps a separate sequence for each resource,
+Relay and settings section. The first entry and each subsequent block of 50
+entries include the state before the block. Version zero is the original state.
+History starts on the first tracked change and stays in Hearth's database,
+independently of audit retention. A checkpoint gives an existing version a name.
+
+Only display names and numeric limits belong in these revisions. App configuration
+and game server startup edits can put allowlisted categories and variable counts
+in Activity. Keep variable names, values, command text, files and raw request
+bodies out of both records.
+
+Hearth commits local App and database renames with their revisions. For a
+Relay write, Hearth stages the change under the operation lane and confirms it
+after success. The next save checks any unfinished proposal against the state it
+reads. Unconfirmed entries are hidden. If the current settings differ from the
+last confirmed version, an ordinary save records that difference separately
+without attributing it to the editor.
+
+A restore selects fields from a historical version. Hearth derives their values,
+checks the current version and live settings, then applies the change through
+the same authorized operation as an ordinary edit. A restore appends a revision.
+It keeps newer changes to other fields and leaves earlier versions available.

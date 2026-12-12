@@ -1,3 +1,7 @@
+import {
+  changeSummary,
+  HistoryDialog,
+} from "@/components/configuration-history"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
@@ -1480,6 +1484,8 @@ const activityTableDefinition = defineDataTable({
   search: {
     fields: [
       (entry) => entry.label,
+      (entry) =>
+        entry.revision ? changeSummary(entry.revision.changes) : undefined,
       (entry) => entry.rawEvent,
       (entry) => entry.actor.name,
       (entry) => entry.actor.email,
@@ -1596,7 +1602,9 @@ const ActivityAction = React.memo(function ActivityAction({
 }) {
   const details = typeDetails[entry.type]
   const Icon = details.icon
-  return (
+  const [open, setOpen] = React.useState(false)
+  const revision = entry.revision
+  const action = (
     <IdentityName
       icon={<Icon className="size-3.5" />}
       iconClassName="border-primary/18 bg-primary/7 text-primary-ink/85"
@@ -1607,8 +1615,17 @@ const ActivityAction = React.memo(function ActivityAction({
           </span>
           <span className="hidden md:inline">
             <span className="tracking-[0.06em] text-primary-ink uppercase">
-              {details.label}
+              {revision ? entry.label : details.label}
             </span>
+            {revision ? (
+              <span>
+                {" "}
+                · v{revision.version}
+                {revision.from !== null
+                  ? ` · Restored from ${revision.from === 0 ? "original" : "v" + revision.from}`
+                  : ""}
+              </span>
+            ) : null}
             {entry.permission ? (
               <>
                 <span aria-hidden="true" className="px-1">
@@ -1621,8 +1638,37 @@ const ActivityAction = React.memo(function ActivityAction({
         </>
       }
       metaClassName="font-mono"
-      name={entry.label}
+      name={revision ? changeSummary(revision.changes) : entry.label}
+      nameAccessory={
+        revision ? (
+          <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+        ) : null
+      }
     />
+  )
+  if (!revision) return action
+  return (
+    <>
+      <button
+        type="button"
+        className="block w-full min-w-0 cursor-pointer rounded-md text-left hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => setOpen(true)}
+      >
+        {action}
+      </button>
+      {open ? (
+        <HistoryDialog
+          target={{
+            id: entry.target?.id ?? entry.relay.id,
+            kind: entry.target?.kind ?? "relay",
+            name: activityWhereName(entry),
+            relayId: entry.relay.id,
+          }}
+          initial={revision}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </>
   )
 })
 

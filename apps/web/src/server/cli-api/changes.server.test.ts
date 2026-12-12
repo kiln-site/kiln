@@ -25,6 +25,7 @@ import {
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import { databaseTableName } from "@/lib/database-config"
+import { listActivityAuditEvents } from "@/lib/hearth-audit.server"
 import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
 import { testBrick, testBrickSource } from "@/test/bricks"
@@ -1465,6 +1466,27 @@ describeMysql("what the CLI API lets a caller change", () => {
             yield* auditedAs("app.config.update", appId, audited + 1),
             audited + 1
           )
+
+          const events = yield* listActivityAuditEvents({
+            reach: { kind: "relay" },
+            relayId,
+            limit: 100,
+          })
+          const updates = events.filter(
+            (event) =>
+              event.target.id === appId && event.action === "app.config.update"
+          )
+          assert.deepInclude(
+            updates.map((event) => event.summary),
+            {
+              fields: [],
+              variables: 2,
+            }
+          )
+          const details = JSON.stringify(updates)
+          saidNoValue(details)
+          assert.notInclude(details, "API_KEY")
+          assert.notInclude(details, "DATABASE_URL")
 
           // A name the Relay keeps for Docker would set nothing: refused.
           const reserved = yield* change({

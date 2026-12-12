@@ -8,6 +8,10 @@ import {
 } from "@workspace/contracts"
 import { z } from "zod"
 
+import {
+  stageRevision,
+  type RestoreGuard,
+} from "@/lib/configuration-revisions.server"
 import { promiseEffect } from "@/effect/promise"
 import { isPlatformAdmin, isRelayCreator } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -108,17 +112,33 @@ export const changeRelayConnectionOperation = operation<
 
 /** Renames a Relay, which the Relay itself takes first. */
 export const renameRelayOperation = operation<
-  z.infer<typeof renameRelaySchema>
+  z.infer<typeof renameRelaySchema> & { restore?: RestoreGuard }
 >()({
   name: "relay.rename",
   doing: "Changing this Relay's settings",
   authorize: ({ input, user }) => relayAdministration(user, input.relayId),
   locks: ({ input }) => [exclusive(relayPart(input.relayId, "settings"))],
-  run: ({ context: { user }, input }) =>
-    promiseEffect(async () => {
-      const { renamePersistedRelay } = await import("@/lib/relay-registry")
-      return renamePersistedRelay(input, user.id)
+  run: ({ context: { user }, input, subject }) =>
+    Effect.gen(function* () {
+      const { activeRelay, renamePersistedRelay } = yield* promiseEffect(
+        () => import("@/lib/relay-registry")
+      )
+      const relay = yield* promiseEffect(() => activeRelay(input.relayId))
+      const revision = yield* stageRevision(
+        { person: user, subject: subject ?? user.id },
+        { id: relay.id, kind: "relay", relayId: relay.id },
+        "name",
+        { name: relay.name },
+        { name: input.name },
+        input.restore
+      )
+      const result = yield* promiseEffect(() =>
+        renamePersistedRelay(input, user.id)
+      )
+      yield* revision.confirm
+      return { ...result, changed: revision.changed }
     }),
+  changed: ({ changed }) => changed,
   audit: ({ input }) => relayAudit(input.relayId),
 })
 

@@ -100,6 +100,7 @@ export function DatabaseProfile({
   )
   return (
     <InstanceProfile
+      history={{ kind: "database", relayId: database.relayId }}
       brick={
         <InstanceProfileBrick
           icon={
