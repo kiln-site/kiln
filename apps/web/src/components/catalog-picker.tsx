@@ -62,6 +62,7 @@ export function CatalogLayout({
 export function CatalogNavigation<K extends string>({
   label,
   ariaLabel,
+  inline = false,
   items,
   kind,
   disabled,
@@ -69,6 +70,7 @@ export function CatalogNavigation<K extends string>({
 }: {
   label: string
   ariaLabel: string
+  inline?: boolean
   items: ReadonlyArray<{
     id: K
     name: string
@@ -80,12 +82,22 @@ export function CatalogNavigation<K extends string>({
 }) {
   return (
     <>
-      <p className="type-technical-label px-3 pt-3 pb-2 text-muted-foreground">
+      <p
+        className={
+          inline
+            ? "sr-only"
+            : "type-technical-label px-3 pt-3 pb-2 text-muted-foreground"
+        }
+      >
         {label}
       </p>
       <nav
         aria-label={ariaLabel}
-        className="flex gap-1 overflow-x-auto border-b border-border/60 px-2 pb-2 md:flex-col"
+        className={
+          inline
+            ? "flex w-fit gap-1 rounded-lg border bg-background/50 p-0.5"
+            : "flex gap-1 overflow-x-auto border-b border-border/60 px-2 pb-2 md:flex-col"
+        }
       >
         {items.map(({ id: item, name, icon: Icon }) => {
           const active = item === kind

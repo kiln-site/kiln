@@ -2,8 +2,7 @@ import { destinationTypes } from "./destination-types"
 import { backupStorageProviderName } from "@workspace/contracts"
 import { Archive, Cloud, HardDrive } from "lucide-react"
 import { AppKindIcon } from "@/components/instance-kind-icon"
-import { ownsBackupPassword } from "@/lib/destination-access"
-import { grantHasPermission } from "@/lib/permissions"
+import { ownsBackupPassword, canManageApps } from "@/lib/destination-access"
 import type { getAccessCapabilities } from "@/server/access"
 import type { getAppDestinations } from "@/server/app-destinations"
 import type { getBackupStorage } from "@/server/backup-storage"
@@ -19,18 +18,6 @@ export const purposes = [
   { id: "app", name: "App", icon: AppKindIcon },
 ] as const
 export type Purpose = (typeof purposes)[number]["id"]
-
-export function canManageApps(capabilities: Capabilities, relayId: string) {
-  return (
-    capabilities.isPlatformAdmin ||
-    capabilities.grants.some(
-      (g) =>
-        g.relayId === relayId &&
-        g.resourceType === "relay" &&
-        grantHasPermission(g, "app.manage")
-    )
-  )
-}
 
 type Destination = {
   id: string
@@ -52,7 +39,7 @@ export type DestinationRow = Destination &
         canEdit: boolean
         canDelete: boolean
       }
-    | { kind: "app"; app: AppStorage; canChange: boolean }
+    | { kind: "app"; app: AppStorage; canChange: boolean; canForget: boolean }
   )
 
 export function destinationRows(
@@ -123,7 +110,13 @@ export function destinationRows(
         : a.objectPrefix + "/",
       type: type.name,
       icon: type.icon,
-      scope: relayNames.get(a.relayId) ?? a.relayId ?? "—",
+      scope:
+        a.relayScope === "platform"
+          ? "Platform"
+          : a.relayScope === "account"
+            ? "All my Relays"
+            : a.relayScope.map((id) => relayNames.get(id) ?? id).join(", ") ||
+              "—",
       status: a.legacy
         ? "Legacy"
         : a.pending
@@ -131,7 +124,14 @@ export function destinationRows(
           : a.enabled
             ? "Enabled"
             : "Paused",
-      canChange: !a.legacy && canManageApps(capabilities, a.relayId),
+      canForget: a.relayScope !== "platform" || capabilities.isPlatformAdmin,
+      canChange:
+        !a.legacy &&
+        (a.relayScope === "platform"
+          ? capabilities.isPlatformAdmin
+          : a.relayScope === "account"
+            ? relays.some((r) => canManageApps(capabilities, r.relayId))
+            : a.relayScope.every((id) => canManageApps(capabilities, id))),
     })
   }
   return rows

@@ -55,7 +55,7 @@ async function applyChange(id: string, change: Change) {
       })
       return synced
         ? "Relay storage access updated"
-        : "Saved. The Relay will apply this change when it reconnects."
+        : "Saved. Offline Relays will apply the change when they reconnect."
     }
   }
 }
@@ -67,11 +67,11 @@ const confirmations = {
   },
   pause: {
     verb: "Pause",
-    body: "All Apps using this destination will lose read and write access once the Relay confirms this change.",
+    body: "All Apps using this destination will lose read and write access as each Relay confirms this change.",
   },
   resume: {
     verb: "Resume",
-    body: "The Relay will restore storage access for the Apps using this destination.",
+    body: "The Relays will restore storage access for the Apps using this destination.",
   },
 }
 

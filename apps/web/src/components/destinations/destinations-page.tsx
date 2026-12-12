@@ -35,6 +35,7 @@ import {
   dataTableColumnMeta,
   defineDataTable,
 } from "@/lib/data-table"
+import { canManageApps } from "@/lib/destination-access"
 import { useDataTableSearchStore } from "@/lib/data-table-search"
 import {
   accessCapabilitiesQueryOptions,
@@ -47,7 +48,6 @@ import { AppStorageDialog, type AppAction } from "./app-storage-dialog"
 import { DeleteBackupStorageDialog } from "./delete-backup-dialog"
 import { DestinationEditor } from "./destination-editor"
 import {
-  canManageApps,
   destinationRows,
   purposes,
   type DestinationRow,
@@ -137,10 +137,15 @@ function Actions({ item, show }: { item: DestinationRow; show: ShowDialog }) {
                 )}
               </>
             )}
-            <DropdownMenuItem variant="destructive" onSelect={select("forget")}>
-              <Unlink />
-              Forget destination
-            </DropdownMenuItem>
+            {item.canForget && (
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={select("forget")}
+              >
+                <Unlink />
+                Forget destination
+              </DropdownMenuItem>
+            )}
           </>
         )}
       </DropdownMenuContent>
@@ -253,7 +258,9 @@ function tableDefinition(show: ShowDialog) {
         header: "Scope",
         sortFn: "text",
         cell: ({ row }) => (
-          <span className="truncate text-xs">{row.original.scope}</span>
+          <span className="truncate text-xs" title={row.original.scope}>
+            {row.original.scope}
+          </span>
         ),
         meta: dataTableColumnMeta({
           hideBelow: "md",
@@ -458,6 +465,7 @@ function DestinationDialog({
           initialPurpose={initialPurpose}
           existing={current?.kind === "backup" ? current.backup : undefined}
           backups={backups}
+          admin={capabilities.isPlatformAdmin}
           manager={capabilities.canManageBackupStorage}
           relays={relays.filter((r) => canManageApps(capabilities, r.relayId))}
           onClose={close}

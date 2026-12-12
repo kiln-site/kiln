@@ -5,7 +5,12 @@ import {
 } from "@workspace/contracts"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { appDestinationsQuery } from "@/lib/query-options"
+import { includesRelay } from "@/lib/app-destination"
+import { canManageApps } from "@/lib/destination-access"
+import {
+  appDestinationsQuery,
+  accessCapabilitiesQueryOptions,
+} from "@/lib/query-options"
 
 export function GatewayFields({
   relayId,
@@ -21,11 +26,18 @@ export function GatewayFields({
   onChange: (answers: Record<string, string>) => void
 }) {
   const { data, error, isPending } = useQuery(appDestinationsQuery)
+  const { data: capabilities } = useQuery(accessCapabilitiesQueryOptions())
   const first = inputs[0]
   if (!first) return null
-  const choices = data?.filter(
-    (d) => d.relayId === relayId && d.enabled && d.kind === first.destination
-  )
+  const eligible = capabilities && canManageApps(capabilities, relayId)
+  const choices = eligible
+    ? data?.filter(
+        (d) =>
+          includesRelay(d.relayScope, relayId) &&
+          d.enabled &&
+          d.kind === first.destination
+      )
+    : []
   const active = gatewaySelection(String(variables[first.key] ?? ""))
   const selected = choices?.find((d) => d.id === active?.id)
   if (error) return <p className="text-destructive">{error.message}</p>
@@ -59,6 +71,7 @@ export function GatewayFields({
           {choices?.map((d) => (
             <option key={d.id} value={d.id}>
               {d.name}
+              {d.relayScope === "platform" ? " · Platform" : ""}
             </option>
           ))}
         </select>

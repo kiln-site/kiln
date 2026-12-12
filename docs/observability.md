@@ -16,8 +16,8 @@ outage affects both ingestion and queries. Monitor the node separately.
    whole bucket rules out sharing it. Never change the path of an existing
    backup repository to make room.
 2. In **Backups → Destinations**, choose **New destination**, then **App**
-   and **S3 compatible**. Select the trusted Relay and enter the bucket, application
-   key ID and application key. Under **Endpoint**, choose a saved address or
+   and **S3 compatible**. Under **Relay access**, select the trusted Relays
+   and enter the bucket, application key ID and application key. Under **Endpoint**, choose a saved address or
    paste a new one. Check the suggested region. A saved backup supplies
    only the endpoint, region and addressing style. For B2, use the bucket's
    HTTPS S3 endpoint, region and path-style requests. Hearth writes, checks
@@ -78,8 +78,27 @@ outage affects both ingestion and queries. Monitor the node separately.
 
 ## Ownership and standalone Apps
 
-Only the owner selects a saved connection. Hearth binds a separate local
-key to each App at install. Loki and Tempo each see a path-style S3 endpoint
+**Relay access** sets who can choose a destination when installing or moving
+an App. Installing with storage requires App management permission on the
+target Relay.
+
+- Check individual Relays for a private, fixed list. **Select all shown**
+  selects only the current results, even during a search.
+- **All my Relays** keeps the destination private and includes current and
+  future Relays where you can manage Apps.
+- **Platform** lets everyone use the destination on Relays where they can
+  manage Apps. Only platform administrators can create, rotate, pause,
+  resume or forget this connection. Each user sees and attaches only their
+  own storage.
+
+Choose **Platform** only if you trust the operators of every participating
+host, including future ones. A Relay gets the provider key when it has an
+App using the destination. A host operator with that key can access everything
+the provider allows it to access. Use a restricted key. Changing a user's
+permissions affects future installs and moves. Pause the destination to revoke
+existing grants.
+
+Hearth binds a separate local key to each App at install. Loki and Tempo each see a path-style S3 endpoint
 at `http://kilnstorage:9000`, region `us-east-1` and bucket `kiln-data`.
 The Relay runs one private gateway with no published ports. It authenticates
 each request, restricts it to the assigned folder and signs the upstream

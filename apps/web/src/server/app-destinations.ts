@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start"
 import { Effect } from "effect"
 import { z } from "zod"
 import { instanceIdSchema } from "@workspace/contracts"
-import { appDestinationSchema } from "@/lib/app-destination"
+import { appDestinationSchema, type RelayScope } from "@/lib/app-destination"
 import {
   changeAppDestination,
   destinationAccess,
@@ -25,6 +25,8 @@ import { reserveInstanceId } from "@/lib/instance-ids.server"
 import { promiseEffect } from "@/effect/promise"
 import {
   hasPlatformPermission,
+  isPlatformAdmin,
+  listUserGrantsEffect,
   requireRelayPermissionEffect,
 } from "@/lib/access-control"
 import { exclusive } from "@/operations/lanes"
@@ -33,6 +35,7 @@ import {
   runOperationPromise,
   signedIn,
 } from "@/operations/operation"
+import { grantHasPermission } from "@/lib/permissions"
 import { requireEligibleResourceUser } from "@/server/auth"
 
 export const getAppDestinations = createServerFn({ method: "GET" }).handler(
@@ -46,13 +49,34 @@ export const getAppDestinations = createServerFn({ method: "GET" }).handler(
 
 const authorizeStorage = Effect.fnUntraced(function* (
   person: AuthenticatedUser,
-  input: { relayId: string; allowPrivateNetwork: boolean }
+  input: { relayScope: RelayScope; allowPrivateNetwork: boolean }
 ) {
-  yield* requireRelayPermissionEffect({
-    user: person,
-    relayId: input.relayId,
-    permission: "app.manage",
-  })
+  if (input.relayScope === "platform") {
+    if (!isPlatformAdmin(person))
+      return yield* new PermissionDeniedError({
+        message: "Only administrators can manage platform destinations.",
+      })
+  } else if (input.relayScope === "account") {
+    if (!isPlatformAdmin(person)) {
+      const grants = yield* listUserGrantsEffect(person.id)
+      if (
+        !grants.some(
+          (g) =>
+            g.resourceType === "relay" && grantHasPermission(g, "app.manage")
+        )
+      )
+        return yield* new PermissionDeniedError({
+          message: "You need App management access on a Relay.",
+        })
+    }
+  } else {
+    for (const relayId of input.relayScope)
+      yield* requireRelayPermissionEffect({
+        user: person,
+        relayId,
+        permission: "app.manage",
+      })
+  }
   if (
     input.allowPrivateNetwork &&
     !hasPlatformPermission(person, "platform.backups.manage-storage")
@@ -94,8 +118,9 @@ const forgetDestination = operation<{ id: string }>()({
   name: "appDestination.forget",
   doing: "Forgetting an App destination",
   authorize: ({ user }) => signedIn(user),
-  locks: ({ context }) => [exclusive(`app-destinations:${context.id}`)],
-  run: ({ context, input }) => forgetAppDestination(context.id, input.id),
+  locks: ({ input }) => [exclusive(`app-destinations:${input.id}`)],
+  run: ({ context, input }) =>
+    forgetAppDestination(context.id, input.id, isPlatformAdmin(context)),
   audit: ({ input }) => ({ id: input.id, kind: "app-destination" }),
 })
 export const deleteAppDestination = createServerFn({ method: "POST" })
@@ -151,9 +176,14 @@ const changeDestination = operation<z.infer<typeof changeSchema>>()<
       )
       return person
     }),
-  locks: ({ context }) => [exclusive(`app-destinations:${context.id}`)],
+  locks: ({ input }) => [exclusive(`app-destinations:${input.id}`)],
   run: ({ context, input }) =>
-    changeAppDestination(context.id, input.id, input.change),
+    changeAppDestination(
+      context.id,
+      input.id,
+      input.change,
+      isPlatformAdmin(context)
+    ),
   audit: ({ input }) => ({ id: input.id, kind: "app-destination" }),
 })
 export const updateAppDestination = createServerFn({ method: "POST" })

@@ -16,6 +16,8 @@ import {
 import { promiseEffect } from "@/effect/promise"
 import {
   advanceStorage,
+  platformScope,
+  readRelayScope,
   checkStoragePath,
   storagePath,
   storageUnavailable,
@@ -27,7 +29,11 @@ import {
   normalizeS3Endpoint,
   verifyS3BackupCredential,
 } from "@/backups/destinations/s3"
-import { appDestinationSchema, type Destination } from "@/lib/app-destination"
+import {
+  appDestinationSchema,
+  includesRelay,
+  type Destination,
+} from "@/lib/app-destination"
 
 interface Row extends RowDataPacket {
   id: string
@@ -35,7 +41,7 @@ interface Row extends RowDataPacket {
   name: string
   kind: Destination["kind"]
   configuration: string
-  relay_id: string
+  relay_scope: string | null
   resource_root: string
   enabled: number
 }
@@ -54,18 +60,27 @@ function seal(value: string, context: string) {
       }),
   })
 }
+// The first gateway build sealed a single ID. It can only upgrade to
+// an explicit one-Relay selection, never to an expanding scope.
 function open(row: Row) {
   return Effect.try({
-    try: () =>
-      appDestinationSchema.parse(
-        JSON.parse(
-          decryptWithKeyring(
-            row.configuration,
-            betterAuthSecrets(),
-            purpose(row.owner_id, row.id)
-          ).plaintext
-        )
-      ),
+    try: () => {
+      const config = JSON.parse(
+        decryptWithKeyring(
+          row.configuration,
+          betterAuthSecrets(),
+          purpose(row.owner_id, row.id)
+        ).plaintext
+      )
+      if ("relayId" in config && !("relayScope" in config)) {
+        config.relayScope = [config.relayId]
+        delete config.relayId
+      }
+      const destination = appDestinationSchema.parse(config)
+      if (JSON.stringify(destination.relayScope) !== row.relay_scope)
+        throw new Error("Storage scope changed")
+      return destination
+    },
     catch: () =>
       CredentialError.make({
         cause: new Error("Storage credentials unavailable"),
@@ -79,8 +94,11 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
   const db = yield* Database
   const rows = yield* db.queryRows<Row & { pending: number }>(
     "app_destinations",
-    `SELECT d.id,d.name,d.kind,d.relay_id,d.resource_root,d.enabled,r.revision>r.acknowledged AS pending FROM ${table()} d LEFT JOIN ${revisions()} r ON d.relay_id=r.relay_id WHERE owner_id=? ORDER BY name,id`,
-    [owner]
+    `SELECT d.id,d.name,d.kind,d.relay_scope,d.resource_root,d.enabled,
+      EXISTS(SELECT 1 FROM ${databaseTable("app")} a JOIN ${revisions()} r ON r.relay_id=a.relay_id
+      WHERE a.gateway_storage_id=d.id AND r.revision>r.acknowledged) AS pending
+      FROM ${table()} d WHERE d.owner_id=? OR d.relay_scope=? ORDER BY d.name,d.id`,
+    [owner, platformScope]
   )
   const allocations = yield* db.queryRows<
     RowDataPacket & {
@@ -116,7 +134,7 @@ export const listAppDestinations = Effect.fn("AppDestinations.list")(function* (
     id: row.id,
     name: row.name,
     kind: row.kind,
-    relayId: row.relay_id,
+    relayScope: readRelayScope(row.relay_scope),
     objectPrefix: row.resource_root?.slice(65) ?? "",
     legacy: !row.resource_root,
     enabled: !!row.resource_root && !!row.enabled,
@@ -154,8 +172,16 @@ export const addAppDestination = Effect.fn("AppDestinations.create")(function* (
     checkStoragePath(tx, root, "destination").pipe(
       Effect.andThen(
         tx.execute(
-          `INSERT INTO ${table()} (id,owner_id,name,kind,configuration,relay_id,resource_root) VALUES (?,?,?,?,?,?,?)`,
-          [id, owner, input.name, input.kind, ciphertext, input.relayId, root]
+          `INSERT INTO ${table()} (id,owner_id,name,kind,configuration,relay_scope,resource_root) VALUES (?,?,?,?,?,?,?)`,
+          [
+            id,
+            owner,
+            input.name,
+            input.kind,
+            ciphertext,
+            JSON.stringify(input.relayScope),
+            root,
+          ]
         )
       )
     )
@@ -164,15 +190,19 @@ export const addAppDestination = Effect.fn("AppDestinations.create")(function* (
 })
 
 export const forgetAppDestination = Effect.fn("AppDestinations.forget")(
-  function* (owner: string, id: string) {
+  function* (owner: string, id: string, admin = false) {
     const db = yield* Database
     yield* db.transaction("app_destination_forget", (tx) =>
       Effect.gen(function* () {
         const [mine] = yield* tx.queryRows<Row>(
-          `SELECT id FROM ${table()} WHERE owner_id=? AND id=? FOR UPDATE`,
-          [owner, id]
+          `SELECT id,owner_id,relay_scope FROM ${table()} WHERE (owner_id=? OR relay_scope=?) AND id=? FOR UPDATE`,
+          [owner, platformScope, id]
         )
         if (!mine) return
+        if (mine.relay_scope === platformScope && !admin)
+          return yield* new InvalidRequestError({
+            message: "Only administrators can manage platform destinations.",
+          })
         const [used] = yield* tx.queryRows<RowDataPacket>(
           `SELECT 1 FROM ${databaseTable("app")} WHERE gateway_storage_id=? LIMIT 1 FOR UPDATE`,
           [id]
@@ -183,7 +213,7 @@ export const forgetAppDestination = Effect.fn("AppDestinations.forget")(
               "Remove the connected Apps first, or pause this destination to revoke access.",
           })
         yield* tx.execute(`DELETE FROM ${table()} WHERE owner_id=? AND id=?`, [
-          owner,
+          mine.owner_id,
           id,
         ])
       })
@@ -228,28 +258,26 @@ export const forgetAppStorage = Effect.fn("AppDestinations.forgetStorage")(
   }
 )
 
-// Resolve the Relay from the owner's record. A client cannot substitute a
-// Relay it can manage in place of the one that holds the credential.
+// Authorize the immutable scope of the saved credential, never a client hint.
 export const destinationAccess = Effect.fn("AppDestinations.access")(function* (
   owner: string,
   id: string
 ) {
-  const row = yield* owned(owner, id)
-  return {
-    relayId: row.relay_id,
-    allowPrivateNetwork: (yield* open(row)).allowPrivateNetwork,
-  }
+  const { relayScope, allowPrivateNetwork } = yield* open(
+    yield* accessible(owner, id)
+  )
+  return { relayScope, allowPrivateNetwork }
 })
 
-const owned = Effect.fn("AppDestinations.load")(function* (
+const accessible = Effect.fn("AppDestinations.load")(function* (
   owner: string,
   id: string
 ) {
   const db = yield* Database
   const [row] = yield* db.queryRows<Row>(
     "app_destination_load",
-    `SELECT * FROM ${table()} WHERE owner_id=? AND id=? AND resource_root IS NOT NULL`,
-    [owner, id]
+    `SELECT * FROM ${table()} WHERE (owner_id=? OR relay_scope=?) AND id=? AND resource_root IS NOT NULL`,
+    [owner, platformScope, id]
   )
   if (!row)
     return yield* new InvalidRequestError({
@@ -271,8 +299,12 @@ export const appDestinationConnection = Effect.fn("AppDestinations.connect")(
     replaces?: string
   ) {
     const db = yield* Database
-    const row = yield* owned(owner, id)
-    if (!row.enabled || row.kind !== kind || row.relay_id !== relayId)
+    const row = yield* accessible(owner, id)
+    if (
+      !row.enabled ||
+      row.kind !== kind ||
+      !includesRelay(readRelayScope(row.relay_scope), relayId)
+    )
       return yield* new InvalidRequestError({
         message: "Choose an active destination on this Relay.",
       })
@@ -344,10 +376,15 @@ export const changeAppDestination = Effect.fn("AppDestinations.change")(
     id: string,
     change:
       | { enabled: boolean }
-      | { accessKeyId: string; secretAccessKey: string }
+      | { accessKeyId: string; secretAccessKey: string },
+    admin = false
   ) {
     const db = yield* Database
-    const row = yield* owned(owner, id)
+    const row = yield* accessible(owner, id)
+    if (row.relay_scope === platformScope && !admin)
+      return yield* new InvalidRequestError({
+        message: "Only administrators can manage platform destinations.",
+      })
     let ciphertext = row.configuration
     if (!("enabled" in change)) {
       const config = {
@@ -356,26 +393,43 @@ export const changeAppDestination = Effect.fn("AppDestinations.change")(
         secretAccessKey: change.secretAccessKey,
       }
       yield* verifyS3BackupCredential(config)
-      ciphertext = yield* seal(JSON.stringify(config), purpose(owner, id))
+      ciphertext = yield* seal(
+        JSON.stringify(config),
+        purpose(row.owner_id, id)
+      )
     }
-    yield* db.transaction("app_destination_change", (tx) =>
+    const targets = yield* db.transaction("app_destination_change", (tx) =>
       Effect.gen(function* () {
         yield* tx.execute(
           `UPDATE ${table()} SET configuration=?,enabled=? WHERE owner_id=? AND id=?`,
           [
             ciphertext,
             "enabled" in change ? Number(change.enabled) : row.enabled,
-            owner,
+            row.owner_id,
             id,
           ]
         )
-        yield* advanceStorage(tx, row.relay_id)
+        // Synchronize only consumers. New installations lock this same
+        // destination and advance their own revision after claiming storage.
+        const apps = yield* tx.queryRows<RowDataPacket & { relay_id: string }>(
+          `SELECT relay_id FROM ${databaseTable("app")} WHERE gateway_storage_id=? ORDER BY relay_id FOR UPDATE`,
+          [id]
+        )
+        const ids = [...new Set(apps.map((a) => a.relay_id))]
+        for (const relay of ids) yield* advanceStorage(tx, relay)
+        return ids
       })
     )
-    const synced = yield* syncRelayStorage(row.relay_id).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false)
+    const results = yield* Effect.forEach(
+      targets,
+      (relay) =>
+        syncRelayStorage(relay).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false)
+        ),
+      { concurrency: 4 }
     )
+    const synced = results.every(Boolean)
     return { synced }
   }
 )
@@ -396,14 +450,14 @@ export const storageSnapshot = Effect.fn("AppDestinations.snapshot")(function* (
     }
   >(
     "app_storage_snapshot",
-    `SELECT CAST(r.revision AS CHAR) AS revision,a.app_id,a.gateway_secret,s.resource AS destination_resource,a.gateway_read_only,d.id,d.configuration,d.owner_id,d.enabled,d.relay_id,d.resource_root
+    `SELECT CAST(r.revision AS CHAR) AS revision,a.app_id,a.gateway_secret,s.resource AS destination_resource,a.gateway_read_only,d.id,d.configuration,d.owner_id,d.enabled,d.relay_scope,d.resource_root
  FROM ${revisions()} r LEFT JOIN ${databaseTable("app")} a ON a.relay_id=r.relay_id AND a.gateway_storage_id IS NOT NULL
  LEFT JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
  LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
- LEFT JOIN ${table()} d ON d.id=a.gateway_storage_id AND a.gateway_active=1 AND d.owner_id=s.owner_id AND d.resource_root=s.resource_root
+ LEFT JOIN ${table()} d ON d.id=a.gateway_storage_id AND a.gateway_active=1 AND (d.owner_id=s.owner_id OR d.relay_scope=?) AND d.resource_root=s.resource_root
  AND (a.gateway_read_only=1 OR (s.writer_id=a.app_id AND t.resource IS NULL))
  WHERE r.relay_id=? ORDER BY a.app_id`,
-    [relayId]
+    [platformScope, relayId]
   )
   if (!rows[0]) return null
   const snapshot: RelayStorageSync = {
@@ -416,14 +470,14 @@ export const storageSnapshot = Effect.fn("AppDestinations.snapshot")(function* (
     if (!row.app_id || !row.enabled) continue
     if (!seen.has(row.id)) {
       const {
-        relayId: bound,
+        relayScope: bound,
         objectPrefix,
         bucket,
         endpoint,
         ...config
       } = yield* open(row)
       if (
-        bound !== relayId ||
+        !includesRelay(bound, relayId) ||
         storagePath(endpoint, bucket, objectPrefix) !== row.resource_root
       )
         return yield* new StateConflictError({
@@ -615,24 +669,27 @@ export const storageCopyTargets = Effect.fn("AppDestinations.copyTargets")(
       RowDataPacket & {
         id: string
         relay_id: string
+        original: number
         allocation: string
         reader: number
       }
     >(
       "app_storage_copy",
-      `SELECT d.id,d.relay_id,s.id AS allocation,a.gateway_read_only AS reader
+      `SELECT d.id,r.id AS relay_id,(d.id=a.gateway_storage_id) AS original,s.id AS allocation,a.gateway_read_only AS reader
     FROM ${databaseTable("app")} a JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
-    JOIN ${table()} d ON d.resource_root=s.resource_root AND d.owner_id=s.owner_id
+    JOIN ${table()} d ON d.resource_root=s.resource_root AND (d.owner_id=s.owner_id OR d.relay_scope=?)
+    JOIN ${databaseTable("relay")} r ON (JSON_TYPE(d.relay_scope)='STRING' OR JSON_CONTAINS(d.relay_scope,JSON_QUOTE(r.id)))
     WHERE a.app_id=? AND a.relay_id=? AND a.gateway_active=1 AND s.owner_id=? AND d.enabled=1
     ORDER BY (d.id=a.gateway_storage_id) DESC,d.id`,
-      [source.id, source.relayId, owner]
+      [platformScope, source.id, source.relayId, owner]
     )
-    // Prefer the original connection on the same Relay. Elsewhere the
-    // matching credential has to be unambiguous.
+    // Keep the original connection wherever its scope allows it. Only
+    // switch credentials when exactly one alternative matches.
     const targets = new Map<string, (typeof rows)[number] | null>()
     for (const row of rows) {
       if (!targets.has(row.relay_id)) targets.set(row.relay_id, row)
-      else if (row.relay_id !== source.relayId) targets.set(row.relay_id, null)
+      else if (!targets.get(row.relay_id)?.original)
+        targets.set(row.relay_id, null)
     }
     return targets
   }

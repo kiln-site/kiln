@@ -3,8 +3,19 @@ import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import type { DatabaseTransaction } from "@/effect/database"
 import { StateConflictError } from "@/effect/errors"
-import { destinationInUseMessage } from "@/lib/app-destination"
+import {
+  destinationInUseMessage,
+  includesRelay,
+  relayScopeSchema,
+} from "@/lib/app-destination"
 import { databaseTable } from "@/lib/database-config"
+
+// The SQL projection supports listings without opening the provider key.
+// The authenticated copy of the scope is checked again before sending a key.
+export const platformScope = JSON.stringify("platform")
+export function readRelayScope(text: string | null) {
+  return text === null ? [] : relayScopeSchema.parse(JSON.parse(text))
+}
 
 export function storagePath(endpoint: string, bucket: string, prefix = "") {
   // Preserve the bucket identity used before prefixes were supported.
@@ -38,13 +49,14 @@ export const checkStoragePath = Effect.fn("storage.checkPath")(function* (
   }
   if (grant) {
     const [source] = yield* transaction.queryRows<
-      RowDataPacket & { resource_root: string }
+      RowDataPacket & { resource_root: string; relay_scope: string }
     >(
-      `SELECT resource_root FROM ${databaseTable("app_destination")} WHERE id=? AND owner_id=? AND relay_id=? AND enabled=1 FOR UPDATE`,
-      [grant.storageId, grant.owner, grant.relayId]
+      `SELECT resource_root,relay_scope FROM ${databaseTable("app_destination")} WHERE id=? AND (owner_id=? OR relay_scope=?) AND enabled=1 FOR UPDATE`,
+      [grant.storageId, grant.owner, platformScope]
     )
     if (
       !source ||
+      !includesRelay(readRelayScope(source.relay_scope), grant.relayId) ||
       source.resource_root !== grant.root ||
       !path.startsWith(source.resource_root + "/")
     )

@@ -18,6 +18,7 @@ type EditorProps = {
   existing?: BackupStorage | undefined
   backups: readonly BackupStorage[]
   relays: readonly Relay[]
+  admin: boolean
   manager: boolean
   onClose: () => void
   onAdded: (id: string) => void
@@ -53,6 +54,7 @@ export function DestinationEditor({
   backups,
   relays,
   manager,
+  admin,
   onClose,
   onAdded,
 }: EditorProps) {
@@ -89,21 +91,7 @@ export function DestinationEditor({
         if (!open && !pending) onClose()
       }}
     >
-      <CatalogLayout className="max-md:grid-rows-[auto_auto_auto] md:grid-cols-[7rem_15rem_minmax(0,1fr)] lg:grid-cols-[9rem_17.5rem_minmax(0,1fr)]">
-        <aside className="border-b border-border/60 md:border-r md:border-b-0">
-          <CatalogNavigation
-            label="Used for"
-            ariaLabel="Destination purpose"
-            kind={purpose}
-            items={purposes}
-            disabled={pending || !!existing}
-            onChange={(next) => {
-              mutation.reset()
-              setPurpose(next)
-              setType(defaultType(next))
-            }}
-          />
-        </aside>
+      <CatalogLayout className="max-md:grid-rows-[auto_auto] md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[18rem_minmax(0,1fr)]">
         <section className="min-h-0 min-w-0 overflow-y-auto border-b border-border/60 p-2 max-md:max-h-52 md:border-r md:border-b-0">
           <p className="type-technical-label px-2 pt-1 pb-2 text-muted-foreground">
             Destination type
@@ -163,10 +151,25 @@ export function DestinationEditor({
           }}
         >
           <div className="space-y-4 p-5 max-md:shrink-0 md:min-h-0 md:flex-1 md:overflow-y-auto">
-            <div className="pr-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-7">
               <h2 className="truncate font-heading text-base font-semibold">
                 {title}
               </h2>
+              {!existing && (
+                <CatalogNavigation
+                  inline
+                  label="Used for"
+                  ariaLabel="Destination purpose"
+                  kind={purpose}
+                  items={purposes}
+                  disabled={pending || !!existing}
+                  onChange={(next) => {
+                    mutation.reset()
+                    setPurpose(next)
+                    setType(defaultType(next))
+                  }}
+                />
+              )}
               {existing?.deleting && (
                 <p className="type-support mt-1 text-muted-foreground">
                   Update credentials, then retry deletion. The location is
@@ -179,6 +182,7 @@ export function DestinationEditor({
                 existing={existing}
                 purpose={purpose}
                 backups={backups.filter((b) => b.kind === type)}
+                admin={admin}
                 manager={manager}
                 relays={relays}
               />
@@ -204,7 +208,7 @@ export function DestinationEditor({
               </Button>
               <Button
                 type="submit"
-                disabled={pending || (app && !relays.length)}
+                disabled={pending || (app && !relays.length && !admin)}
               >
                 {pending ? (
                   <LoaderCircle className="animate-spin" />

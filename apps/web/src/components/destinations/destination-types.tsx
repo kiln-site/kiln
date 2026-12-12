@@ -2,7 +2,7 @@ import * as React from "react"
 import { Cloud, LockKeyhole } from "lucide-react"
 import type { AppStorage, BackupStorage, Relay, Purpose } from "./model"
 import { Input } from "@workspace/ui/components/input"
-import { BrickRelayField } from "@/components/brick-relay-field"
+import { TrustedRelays } from "./trusted-relays"
 import { EndpointField, type Endpoint } from "./endpoint-field"
 import { Switch } from "@workspace/ui/components/switch"
 import { defaultAppStorageRoot } from "@/lib/app-destination"
@@ -11,6 +11,7 @@ import { createAppDestination } from "@/server/app-destinations"
 import { saveBackupStorage } from "@/server/backup-storage"
 
 type FieldProps = {
+  admin: boolean
   manager: boolean
   relays: readonly Relay[]
   existing?: BackupStorage | undefined
@@ -77,19 +78,24 @@ function readConnection(form: FormData): Connection {
 function saveS3(form: FormData, purpose: Purpose, existing?: BackupStorage) {
   const { accessKeyId, secretAccessKey, ...connection } = readConnection(form)
   if (!connection.endpoint) throw new Error("Choose an endpoint.")
-  if (purpose === "app" && !form.get("relayId"))
-    throw new Error("Choose a Relay.")
-  if (purpose === "app")
+  if (purpose === "app") {
+    const scope = form.get("relayScope")
+    const relayScope =
+      scope === "platform" || scope === "account"
+        ? scope
+        : form.getAll("relayId").map(String)
+    if (!relayScope.length) throw new Error("Choose at least one Relay.")
     return createAppDestination({
       data: {
         ...connection,
         kind: "s3",
         accessKeyId,
         secretAccessKey,
-        relayId: String(form.get("relayId") ?? ""),
+        relayScope,
         objectPrefix: defaultAppStorageRoot,
       },
     })
+  }
   if (Boolean(accessKeyId) !== Boolean(secretAccessKey))
     throw new Error(
       "Enter both credentials or leave both blank to keep the saved key."
@@ -114,32 +120,14 @@ function saveS3(form: FormData, purpose: Purpose, existing?: BackupStorage) {
   })
 }
 
-function TrustedRelayField({ relays }: Pick<FieldProps, "relays">) {
-  const [relayId, setRelayId] = React.useState("")
-  const relayOptions = React.useMemo(
-    () => relays.map(({ relayId: id, relayName: name }) => ({ id, name })),
-    [relays]
-  )
-  return (
-    <div className="min-w-0">
-      <BrickRelayField
-        brick={null}
-        hint="Receives the provider key"
-        relays={relayOptions}
-        value={relayId}
-        disabled={!relays.length}
-        onChange={setRelayId}
-      />
-      <input
-        type="hidden"
-        name="relayId"
-        value={relayOptions.some((r) => r.id === relayId) ? relayId : ""}
-      />
-    </div>
-  )
-}
-
-function S3Fields({ purpose, existing, backups, manager, relays }: FieldProps) {
+function S3Fields({
+  purpose,
+  existing,
+  backups,
+  admin,
+  manager,
+  relays,
+}: FieldProps) {
   const app = purpose === "app"
   const locked = !!existing?.deleting
   const [address, setAddress] = React.useState<Endpoint>(() => ({
@@ -151,7 +139,7 @@ function S3Fields({ purpose, existing, backups, manager, relays }: FieldProps) {
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className={app ? "" : "sm:col-span-2"}>
+        <label className="sm:col-span-2">
           <FieldName>Name</FieldName>
           <Input
             {...notALoginField}
@@ -159,11 +147,10 @@ function S3Fields({ purpose, existing, backups, manager, relays }: FieldProps) {
             required
             maxLength={app ? 100 : 120}
             defaultValue={existing?.name}
-            className={app ? "sm:h-12" : undefined}
             placeholder={app ? "Observability" : "Daily backups"}
           />
         </label>
-        {app && <TrustedRelayField relays={relays} />}
+        {app && <TrustedRelays relays={relays} admin={admin} />}
         <div className="min-w-0 sm:col-span-2">
           <EndpointField
             backups={backups}

@@ -66,7 +66,7 @@ const relayId = "1".repeat(12),
   appId = "a".repeat(12)
 const storage = {
   kind: "s3" as const,
-  relayId,
+  relayScope: [relayId],
   objectPrefix: "kiln/observability",
   bucket: "shared",
   region: "us-west-004",
@@ -102,6 +102,154 @@ const setup = Effect.gen(function* () {
 describeMysql("App destinations", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "keeps explicit trust fixed and expands account access without sharing it",
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          yield* forgetAppDestination("owner", id)
+          const second = "4".repeat(12),
+            third = "5".repeat(12)
+          yield* insertRelay(second, { enabled: 1, name: "Relay B" })
+          yield* addAppDestination("owner", id, {
+            ...storage,
+            relayScope: [relayId, second],
+          })
+          yield* addAppDestination("owner", other, {
+            ...storage,
+            name: "Personal",
+            relayScope: "account",
+          })
+          yield* insertRelay(third, { enabled: 1, name: "Relay C" })
+          const choice = { allocationId: null, readOnly: false }
+          yield* appDestinationConnection(
+            "owner",
+            id,
+            "s3",
+            second,
+            appId,
+            choice
+          )
+          yield* Effect.flip(
+            appDestinationConnection("owner", id, "s3", third, appId, choice)
+          )
+          yield* Effect.flip(
+            appDestinationConnection("bob", other, "s3", third, appId, choice)
+          )
+          const first = yield* appDestinationConnection(
+            "owner",
+            other,
+            "s3",
+            third,
+            appId,
+            choice
+          )
+          yield* createAppRecordEffect({
+            appId,
+            name: "Logs",
+            relayId: third,
+            createdBy: "owner",
+            gatewayGrant: first.grant,
+          })
+          assert.deepStrictEqual(
+            (yield* storageSnapshot(third))?.destinations.map((d) => d.id),
+            [other]
+          )
+          assert.isEmpty(yield* listAppDestinations("bob"))
+          assert.isNull(yield* storageSnapshot(second))
+          const duplicate = yield* storageForCopy(
+            "owner",
+            { relayId: third, id: appId },
+            { relayId: second, id: "e".repeat(12) },
+            false
+          )
+          assert.strictEqual(duplicate.grant.storageId, other)
+        })
+    )
+    it.effect(
+      "shares the platform connection, isolates storage and reconciles every consumer after rotation",
+      () =>
+        Effect.gen(function* () {
+          yield* setup
+          yield* insertUser("bob")
+          yield* forgetAppDestination("owner", id)
+          yield* addAppDestination("owner", id, {
+            ...storage,
+            relayScope: "platform",
+          })
+          yield* Effect.flip(forgetAppDestination("bob", id))
+          yield* Effect.flip(
+            changeAppDestination("bob", id, { enabled: false })
+          )
+          const second = "4".repeat(12),
+            appB = "c".repeat(12)
+          yield* insertRelay(second, { enabled: 1, name: "Relay B" })
+          const first = yield* connect()
+          yield* createAppRecordEffect({
+            appId,
+            name: "Logs",
+            relayId,
+            createdBy: "owner",
+            gatewayGrant: first.grant,
+          })
+          assert.isEmpty((yield* listAppDestinations("bob"))[0]!.allocations)
+          yield* Effect.flip(
+            appDestinationConnection("bob", id, "s3", second, appB, {
+              allocationId: first.grant.allocationId,
+              readOnly: true,
+            })
+          )
+          const next = yield* appDestinationConnection(
+            "bob",
+            id,
+            "s3",
+            second,
+            appB,
+            { allocationId: null, readOnly: false }
+          )
+          yield* createAppRecordEffect({
+            appId: appB,
+            name: "Metrics",
+            relayId: second,
+            createdBy: "bob",
+            gatewayGrant: next.grant,
+          })
+          assert.notStrictEqual(next.grant.resource, first.grant.resource)
+          assert.deepStrictEqual(
+            (yield* listAppDestinations("bob"))[0]!.allocations.map(
+              (a) => a.writer
+            ),
+            [appB]
+          )
+          assert.deepStrictEqual(
+            (yield* listAppDestinations("owner"))[0]!.allocations.map(
+              (a) => a.writer
+            ),
+            [appId]
+          )
+          yield* changeAppDestination(
+            "admin",
+            id,
+            { accessKeyId: "new", secretAccessKey: "rotated" },
+            true
+          )
+          assert.deepStrictEqual(relay.second.active, [appB])
+          for (const node of [relayId, second])
+            assert.strictEqual(
+              (yield* storageSnapshot(node))?.destinations[0]?.secretAccessKey,
+              "rotated"
+            )
+          assert.isTrue((yield* listAppDestinations("owner"))[0]!.pending)
+          relay.online = true
+          yield* reconcileRelayStorage(relayId, true)
+          assert.deepStrictEqual(relay.active, [appId])
+          yield* changeAppDestination("admin", id, { enabled: false }, true)
+          assert.isEmpty(relay.second.active)
+          assert.isEmpty(relay.active)
+          assert.isFalse((yield* listAppDestinations("owner"))[0]!.pending)
+        })
+    )
+
+    it.effect(
       "stages moves without granting access, waits for revocation and reverses an interrupted transfer",
       () =>
         Effect.gen(function* () {
@@ -120,7 +268,7 @@ describeMysql("App destinations", () => {
           yield* Effect.flip(storageForCopy("owner", source, target, true))
           yield* addAppDestination("owner", other, {
             ...storage,
-            relayId: target.relayId,
+            relayScope: [target.relayId],
             name: "On B",
             accessKeyId: "provider-b",
           })
