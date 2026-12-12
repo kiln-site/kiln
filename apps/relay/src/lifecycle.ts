@@ -1427,25 +1427,26 @@ export class LifecycleDriver {
     configuredSettings?: RelayProxySettings
   ): Promise<RelayProxyDiagnostics> {
     const settings = configuredSettings ?? (await this.proxySettings())
-    const ports = await Promise.all(
-      ([80, 443] as const).map(async (port) => {
-        const owners = (
-          await runLifecycle(
-            this.#engine.listContainers({
-              filters: { publish: [String(port)] },
-            })
+    // The host port is what a bundled proxy needs to bind. Docker's
+    // publish filter matches the container side and some engines reject it.
+    const containers = await runLifecycle(this.#engine.listContainers())
+    const ports = ([80, 443] as const).map((port) => {
+      const owners = containers
+        .filter((container) =>
+          container.Ports?.some(
+            (binding) => binding.Type === "tcp" && binding.PublicPort === port
           )
-        ).map(containerName)
-        const conflictingOwner = owners.find(
-          (owner) => owner !== this.#resources.traefikContainer
         )
-        return {
-          available: !conflictingOwner,
-          owner: conflictingOwner ?? owners[0] ?? null,
-          port,
-        }
-      })
-    )
+        .map(containerName)
+      const conflictingOwner = owners.find(
+        (owner) => owner !== this.#resources.traefikContainer
+      )
+      return {
+        available: !conflictingOwner,
+        owner: conflictingOwner ?? owners[0] ?? null,
+        port,
+      }
+    })
     const bundledContainerRunning = await this.#containerRunning(
       this.#resources.traefikContainer
     )

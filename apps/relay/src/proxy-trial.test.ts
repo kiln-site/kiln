@@ -51,6 +51,24 @@ async function hearthRelay() {
   }
 }
 
+it("reports the host TCP ports that prevent a proxy from starting", async () => {
+  const relay = await hearthRelay()
+  const service = fakeDocker.addContainer({
+    image: "nginx",
+    name: "site",
+    running: true,
+  })
+  service.portBindings["80/tcp"] = [{ HostIp: "0.0.0.0", HostPort: "8080" }]
+  service.portBindings["80/udp"] = [{ HostIp: "0.0.0.0", HostPort: "80" }]
+  service.portBindings["8443/tcp"] = [{ HostIp: "0.0.0.0", HostPort: "443" }]
+
+  const { ports } = await relay.harness.lifecycle.proxyDiagnostics()
+  expect(ports).toEqual([
+    { port: 80, available: true, owner: null },
+    { port: 443, available: false, owner: "site" },
+  ])
+})
+
 it("stays in Hearth mode with nothing left behind when a trial ends", async () => {
   const relay = await hearthRelay()
   expect(await relay.start()).toBeNull()
