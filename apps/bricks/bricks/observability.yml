@@ -6,6 +6,8 @@ metadata:
   revision: 2
   summary: Grafana and PostgreSQL, an authenticated OTLP collector, private Loki and Tempo on object storage, and local Prometheus.
   author: Kiln
+  icon: ../icons/observability.svg
+  color: "#a78bfa"
   tags: [monitoring, observability]
 # Inputs and carried files come from the App recipes in this snapshot.
 # Bump this group's revision whenever a referenced recipe changes.

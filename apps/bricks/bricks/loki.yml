@@ -6,6 +6,8 @@ metadata:
   revision: 2
   summary: Store logs in an S3-compatible bucket or prefix, with a local write-ahead log and cache.
   author: Kiln
+  icon: ../icons/loki.svg
+  color: "#ff671d"
   tags: [monitoring, observability]
 inputs:
   - { key: log_store, label: Log storage, type: text, destination: s3, requiresWrite: true }

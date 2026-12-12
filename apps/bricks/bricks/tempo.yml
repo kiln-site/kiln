@@ -6,6 +6,8 @@ metadata:
   revision: 2
   summary: Search traces held in an S3-compatible bucket or prefix. The write-ahead log stays local.
   author: Kiln
+  icon: ../icons/tempo.svg
+  color: "#ff671d"
   tags: [monitoring, observability]
 inputs:
   - { key: trace_store, label: Trace storage, type: text, destination: s3, requiresWrite: true }

@@ -16,5 +16,15 @@ Tailscale's trademark, used only to name it.
 The Beszel mark is from the [Beszel](https://github.com/henrygd/beszel)
 project (MIT), in one color.
 
+The [Grafana](https://a-us.storyblok.com/f/1022730/24x24/3a62f7f3e2/icon-nav-grafana.svg),
+[Loki](https://a-us.storyblok.com/f/1022730/24x24/e041973a44/icon-nav-loki.svg)
+and [Tempo](https://a-us.storyblok.com/f/1022730/24x24/093a4f48ba/icon-nav-tempo.svg)
+marks come from Grafana Labs' navigation icons. The Observability group uses
+their [full-stack observability symbol](https://a-us.storyblok.com/f/1022730/24x24/0e8c558e4c/icon-nav-full-stack-observability.svg).
+The [OpenTelemetry](https://github.com/cncf/artwork/blob/main/projects/opentelemetry/icon/black/opentelemetry-icon-black.svg)
+and [Prometheus](https://github.com/cncf/artwork/blob/main/projects/prometheus/icon/black/prometheus-icon-black.svg)
+marks come from CNCF artwork. These icons use the original paths on
+transparent square canvases with Kiln's single-color treatment.
+
 New icons should use a square `viewBox`, reference `currentColor`, contain no
 background or text, and stay at or below 64 KiB.
