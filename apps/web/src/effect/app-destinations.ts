@@ -90,8 +90,9 @@ function open(row: Row) {
   })
 }
 
-// Deleted IDs are never reused. Keep the sealed selection intact, but only
-// ask for permission on existing Relays, including paused and offline ones.
+// Keep the sealed selection intact. A Relay paired again with its original
+// identity returns to the scope and needs a new permission check. Paused
+// and offline Relays still count.
 const existingRelayScopes = Effect.fnUntraced(function* (scopes: RelayScope[]) {
   const ids = [
     ...new Set(scopes.flatMap((scope) => (Array.isArray(scope) ? scope : []))),

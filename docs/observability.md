@@ -91,12 +91,12 @@ target Relay.
   resume or forget this connection. Each user sees and attaches only their
   own storage.
 
-Choose **Platform** only if you trust every current and future Relay operator
-and App manager. A Relay gets the provider key when an App there uses the
-destination. Someone who can deploy unrestricted containers can access the
-host and read that key. It covers every user's allocation under the root.
-Restrict the provider key to the App storage folder. Use separate credentials
-and trusted hosts for users who need isolation from each other.
+For every scope, a Relay receives the provider key when an App there uses
+the destination. Anyone who can deploy unrestricted containers can access
+the host and read that key. Restrict it to the App storage folder. Use
+separate credentials and trusted hosts for users who need isolation from
+each other. Choose **Platform** only if you trust every current and future
+Relay operator and App manager with every user's storage under that root.
 
 Permission changes affect new installs and moves. To revoke existing grants,
 pause the destination. Owners can still open `/backups/destinations` directly
@@ -178,14 +178,25 @@ storage, record the destination's root folder and the storage ID first.
 Together they give the object prefix, for example `kiln/storage/<storage-id>/`.
 Pre-release allocations may still use their original paths.
 
-Endpoint aliases, other panels and
-manual installs can bypass the checks. Before removing a Relay, revoke its
-provider keys and ensure its old containers cannot restart. Wait for
-pending deletions to finish first. Removing a Relay before it acknowledges
-a revocation can block the replacement writer and prevent forgetting that
-storage indefinitely. Direct-key
-destinations from the previous release require a new connection and a fresh
-installation. Retire any previously copied keys at the provider.
+Endpoint aliases, other panels and manual installs can bypass the checks.
+Before removing a Relay, move its writers or delete the Apps you no longer
+need. Wait for the Relay to acknowledge all revocations. Ensure its old
+containers cannot restart. Rotate shared keys on the remaining Relays and
+revoke the old keys at the provider.
+
+Removing a Relay with a writer or pending revocation can permanently block
+reattaching or forgetting the storage. Removal does not stop containers.
+Kiln has no forced release. If the host is lost, revoke its provider keys
+before restoring a consistent backup to fresh storage. Never run two
+compactors over the same objects.
+
+Pairing a Relay again with its original identity brings it back into any
+saved selection that names it. Restore the owner's App management permission
+there before rotating or resuming the destination. Pairing alone does not
+recover deleted App records.
+
+Direct-key destinations from the previous release require a new connection
+and a fresh installation. Retire any previously copied keys at the provider.
 
 Each service also installs separately. Loki and Tempo take a destination
 of kind `s3`. Other destination types, such as file transfer services, need

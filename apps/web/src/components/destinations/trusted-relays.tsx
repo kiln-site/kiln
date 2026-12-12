@@ -118,8 +118,9 @@ export function TrustedRelays({
         </label>
       ) : (
         <p className="type-meta mt-1.5 text-muted-foreground">
-          A Relay receives the key when an App there uses it. Existing access
-          continues until you pause the destination or remove the App.
+          A Relay receives the key when an App there uses it. Anyone with host
+          access can read it. Losing Relay permissions won’t pause existing
+          Apps.
         </p>
       )}
     </div>
