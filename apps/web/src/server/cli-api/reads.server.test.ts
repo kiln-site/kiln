@@ -130,7 +130,7 @@ const app = relayAppSchema.parse({
   savedDatabaseIds: [],
   status: "running",
 })
-let reportedApp = app
+let listedApp = app
 const database = relayManagedDatabaseSchema.parse({
   containerId: "db-container-4e2b",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -327,9 +327,9 @@ const as = (id: string, role: "admin" | "user" = "user") =>
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  listedApp = app
   for (const id of Object.keys(listedGateways)) delete listedGateways[id]
   databaseMembers.length = 0
-  reportedApp = app
   yield* insertRelay(relayId, { enabled: 1, name: "Relay" })
   yield* insertRelay(otherRelayId, { enabled: 1, name: "Other" })
   const directory = yield* InstanceDirectory
@@ -409,10 +409,10 @@ const seed = Effect.gen(function* () {
           view,
           observedState:
             operation === "app.list"
-              ? reportedApp.observedState
+              ? listedApp.observedState
               : database.observedState,
           ...(operation === "app.list"
-            ? { app: reportedApp }
+            ? { app: listedApp }
             : { database: { ...database, members: databaseMembers } }),
         }))
       }
@@ -529,7 +529,7 @@ describeMysql("what the CLI API lets a caller read", () => {
           yield* grant("relay-reader", { id: relayId, type: "relay" }, [
             "app.read",
           ])
-          reportedApp = relayAppSchema.parse({
+          listedApp = relayAppSchema.parse({
             ...app,
             containers: [],
             observedState: "failed",
@@ -583,7 +583,7 @@ describeMysql("what the CLI API lets a caller read", () => {
           assert.strictEqual((yield* info).body?.state, "starting")
 
           // Even running containers can't end the wait before handover.
-          reportedApp = app
+          listedApp = app
           assert.strictEqual((yield* watch).state, "starting")
           yield* finishOperation(replacement.id, "succeeded")
           assert.strictEqual((yield* watch).state, "running")
@@ -596,7 +596,7 @@ describeMysql("what the CLI API lets a caller read", () => {
       () =>
         Effect.gen(function* () {
           const tokens = yield* seed
-          reportedApp = {
+          listedApp = {
             ...app,
             containers: [],
             observedState: "stopped",

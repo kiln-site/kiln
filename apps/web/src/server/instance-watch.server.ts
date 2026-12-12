@@ -114,16 +114,28 @@ const readInstanceStatus = Effect.fn("Instances.status")(function* (
         )?.name
       if (name === undefined) return yield* notFound
       names.set(id, name)
-      const status = yield* readAppStatus(user, target)
+      const { state, reason, relayApp } = yield* readAppStatus(user, target)
       return {
         ...quiet,
         kind: "app" as const,
         id,
         name,
-        state: status.state,
-        reason: status.reason ?? unreachable,
-        deployment: status.deployment,
-        containers: status.containers,
+        state,
+        reason: reason ?? unreachable,
+        deployment: relayApp?.deployment
+          ? {
+              state: relayApp.deployment.state,
+              startedAt: relayApp.deployment.startedAt,
+              finishedAt: relayApp.deployment.finishedAt,
+            }
+          : null,
+        containers: relayApp
+          ? {
+              total: relayApp.containers.length,
+              running: relayApp.containers.filter(({ running }) => running)
+                .length,
+            }
+          : null,
       } satisfies CliInstanceStatus
     }
     case "database": {

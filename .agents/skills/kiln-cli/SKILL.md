@@ -463,11 +463,6 @@ branch, the file it builds and whether each push deploys), a database (its
 engine, limits and its data volume's size once its Relay has measured it),
 a tunnel (its domains and gateways), or a gateway.
 
-For an App, `--json` shows `pendingDeployment` while Hearth has a deployment
-queued (`queued`) or in progress (`started`). Both can be true. While the
-Relay still reports a previous result, `deployment` is null and the App
-shows `starting`, even if its old containers are running.
-
 Every kind shows its page in Hearth as `Panel: <url>`, and `--json` answers
 it as `panelUrl`: the profile's Hearth URL with `/server/<id>`, `/app/<id>`,
 `/db/<id>` or `/tunnel/<id>` (a gateway's tunnel). Hearth also opens any
@@ -585,6 +580,11 @@ kiln wait <id> --state stopped --timeout 2m
 kiln server wait <id>
 kiln watch <id>                         # one line per change, until interrupted
 ```
+
+For an App, `--json` shows `pendingDeployment` while Hearth has a deployment
+queued (`queued`) or in progress (`started`). Both can be true. While the
+Relay still reports a previous result, `deployment` is null and the App
+shows `starting`, even if its old containers are running.
 
 `wait` blocks until the instance reaches `--state` (`running`, the
 default, or `stopped`) and prints `Survival is running.` (or its status

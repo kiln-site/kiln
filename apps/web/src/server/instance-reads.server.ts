@@ -308,7 +308,6 @@ export const readAppStatus = Effect.fnUntraced(function* (
   const awaitingRelay = pending && reported?.deployment?.state !== "running"
   const starting =
     awaitingRelay && runtime !== null && runtime !== "provisioning"
-  const deployment = awaitingRelay ? null : reported?.deployment
   return {
     state: starting ? "starting" : runtime,
     reason: starting
@@ -316,19 +315,8 @@ export const readAppStatus = Effect.fnUntraced(function* (
         ? "Deploying"
         : "Deployment queued"
       : reported?.status,
-    deployment: deployment
-      ? {
-          state: deployment.state,
-          startedAt: deployment.startedAt,
-          finishedAt: deployment.finishedAt,
-        }
-      : null,
-    containers: reported
-      ? {
-          total: reported.containers.length,
-          running: reported.containers.filter(({ running }) => running).length,
-        }
-      : null,
+    relayApp:
+      awaitingRelay && reported ? { ...reported, deployment: null } : reported,
     pendingDeployment: pending
       ? { started: pending.deploying, queued: pending.queuedId !== null }
       : null,
@@ -412,7 +400,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
       if (!app) return yield* notFound
       const where = { appId: id, relayId: app.relayId }
       const [
-        { state, deployment, containers, pendingDeployment },
+        { state, relayApp, pendingDeployment },
         { source, serviceLimits },
         domains,
         volumes,
@@ -458,8 +446,22 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         state,
         createdAt: app.createdAt,
         group,
-        deployment,
-        containers,
+        deployment:
+          relayApp && "deployment" in relayApp && relayApp.deployment
+            ? {
+                state: relayApp.deployment.state,
+                startedAt: relayApp.deployment.startedAt,
+                finishedAt: relayApp.deployment.finishedAt,
+              }
+            : null,
+        containers:
+          relayApp && "containers" in relayApp
+            ? {
+                total: relayApp.containers.length,
+                running: relayApp.containers.filter(({ running }) => running)
+                  .length,
+              }
+            : null,
         source,
         volumes,
         serviceLimits,
