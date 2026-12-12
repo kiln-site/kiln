@@ -1509,7 +1509,13 @@ function dumpUpload(
   let invalid: CliInvalid | undefined
   const bytes = gzip
     ? payload.pipe(
-        Stream.map((chunk) => new Uint8Array(chunk)),
+        // The web transform needs an ArrayBuffer-backed view. Reuse
+        // ordinary request chunks and copy only a shared buffer.
+        Stream.map((chunk) =>
+          chunk.buffer instanceof ArrayBuffer
+            ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : new Uint8Array(chunk)
+        ),
         Stream.pipeThroughChannelOrFail(
           Channel.fromTransformStream({
             evaluate: () => new DecompressionStream("gzip"),
@@ -1572,7 +1578,9 @@ function dumpUpload(
       return Effect.fail(
         new CliInvalid({
           message:
-            "The Relay did not receive the complete dump. Nothing was imported.",
+            size === 0
+              ? "The dump is empty. Nothing was imported."
+              : "The Relay did not receive the complete dump. Nothing was imported.",
           retryable: false,
         })
       )

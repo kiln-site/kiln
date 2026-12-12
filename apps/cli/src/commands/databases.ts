@@ -281,7 +281,9 @@ const importUnsettled = (id: string, cause: unknown) => {
         }
       : {}),
     ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
-    detail: `${error.detail ? `${error.detail} ` : ""}Some of the dump may have been imported into ${id}. Check its data before importing again.`,
+    detail: tooLarge
+      ? `Hearth requires a complete, verified upload before it can import into ${id}.`
+      : `${error.detail ? `${error.detail} ` : ""}Some of the dump may have been imported into ${id}. Check its data before importing again.`,
   })
 }
 
