@@ -25,7 +25,7 @@ import {
 } from "@/server/instance-inventory.server"
 import {
   locateReadableInstance,
-  observeApp,
+  readAppStatus,
 } from "@/server/instance-reads.server"
 import {
   databaseRpc,
@@ -114,33 +114,16 @@ const readInstanceStatus = Effect.fn("Instances.status")(function* (
         )?.name
       if (name === undefined) return yield* notFound
       names.set(id, name)
-      const { detail, relayApp: observed } = yield* observeApp(user, {
-        id,
-        relayId: target.relayId,
-      })
-      const relayApp = observed && "containers" in observed ? observed : null
-      const state = detail && "value" in detail ? runtimeOf(detail) : null
+      const status = yield* readAppStatus(user, target)
       return {
         ...quiet,
         kind: "app" as const,
         id,
         name,
-        state,
-        reason: relayApp ? relayApp.status : unreachable,
-        deployment: relayApp?.deployment
-          ? {
-              state: relayApp.deployment.state,
-              startedAt: relayApp.deployment.startedAt,
-              finishedAt: relayApp.deployment.finishedAt,
-            }
-          : null,
-        containers: relayApp
-          ? {
-              total: relayApp.containers.length,
-              running: relayApp.containers.filter(({ running }) => running)
-                .length,
-            }
-          : null,
+        state: status.state,
+        reason: status.reason ?? unreachable,
+        deployment: status.deployment,
+        containers: status.containers,
       } satisfies CliInstanceStatus
     }
     case "database": {

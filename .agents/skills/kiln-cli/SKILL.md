@@ -463,6 +463,11 @@ branch, the file it builds and whether each push deploys), a database (its
 engine, limits and its data volume's size once its Relay has measured it),
 a tunnel (its domains and gateways), or a gateway.
 
+For an App, `--json` shows `pendingDeployment` while Hearth has a deployment
+queued (`queued`) or in progress (`started`). Both can be true. While the
+Relay still reports a previous result, `deployment` is null and the App
+shows `starting`, even if its old containers are running.
+
 Every kind shows its page in Hearth as `Panel: <url>`, and `--json` answers
 it as `panelUrl`: the profile's Hearth URL with `/server/<id>`, `/app/<id>`,
 `/db/<id>` or `/tunnel/<id>` (a gateway's tunnel). Hearth also opens any
@@ -583,8 +588,11 @@ kiln watch <id>                         # one line per change, until interrupted
 
 `wait` blocks until the instance reaches `--state` (`running`, the
 default, or `stopped`) and prints `Survival is running.` (or its status
-with `--json`). An App is `running` once any of its containers runs; check
-`kiln info` when every service must be up. A game server is `running` once
+with `--json`). You can run `kiln app wait <id>` immediately after
+`kiln deploy <id>`. While Hearth has a deployment queued or in progress,
+the previous run cannot end the wait. Once deployment ends, an App can be
+`running` with only some containers up. Check `kiln info` when every
+service must be up. A game server is `running` once
 its Brick's ready line (such as Paper's `Done (`) appeared or its health
 check passed, or after two minutes without either. `--timeout` defaults to 10m. It exits 1
 (`instance_failed`) when the instance fails instead and 6 (`timeout`) with

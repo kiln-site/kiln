@@ -9,7 +9,7 @@ import {
   relaySnapshotSchema,
   tunnelSchema,
 } from "@workspace/contracts"
-import { Effect } from "effect"
+import { Effect, Option, Stream } from "effect"
 import { afterAll, afterEach, vi } from "vite-plus/test"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
@@ -17,10 +17,17 @@ import { createAppRecordEffect } from "@/effect/managed-apps"
 import { RelayUnavailableError } from "@/effect/errors"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
+import { deployAppKind } from "@/lib/app-deployments.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { AccessPermission } from "@/lib/permissions"
+import {
+  finishOperation,
+  recordOperation,
+  startWaitingOperation,
+} from "@/operations/records"
 import { handleCliApiRequest } from "@/server/cli-api/serve.server"
 import { instancePageEffect } from "@/server/instance-reads.server"
+import { watchInstanceStatus } from "@/server/instance-watch.server"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
@@ -123,6 +130,7 @@ const app = relayAppSchema.parse({
   savedDatabaseIds: [],
   status: "running",
 })
+let reportedApp = app
 const database = relayManagedDatabaseSchema.parse({
   containerId: "db-container-4e2b",
   createdAt: "2026-01-01T00:00:00.000Z",
@@ -304,10 +312,24 @@ const fileRefusals: Record<string, RelayUnavailableError> = {
 
 const verified = { emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)) }
 
+const as = (id: string, role: "admin" | "user" = "user") =>
+  ({
+    email: `${id}@example.test`,
+    emailVerified: true,
+    emailVerifiedAt: "2026-01-01T00:00:00.000Z",
+    id,
+    isDevelopmentBypass: false,
+    name: id,
+    role,
+    status: "enabled",
+    twoFactorEnabled: false,
+  }) satisfies AuthenticatedUser
+
 const seed = Effect.gen(function* () {
   yield* resetDatabase
   for (const id of Object.keys(listedGateways)) delete listedGateways[id]
   databaseMembers.length = 0
+  reportedApp = app
   yield* insertRelay(relayId, { enabled: 1, name: "Relay" })
   yield* insertRelay(otherRelayId, { enabled: 1, name: "Other" })
   const directory = yield* InstanceDirectory
@@ -385,9 +407,12 @@ const seed = Effect.gen(function* () {
         return (payload.requests ?? []).map(({ id, view }) => ({
           id,
           view,
-          observedState: "running",
+          observedState:
+            operation === "app.list"
+              ? reportedApp.observedState
+              : database.observedState,
           ...(operation === "app.list"
-            ? { app }
+            ? { app: reportedApp }
             : { database: { ...database, members: databaseMembers } }),
         }))
       }
@@ -466,18 +491,6 @@ describeMysql("what the CLI API lets a caller read", () => {
       () =>
         Effect.gen(function* () {
           yield* seed
-          const as = (id: string, role: "admin" | "user" = "user") =>
-            ({
-              email: `${id}@example.test`,
-              emailVerified: true,
-              emailVerifiedAt: "2026-01-01T00:00:00.000Z",
-              id,
-              isDevelopmentBypass: false,
-              name: id,
-              role,
-              status: "enabled",
-              twoFactorEnabled: false,
-            }) satisfies AuthenticatedUser
           const page = instancePageEffect
 
           const admin = as("admin", "admin")
@@ -505,6 +518,109 @@ describeMysql("what the CLI API lets a caller read", () => {
           for (const id of [serverId, appId, databaseId, relayId]) {
             assert.isNull(yield* page(outsider, id), id)
           }
+        })
+    )
+
+    it.effect(
+      "follows a replacement instead of ending a wait on the last failed deployment",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          yield* grant("relay-reader", { id: relayId, type: "relay" }, [
+            "app.read",
+          ])
+          reportedApp = relayAppSchema.parse({
+            ...app,
+            containers: [],
+            observedState: "failed",
+            status: "Deployment failed",
+            deployment: {
+              id: randomUUID(),
+              state: "failed",
+              sourceType: "image",
+              startedAt: "2026-01-01T00:00:00.000Z",
+              finishedAt: "2026-01-01T00:01:00.000Z",
+              error: "Build failed",
+            },
+          })
+          const watch = watchInstanceStatus(as("relay-reader"), {
+            kind: "app",
+            id: appId,
+            relayId,
+          }).pipe(Effect.flatMap(Stream.runHead), Effect.map(Option.getOrThrow))
+          const info = askCliApi(`/instances/${appId}?details=skip`, {
+            token: tokens["relay-reader"],
+          })
+          // Another App deploying doesn't hide a genuine failure.
+          const deploy = (id: string) =>
+            recordOperation({
+              kind: deployAppKind,
+              version: 1,
+              input: {
+                appId: id,
+                relayId,
+                requestedBy: "admin",
+                trigger: "manual",
+              },
+              state: "waiting",
+            })
+          yield* deploy("e".repeat(12))
+          const previous = yield* watch
+          assert.strictEqual(previous.state, "failed")
+          assert.strictEqual(previous.deployment?.state, "failed")
+
+          const replacement = yield* deploy(appId)
+          const queued = yield* watch
+          assert.strictEqual(queued.state, "starting")
+          assert.isNull(queued.deployment)
+          assert.deepStrictEqual((yield* info).body?.pendingDeployment, {
+            queued: true,
+            started: false,
+          })
+
+          yield* startWaitingOperation(replacement.id)
+          assert.strictEqual((yield* watch).state, "starting")
+          assert.strictEqual((yield* info).body?.state, "starting")
+
+          // Even running containers can't end the wait before handover.
+          reportedApp = app
+          assert.strictEqual((yield* watch).state, "starting")
+          yield* finishOperation(replacement.id, "succeeded")
+          assert.strictEqual((yield* watch).state, "running")
+          assert.isNull((yield* info).body?.pendingDeployment)
+        })
+    )
+
+    it.effect(
+      "shows the first deployment Hearth is running before its Relay reports one",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          reportedApp = {
+            ...app,
+            containers: [],
+            observedState: "stopped",
+            status: "Not deployed",
+          }
+          yield* insertRows("deployment", {
+            id: randomUUID(),
+            instance_kind: "app",
+            instance_id: appId,
+            relay_id: relayId,
+            source_type: "image",
+            trigger: "manual",
+            status: "running",
+            started_at: Date.UTC(2026, 0, 1),
+          })
+          const info = yield* askCliApi(`/instances/${appId}?details=skip`, {
+            token: tokens.admin,
+          })
+          assert.strictEqual(info.status, 200, info.text)
+          assert.strictEqual(info.body?.state, "starting")
+          assert.deepStrictEqual(info.body?.pendingDeployment, {
+            queued: false,
+            started: true,
+          })
         })
     )
 

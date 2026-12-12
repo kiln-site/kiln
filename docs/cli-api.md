@@ -146,6 +146,13 @@ when the instance is deleted or the caller may no longer read it, and
 after 5 minutes at most, so the CLI opens it again and its credential is
 checked again. `kiln wait` and `kiln watch` read it.
 
+An App's info and watch check the same queued operations and running
+deployments as Hearth's Deploy button before reading the Relay. While the
+Relay still reports an earlier result, both show `starting` and leave
+`deployment` null. Info also reports `pendingDeployment`, with `started`
+and `queued` both true if another deployment is waiting behind one in
+progress. An unreachable Relay still leaves the App's state unknown.
+
 A Relay's info (`/relays/:id`) adds its `capacity` when it is connected
 and the caller has `relay.read`, else null. Its totals count every
 instance; it lists only those the caller may read.
