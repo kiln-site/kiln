@@ -1058,38 +1058,43 @@ const endMigrationEffect = (
       let removeCopy = row.step !== "finish"
       if (row.mode === "migrate" && kind.transferStorage) {
         const migration = migrationOf(row)
-        // A failed handoff can mean either the transaction failed or just
-        // that the Relay hasn't acknowledged it. Only remove the copy if
-        // the source actually regained ownership in Hearth.
-        if (removeCopy) {
-          yield* kind
-            .transferStorage(migration.destination, migration.source)
-            .pipe(
-              Effect.catch((cause) =>
-                Effect.sync(() => {
-                  restart = false
-                  cleanup.push(
-                    "Storage handoff incomplete. Check both Relays before restarting the source. " +
-                      messageOf(cause)
-                  )
-                })
+        // A handoff can fail before commit or during either Relay sync.
+        // Stored ownership decides cleanup. Only restart a writer once
+        // the other Relay has released it, even on a replay after a crash.
+        const failure = removeCopy
+          ? yield* kind
+              .transferStorage(migration.destination, migration.source)
+              .pipe(
+                Effect.as(null),
+                Effect.catch((cause) => Effect.succeed(messageOf(cause)))
               )
-            )
-        }
+          : null
         const [source] = yield* database.queryRows<
-          RowDataPacket & { gateway_active: number }
+          RowDataPacket & { gateway_active: number; ready: number }
         >(
           "migration_storage_moved",
-          `SELECT gateway_active FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?`,
+          `SELECT a.gateway_active,
+             (a.gateway_storage_id IS NULL OR a.gateway_read_only=1 OR
+              (s.writer_id=a.app_id AND t.resource IS NULL)) AS ready
+           FROM ${databaseTable("app")} a
+           LEFT JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+           LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
+           WHERE a.app_id=? AND a.relay_id=?`,
           [row.source_id, row.source_relay_id]
         )
         if (!source?.gateway_active) {
           restart = false
           removeCopy = false
-          cleanup.unshift(
+          cleanup.push(
             `Kept ${row.destination_name} with its storage. The original App wasn't restarted.`
           )
+        } else if (!source.ready) {
+          restart = false
+          cleanup.push(
+            "Storage handoff incomplete. Check both Relays before restarting the source."
+          )
         }
+        if (failure) cleanup.push(failure)
       }
       if (
         removeCopy &&

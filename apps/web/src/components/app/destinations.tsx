@@ -21,6 +21,7 @@ import {
   updateAppDestination,
 } from "@/server/app-destinations"
 import { Link } from "@tanstack/react-router"
+import { ConfirmDialog } from "@/components/network/network-page"
 
 const destinations = queryOptions({
   queryKey: ["app-destinations"],
@@ -219,16 +220,20 @@ export function AppDestinations({
     },
     onError: (e) => showToast({ message: e.message, type: "error" }),
   })
+  const [forgetting, setForgetting] = React.useState<{
+    id: string
+    name: string
+  } | null>(null)
   const forgetStorage = useMutation({
     mutationFn: (id: string) => forgetUnusedStorage({ data: { id } }),
     onSuccess: () => {
+      setForgetting(null)
       showToast({
         type: "success",
         message: "Storage forgotten. Files remain in the bucket.",
       })
       return refresh()
     },
-    onError: (e) => showToast({ message: e.message, type: "error" }),
   })
   return (
     <section className="mt-5 space-y-3 rounded-xl border bg-card/45 p-5">
@@ -344,12 +349,8 @@ export function AppDestinations({
                         variant="outline"
                         disabled={forgetStorage.isPending}
                         onClick={() => {
-                          if (
-                            window.confirm(
-                              `Forget storage for ${s.name} (${s.id})? Files will stay in the bucket, but Kiln will release the path and you won't be able to reattach this storage. This can't be undone.`
-                            )
-                          )
-                            forgetStorage.mutate(s.id)
+                          forgetStorage.reset()
+                          setForgetting({ id: s.id, name: s.name })
                         }}
                       >
                         Forget storage
@@ -402,6 +403,22 @@ export function AppDestinations({
           )}
         </div>
       ))}
+      {forgetting && (
+        <ConfirmDialog
+          title={`Forget storage for ${forgetting.name}?`}
+          action="Forget storage"
+          pending={forgetStorage.isPending}
+          error={forgetStorage.error?.message ?? null}
+          onOpenChange={(open) => {
+            if (!open && !forgetStorage.isPending) setForgetting(null)
+          }}
+          onConfirm={() => forgetStorage.mutate(forgetting.id)}
+        >
+          Files will stay in the bucket. Kiln will release the path and you
+          won't be able to reattach this storage. This can't be undone.
+          <code className="block break-all">{forgetting.id}</code>
+        </ConfirmDialog>
+      )}
       {adding && (
         <form
           className="space-y-3 text-xs"

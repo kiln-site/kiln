@@ -145,6 +145,11 @@ describeMysql("App destinations", () => {
           yield* syncRelayStorage(target.relayId)
           assert.deepStrictEqual(relay.active, [appId])
           assert.isEmpty(relay.second.active)
+          // Cancelling before handoff needs no response from the target.
+          relay.second.online = false
+          yield* transferAppStorage(target, source)
+          assert.deepStrictEqual(relay.active, [appId])
+          relay.second.online = true
           relay.online = false
           yield* Effect.flip(transferAppStorage(source, target))
           yield* syncRelayStorage(target.relayId)

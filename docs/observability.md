@@ -148,14 +148,17 @@ Duplicating a reader keeps read-only access to the same objects.
 
 **Forget storage** removes an unused storage record and releases its path.
 It requires no attached Apps and no pending writer revocation. The objects
-stay in the bucket, but Kiln can no longer reattach them. Record the path
-before forgetting storage if you plan to manage those objects yourself.
+stay in the bucket, but Kiln can no longer reattach them. For newly allocated
+storage, record the destination's root folder and the storage ID first.
+Together they give the object prefix, for example `kiln/storage/<storage-id>/`.
+Pre-release allocations may still use their original paths.
 
 Endpoint aliases, other panels and
 manual installs can bypass the checks. Before removing a Relay, revoke its
 provider keys and ensure its old containers cannot restart. Wait for
-pending deletions to finish first. Removing the Relay before it acknowledges
-them can leave those paths reserved indefinitely. Direct-key
+pending deletions to finish first. Removing a Relay before it acknowledges
+a revocation can block the replacement writer and prevent forgetting that
+storage indefinitely. Direct-key
 destinations from the previous release require a new connection and a fresh
 installation. Retire any previously copied keys at the provider.
 

@@ -698,7 +698,9 @@ export const transferAppStorage = Effect.fn("AppDestinations.transfer")(
           [from.id, from.relayId, to.id, to.relayId]
         )
         if (!pair) return false
-        if (!pair.active) return true
+        // Undo before handoff must not depend on an unreachable target.
+        // A replay after commit still has to finish a pending revocation.
+        if (!pair.active) return !pair.reader && pair.pending === from.relayId
         if (!pair.reader && pair.writer_id !== from.id)
           return yield* storageUnavailable()
         yield* advanceStorage(tx, from.relayId)

@@ -514,8 +514,6 @@ async function transferProblems(
   description: MigratedDescription
 ): Promise<ResourceMigrationDestination["problems"]> {
   const problem = description.targetProblem?.(destination.id)
-  if (problem)
-    return [{ code: "destination", relayId: destination.id, ...problem }]
   const found = await Promise.all(
     roots.map((rootId) =>
       runAppEffect(
@@ -530,10 +528,16 @@ async function transferProblems(
     )
   )
   const seen = new Set<string>()
-  return found.flat().filter((problem) => {
+  const transfers = found.flat().filter((problem) => {
     const key = `${problem.code}:${problem.relayId}:${problem.message}`
     if (seen.has(key)) return false
     seen.add(key)
     return true
   })
+  return problem
+    ? [
+        { code: "destination", relayId: destination.id, ...problem },
+        ...transfers,
+      ]
+    : transfers
 }
