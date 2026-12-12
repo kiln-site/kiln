@@ -1,4 +1,3 @@
-import { AppDestinations } from "@/components/app/destinations"
 import * as React from "react"
 import {
   useInfiniteQuery,
@@ -11,17 +10,11 @@ import {
 import { Link } from "@tanstack/react-router"
 import {
   ArchiveX,
-  ArrowLeft,
   CircleAlert,
-  Cloud,
   Copy,
   Download,
-  HardDrive,
-  KeyRound,
   LoaderCircle,
   Link2,
-  Pencil,
-  Plus,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
@@ -34,7 +27,6 @@ import {
   type BackupTargetKind,
   type InstanceKind,
 } from "@workspace/contracts"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
@@ -55,7 +47,6 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 import { Switch } from "@workspace/ui/components/switch"
 import type { BackupTarget } from "@workspace/contracts"
-import { BackupPasswordDialog } from "@/components/backups/backup-password-dialog"
 import { KilnRestoreDialog } from "@/components/backups/kiln-restore-dialog"
 import { ResourceRestoreDialog } from "@/components/backups/resource-backup-dialogs"
 import {
@@ -103,7 +94,6 @@ import { DataTableWorkspace } from "@/components/data-table-workspace"
 import {
   backupCanBeRemoved,
   backupTargetName,
-  BackupActionButton,
   targetKey,
 } from "@/components/backups/table-row"
 import {
@@ -112,7 +102,6 @@ import {
 } from "@/lib/target-picker-groups"
 import { formatBytes } from "@/lib/format-bytes"
 import { BackupToolbar } from "@/components/backups/toolbar"
-import { notALoginField } from "@/lib/not-a-login-field"
 import { grantHasPermission } from "@/lib/permissions"
 import { grantsAllowBackup } from "@/lib/backup-target-permissions"
 import {
@@ -122,9 +111,9 @@ import {
   instanceGroupsQueryOptions,
   backupRunsInfiniteQueryOptions,
   backupStorageQueryOptions,
+  selectBackupRelays,
   backupPolicyQueryOptions,
   managedDatabaseDirectoryQueryOptions,
-  queryKeys,
   relaySnapshotQueryOptions,
   relayVolumesQueryOptions,
 } from "@/lib/query-options"
@@ -138,11 +127,7 @@ import {
   syncBackupRuns,
 } from "@/server/backups"
 import type { getAccessCapabilities } from "@/server/access"
-import {
-  deleteBackupStorage,
-  saveBackupStorage,
-  type getBackupStorage,
-} from "@/server/backup-storage"
+import { type getBackupStorage } from "@/server/backup-storage"
 import {
   BackupConfigurationDialog,
   type BackupConfiguration,
@@ -2115,538 +2100,6 @@ function kilnVolumesScopeOption(relay: {
   }
 }
 
-function selectBackupRelays(
-  snapshot: Awaited<ReturnType<typeof getRelaySnapshot>>
-) {
-  return snapshot.nodes.map(({ relayId, relayName }) => ({
-    relayId,
-    relayName,
-  }))
-}
-
-export const BackupDestinationsPage = React.memo(
-  function BackupDestinationsPage() {
-    const { data: storage } = useSuspenseQuery(backupStorageQueryOptions())
-    const { data: capabilities } = useSuspenseQuery(
-      accessCapabilitiesQueryOptions()
-    )
-    const currentUserId = capabilities.user.id
-    const isPlatformAdmin = capabilities.isPlatformAdmin
-    const [editor, setEditor] = React.useState<BackupStorage | "new" | null>(
-      null
-    )
-    const [deleteCandidate, setDeleteCandidate] =
-      React.useState<BackupStorage | null>(null)
-    const [passwordFor, setPasswordFor] = React.useState<string | null>(null)
-    const passwordDestination = storage.find(({ id }) => id === passwordFor)
-
-    return (
-      <div className="mx-auto w-full max-w-[90rem] px-3 pb-10 sm:px-5">
-        <section className="min-w-0 overflow-hidden rounded-xl border bg-card/45 [contain:paint]">
-          {editor ? (
-            <BackupStorageEditor
-              existing={editor === "new" ? null : editor}
-              isPlatformAdmin={isPlatformAdmin}
-              onAdded={setPasswordFor}
-              onBack={() => setEditor(null)}
-            />
-          ) : (
-            <>
-              <div className="flex min-w-0 items-start justify-between gap-4 border-b px-5 py-4">
-                <div className="min-w-0">
-                  <h2 className="font-heading text-base font-semibold tracking-tight">
-                    Backup destinations
-                  </h2>
-                  <p className="type-support mt-1 text-muted-foreground">
-                    Relay-local storage is always available. Add S3-compatible
-                    destinations for off-node copies and signed downloads.
-                  </p>
-                </div>
-                <Button
-                  className="shrink-0"
-                  type="button"
-                  onClick={() => setEditor("new")}
-                >
-                  <Plus />
-                  <span className="hidden sm:inline">Add S3 destination</span>
-                  <span className="sm:hidden">Add</span>
-                </Button>
-              </div>
-              <div className="min-w-0 space-y-2 p-5">
-                <div className="flex items-center gap-3 rounded-lg border border-border/70 bg-background/35 p-3">
-                  <span className="grid size-9 shrink-0 place-items-center rounded-md border border-border/70 bg-background text-muted-foreground">
-                    <HardDrive className="size-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-xs font-semibold">
-                      Local Relay storage
-                    </span>
-                    <span className="type-meta mt-0.5 block text-muted-foreground">
-                      Stored on the Relay that owns the resource
-                    </span>
-                  </span>
-                  <Badge variant="outline">Built in</Badge>
-                </div>
-                {storage.map((destination) => {
-                  const canManage =
-                    isPlatformAdmin || destination.ownerUserId === currentUserId
-                  // Its bucket's owner's, or Kiln's administrators'.
-                  const ownsPassword =
-                    destination.ownerUserId === null
-                      ? isPlatformAdmin
-                      : destination.ownerUserId === currentUserId
-                  const retryDelete = destination.deleting
-                  return (
-                    <div
-                      key={destination.id}
-                      className="flex items-center gap-3 rounded-lg border border-border/70 bg-background/35 p-3"
-                    >
-                      <span className="grid size-9 shrink-0 place-items-center rounded-md border border-border/70 bg-background text-muted-foreground">
-                        <Cloud className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-xs font-semibold">
-                            {destination.name}
-                          </span>
-                          <Badge variant="outline">
-                            {destination.ownerUserId === null
-                              ? "Platform"
-                              : "Personal"}
-                          </Badge>
-                          {destination.deleting ? (
-                            <Badge variant="outline">Deleting</Badge>
-                          ) : !destination.enabled ? (
-                            <Badge variant="outline">Disabled</Badge>
-                          ) : null}
-                        </span>
-                        <span className="type-meta mt-1 block truncate font-mono text-muted-foreground">
-                          {destination.endpoint} / {destination.bucket}
-                          {destination.objectPrefix
-                            ? ` / ${destination.objectPrefix}`
-                            : ""}
-                        </span>
-                        {destination.lastError ? (
-                          <span className="type-meta mt-1 block text-destructive">
-                            {destination.lastError}
-                          </span>
-                        ) : null}
-                      </span>
-                      {canManage ? (
-                        <div className="flex shrink-0 items-center gap-1">
-                          {ownsPassword ? (
-                            <BackupActionButton
-                              disabled={false}
-                              icon={KeyRound}
-                              label={`Backup password for ${destination.name}`}
-                              tooltip="Backup password"
-                              onClick={() => setPasswordFor(destination.id)}
-                            />
-                          ) : null}
-                          <BackupActionButton
-                            disabled={false}
-                            icon={Pencil}
-                            label={`Edit ${destination.name}`}
-                            tooltip={
-                              destination.deleting
-                                ? "Update credentials to retry delete"
-                                : "Edit destination"
-                            }
-                            onClick={() => setEditor(destination)}
-                          />
-                          <BackupActionButton
-                            disabled={false}
-                            icon={Trash2}
-                            label={
-                              retryDelete
-                                ? `Retry deleting ${destination.name}`
-                                : `Delete ${destination.name}`
-                            }
-                            tooltip={
-                              retryDelete
-                                ? "Retry destination delete"
-                                : "Delete destination"
-                            }
-                            onClick={() => setDeleteCandidate(destination)}
-                          />
-                        </div>
-                      ) : null}
-                    </div>
-                  )
-                })}
-              </div>
-            </>
-          )}
-        </section>
-        {!editor && (
-          <AppDestinations
-            sources={storage}
-            privateNetwork={capabilities.canManageBackupStorage}
-          />
-        )}
-        {deleteCandidate ? (
-          <DeleteBackupStorageDialog
-            destination={deleteCandidate}
-            open
-            onOpenChange={(nextOpen) => {
-              if (!nextOpen) setDeleteCandidate(null)
-            }}
-          />
-        ) : null}
-        {passwordDestination ? (
-          <BackupPasswordDialog
-            destination={passwordDestination}
-            onClose={() => setPasswordFor(null)}
-          />
-        ) : null}
-      </div>
-    )
-  }
-)
-
-function BackupStorageEditor({
-  existing,
-  isPlatformAdmin,
-  onAdded,
-  onBack,
-}: {
-  existing: BackupStorage | null
-  isPlatformAdmin: boolean
-  onAdded: (id: string) => void
-  onBack: () => void
-}) {
-  const queryClient = useQueryClient()
-  const [name, setName] = React.useState(existing?.name ?? "")
-  const [endpoint, setEndpoint] = React.useState(existing?.endpoint ?? "")
-  const [region, setRegion] = React.useState(existing?.region ?? "")
-  const [bucket, setBucket] = React.useState(existing?.bucket ?? "")
-  const [objectPrefix, setObjectPrefix] = React.useState(
-    existing?.objectPrefix ?? ""
-  )
-  const [accessKeyId, setAccessKeyId] = React.useState("")
-  const [secretAccessKey, setSecretAccessKey] = React.useState("")
-  const [forcePathStyle, setForcePathStyle] = React.useState(
-    existing?.forcePathStyle ?? false
-  )
-  const [allowPrivateNetwork, setAllowPrivateNetwork] = React.useState(
-    existing?.allowPrivateNetwork ?? false
-  )
-  const [enabled, setEnabled] = React.useState(existing?.enabled ?? true)
-  const [platform, setPlatform] = React.useState(existing?.ownerUserId === null)
-  const locationLocked = Boolean(existing?.deleting)
-  const save = useMutation({
-    mutationFn: () =>
-      saveBackupStorage({
-        data: {
-          ...(accessKeyId.trim() ? { accessKeyId: accessKeyId.trim() } : {}),
-          allowPrivateNetwork,
-          bucket: bucket.trim(),
-          enabled,
-          endpoint: endpoint.trim(),
-          forcePathStyle,
-          ...(existing ? { id: existing.id } : {}),
-          name: name.trim(),
-          objectPrefix: objectPrefix.trim(),
-          platform,
-          region: region.trim(),
-          ...(secretAccessKey ? { secretAccessKey } : {}),
-        },
-      }),
-    onSuccess: async ({ id }) => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.backups.storage,
-      })
-      showToast({
-        message: `${name.trim()} verified and saved`,
-        type: "success",
-      })
-      onBack()
-      if (!existing) onAdded(id)
-    },
-  })
-  const accessKeyProvided = Boolean(accessKeyId.trim())
-  const secretKeyProvided = Boolean(secretAccessKey)
-  const credentialsReady =
-    accessKeyProvided === secretKeyProvided &&
-    (existing !== null || (accessKeyProvided && secretKeyProvided))
-  const canSave =
-    Boolean(name.trim()) &&
-    Boolean(endpoint.trim()) &&
-    Boolean(region.trim()) &&
-    Boolean(bucket.trim()) &&
-    credentialsReady
-
-  return (
-    <>
-      <div className="border-b px-5 py-4">
-        <div className="mb-1 flex items-center gap-2">
-          <Button
-            aria-label="Back to backup destinations"
-            size="icon-sm"
-            type="button"
-            variant="ghost"
-            onClick={onBack}
-          >
-            <ArrowLeft />
-          </Button>
-          <h2 className="font-heading text-base font-semibold tracking-tight">
-            {existing ? `Edit ${existing.name}` : "Add S3 destination"}
-          </h2>
-        </div>
-        <p className="type-support text-muted-foreground">
-          {locationLocked
-            ? "This destination is still deleting. Update credentials, save, then retry the prefix purge. Location fields stay locked."
-            : "Credentials are encrypted by Hearth and verified before they are saved. Existing secrets are never sent back to the browser."}
-        </p>
-      </div>
-      <div className="grid gap-4 p-5 sm:grid-cols-2">
-        <StorageTextField
-          label="Name"
-          notALogin
-          value={name}
-          onChange={setName}
-        />
-        <StorageTextField
-          disabled={locationLocked}
-          label="Region"
-          placeholder="us-east-1"
-          value={region}
-          onChange={setRegion}
-        />
-        <div className="sm:col-span-2">
-          <StorageTextField
-            disabled={locationLocked}
-            label="Endpoint"
-            placeholder="https://s3.example.com"
-            value={endpoint}
-            onChange={setEndpoint}
-          />
-        </div>
-        <StorageTextField
-          disabled={locationLocked}
-          label="Bucket"
-          value={bucket}
-          onChange={setBucket}
-        />
-        <StorageTextField
-          disabled={locationLocked}
-          label="Object prefix"
-          placeholder="kiln/backups"
-          value={objectPrefix}
-          onChange={setObjectPrefix}
-        />
-        <StorageTextField
-          label="Access key ID"
-          notALogin
-          placeholder={existing ? "Leave blank to keep current key" : ""}
-          value={accessKeyId}
-          onChange={setAccessKeyId}
-        />
-        <StorageTextField
-          label="Secret access key"
-          notALogin
-          placeholder={existing ? "Leave blank to keep current key" : ""}
-          type="password"
-          value={secretAccessKey}
-          onChange={setSecretAccessKey}
-        />
-      </div>
-      <div className="grid gap-2 px-5 pb-5 sm:grid-cols-2">
-        <StorageSwitch
-          checked={enabled}
-          description="Allow new backups to select this destination."
-          label="Enabled"
-          onCheckedChange={setEnabled}
-        />
-        <StorageSwitch
-          checked={forcePathStyle}
-          description="Use endpoint/bucket/object addressing."
-          disabled={locationLocked}
-          label="Path-style URLs"
-          onCheckedChange={setForcePathStyle}
-        />
-        {isPlatformAdmin ? (
-          <StorageSwitch
-            checked={allowPrivateNetwork}
-            description="Permit private or loopback S3 endpoints."
-            label="Private network"
-            onCheckedChange={setAllowPrivateNetwork}
-          />
-        ) : null}
-        {isPlatformAdmin ? (
-          <StorageSwitch
-            checked={platform}
-            description="Available to every user and platform backup."
-            disabled={existing !== null}
-            label="Platform destination"
-            onCheckedChange={setPlatform}
-          />
-        ) : null}
-      </div>
-      {save.error ? (
-        <p className="px-5 pb-5 text-xs text-destructive">
-          {save.error.message}
-        </p>
-      ) : null}
-      <div className="flex flex-col-reverse gap-2 border-t bg-background/35 px-5 py-4 sm:flex-row sm:justify-end">
-        <Button variant="ghost" type="button" onClick={onBack}>
-          Cancel
-        </Button>
-        <Button
-          disabled={!canSave || save.isPending}
-          type="button"
-          onClick={() => save.mutate()}
-        >
-          {save.isPending ? (
-            <LoaderCircle className="animate-spin" />
-          ) : (
-            <Cloud />
-          )}
-          Verify and save
-        </Button>
-      </div>
-    </>
-  )
-}
-
-function StorageTextField({
-  disabled = false,
-  label,
-  notALogin = false,
-  onChange,
-  placeholder,
-  type = "text",
-  value,
-}: {
-  disabled?: boolean
-  label: string
-  /** Keep password managers out of a name or credential that isn't a login. */
-  notALogin?: boolean
-  onChange: (value: string) => void
-  placeholder?: string
-  type?: React.HTMLInputTypeAttribute
-  value: string
-}) {
-  return (
-    <label className="block">
-      <span className="mb-2 block text-xs font-medium">{label}</span>
-      <Input
-        aria-label={label}
-        {...(notALogin ? notALoginField : null)}
-        disabled={disabled}
-        placeholder={placeholder}
-        type={type}
-        value={value}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-    </label>
-  )
-}
-
-function StorageSwitch({
-  checked,
-  description,
-  disabled = false,
-  label,
-  onCheckedChange,
-}: {
-  checked: boolean
-  description: string
-  disabled?: boolean
-  label: string
-  onCheckedChange: (checked: boolean) => void
-}) {
-  return (
-    <label className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-background/35 p-3">
-      <span>
-        <span className="block text-xs font-semibold">{label}</span>
-        <span className="type-meta mt-0.5 block text-muted-foreground">
-          {description}
-        </span>
-      </span>
-      <Switch
-        aria-label={label}
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onCheckedChange}
-      />
-    </label>
-  )
-}
-
-function DeleteBackupStorageDialog({
-  destination,
-  onOpenChange,
-  open,
-}: {
-  destination: BackupStorage
-  onOpenChange: (open: boolean) => void
-  open: boolean
-}) {
-  const queryClient = useQueryClient()
-  const retry = destination.deleting
-  const remove = useMutation({
-    mutationFn: () => deleteBackupStorage({ data: { id: destination.id } }),
-    onSettled: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.backups.storage,
-      })
-    },
-    onSuccess: () => {
-      showToast({
-        message: `${destination.name} deleted`,
-        type: "success",
-      })
-      onOpenChange(false)
-    },
-  })
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {retry ? "Retry destination delete?" : "Delete destination?"}
-          </DialogTitle>
-          <DialogDescription>
-            {retry
-              ? `“${destination.name}” is still marked deleting. Retry purges remaining S3 prefixes, then removes the destination.`
-              : `“${destination.name}” can only be deleted when no retained backups reference it. Incremental restic prefixes in this destination are purged; full archives and the backups of removed Relays stay in the bucket. Its backup password is deleted too: save it, and check it opens any you need.`}
-          </DialogDescription>
-        </DialogHeader>
-        {destination.lastError ? (
-          <p className="text-xs text-destructive">{destination.lastError}</p>
-        ) : null}
-        {remove.error ? (
-          <p className="text-xs text-destructive">{remove.error.message}</p>
-        ) : null}
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            type="button"
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            disabled={remove.isPending}
-            type="button"
-            variant="destructive"
-            onClick={() => remove.mutate()}
-          >
-            {remove.isPending ? (
-              <LoaderCircle className="animate-spin" />
-            ) : (
-              <Trash2 />
-            )}
-            {retry ? "Retry delete" : "Delete destination"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 // The game servers or databases a backup can be restored into.
 interface RestoreTarget {
   id: string
@@ -2675,14 +2128,12 @@ function restoreDestinations(
         target.id !== backup.targetId &&
         (target.relayId === backup.relayId || inBucket)
     )
-    .map(
-      ({ id, name, relayId, relayName }): RestoreDestination => ({
-        id,
-        name,
-        relayId,
-        ...(relayId === backup.relayId ? {} : { relayName }),
-      })
-    )
+    .map(({ id, name, relayId, relayName }): RestoreDestination => ({
+      id,
+      name,
+      relayId,
+      ...(relayId === backup.relayId ? {} : { relayName }),
+    }))
     .sort(
       (left, right) =>
         Number(left.relayName !== undefined) -

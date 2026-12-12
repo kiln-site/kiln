@@ -163,6 +163,20 @@ templates as `{{ key }}`. A recipe may have as many as it needs.
 | `generate`  | `secret` | Kiln makes a strong random value when none is given.                        |
 | `suggest`   |          | Defaults that follow another answer.                                        |
 
+### App storage
+
+A required text input with `destination: s3` lets the installer select a
+saved App destination on the Relay. Name its input key in
+`deploy.destination`. Set `requiresWrite: true` on the input when the
+App must write, as Loki and Tempo do. Otherwise the installer can also
+choose a read-only connection to existing storage.
+
+Hearth allocates new storage by default. The answer identifies a
+destination and optionally existing storage. Do not use the answer as
+a path or put credentials in it. The App receives a local S3 key and
+secret, region, endpoint and virtual bucket. See
+[Observability](../../../docs/observability.md) for gateway limitations.
+
 ### Sensitive inputs
 
 A `secret`, and any input marked `sensitive`, holds something that shouldn't

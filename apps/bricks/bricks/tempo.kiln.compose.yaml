@@ -37,6 +37,6 @@ configs:
             endpoint: ${S3_ENDPOINT:?}
             region: ${AWS_REGION:?}
             forcepathstyle: ${S3_FORCE_PATH_STYLE:-true}
-            insecure: false
+            insecure: true
       usage_report:
         reporting_enabled: false

@@ -2,7 +2,8 @@ import { assert, describe, it } from "@effect/vitest"
 
 import type { BackupStorageRecord } from "@/backups/destinations/s3"
 
-import { ownsBackupPassword, visibleBackupStorage } from "./backup-storage"
+import { ownsBackupPassword } from "@/lib/destination-access"
+import { visibleBackupStorage } from "./backup-storage"
 
 const storage = [
   backupStorage({ id: "platform", ownerUserId: null }),

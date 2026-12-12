@@ -901,8 +901,11 @@ place without shifting the layout.
 
 The create dialog selects a target and destination, and accepts exclusions. The restore dialog explains whether
 the target must be stopped and defaults to "Take a safety backup first."
-Storage configuration clearly separates platform destinations from "My S3"
-destinations and never redisplays a saved secret.
+**Backups → Destinations** lists local, personal, platform and App storage in
+one searchable table. Choose **New destination → Backup → S3 compatible**
+to add backup storage. Under **Endpoint**, select a saved address or enter
+a new one. Check the region and addressing style before saving. App and
+backup keys stay separate. Saved secrets are never shown again.
 
 The picker also scopes to an App, showing the backups of what it keeps: the
 volumes its configuration mounts, its Compose file declares or its

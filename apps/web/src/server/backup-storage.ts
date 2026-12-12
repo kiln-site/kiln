@@ -1,4 +1,4 @@
-
+import { ownsBackupPassword } from "@/lib/destination-access"
 import { createServerFn } from "@tanstack/react-start"
 import { Effect } from "effect"
 import { z } from "zod"
@@ -290,17 +290,6 @@ export function visibleBackupStorage(
 ): Array<BackupStorageRecord> {
   if (canManagePlatformStorage) return [...storage]
   return storage.filter((record) => canUseStorage(record, userId))
-}
-
-/** Managing a person's destination isn't owning what opens its backups. */
-export function ownsBackupPassword(
-  storage: Pick<BackupStorageRecord, "ownerUserId">,
-  userId: string,
-  canManagePlatformStorage: boolean
-): boolean {
-  return storage.ownerUserId === null
-    ? canManagePlatformStorage
-    : storage.ownerUserId === userId
 }
 
 function canUseStorage(

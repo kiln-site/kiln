@@ -171,7 +171,7 @@ export const BrickRelayField = React.memo(function BrickRelayField({
 })
 
 // A Relay that can't run the Brick stays listed, disabled, saying why.
-function relayItem(
+export function relayItem(
   relay: BrickRelayOption,
   brick: Brick | null
 ): InstancePickerItem {

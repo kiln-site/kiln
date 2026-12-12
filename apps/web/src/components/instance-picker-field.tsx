@@ -10,7 +10,7 @@ import {
 } from "@/components/drawer-popover"
 import { IdentityName } from "@/components/identity-name"
 import type {
-  InstancePickerIdentity,
+  PickerIdentity,
   InstancePickerItem,
 } from "@/lib/instance-picker-filters"
 
@@ -125,7 +125,7 @@ export function PickerCard({
  * The row offering to create what's typed, listed after the matches so Enter
  * reaches it once none are left. Its `searchText` is the name typed.
  */
-export function pickerCreateItem<Identity extends InstancePickerIdentity>({
+export function pickerCreateItem<Identity extends PickerIdentity>({
   identity,
   meta,
   name,

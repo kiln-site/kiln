@@ -6,6 +6,8 @@ metadata:
   revision: 1
   summary: Explore logs, metrics and traces. Use local SQLite alone or PostgreSQL in the observability group.
   author: Kiln
+  icon: ../icons/grafana.svg
+  color: "#ff671d"
   tags: [monitoring, observability]
 inputs:
   - key: grafana_password

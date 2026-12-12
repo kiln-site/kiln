@@ -103,6 +103,29 @@ to hand over; its connections stay with the old one.
 
 ### Apps
 
+Object storage is separate from the local volumes below. Every duplicate
+gets a fresh gateway key. A duplicate of a writer starts with empty object
+storage. A duplicate of a reader retains read-only access to the same data.
+Check the copied
+volumes for WALs, indexes or caches before deploying it. A move keeps
+the original storage ID. The move uses the original destination when its
+scope includes the target Relay. Otherwise the storage owner needs exactly
+one active destination there with the same endpoint, bucket and root.
+Both private and platform connections can qualify. The user must have App
+management permission on the target Relay.
+
+The copy has no storage grant until the source has stopped and the
+local data has been copied. Before granting writes, Hearth waits for the
+old Relay to acknowledge revocation. An interrupted move can reverse
+that handoff before the finish step, using the same acknowledgement rule.
+If a Relay goes offline, restore its connection and check grants before
+restarting either App. If rollback left the original stopped while waiting
+for revocation, start it manually once its write access is confirmed.
+After handoff the original App cannot redeploy using the old key.
+If Hearth cannot restore ownership during rollback,
+it keeps the copy and leaves the original stopped. Check the writer under
+**Manage storage** on the destination before removing either App.
+
 The copy is made with the old one's whole configuration, and the Brick it
 follows if any. A duplicate is never deployed: someone deploys it once
 they've checked its settings. A move deploys it ([below](#deploying-a-moved-app))

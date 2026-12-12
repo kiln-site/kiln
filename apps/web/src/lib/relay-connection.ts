@@ -733,6 +733,7 @@ class RelayConnection {
   #relay: RelayEndpoint
   #reconnectFiber: Fiber.Fiber<void, unknown> | null = null
   #auditFiber: Fiber.Fiber<void, unknown> | null = null
+  #storageFiber: Fiber.Fiber<void, never> | null = null
   // Sending the Relay every App's configured volumes, again until it takes
   // them, on each connection.
   #volumeReferencesFiber: Fiber.Fiber<void, unknown> | null = null
@@ -1392,6 +1393,8 @@ class RelayConnection {
     this.#auditFiber = null
     this.#volumeReferencesFiber?.interruptUnsafe()
     this.#volumeReferencesFiber = null
+    this.#storageFiber?.interruptUnsafe()
+    this.#storageFiber = null
     this.#volumeReferences = "pending"
     this.#livenessFiber?.interruptUnsafe()
     this.#livenessFiber = null
@@ -1940,6 +1943,8 @@ class RelayConnection {
         this.#auditFiber = null
         this.#volumeReferencesFiber?.interruptUnsafe()
         this.#volumeReferencesFiber = null
+        this.#storageFiber?.interruptUnsafe()
+        this.#storageFiber = null
         this.#volumeReferences = "pending"
         this.#livenessFiber?.interruptUnsafe()
         this.#livenessFiber = null
@@ -2634,6 +2639,32 @@ class RelayConnection {
             })
           )
         )
+      )
+      // Reconcile fully once per connection, then retry only outstanding
+      // changes. Repeated failures matter because a revocation may be pending.
+      this.#storageFiber?.interruptUnsafe()
+      this.#storageFiber = forkAppWorker(
+        Effect.gen({ self: this }, function* () {
+          const { reconcileRelayStorage } = yield* Effect.promise(
+            () => import("@/effect/app-destinations")
+          )
+          let connected = false
+          let failures = 0
+          for (;;) {
+            const result = yield* Effect.result(
+              reconcileRelayStorage(this.#relay.id, connected)
+            )
+            if (Result.isSuccess(result)) {
+              connected = true
+              failures = 0
+            } else if (++failures === 2 || failures % 20 === 0)
+              yield* Effect.logWarning(
+                "Storage gateway synchronization is pending. Retrying.",
+                { relayId: this.#relay.id }
+              )
+            yield* Effect.sleep(30000)
+          }
+        })
       )
       // The Relay keeps which volumes this Hearth's Apps' configurations
       // name, to refuse deleting them, and counts only those this

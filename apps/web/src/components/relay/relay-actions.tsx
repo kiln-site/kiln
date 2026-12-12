@@ -293,7 +293,9 @@ export function RemoveRelayDialog({
           <DialogTitle>Remove {name}?</DialogTitle>
           <DialogDescription>
             Hearth will stop managing this Relay. Nothing on the Relay itself
-            will be changed or deleted.
+            will be changed or deleted. If Apps use remote storage, move them
+            first and wait for pending revocations. Removing the Relay now can
+            permanently block another App from writing to that storage.
           </DialogDescription>
         </DialogHeader>
 

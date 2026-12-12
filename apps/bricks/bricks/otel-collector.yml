@@ -6,6 +6,8 @@ metadata:
   revision: 1
   summary: Receive bearer-authenticated OTLP over HTTP and forward logs, traces and metrics to private backends.
   author: Kiln
+  icon: ../icons/opentelemetry.svg
+  color: "#f5a800"
   tags: [monitoring, observability]
 inputs:
   - key: loki_host

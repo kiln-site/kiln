@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router"
 import {
   ArrowRight,
   Check,
+  Cloud,
   Layers,
   ListFilter,
   LoaderCircle,
@@ -55,10 +56,11 @@ import {
   instancePickerFilterIdsSnapshot,
   subscribeInstancePickerFilterIds,
   writeInstancePickerFilterIds,
-  type AnyInstancePickerItem,
+  type AnyPickerItem,
   type InstancePickerFilter,
   type InstancePickerItem,
   type InstancePickerKind,
+  type PickerIdentity,
 } from "@/lib/instance-picker-filters"
 import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 
@@ -70,7 +72,7 @@ export type {
 /** A whole type of instance, including ones added later. */
 export type InstancePickerGroup = "all" | InstancePickerKind
 
-interface InstancePickerContentProps<Item extends AnyInstancePickerItem> {
+interface InstancePickerContentProps<Item extends AnyPickerItem> {
   ariaLabel?: string
   emptyMessage?: string
   /** Shows the "Show favorites only" filter. Off ignores a saved choice. */
@@ -123,8 +125,8 @@ interface InstancePickerContentProps<Item extends AnyInstancePickerItem> {
 
 // Kind `server` is shown to users as "Game Server". See AGENTS.md Naming.
 const kindPresentation: Record<
-  AnyInstancePickerItem["identity"]["kind"],
-  { Icon: typeof ServerKindIcon; label: string; plural: string }
+  AnyPickerItem["identity"]["kind"],
+  { Icon: React.ComponentType<LucideProps>; label: string; plural: string }
 > = {
   app: { Icon: AppKindIcon, label: "App", plural: "apps" },
   database: {
@@ -140,6 +142,7 @@ const kindPresentation: Record<
   },
   tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
+  endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
 }
 
@@ -155,7 +158,7 @@ const emptyGroupList: ReadonlyArray<InstancePickerGroup> = []
 const emptyFilterList: ReadonlyArray<InstancePickerFilter> = []
 
 function InstancePickerContentView<
-  Item extends AnyInstancePickerItem = InstancePickerItem,
+  Item extends AnyPickerItem = InstancePickerItem,
 >({
   ariaLabel = "Instances",
   emptyMessage = "No instances found",
@@ -520,7 +523,7 @@ function InstancePickerContentView<
                     pending={pendingKey === item.key}
                     checked={rowChecked(item, selectedKeys)}
                     showKind={showKind}
-                    onSelect={onSelect as (item: AnyInstancePickerItem) => void}
+                    onSelect={onSelect as (item: AnyPickerItem) => void}
                   />
                 </div>
               )
@@ -587,15 +590,17 @@ function useInstancePickerFilterIds() {
 
 const kilnFavoriteKey = instanceFavoriteKey(kilnFavorite)
 
-function instancePickerFavoriteKey(item: AnyInstancePickerItem): string {
-  const { identity } = item
-  // Only an instance can be a favorite, and a tunnel can't be one yet.
-  if (
-    identity.kind === "volume" ||
-    identity.kind === "group" ||
-    identity.kind === "tunnel"
+function isInstance(identity: PickerIdentity) {
+  return (
+    identity.kind !== "volume" &&
+    identity.kind !== "group" &&
+    identity.kind !== "endpoint"
   )
-    return ""
+}
+
+function instancePickerFavoriteKey(item: AnyPickerItem): string {
+  const { identity } = item
+  if (!isInstance(identity) || identity.kind === "tunnel") return ""
   return isKilnIdentity(identity)
     ? kilnFavoriteKey
     : instanceFavoriteKey(identity)
@@ -604,16 +609,14 @@ function instancePickerFavoriteKey(item: AnyInstancePickerItem): string {
 /** What "View all" can list this row under; Kiln isn't a Relay to list. */
 function listableKind({
   identity,
-}: AnyInstancePickerItem): ReadonlyArray<InstancePickerKind> {
-  return identity.kind === "volume" ||
-    identity.kind === "group" ||
-    isKilnIdentity(identity)
+}: AnyPickerItem): ReadonlyArray<InstancePickerKind> {
+  return !isInstance(identity) || isKilnIdentity(identity)
     ? []
     : [identity.kind]
 }
 
 function matchesInstancePickerSearch(
-  item: AnyInstancePickerItem,
+  item: AnyPickerItem,
   query: string
 ): boolean {
   return `${item.name} ${item.meta} ${item.searchText ?? ""}`
@@ -998,17 +1001,17 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
   /** Chosen, or for a row that stands for others, how many of them are. */
   checked: "all" | "none" | "some"
   id: string
-  item: AnyInstancePickerItem
+  item: AnyPickerItem
   locked: boolean
   multiple: boolean
-  onSelect: (item: AnyInstancePickerItem) => void
+  onSelect: (item: AnyPickerItem) => void
   pending: boolean
   showKind: boolean
 }) {
   const { identity } = item
   const kind = kindPresentation[identity.kind]
   const selected = checked === "all"
-  const plain = identity.kind !== "volume" && identity.kind !== "group"
+  const plain = isInstance(identity)
   const kiln = plain && isKilnIdentity(identity)
 
   return (
@@ -1033,7 +1036,7 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
       {item.card ??
         (identity.kind === "group" ? (
           <GroupPickerCard meta={item.meta} name={item.name} />
-        ) : identity.kind === "volume" ? null : (
+        ) : !plain ? null : (
           <InstanceCard
             className="min-w-0 flex-1 gap-2"
             iconClassName="border-0 bg-muted/55"
@@ -1067,7 +1070,7 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
 
 // A row is chosen or not; one that stands for others is as chosen as they.
 function rowChecked(
-  item: AnyInstancePickerItem,
+  item: AnyPickerItem,
   selectedKeys: ReadonlySet<string>
 ): "all" | "none" | "some" {
   if (!item.stands) return selectedKeys.has(item.key) ? "all" : "none"
@@ -1266,7 +1269,7 @@ const InstancePickerViewAll = React.memo(function InstancePickerViewAll({
   search,
 }: {
   activeKind?: InstancePickerKind
-  items: ReadonlyArray<AnyInstancePickerItem>
+  items: ReadonlyArray<AnyPickerItem>
   onNavigate?: () => void
   search: string
 }) {

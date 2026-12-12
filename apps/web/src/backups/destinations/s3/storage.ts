@@ -2,6 +2,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect, Result } from "effect"
 
 import { decryptWithKeyring, encryptWithKeyring } from "../../../../keyring.mjs"
+import { checkStoragePath, storagePath } from "@/effect/storage-paths"
 import { Database } from "@/effect/database"
 import { BackupStorageError, CredentialError } from "@/effect/errors"
 import { invalidateScheduleDeploymentsEffect } from "@/effect/schedule-invalidation"
@@ -191,6 +192,11 @@ export const saveBackupStorageEffect = Effect.fn("backupStorage.save")(
     const now = yield* Clock.currentTimeMillis
     yield* database.transaction("backup_storage_save", (transaction) =>
       Effect.gen(function* () {
+        yield* checkStoragePath(
+          transaction,
+          storagePath(input.endpoint, input.bucket, input.objectPrefix),
+          "backup"
+        )
         const existingRows =
           yield* transaction.queryRows<BackupStorageIdentityRow>(
             `SELECT id, owner_user_id, endpoint, region, bucket,

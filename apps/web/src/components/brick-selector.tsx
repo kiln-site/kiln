@@ -47,6 +47,12 @@ import {
 } from "@workspace/ui/components/select"
 import { cn } from "@workspace/ui/lib/utils"
 
+import {
+  CatalogChoice,
+  CatalogDialog as BrickBrowserDialog,
+  CatalogLayout,
+} from "./catalog-picker"
+export { BrickBrowserDialog }
 import { BrickIcon } from "@/components/brick-icon"
 import {
   brickKindPresentations,
@@ -526,12 +532,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   )
 
   return (
-    <div
-      className={cn(
-        "grid min-h-0 flex-1 overflow-hidden rounded-xl border border-border/70 bg-background/35 max-md:grid-rows-[max-content_minmax(32rem,auto)] max-md:overflow-y-auto md:grid-cols-[9.5rem_minmax(0,1fr)_18.5rem] lg:grid-cols-[10.5rem_minmax(0,1fr)_20rem]",
-        className
-      )}
-    >
+    <CatalogLayout className={className}>
       <BrickTabSidebar
         canAddCustomBrick={canAddCustomBrick}
         categories={presentation.categories}
@@ -670,43 +671,23 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
                     const verified = isVerifiedBrick(brick, gitRepositorySlug)
                     return (
                       <li key={brick.source}>
-                        <button
-                          type="button"
+                        <CatalogChoice
                           disabled={disabled}
+                          selected={selected}
                           onClick={() =>
                             onSelectionChange({ kind: "catalog", brick })
                           }
-                          className={cn(
-                            "flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left transition-colors duration-150",
-                            selected
-                              ? "bg-primary/14 ring-1 ring-primary/35"
-                              : "hover:bg-accent/55",
-                            disabled && "pointer-events-none opacity-50"
-                          )}
-                        >
-                          <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
+                          icon={
                             <BrickIcon
                               id={brick.metadata.id}
                               color={brick.metadata.color}
                               iconSvg={brick.iconSvg}
                               className="size-[30px]"
                             />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-semibold tracking-tight">
-                              {brick.metadata.name}
-                            </span>
-                            <span className="type-support mt-0.5 block truncate text-muted-foreground">
-                              {custom
-                                ? "Custom"
-                                : sourceLabel(
-                                    brick,
-                                    gitRepositorySlug,
-                                    own
-                                  )}{" "}
-                              · {presentation.label(brick)}
-                            </span>
-                          </span>
+                          }
+                          title={brick.metadata.name}
+                          detail={`${custom ? "Custom" : sourceLabel(brick, gitRepositorySlug, own)} · ${presentation.label(brick)}`}
+                        >
                           {custom ? (
                             <Badge
                               variant="outline"
@@ -723,7 +704,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
                               Verified
                             </Badge>
                           ) : null}
-                        </button>
+                        </CatalogChoice>
                       </li>
                     )
                   })}
@@ -745,7 +726,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
           />
         </>
       )}
-    </div>
+    </CatalogLayout>
   )
 })
 
@@ -1312,9 +1293,9 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   const own = useKilnBrickNamespace()
   if (selection?.kind === "custom") {
     return (
-      <aside className="flex min-h-96 flex-col md:min-h-0">
+      <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
         <form
-          className="min-h-0 flex-1 overflow-y-auto p-4 pr-11 max-md:flex-none max-md:overflow-visible"
+          className="shrink-0 grow p-4 pr-11"
           onSubmit={(event) => {
             event.preventDefault()
             const source = selection.source.trim()
@@ -1378,7 +1359,7 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
 
   if (!selection) {
     return (
-      <aside className="flex min-h-96 flex-col md:min-h-0">
+      <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
         <div className="grid min-h-48 flex-1 place-items-center p-6 text-center">
           <p className="text-xs text-muted-foreground">
             Select a Brick to inspect its details.
@@ -1405,8 +1386,8 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   const tags = brick.metadata.tags ?? []
 
   return (
-    <aside className="flex min-h-96 flex-col md:min-h-0">
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 pr-11 max-md:flex-none max-md:overflow-visible">
+    <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
+      <div className="shrink-0 grow p-4 pr-11">
         <div className="flex items-start gap-3">
           <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
             <BrickIcon
@@ -1507,39 +1488,6 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
     </aside>
   )
 })
-
-/** The dialog every Brick browser fills. */
-export function BrickBrowserDialog({
-  children,
-  description,
-  onOpenChange,
-  open,
-  title,
-}: {
-  children: React.ReactNode
-  description?: string
-  onOpenChange: (open: boolean) => void
-  open: boolean
-  title: string
-}) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="h-[min(40rem,calc(100dvh-2rem))] max-h-none gap-0 overflow-hidden p-0 sm:max-w-[calc(100%-2rem)] xl:max-w-5xl"
-        // Without a description, the title says all there is.
-        {...(description === undefined && { "aria-describedby": undefined })}
-      >
-        <DialogTitle className="sr-only">{title}</DialogTitle>
-        {description === undefined ? null : (
-          <DialogDescription className="sr-only">
-            {description}
-          </DialogDescription>
-        )}
-        {children}
-      </DialogContent>
-    </Dialog>
-  )
-}
 
 const noSelection = () => {}
 

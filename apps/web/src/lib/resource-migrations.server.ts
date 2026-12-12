@@ -483,6 +483,11 @@ const migrationSteps = (input: ResourceMigrationInput, operationId: string) =>
       )
     }
     if (stops && kind.copiedRunning && input.mode === "migrate") yield* stop
+    const transfer = kind.transferStorage
+    if (input.mode === "migrate" && transfer)
+      yield* step(input, "transferStorage", () =>
+        transfer(input.source, input.destination)
+      )
     const deploy =
       options.deployCopy && input.mode === "migrate" ? kind.deploy : undefined
     const deployed = deploy
@@ -1049,8 +1054,50 @@ const endMigrationEffect = (
       )
       publishMigrationChange(row.requested_by)
       yield* discardTransfers(row)
+      let restart = true
+      let removeCopy = row.step !== "finish"
+      if (row.mode === "migrate" && kind.transferStorage) {
+        const migration = migrationOf(row)
+        // A handoff can fail before commit or during either Relay sync.
+        // Stored ownership decides cleanup. Only restart a writer once
+        // the other Relay has released it, even on a replay after a crash.
+        const failure = removeCopy
+          ? yield* kind
+              .transferStorage(migration.destination, migration.source)
+              .pipe(
+                Effect.as(null),
+                Effect.catch((cause) => Effect.succeed(messageOf(cause)))
+              )
+          : null
+        const [source] = yield* database.queryRows<
+          RowDataPacket & { gateway_active: number; ready: number }
+        >(
+          "migration_storage_moved",
+          `SELECT a.gateway_active,
+             (a.gateway_storage_id IS NULL OR a.gateway_read_only=1 OR
+              (s.writer_id=a.app_id AND t.resource IS NULL)) AS ready
+           FROM ${databaseTable("app")} a
+           LEFT JOIN ${databaseTable("app_storage")} s ON s.id=a.gateway_allocation_id
+           LEFT JOIN ${databaseTable("storage_retired")} t ON t.resource=s.resource
+           WHERE a.app_id=? AND a.relay_id=?`,
+          [row.source_id, row.source_relay_id]
+        )
+        if (!source?.gateway_active) {
+          restart = false
+          removeCopy = false
+          cleanup.unshift(
+            `Kept ${row.destination_name} with its storage. The original App wasn't restarted.`
+          )
+        } else if (!source.ready) {
+          restart = false
+          cleanup.push(
+            "Storage handoff incomplete. Check both Relays before restarting the source."
+          )
+        }
+        if (failure && !restart) cleanup.push(failure)
+      }
       if (
-        row.step !== "finish" &&
+        removeCopy &&
         (yield* kind.recorded(row.destination_relay_id, row.destination_id))
       ) {
         const person = yield* currentActingUser(
@@ -1084,15 +1131,16 @@ const endMigrationEffect = (
           )
         )
       }
-      yield* restartSource(id, null).pipe(
-        Effect.catch((cause) =>
-          Effect.sync(() => {
-            cleanup.push(
-              `${row.source_name} couldn't be started again: ${messageOf(cause)}`
-            )
-          })
+      if (restart)
+        yield* restartSource(id, null).pipe(
+          Effect.catch((cause) =>
+            Effect.sync(() => {
+              cleanup.push(
+                `${row.source_name} couldn't be started again: ${messageOf(cause)}`
+              )
+            })
+          )
         )
-      )
     }
     const message = [error, ...cleanup].filter(Boolean).join(". ") || null
     yield* database.execute(

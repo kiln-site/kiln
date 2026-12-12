@@ -6,7 +6,13 @@ import type { InstanceNameInstance } from "@/components/instance-name-presentati
 
 export type InstancePickerKind = InstanceNameInstance["kind"]
 
-/** A volume, the one thing listed that isn't an instance. */
+/** A saved or newly entered storage endpoint. */
+export interface EndpointPickerIdentity {
+  id: string
+  kind: "endpoint"
+}
+
+/** A volume on a Relay. */
 export interface VolumePickerIdentity {
   id: string
   kind: "volume"
@@ -24,8 +30,10 @@ export type InstancePickerIdentity =
   | VolumePickerIdentity
   | GroupPickerIdentity
 
+export type PickerIdentity = InstancePickerIdentity | EndpointPickerIdentity
+
 export interface InstancePickerItem<
-  Identity extends InstancePickerIdentity = InstanceNameInstance,
+  Identity extends PickerIdentity = InstanceNameInstance,
 > {
   /** Drawn in place of an instance's card, for what isn't an instance. */
   card?: ReactNode
@@ -49,6 +57,7 @@ export interface InstancePickerItem<
 }
 
 export type AnyInstancePickerItem = InstancePickerItem<InstancePickerIdentity>
+export type AnyPickerItem = InstancePickerItem<PickerIdentity>
 
 export type InstancePickerFilterGroup = "favorite" | "type"
 
@@ -56,7 +65,7 @@ export interface InstancePickerFilter {
   group: InstancePickerFilterGroup
   id: string
   label: string
-  matches: (item: AnyInstancePickerItem) => boolean
+  matches: (item: AnyPickerItem) => boolean
 }
 
 export const favoriteInstancePickerFilter: InstancePickerFilter = {
@@ -121,7 +130,7 @@ export const defaultInstancePickerFilterIds: ReadonlyArray<string> = []
 
 /** Filters worth offering for this set of items. */
 export function availableInstancePickerFilters(
-  items: ReadonlyArray<AnyInstancePickerItem>
+  items: ReadonlyArray<AnyPickerItem>
 ): ReadonlyArray<InstancePickerFilter> {
   const kinds = new Set(items.map((item) => item.identity.kind))
   return instancePickerFilters.filter(
@@ -134,7 +143,7 @@ export function availableInstancePickerFilters(
  * Filters combine with OR inside a group and AND across groups, so
  * "Game Servers + Databases + Favorites" means favorite game servers or databases.
  */
-export function filterInstancePickerItems<T extends AnyInstancePickerItem>(
+export function filterInstancePickerItems<T extends AnyPickerItem>(
   items: ReadonlyArray<T>,
   activeFilters: ReadonlyArray<InstancePickerFilter>
 ): ReadonlyArray<T> {
