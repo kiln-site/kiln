@@ -37,8 +37,8 @@ export interface ContainerMount {
 }
 
 export interface ContainerHealthcheck {
-  /** Run with the image's shell. */
-  readonly command: string
+  /** A string uses the image’s shell. An array runs the executable directly. */
+  readonly command: string | readonly string[]
   readonly intervalMs: number
   readonly timeoutMs: number
   readonly startPeriodMs: number
@@ -155,7 +155,10 @@ function containerCreateBody(spec: ContainerSpec): unknown {
               ...(healthcheck.startIntervalMs !== undefined && {
                 StartInterval: healthcheck.startIntervalMs * 1e6,
               }),
-              Test: ["CMD-SHELL", healthcheck.command],
+              Test:
+                typeof healthcheck.command === "string"
+                  ? ["CMD-SHELL", healthcheck.command]
+                  : ["CMD", ...healthcheck.command],
               Timeout: healthcheck.timeoutMs * 1e6,
             },
     }),

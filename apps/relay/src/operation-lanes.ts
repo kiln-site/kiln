@@ -31,6 +31,7 @@ export {
 } from "@workspace/operations"
 
 export const laneKeys = {
+  storage: "relay:storage",
   app: (id: string) => `app:${id}`,
   appFiles: (id: string) => `app:${id}/files`,
   appLifecycle: (id: string) => `app:${id}/lifecycle`,

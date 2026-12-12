@@ -668,6 +668,8 @@ export function controlRequestLocks(
     // Only says what to ask for next; the loop that asks takes the routes.
     case "relay.certificates.release":
       return []
+    case "relay.storage.sync":
+      return [exclusive(laneKeys.storage)]
     case "relay.volumes.create":
     case "relay.volumes.rename":
     case "relay.volumes.delete": {
@@ -778,7 +780,10 @@ export function controlRequestLocks(
     // Clears its routes once the App is gone, in a nested step; it waits
     // for any restore of a volume it mounts or owns.
     case "app.delete":
-      return appWithVolumes(appReplaceLocks)
+      return appWithVolumes((id) => [
+        ...appReplaceLocks(id),
+        shared(laneKeys.storage),
+      ])
     // Apart from the App's lifecycle, so saving its configuration never
     // waits behind a deployment.
     // Makes the volumes its Compose file's keys are kept on, each alone,

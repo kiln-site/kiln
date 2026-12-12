@@ -1771,7 +1771,10 @@ export class AppDriver {
         ? "it publishes ports on the Relay"
         : tailscale.length > 0
           ? "it has a Tailscale address"
-          : (mountsRollingBlocker(mounts) ??
+          : ((input.storageGateway
+              ? "only one writer can use the storage path"
+              : null) ??
+            mountsRollingBlocker(mounts) ??
             (!surge ? "the node can't hold both copies at once" : null))
     const rolling = running && blocker === null
     deployment.rolling = rolling
@@ -2197,6 +2200,9 @@ export class AppDriver {
           const previous = await this.#appContainers(input.appId)
           const running = previous.some((container) => container.running)
           const blocker =
+            (input.storageGateway
+              ? "only one writer can use the storage path"
+              : null) ??
             mountsRollingBlocker(mounts) ??
             composeRollingBlocker(normalized, tailscale, ownCheckout)
           if (running && blocker) {
