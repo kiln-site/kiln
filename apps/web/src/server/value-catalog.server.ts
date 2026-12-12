@@ -1,0 +1,414 @@
+import {
+  primaryWebRoute,
+  relaySubject,
+  brickConnectionTemplateNames,
+  type GroupConnection,
+} from "@workspace/contracts"
+import { Clock, Effect } from "effect"
+import type { RowDataPacket } from "mysql2/promise"
+import type { z } from "zod"
+import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
+import { Database } from "@/effect/database"
+import {
+  type AppError,
+  CredentialError,
+  InvalidRequestError,
+  PermissionDeniedError,
+  StateConflictError,
+} from "@/effect/errors"
+import { listInstanceGroupsEffect } from "@/effect/instance-groups"
+import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
+import { listAppRecordsEffect } from "@/effect/managed-apps"
+import { promiseEffect } from "@/effect/promise"
+import { loadPrimaryTunnelNamesEffect } from "@/effect/primary-addresses"
+import {
+  grantsAllowPermission,
+  isPlatformAdmin,
+  listUserGrantsEffect,
+} from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
+import { betterAuthSecrets } from "@/lib/environment"
+import { listInstanceDirectoryEffect } from "@/lib/instance-directory"
+import { listPersistedRelaysEffect } from "@/lib/relay-registry"
+import { relayConnectionSnapshot } from "@/lib/relay-connection"
+import type {
+  ValueScope,
+  ValueSource,
+  ValueReference,
+  variableChange,
+  pasteSchema,
+} from "@/lib/shared-values"
+import {
+  exclusive,
+  instanceGroupKey,
+  relayKey,
+  shared,
+} from "@/operations/lanes"
+import { operation, signedIn } from "@/operations/operation"
+import { groupDatabaseConnection } from "@/server/group-bricks.server"
+import { memberAccessEffect } from "@/server/instance-group-access.server"
+
+interface VariableRow extends RowDataPacket {
+  id: string
+  name: string
+  scope_kind: ValueScope["kind"]
+  scope_id: string
+}
+
+const denied = () =>
+  new PermissionDeniedError({
+    message: "This value is missing or you no longer have access to it.",
+  })
+const table = () => databaseTable("shared_variable")
+
+// An inventory contains labels and field names only. Do not open any
+// encrypted values while browsing or searching for a source.
+export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
+  user: AuthenticatedUser
+) {
+  const db = yield* Database
+  const admin = isPlatformAdmin(user)
+  const grants = admin ? [] : yield* listUserGrantsEffect(user.id)
+  const can: typeof grantsAllowPermission = (g, p, t) =>
+    admin || grantsAllowPermission(g, p, t)
+  const scopes: Array<ValueScope & { label: string }> = [
+    { id: user.id, kind: "personal", label: "Personal" },
+  ]
+  const sources: ValueSource[] = []
+  const output = new Map<
+    string,
+    Partial<Record<ValueReference["field"], string>>
+  >()
+  const relays = yield* listPersistedRelaysEffect()
+  const relayNames = new Map(relays.map((r) => [r.id, r.name]))
+  for (const { id, name, hostname } of relays) {
+    if (can(grants, "relay.configure", { relayId: id }))
+      scopes.push({ id, kind: "relay", label: name })
+    if (!can(grants, "relay.read", { relayId: id })) continue
+    const address = relayConnectionSnapshot(id)?.relay?.publicHost
+    sources.push({
+      id,
+      kind: "node",
+      label: name,
+      context: "Relay",
+      relayId: id,
+      fields: [
+        "id",
+        "title",
+        "hostname",
+        ...(address ? ["address" as const] : []),
+      ],
+    })
+    output.set(id, {
+      id,
+      title: name,
+      hostname,
+      ...(address ? { address } : {}),
+    })
+  }
+  const groups = yield* listInstanceGroupsEffect()
+  const memberAccess = yield* memberAccessEffect(user)
+  const memberGroups = new Map<string, string>()
+  for (const group of groups) {
+    if (
+      admin ||
+      (group.createdBy === user.id &&
+        group.members.length > 0 &&
+        group.members.every((m) => memberAccess(m, "group")))
+    )
+      scopes.push({ id: group.id, kind: "group", label: group.name })
+    for (const m of group.members)
+      if (memberAccess(m, "read")) memberGroups.set(m.instanceId, group.name)
+  }
+  const context = (id: string, relay: string) =>
+    [memberGroups.get(id), relayNames.get(relay) ?? relay]
+      .filter(Boolean)
+      .join(" · ")
+  const rows = yield* db.queryRows<VariableRow>(
+    "shared_variables",
+    `SELECT id,name,scope_kind,scope_id FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
+    [user.id]
+  )
+  for (const row of rows) {
+    const scope = scopes.find(
+      (s) => s.kind === row.scope_kind && s.id === row.scope_id
+    )
+    if (scope)
+      sources.push({
+        id: row.id,
+        kind: scope.kind,
+        label: row.name,
+        context:
+          scope.kind === "personal"
+            ? "Personal"
+            : `${scope.kind === "relay" ? "Relay" : "Group"} · ${scope.label}`,
+        fields: ["value"],
+      })
+  }
+  for (const {
+    databaseId: id,
+    relayId,
+    name,
+    engine,
+  } of yield* listManagedDatabaseRecordsEffect()) {
+    const target = { relayId, databaseId: id }
+    if (
+      !can(grants, "database.read", target) ||
+      !can(grants, "database.credentials.read", target)
+    )
+      continue
+    sources.push({
+      id,
+      relayId,
+      kind: "database",
+      label: name,
+      context: `${engine} · ${context(id, relayId)}`,
+      fields: [...brickConnectionTemplateNames],
+    })
+  }
+  for (const {
+    id,
+    relayId,
+    name,
+    connectAddress,
+    publicHost,
+    publicPort,
+  } of yield* listInstanceDirectoryEffect()) {
+    if (!can(grants, "instance.read", { relayId, instanceId: id })) continue
+    const info = {
+      id,
+      title: name,
+      ...(connectAddress ? { address: connectAddress } : {}),
+      ...(publicHost ? { host: publicHost } : {}),
+      ...(publicPort ? { port: String(publicPort) } : {}),
+    }
+    output.set(id, info)
+    sources.push({
+      id,
+      relayId,
+      kind: "server",
+      label: name,
+      context: "Game server · " + context(id, relayId),
+      fields: Object.keys(info) as ValueReference["field"][],
+    })
+  }
+  const apps = new Map<string, string>()
+  const tunnels = yield* loadPrimaryTunnelNamesEffect("app")
+  for (const { appId: id, relayId, name } of yield* listAppRecordsEffect()) {
+    if (can(grants, "app.manage", { relayId, appId: id })) apps.set(id, name)
+    if (!can(grants, "app.read", { relayId, appId: id })) continue
+    const address = tunnels.find((t) => t.instanceId === id)?.name
+    output.set(id, { id, title: name, ...(address ? { address } : {}) })
+    sources.push({
+      id,
+      relayId,
+      kind: "app",
+      label: name,
+      context: "App · " + context(id, relayId),
+      fields: ["id", "title", "url", ...(address ? ["address" as const] : [])],
+    })
+  }
+  return { sources, scopes, apps, output, user }
+})
+
+type Catalog = Effect.Success<ReturnType<typeof valueCatalog>>
+export const requireSource = (
+  catalog: Catalog,
+  ref: ValueReference,
+  relayId?: string
+) => {
+  const source = catalog.sources.find(
+    (s) => s.id === ref.id && s.fields.includes(ref.field)
+  )
+  if (!source || (relayId !== undefined && source.kind === "personal"))
+    return Effect.fail(denied())
+  if (relayId && source.kind === "database" && source.relayId !== relayId)
+    return Effect.fail(
+      new InvalidRequestError({
+        message: "Choose a database on the App’s Relay.",
+      })
+    )
+  return Effect.succeed(source)
+}
+
+export const readValue = Effect.fn("SharedValues.read")(function* (
+  catalog: Catalog,
+  ref: ValueReference,
+  connections: Map<string, GroupConnection>,
+  relayId?: string
+) {
+  const source = yield* requireSource(catalog, ref, relayId)
+  if (source.kind === "database" && source.relayId) {
+    const relay = source.relayId
+    const result =
+      connections.get(ref.id) ??
+      (yield* promiseEffect(() => groupDatabaseConnection(relay, ref.id)))
+    connections.set(ref.id, result)
+    return result[ref.field as keyof GroupConnection]
+  }
+  if (source.kind === "app" && ref.field === "url" && source.relayId) {
+    const { getWebRoutesHandler } = yield* Effect.promise(
+      () => import("@/server/web-routes.server")
+    )
+    const relayId = source.relayId
+    const state = yield* promiseEffect(() =>
+      getWebRoutesHandler(
+        { person: catalog.user, subject: relaySubject({ user: catalog.user }) },
+        { relayId, resourceId: source.id, resourceType: "app" }
+      )
+    )
+    const route = primaryWebRoute(state.routes, state.primaryRouteId)
+    if (!route)
+      return yield* new InvalidRequestError({
+        message: "This App has no web route.",
+      })
+    return `https://${route.hostname}${route.path ?? "/"}`
+  }
+  if (ref.field !== "value") {
+    const result = catalog.output.get(ref.id)?.[ref.field]
+    if (result === undefined) return yield* denied()
+    return result
+  }
+  const db = yield* Database
+  const [row] = yield* db.queryRows<RowDataPacket & { ciphertext: string }>(
+    "shared_variable_read",
+    `SELECT ciphertext FROM ${table()} WHERE id=?`,
+    [ref.id]
+  )
+  if (!row) return yield* denied()
+  return yield* Effect.try({
+    try: () =>
+      decryptWithKeyring(
+        row.ciphertext,
+        betterAuthSecrets(),
+        "kiln-variable-" + ref.id
+      ).plaintext,
+    catch: (cause) =>
+      new CredentialError({ operation: "read_variable", cause }),
+  })
+})
+
+type Change = z.infer<typeof variableChange>
+export const changeVariable = operation<Change>()<
+  { id: string },
+  AppError,
+  Database,
+  { scope: ValueScope; id: null } | { scope: null; id: string }
+>({
+  name: "variable.change",
+  doing: "Saving a variable",
+  authorize: ({ input, user }) =>
+    Effect.gen(function* () {
+      const person = yield* signedIn(user)
+      const catalog = yield* valueCatalog(person)
+      if (input.action === "create") {
+        const scope = catalog.scopes.find(
+          (s) => s.id === input.scope.id && s.kind === input.scope.kind
+        )
+        if (!scope) return yield* denied()
+        return { scope, id: null }
+      }
+      yield* requireSource(catalog, { id: input.id, field: "value" })
+      return { scope: null, id: input.id }
+    }),
+  locks: ({ context: { scope, id } }) =>
+    scope
+      ? [
+          exclusive("variables:" + scope.kind + "/" + scope.id),
+          ...(scope.kind === "relay"
+            ? [shared(relayKey(scope.id))]
+            : scope.kind === "group"
+              ? [shared(instanceGroupKey(scope.id))]
+              : []),
+        ]
+      : [exclusive("variable:" + id)],
+  run: ({ input }) =>
+    Effect.gen(function* () {
+      const db = yield* Database
+      const now = yield* Clock.currentTimeMillis
+      if (input.action === "delete") {
+        const used = yield* db.queryRows<RowDataPacket>(
+          "variable_uses",
+          `SELECT 1 FROM ${databaseTable("value_link")} l JOIN ${databaseTable("app")} a ON a.app_id=l.app_id WHERE l.source_id=? LIMIT 1`,
+          [input.id]
+        )
+        if (used.length)
+          return yield* new StateConflictError({
+            message: "Unlink this variable from every App before deleting it.",
+          })
+        yield* db.execute(
+          "variable_delete",
+          `DELETE FROM ${table()} WHERE id=?`,
+          [input.id]
+        )
+        return { id: input.id }
+      }
+      const id = input.action === "create" ? crypto.randomUUID() : input.id
+      const ciphertext = yield* Effect.try({
+        try: () =>
+          encryptWithKeyring(
+            input.value,
+            betterAuthSecrets(),
+            "kiln-variable-" + id
+          ),
+        catch: (cause) =>
+          new CredentialError({ operation: "save_variable", cause }),
+      })
+      if (input.action === "create") {
+        const existing = yield* db.queryRows<RowDataPacket>(
+          "variable_exists",
+          `SELECT 1 FROM ${table()} WHERE scope_kind=? AND scope_id=? AND name=?`,
+          [input.scope.kind, input.scope.id, input.name]
+        )
+        if (existing.length)
+          return yield* new StateConflictError({
+            message: "That scope already has a variable with this name.",
+          })
+        yield* db.execute(
+          "variable_create",
+          `INSERT INTO ${table()} (id,scope_kind,scope_id,name,ciphertext,updated_at) VALUES (?,?,?,?,?,?)`,
+          [id, input.scope.kind, input.scope.id, input.name, ciphertext, now]
+        )
+      } else
+        yield* db.execute(
+          "variable_replace",
+          `UPDATE ${table()} SET ciphertext=?,updated_at=? WHERE id=?`,
+          [ciphertext, now, id]
+        )
+      return { id }
+    }),
+  audit: ({ context }) => ({
+    id: context.id ?? context.scope.id,
+    kind: "variable",
+  }),
+})
+
+export const revealValue = operation<z.infer<typeof pasteSchema>>()({
+  name: "variable.reveal",
+  doing: "Reading a value",
+  authorize: ({ user }) => signedIn(user).pipe(Effect.flatMap(valueCatalog)),
+  locks: ({ input }) => [shared("variable:" + input.id)],
+  run: ({ context, input }) =>
+    Effect.gen(function* () {
+      const connections = new Map<string, GroupConnection>()
+      if (input.field !== "yaml")
+        return yield* readValue(context, input, connections)
+      const source = yield* requireSource(context, {
+        id: input.id,
+        field: "password",
+      })
+      if (source.kind !== "database" || !source.relayId) return yield* denied()
+      const relayId = source.relayId
+      const login = yield* promiseEffect(() =>
+        groupDatabaseConnection(relayId, source.id)
+      )
+      return [
+        "address: " + JSON.stringify(login.host + ":" + login.port),
+        ...(login.name ? ["database: " + JSON.stringify(login.name)] : []),
+        "username: " + JSON.stringify(login.username),
+        "password: " + JSON.stringify(login.password),
+      ].join("\n")
+    }),
+  audit: ({ input }) => ({ id: input.id, kind: "variable" }),
+})

@@ -491,6 +491,7 @@ function sourceOf(
   }
   if ("host" in mount) return { path: mount.host, type: "host" }
   return {
+    ...(mount.template ? { template: true } : {}),
     content: "file" in mount ? (files[mount.file] ?? "") : mount.content,
     type: "file",
   }

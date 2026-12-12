@@ -1137,6 +1137,7 @@ export const appMountSourceSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     content: z.string().max(APP_MOUNT_FILE_MAX_LENGTH),
+    template: z.boolean().optional(),
     type: z.literal("file"),
   }),
 ])

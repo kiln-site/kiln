@@ -1,3 +1,4 @@
+import { LinkedEnvironment } from "@/components/shared-values"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -371,7 +372,16 @@ export function AppCodeDialog({
           }
           cursorAt={cursorAt}
           languagePath={document.path}
-          notice={notice}
+          notice={
+            document === appDocuments.environment && canManage ? (
+              <>
+                {notice}
+                <LinkedEnvironment target={app} />
+              </>
+            ) : (
+              notice
+            )
+          }
           noun={document.noun}
           title={document.path}
           wrapPreference={document.wrapPreference}

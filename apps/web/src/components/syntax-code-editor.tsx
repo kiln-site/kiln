@@ -561,6 +561,7 @@ function textScaleFor(fontSize: number): Extension {
 }
 
 export type SyntaxCodeEditorHandle = {
+  insertValue: (text: string) => boolean
   findNext: () => boolean
   findPrevious: () => boolean
 }
@@ -649,6 +650,26 @@ export const SyntaxCodeEditor = React.forwardRef<
   React.useImperativeHandle(
     ref,
     () => ({
+      insertValue(text: string) {
+        const editor = view.current
+        if (
+          !editor ||
+          editor.state.readOnly ||
+          !editor.contentDOM.isContentEditable
+        )
+          return false
+        const from = editor.state.selection.main.from
+        const prefix = editor.state.sliceDoc(
+          editor.state.doc.lineAt(from).from,
+          from
+        )
+        const indent = /^ +$/u.test(prefix) ? prefix : ""
+        editor.dispatch(
+          editor.state.replaceSelection(text.replaceAll("\n", "\n" + indent))
+        )
+        editor.focus()
+        return true
+      },
       findNext() {
         return view.current ? findNextSearchMatch(view.current) : false
       },

@@ -1,3 +1,4 @@
+import { InitialVariables } from "@/components/shared-values"
 import { GatewayFields } from "./destinations"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -95,6 +96,7 @@ interface NewAppValues {
    */
   kilnDatabases: Record<string, string>
   /** Whether it and the databases its Kiln file makes are kept in a group. */
+  kilnVariables: Array<{ name: string; sourceId: string }>
   kilnGroup: boolean
   name: string
   relayId: string
@@ -131,6 +133,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       kilnDatabases,
       kilnFile,
       kilnGroup,
+      kilnVariables,
       repository,
       ...values
     }: NewAppValues) => {
@@ -142,6 +145,7 @@ export const AddAppPane = React.memo(function AddAppPane({
           branch: repository.branch,
           connectionId: repository.connectionId,
           databases: kilnDatabases,
+          variables: kilnVariables,
           group: kilnGroup,
           mode: kilnFile,
           name: values.name,
@@ -481,6 +485,9 @@ function NewAppForm({
   const [kilnDatabases, setKilnDatabases] = React.useState<KilnDatabaseChoices>(
     {}
   )
+  const [kilnVariables, setKilnVariables] = React.useState<
+    NewAppValues["kilnVariables"]
+  >([])
   const [kilnGroup, setKilnGroup] = React.useState(true)
   const chooseKilnDatabase = React.useCallback(
     (key: string, chosen: ChosenKilnDatabase | null) =>
@@ -559,6 +566,7 @@ function NewAppForm({
           ),
           kilnFile: choice === "ignore" ? null : choice,
           kilnGroup,
+          kilnVariables,
           name: name.trim(),
           relayId,
           repository: fromRepository ? repository : null,
@@ -622,7 +630,15 @@ function NewAppForm({
           draft={repository}
           fixedBuild
           fixedPath={kiln}
-          onChange={setRepository}
+          onChange={(next) => {
+            if (
+              next.branch !== repository.branch ||
+              next.repository !== repository.repository ||
+              next.connectionId !== repository.connectionId
+            )
+              setKilnVariables([])
+            setRepository(next)
+          }}
         >
           {preview ? (
             <AddAppKilnFile
@@ -644,8 +660,12 @@ function NewAppForm({
           // What's on one Relay, or allowed there, isn't on another.
           setDatabase(noAppDatabase)
           setKilnDatabases({})
+          setKilnVariables([])
         }}
       />
+      {relayId && kiln ? (
+        <InitialVariables links={kilnVariables} onChange={setKilnVariables} />
+      ) : null}
       {relayId && kilnFileDatabases.length > 0 ? (
         <AddAppKilnDatabases
           appName={name.trim()}

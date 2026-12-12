@@ -459,15 +459,20 @@ async function createAppHandler(
   }
   const connected =
     databaseId === null
-      ? ""
+      ? { environment: "", links: [] }
       : appDatabaseEnvironment(await requiredCredential(relay.id, databaseId))
   // What its Brick sets goes in beside what reaches its database.
-  const environment = appEnvironmentWith(connected, [], {
+  const environment = appEnvironmentWith(connected.environment, [], {
     ...deploys.environment,
     ...destination?.environment,
   })
   const made = await provisionApp(caller, relay, {
     brick: follows,
+    installedLinks: connected.links.filter(
+      ({ name }) =>
+        !Object.hasOwn(deploys.environment, name) &&
+        !Object.hasOwn(destination?.environment ?? {}, name)
+    ),
     gatewayGrant: destination?.grant,
     databaseIds: databaseId === null ? [] : [databaseId],
     deploys,
@@ -508,6 +513,7 @@ export async function provisionApp(
     /** Databases on its Relay it starts connected to. */
     databaseIds: ReadonlyArray<string>
     deploys: AppBrickDeploy
+    installedLinks?: AppRecordInput["installedLinks"]
     environment: string | undefined
     id: string
     name: string
@@ -546,6 +552,7 @@ export async function provisionApp(
         ? {}
         : { ports: [...app.deploys.ports] }),
     },
+    installedLinks: app.installedLinks,
     environment: app.environment,
     id: app.id,
     mounts: brickVolumeMounts(volumes),
@@ -571,6 +578,7 @@ export async function provisionConfiguredApp(
     peers?: string[] | undefined
     databaseIds: ReadonlyArray<string>
     deploys: NonNullable<AppRecordInput["deploys"]>
+    installedLinks?: AppRecordInput["installedLinks"]
     environment: string | undefined
     /** The Kiln file it follows, when it follows one. */
     kilnFile?: AppKilnFile | undefined
@@ -616,6 +624,7 @@ export async function provisionConfiguredApp(
       ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),
       createdBy: caller.user.id,
       deploys: app.deploys,
+      installedLinks: app.installedLinks,
       environment: app.environment,
       mounts: app.mounts,
       name: app.name,

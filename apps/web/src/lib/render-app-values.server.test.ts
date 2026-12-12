@@ -1,0 +1,33 @@
+import { defaultAppConfig, type AppConfig } from "@workspace/contracts"
+import { expect, it } from "vite-plus/test"
+import { renderAppValues } from "@/lib/render-app-values.server"
+
+const config: AppConfig = {
+  ...defaultAppConfig,
+  environment: "SECOND=private",
+  mounts: [true, false].map((template, i) => ({
+    id: "abcdef0" + i,
+    readOnly: true,
+    service: null,
+    target: "/config" + i,
+    source: { type: "file", template, content: "token={{ env.FIRST }}" },
+  })),
+}
+it("only renders opted-in files once, without changing the saved template", () => {
+  const token = "{{ env.SECOND }}"
+  const sent = renderAppValues(config, new Map([["FIRST", token]]))
+  expect(sent.mounts[0]?.source).toEqual({
+    type: "file",
+    content: "token=" + token,
+  })
+  expect(sent.mounts[1]).toEqual(config.mounts[1])
+  expect(config.mounts[0]?.source).toMatchObject({
+    content: "token={{ env.FIRST }}",
+  })
+})
+it("refuses missing inputs and values that inject more environment lines", () => {
+  expect(() => renderAppValues(config, new Map())).toThrow(/FIRST/u)
+  expect(() =>
+    renderAppValues(config, new Map([["FIRST", "anything\nOTHER=value"]]))
+  ).toThrow(/FIRST/u)
+})

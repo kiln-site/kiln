@@ -1,3 +1,5 @@
+import type { InstalledLink } from "@/lib/shared-values"
+import { reconcileLinks } from "@/effect/value-links"
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
 
@@ -272,6 +274,7 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
      */
     deploys?: Pick<AppConfig, "sourceType"> &
       Partial<Omit<AppConfig, "environment" | "mounts" | "sourceType">>
+    installedLinks?: ReadonlyArray<InstalledLink> | undefined
     environment?: string
     /** The Kiln file it follows, when it follows one. */
     kilnFile?: AppKilnFile
@@ -358,7 +361,17 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
           )
         )
       : insert
-    yield* create.pipe(Effect.tapError(() => unkept))
+    const links = input.installedLinks
+    const save = links?.length
+      ? database.transaction("app_create_links", (tx) =>
+          create.pipe(
+            Effect.andThen(
+              reconcileLinks(tx, input.appId, "", config.environment, links)
+            )
+          )
+        )
+      : create
+    yield* save.pipe(Effect.tapError(() => unkept))
   }
 )
 
@@ -594,6 +607,7 @@ export interface AppFollowing {
 
 /** A change to one: a Kiln file it leaves out stays as it was. */
 export type AppChange = Omit<AppFollowing, "kilnFile"> & {
+  installedLinks?: ReadonlyArray<InstalledLink>
   kilnFile?: AppKilnFile | null
 }
 
@@ -648,12 +662,23 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
         const {
           brick,
           config,
+          installedLinks,
           kilnFile = followed,
         } = yield* change({
           brick: yield* decryptBrick(row),
           config: previous,
           kilnFile: followed,
         })
+        if (previous.environment !== config.environment || installedLinks) {
+          yield* reconcileLinks(
+            transaction,
+            appId,
+            previous.environment,
+            config.environment,
+            installedLinks,
+            installedLinks ? followed?.environment : []
+          )
+        }
         const kept = yield* kilnFileText(kilnFile)
         const before = configuredVolumeIds(previous)
         const after = configuredVolumeIds(config)
@@ -948,6 +973,10 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
           )
         }
       }
+      yield* tx.execute(
+        `DELETE FROM ${databaseTable("value_link")} WHERE app_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
+        [appId, appId, relayId]
+      )
       yield* tx.execute(
         `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
         [relayId, appId]

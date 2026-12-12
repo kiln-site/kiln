@@ -1,0 +1,90 @@
+import type { RowDataPacket } from "mysql2/promise"
+import { Clock, Effect } from "effect"
+import { appEnvironmentVariables } from "@workspace/contracts"
+import { Database, type DatabaseTransaction } from "@/effect/database"
+import { StateConflictError } from "@/effect/errors"
+import { databaseTable } from "@/lib/database-config"
+import type { InstalledLink, ValueReference } from "@/lib/shared-values"
+
+export interface LinkRow extends RowDataPacket {
+  app_id: string
+  name: string
+  source_id: string
+  field: ValueReference["field"]
+  installed: number
+}
+
+export const appValueLinks = Effect.fn("SharedValues.links")(function* (
+  appId: string
+) {
+  const db = yield* Database
+  return yield* db.queryRows<LinkRow>(
+    "value_links",
+    `SELECT app_id,name,source_id,field,installed FROM ${databaseTable("value_link")} WHERE app_id=?`,
+    [appId]
+  )
+})
+
+// Installed links accompany a recipe's saved environment. An edit to that
+// line releases it. A manual link instead reserves an otherwise unused key.
+export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
+  tx: DatabaseTransaction,
+  appId: string,
+  before: string,
+  after: string,
+  installed: ReadonlyArray<InstalledLink> = [],
+  replace: ReadonlyArray<string> = []
+) {
+  const table = databaseTable("value_link")
+  const old = appEnvironmentVariables(before)
+  const next = appEnvironmentVariables(after)
+  const links = yield* tx.queryRows<LinkRow>(
+    `SELECT name,installed,field,source_id FROM ${table} WHERE app_id=? FOR UPDATE`,
+    [appId]
+  )
+  const keep = new Set<string>()
+  for (const link of links) {
+    if (!link.installed) {
+      if (next.has(link.name))
+        return yield* new StateConflictError({
+          message: `Unlink ${link.name} in Environment before setting it directly.`,
+        })
+      continue
+    }
+    const same = installed.find(
+      (item) =>
+        item.name === link.name &&
+        item.sourceId === link.source_id &&
+        item.field === link.field
+    )
+    if (same) {
+      keep.add(link.name)
+      continue
+    }
+    if (
+      replace.includes(link.name) ||
+      old.get(link.name) !== next.get(link.name) ||
+      installed.some((item) => item.name === link.name)
+    )
+      yield* tx.execute(`DELETE FROM ${table} WHERE app_id=? AND name=?`, [
+        appId,
+        link.name,
+      ])
+  }
+  const now = yield* Clock.currentTimeMillis
+  const add = installed.filter(
+    (l) => !keep.has(l.name) && (l.field === "value" || next.has(l.name))
+  )
+  if (add.length)
+    yield* tx.execute(
+      `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at) VALUES ${add.map(() => "(?,?,?,?,?,?)").join(",")}`,
+      add.flatMap((l) => [
+        appId,
+        l.name,
+        l.sourceId,
+        l.field,
+        l.field === "value" ? 0 : 1,
+        now,
+      ])
+    )
+})

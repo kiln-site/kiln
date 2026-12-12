@@ -1,0 +1,162 @@
+import {
+  appEnvironmentVariables,
+  type AppConfig,
+  type GroupConnection,
+} from "@workspace/contracts"
+import { Clock, Effect } from "effect"
+
+import type { z } from "zod"
+import { Database } from "@/effect/database"
+import { InvalidRequestError, StateConflictError } from "@/effect/errors"
+import { appValueLinks, type LinkRow } from "@/effect/value-links"
+import { promiseEffect } from "@/effect/promise"
+import { runAppEffect } from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { databaseTable } from "@/lib/database-config"
+import { renderAppValues } from "@/lib/render-app-values.server"
+import type { linkChange } from "@/lib/shared-values"
+import { shared } from "@/operations/lanes"
+import { authorizedAppFor, publishAppChange } from "@/server/app-access"
+import { resourceOperation } from "@/server/resource-operation.server"
+import {
+  readValue,
+  requireSource,
+  valueCatalog,
+} from "@/server/value-catalog.server"
+
+export const valueLibrary = Effect.fn("SharedValues.library")(function* (
+  user: AuthenticatedUser
+) {
+  const { sources, scopes, apps } = yield* valueCatalog(user)
+  const db = yield* Database
+  const links = yield* db.queryRows<
+    LinkRow & { changed: number; deployed: number | null }
+  >(
+    "value_library",
+    `SELECT l.app_id,l.name,l.source_id,l.field,l.installed,
+ GREATEST(l.updated_at, COALESCE(v.updated_at,d.updated_at,0)) AS changed,
+ (SELECT MAX(started_at) FROM ${databaseTable("deployment")} dep WHERE dep.instance_kind='app' AND dep.instance_id=l.app_id AND dep.status='succeeded') AS deployed
+ FROM ${databaseTable("value_link")} l
+ LEFT JOIN ${databaseTable("shared_variable")} v ON v.id=l.source_id
+ LEFT JOIN ${databaseTable("database")} d ON d.database_id=l.source_id
+ ORDER BY l.name`
+  )
+  return {
+    sources,
+    scopes,
+    links: links.flatMap((l) => {
+      const appName = apps.get(l.app_id)
+      return appName === undefined
+        ? []
+        : [
+            {
+              appId: l.app_id,
+              appName,
+              name: l.name,
+              sourceId: l.source_id,
+              field: l.field,
+              installed: Boolean(l.installed),
+              pending: !l.deployed || Number(l.changed) > Number(l.deployed),
+            },
+          ]
+    }),
+  }
+})
+
+export const changeLink = resourceOperation({
+  kind: "app",
+  id: (input: z.infer<typeof linkChange>) => input.appId,
+  name: "app.variable.link",
+  doing: "Changing a linked variable",
+  permission: () => "app.manage",
+  lock: { part: "config" },
+  alsoLocks: (input) =>
+    input.source ? [shared("variable:" + input.source.id)] : [],
+  run: async (user, input) => {
+    const { app } = await authorizedAppFor(user, input, "app.manage")
+    const { name, appId, source, relayId } = input
+    await runAppEffect(
+      "values.link",
+      Effect.gen(function* () {
+        const db = yield* Database
+        const table = databaseTable("value_link")
+        if (!source) {
+          if (
+            app.kilnFile?.environment.includes(name) ||
+            app.brick?.environment.includes(name)
+          )
+            return yield* new StateConflictError({
+              message: "This link is managed by the App’s recipe.",
+            })
+          yield* db.execute(
+            "unlink",
+            `DELETE FROM ${table} WHERE app_id=? AND name=?`,
+            [appId, name]
+          )
+          return
+        }
+        const catalog = yield* valueCatalog(user)
+        yield* requireSource(catalog, source, relayId)
+        const existing = yield* appValueLinks(appId)
+        if (
+          existing.length >= 1024 ||
+          existing.some((l) => l.name === name) ||
+          appEnvironmentVariables(app.config.environment).has(name)
+        )
+          return yield* new StateConflictError({
+            message: "Choose an unused environment name.",
+          })
+        yield* db.execute(
+          "link",
+          `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at) VALUES(?,?,?,?,0,?)`,
+          [appId, name, source.id, source.field, yield* Clock.currentTimeMillis]
+        )
+      })
+    )
+    publishAppChange(relayId, false)
+    return { name }
+  },
+})
+
+export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
+  relayId: string,
+  appId: string,
+  config: AppConfig
+) {
+  const links = yield* appValueLinks(appId)
+  const values = new Map<string, string>()
+  if (links.length) {
+    const { owner } = yield* Effect.promise(
+      () => import("@/server/kiln-file-apply.server")
+    )
+    const person = yield* promiseEffect(() =>
+      owner(relayId, appId, "linked variables")
+    )
+    const catalog = yield* valueCatalog(person)
+    if (!catalog.apps.has(appId))
+      return yield* new InvalidRequestError({
+        message: "The App owner can no longer manage its linked variables.",
+      })
+    const connections = new Map<string, GroupConnection>()
+    for (const link of links) {
+      const value = yield* readValue(
+        catalog,
+        { id: link.source_id, field: link.field },
+        connections,
+        relayId
+      ).pipe(
+        Effect.mapError(
+          () =>
+            new InvalidRequestError({
+              message: `The App owner cannot read the source for ${link.name}. Check its link and permissions.`,
+            })
+        )
+      )
+      values.set(link.name, value)
+    }
+  }
+  return yield* Effect.try({
+    try: () => renderAppValues(config, values),
+    catch: (cause) => cause,
+  })
+})

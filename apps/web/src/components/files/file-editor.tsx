@@ -1,3 +1,4 @@
+import { ValuePicker } from "@/components/shared-values"
 import * as React from "react"
 import type { RelayFileContent } from "@workspace/contracts"
 import { LoaderCircle, RefreshCw, Save, TriangleAlert } from "lucide-react"
@@ -259,6 +260,17 @@ function Editor({
                 <FileTextViewToggle kind={renderedKind} store={viewStore} />
               ) : null}
 
+              {canWrite && !file.readOnly && !loading && editorModule ? (
+                <ValuePicker
+                  target={instance}
+                  onPaste={(text) => {
+                    if (!editorRef.current?.insertValue(text))
+                      throw new Error(
+                        "Switch to an editable file before inserting a value."
+                      )
+                  }}
+                />
+              ) : null}
               <EditorResponsiveActions
                 canShare={canShare}
                 canWrite={canWrite}

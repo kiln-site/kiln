@@ -117,12 +117,20 @@ const mountSchema = z
   .strictObject({
     content: z.string().optional(),
     file: repositoryPathSchema.optional(),
+    template: z.boolean().optional(),
     host: z.string().optional(),
     path: z.string(),
     readOnly: z.boolean().optional(),
     service: z.string().optional(),
     volume: volumeNameSchema.optional(),
   })
+  .refine(
+    (mount) =>
+      !mount.template ||
+      mount.file !== undefined ||
+      mount.content !== undefined,
+    { message: "Only a file or content mount can be a template" }
+  )
   .refine(
     (mount) =>
       [mount.content, mount.file, mount.host, mount.volume].filter(
@@ -168,6 +176,7 @@ const fileSchema = z.strictObject({
 
 /** What a Kiln file mounts at a path of its App's container. */
 export type KilnMount = {
+  template?: boolean
   path: string
   readOnly: boolean
   /** The Compose service it is mounted in, or null for every one. */
@@ -443,6 +452,7 @@ export function readKilnFile(
   const mounts: Array<KilnMount> = (read.data.mounts ?? []).map((mount) => {
     const where = {
       path: mount.path,
+      ...(mount.template ? { template: true } : {}),
       readOnly:
         mount.readOnly ??
         (mount.file !== undefined || mount.content !== undefined),

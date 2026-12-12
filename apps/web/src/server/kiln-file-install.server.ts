@@ -1,3 +1,5 @@
+import { requireSource, valueCatalog } from "@/server/value-catalog.server"
+import { connectionLinks } from "@/lib/shared-values"
 import {
   appEnvironmentWith,
   defaultAppConfig,
@@ -217,6 +219,7 @@ export interface CreateKilnAppInput {
    * The databases the file names that it connects to one already on its
    * Relay, each by its key; it makes the rest.
    */
+  variables?: ReadonlyArray<{ name: string; sourceId: string }>
   databases?: Readonly<Record<string, string>>
   /** Ask for the first deployment unless false. Pushes are set separately. */
   deploy?: boolean
@@ -244,6 +247,7 @@ interface PreparedKilnDatabase {
 }
 
 interface PreparedKilnApp {
+  variables: NonNullable<CreateKilnAppInput["variables"]>
   /** What its App gets for reaching each database, by its key. */
   connect: KilnFile["connect"]
   databases: ReadonlyArray<PreparedKilnDatabase>
@@ -340,6 +344,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
     ),
   locks: ({ input }) => [
     exclusive(resourceKey("app", input.relayId, input.id)),
+    ...input.variables.map(({ sourceId }) => shared("variable:" + sourceId)),
     shared(relayKey(input.relayId)),
     ...input.made.volumes.map(({ id }) =>
       exclusive(resourceKey("volume", input.relayId, id))
@@ -371,6 +376,28 @@ const createKilnApp = operation<PreparedKilnApp>()({
           message: `An app named "${input.name}" already exists on ${relay.name}`,
         })
       }
+      if (input.variables.length) {
+        await runAppEffect(
+          "kilnFile.install.variables",
+          Effect.gen(function* () {
+            const catalog = yield* valueCatalog(person)
+            const taken = new Set(input.made.held.environment)
+            for (const { name, sourceId } of input.variables) {
+              if (taken.has(name))
+                return yield* new StateConflictError({
+                  message:
+                    name + " is already set by the Kiln file or another link.",
+                })
+              taken.add(name)
+              yield* requireSource(
+                catalog,
+                { id: sourceId, field: "value" },
+                input.relayId
+              )
+            }
+          })
+        )
+      }
       // Its databases come first: one that can't be made or connected
       // leaves no App, and its first deployment already has the variables
       // it reaches them by.
@@ -391,6 +418,10 @@ const createKilnApp = operation<PreparedKilnApp>()({
         connected
       )
       const made = await provisionConfiguredApp(caller, relay, {
+        installedLinks: [
+          ...connectionLinks(input.connect, bound),
+          ...input.variables.map((v) => ({ ...v, field: "value" as const })),
+        ],
         databaseIds: Object.values(bound),
         deploys,
         environment,
@@ -649,6 +680,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   const created = await runOperationPromise(
     createKilnApp,
     {
+      variables: data.variables ?? [],
       connect: file.connect,
       databases,
       follows: data.mode === "follow" ? { commit, path } : null,

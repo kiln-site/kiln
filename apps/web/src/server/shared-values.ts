@@ -1,0 +1,36 @@
+import { createServerFn } from "@tanstack/react-start"
+import { linkChange, pasteSchema, variableChange } from "@/lib/shared-values"
+import { requireEligibleResourceUser } from "@/server/auth"
+import { runAppEffect } from "@/effect/runtime"
+import { runOperationPromise } from "@/operations/operation"
+import { valueLibrary, changeLink } from "@/server/shared-values.server"
+import { changeVariable, revealValue } from "@/server/value-catalog.server"
+
+export const getValueLibrary = createServerFn({ method: "GET" }).handler(
+  async () =>
+    runAppEffect(
+      "variables.list",
+      valueLibrary(await requireEligibleResourceUser())
+    )
+)
+export const saveVariable = createServerFn({ method: "POST" })
+  .validator(variableChange)
+  .handler(async ({ data }) =>
+    runOperationPromise(changeVariable, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+export const saveValueLink = createServerFn({ method: "POST" })
+  .validator(linkChange)
+  .handler(async ({ data }) =>
+    runOperationPromise(changeLink, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+export const getValueForPaste = createServerFn({ method: "POST" })
+  .validator(pasteSchema)
+  .handler(async ({ data }) =>
+    runOperationPromise(revealValue, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )

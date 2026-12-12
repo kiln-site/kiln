@@ -1,3 +1,4 @@
+import { connectionLinks } from "@/lib/shared-values"
 import {
   databaseVersionChangeProblem,
   type KilnFile,
@@ -259,6 +260,10 @@ const applyKilnFile = resourceOperation({
             ? Effect.succeed({
                 brick,
                 config: next.config,
+                installedLinks: connectionLinks(
+                  input.file.connect,
+                  databases.bound
+                ),
                 kilnFile: {
                   ...next.held,
                   commit: input.commit,

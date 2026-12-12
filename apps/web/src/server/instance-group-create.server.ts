@@ -1,3 +1,4 @@
+import { connectionLinks } from "@/lib/shared-values"
 import type { GatewayGrant } from "@/effect/storage-paths"
 import {
   appEnvironmentWith,
@@ -387,6 +388,7 @@ async function makeMembers(
             volumes: [...app.volumes],
             ...(app.runs.type === "image" ? {} : { written: true }),
           },
+          installedLinks: connectionLinks(app.connect, ids),
           databaseIds: Object.keys(app.connect).flatMap(
             (key) => ids[key] ?? []
           ),

@@ -1702,6 +1702,9 @@ const asSent = (plan: DeployPlan) =>
         Effect.mapError(sendError("storage_gateway"))
       )
     }
+    const { deploymentValues } = yield* Effect.promise(
+      () => import("@/server/shared-values.server")
+    )
     const payload = {
       ...plan.payload,
       ...(app.storageGateway ? { storageGateway: true as const } : {}),
@@ -1711,7 +1714,11 @@ const asSent = (plan: DeployPlan) =>
         brick: { revision: app.brick.revision, source: app.brick.source },
       }),
       ...(app.peers ? { peers: app.peers } : {}),
-      config: app.config,
+      config: yield* deploymentValues(
+        plan.record.relayId,
+        plan.record.appId,
+        app.config
+      ).pipe(Effect.mapError(sendError("app_config"))),
     }
     if (plan.token === null || payload.github === undefined) return payload
     const token = yield* checkoutToken(plan.token).pipe(
