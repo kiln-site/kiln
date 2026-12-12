@@ -134,11 +134,29 @@ function optionsOf(domain: Domain): Array<string> {
   ]
 }
 
-// Where its DNS stands, when Hearth says.
+// What its certificate still waits for, as Hearth's Network page says it;
+// "-" once it has one, or where the Relay's Traefik doesn't get it.
+function certificateOf(domain: Domain): string {
+  const { certificate } = domain
+  if (!certificate) return "-"
+  if (!certificate.failed) return "verifying"
+  return certificate.waitingFor === "dns" ? "waiting for dns" : "failed"
+}
+
+// Why it isn't working: its DNS first, then its certificate.
+const errorOf = (domain: Domain) =>
+  domain.error ?? domain.certificate?.error ?? null
+
+// Where its DNS and certificate stand, when Hearth says.
 function statusLines(domain: Domain): Array<string> {
+  const certificate = certificateOf(domain)
   return [
     ...(domain.status ? [`Status: ${domain.status}`] : []),
+    ...(certificate === "-" ? [] : [`Certificate: ${certificate}`]),
     ...(domain.error ? [`Error: ${domain.error}`] : []),
+    ...(domain.certificate?.error
+      ? [`Certificate error: ${domain.certificate.error}`]
+      : []),
   ]
 }
 
@@ -338,6 +356,7 @@ const list = Command.make(
             "PROXY",
             "OPTIONS",
             "STATUS",
+            "CERTIFICATE",
             "ERROR",
           ],
           domains.map((domain) => {
@@ -355,7 +374,8 @@ const list = Command.make(
                 ...options,
               ].join(" ") || "-",
               domain.status ?? "-",
-              domain.error ?? "",
+              certificateOf(domain),
+              errorOf(domain) ?? "",
             ]
           })
         )

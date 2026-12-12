@@ -2129,6 +2129,13 @@ export type RelayProxyConfiguration = z.infer<
 
 /** A web route hostname the bundled Traefik has no certificate for yet. */
 export const relayPendingCertificateSchema = z.object({
+  /**
+   * Let's Encrypt refused Traefik's account, so checking it by hand restarts
+   * the Relay's Traefik, which registers a new one.
+   */
+  accountRefused: z.boolean(),
+  /** Why Traefik's last ask failed, as it logged it; null when it didn't say. */
+  error: z.string().max(500).nullable(),
   /** Its name didn't resolve, or Traefik asked over two minutes ago. */
   failed: z.boolean(),
   hostname: z.string().min(1).max(253),
@@ -2156,10 +2163,14 @@ export const relayCertificateReleaseInputSchema = z
   .object({ hostnames: z.array(z.string().min(1).max(253)).min(1).max(1_000) })
   .strict()
 
-/** What a hostname still waits for (null once it has one), and whether Traefik asked. */
+/**
+ * What a hostname still waits for (null once it has one), whether Traefik
+ * asked, and whether it was restarted to.
+ */
 export const relayCertificateCheckResultSchema = z.object({
   asked: z.boolean(),
   pending: relayPendingCertificateSchema.nullable(),
+  restarted: z.boolean(),
 })
 
 export const relayInstanceResourcesSchema = z.object({

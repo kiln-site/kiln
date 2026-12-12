@@ -1369,9 +1369,21 @@ a `*` on the primary address, its port (a web route's target port or a
 database's public port), an App route's service and a web route's path,
 whether its name goes through Cloudflare's proxy (`proxied`, `dns-only`, or
 `-` where Kiln keeps no DNS record of its own for it), its options, its DNS
-status, and its last error. A name with no status is one Hearth has no DNS
-record for, as for a name under no domain connected to Kiln; a line under
-the table names those. OPTIONS shows a redirect's URL (`→ https://…`) and,
+status, its certificate, and its last error. A name with no status is one
+Hearth has no DNS record for, as for a name under no domain connected to
+Kiln; a line under the table names those. CERTIFICATE is where a web
+route's or a public name's HTTPS certificate stands with the Relay's
+bundled Traefik: `verifying` while it's asked for, `waiting for dns` while
+its name doesn't resolve to the Relay, `failed` when Let's Encrypt didn't
+issue it, and `-` once it has one (or where the Relay's Traefik doesn't get
+it). ERROR shows the DNS error, or else why the certificate failed, as
+Traefik logged it (`Let's Encrypt: … (unauthorized)`). The CLI can't ask
+again: fix the cause, then retry from the domain's status on its Network
+page in Hearth. When Let's Encrypt doesn't know Traefik's account
+(`accountDoesNotExist`), that retry restarts the Relay's Traefik, which
+registers a new account; the Relay never restarts it by itself, and its
+routes, Hearth too when it's reached through that Traefik, drop for about ten
+seconds. OPTIONS shows a redirect's URL (`→ https://…`) and,
 written as the flags that set them, only the options that differ from a
 new route's: `label="…"`, `www=…`, `no-https-redirect`, `no-strip-prefix`
 (on a route with a path), `temporary`, `no-keep-path`. A redirect shows no
@@ -1382,8 +1394,9 @@ port and no service.
 for a redirect), `service`, `path`, `name` (its label), `www`,
 `httpsRedirect`, `stripPrefix`, `redirect` (`to`, `permanent`,
 `preservePath`), `proxied` and `primary`. A database's public port is
-`port`. Fields that don't apply are null; drop them, and `use`, `status`
-and `error`, when writing a Kiln file. It isn't an exact export: `proxied`
+`port`. Fields that don't apply are null; drop them, and `use`, `status`,
+`certificate` (`waitingFor`, `failed`, `error`) and `error`, when writing a
+Kiln file. It isn't an exact export: `proxied`
 is the route's hostname's, while a file's applies to its `www` name too.
 For example:
 

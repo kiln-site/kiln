@@ -161,23 +161,29 @@ const checkCertificate = operation<CheckWebCertificateInput>()({
   ],
   run: ({ input, user }) =>
     promiseEffect(async (): Promise<WebCertificateCheck> => {
-      const { asked, pending } = relayCertificateCheckResultSchema.parse(
-        await relayRpc(
-          await activeRelay(input.relayId),
-          "relay.certificates.check",
-          {
-            hostname: input.hostname,
-            // The Relay refuses a hostname this resource's routes don't serve.
-            owner: {
-              id: input.resourceId,
-              kind: instanceKind(input.resourceType),
+      const { asked, pending, restarted } =
+        relayCertificateCheckResultSchema.parse(
+          await relayRpc(
+            await activeRelay(input.relayId),
+            "relay.certificates.check",
+            {
+              hostname: input.hostname,
+              // The Relay refuses a hostname this resource's routes don't serve.
+              owner: {
+                id: input.resourceId,
+                kind: instanceKind(input.resourceType),
+              },
             },
-          },
-          30_000,
-          user?.id
+            // Room for Docker to restart Traefik, for a refused account.
+            90_000,
+            user?.id
+          )
         )
-      )
-      return { asked, certificate: pending ? certificateState(pending) : null }
+      return {
+        asked,
+        certificate: pending ? certificateState(pending) : null,
+        restarted,
+      }
     }),
 })
 

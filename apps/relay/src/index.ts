@@ -205,7 +205,11 @@ import {
   type PushTerminalOutput,
 } from "./container-terminal.js"
 import { AppDriver } from "./apps.js"
-import { appIdFromRouteOwner, appRouteOwner } from "./relay-resources.js"
+import {
+  appIdFromRouteOwner,
+  appRouteOwner,
+  relayResourceNames,
+} from "./relay-resources.js"
 import {
   isPlatformHostname,
   platformHostnameClaim,
@@ -764,6 +768,15 @@ const lifecycle = new LifecycleDriver(
   databaseConnections,
   lanes,
   new WebCertificates({
+    readLog: (since, onLine) =>
+      runRelayEffect(
+        "relay.certificates.traefikLog",
+        relayEngine.containerLogLines(
+          relayResourceNames(config).traefikContainer,
+          { since: new Date(since).toISOString(), timeout: 30_000, tty: false },
+          onLine
+        )
+      ),
     resolve: nameResolver(networkDnsQueries),
     storePath: webCertificateStorePath(config),
   })
@@ -2938,6 +2951,7 @@ async function executeControlRequest(
           lifecycle.certificates
             .pending()
             .find((pending) => pending.hostname === name) ?? null,
+        restarted: checked.restart,
       })
     }
     case "relay.certificates.release":
@@ -4863,6 +4877,15 @@ async function applyCertificateCheck(result: CertificateCheck): Promise<void> {
   if (result.changed || result.rewrite) await snapshotHub.refresh()
   // A public database's certificate may have just come.
   if (result.changed) publicDatabases.nudge()
+  // Only for a check by hand. Last, so a restart that fails fails the check
+  // and leaves the refusal for the next.
+  if (result.restart) {
+    await traceRelayPromise("relay.certificates.restartTraefik", () =>
+      lifecycle.restartTraefik()
+    )
+    lifecycle.certificates.restarted()
+    await snapshotHub.refresh()
+  }
 }
 
 /**

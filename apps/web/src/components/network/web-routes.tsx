@@ -130,7 +130,7 @@ function shownUrl(value: string): string {
 
 /** What it takes to check a row's status again. */
 export type RouteCheck =
-  | { hostname: string; kind: "certificate" }
+  | { accountRefused: boolean; hostname: string; kind: "certificate" }
   | { hostname: ResourceWebHostname; kind: "adopt" }
 
 const certificateSeverity = (certificate: WebHostnameCertificate) =>
@@ -157,7 +157,11 @@ export function hostnameStatus(
   if (waiting && names && !adoptable)
     return {
       check: names.canChange
-        ? { hostname: waiting.hostname, kind: "certificate" }
+        ? {
+            accountRefused: waiting.accountRefused,
+            hostname: waiting.hostname,
+            kind: "certificate",
+          }
         : null,
       status: certificatePresentation(waiting, names.canChange),
     }

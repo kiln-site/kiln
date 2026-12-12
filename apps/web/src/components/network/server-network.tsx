@@ -604,7 +604,10 @@ function ServerNetwork({
   const check = React.useCallback((id: string) => {
     const found = latest.current.web.checks.get(id)
     if (found?.kind === "certificate")
-      latest.current.web.checkCertificate(found.hostname)
+      latest.current.web.checkCertificate(
+        found.hostname,
+        found.accountRefused
+      )
     else if (found?.kind === "adopt") setAdopting(found.hostname)
   }, [])
   const sync = React.useCallback(
