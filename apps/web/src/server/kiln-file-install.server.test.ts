@@ -6,6 +6,9 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
+import { runOperation } from "@/operations/operation"
+import { changeVariable } from "@/server/value-catalog.server"
+import { deploymentValues } from "@/server/shared-values.server"
 import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
@@ -37,6 +40,7 @@ const relay = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/relay-connection", () => ({
+  relayConnectionSnapshot: () => null,
   relayRpc: async (
     _relay: unknown,
     operation: string,
@@ -404,6 +408,57 @@ const databases = selectRows<{
 
 describeMysql("Creating an App from a Kiln file with databases", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "renders only the explicitly selected variable when initializing from a repository",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "relay.configure"])
+          const user = person("alice")
+          kilnFile = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+mounts:
+  - path: /etc/stats.conf
+    template: true
+    content: "network={{ env.NETWORK }}"
+`
+          const { id: sourceId } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              name: "NETWORK_NAME",
+              value: "pinewood",
+              scope: { kind: "relay", id: relayId },
+            },
+            { user }
+          )
+          const { id } = yield* Effect.promise(() =>
+            createAppFromKilnFile(
+              { user },
+              {
+                connectionId,
+                idempotencyKey: randomUUID(),
+                mode: "init",
+                name: "Stats",
+                relayId,
+                repository: "octo/site",
+                variables: [{ name: "NETWORK", sourceId }],
+              }
+            )
+          )
+          const saved = yield* loadAppConfigEffect(relayId, id)
+          assert.isNotNull(saved)
+          if (!saved) return
+          assert.notInclude(JSON.stringify(saved.config), "pinewood")
+          const sent = yield* deploymentValues(relayId, id, saved.config)
+          assert.deepStrictEqual(sent.mounts[0]?.source, {
+            type: "file",
+            content: "network=pinewood",
+          })
+          assert.isFalse(
+            appEnvironmentVariables(sent.environment).has("NETWORK_NAME")
+          )
+        })
+    )
     it.effect(
       "makes the database its file names first, connects the App to it, and keeps them as a group",
       () =>
