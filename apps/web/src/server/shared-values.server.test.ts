@@ -7,6 +7,10 @@ import {
   loadAppConfigEffect,
   deleteAppRecordEffect,
 } from "@/effect/managed-apps"
+import {
+  createManagedDatabaseRecordEffect,
+  rotateManagedDatabaseCredentialEffect,
+} from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { runOperation } from "@/operations/operation"
@@ -93,6 +97,61 @@ describeMysql("Shared values", () => {
               )
             )
           )
+        })
+    )
+    it.effect(
+      "uses the new login after rotation without exposing it through discovery or stale app settings",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const databaseId = "bbbbbbbbbbbb"
+          yield* createManagedDatabaseRecordEffect({
+            brickId: "mysql",
+            brickSource: "https://bricks.test/mysql.yml",
+            createdBy: alice.id,
+            databaseId,
+            databaseName: "kiln_main",
+            engine: "mysql",
+            internalPort: 3306,
+            name: "Pinewood",
+            password: "original",
+            relayId,
+            username: "kiln_user",
+          })
+          const field = { id: databaseId, field: "password" as const }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                revealValue,
+                { id: databaseId, field: "yaml" },
+                { user: bob }
+              )
+            )
+          )
+          yield* runOperation(
+            changeLink,
+            { appId, relayId, name: "DB_PASS", source: field },
+            { user: alice }
+          )
+          yield* rotateManagedDatabaseCredentialEffect(
+            relayId,
+            databaseId,
+            'new:#"pass'
+          )
+          const sent = yield* deploymentValues(relayId, appId, defaultAppConfig)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("DB_PASS"),
+            'new:#"pass'
+          )
+          const block = yield* runOperation(
+            revealValue,
+            { id: databaseId, field: "yaml" },
+            { user: alice }
+          )
+          assert.include(block, "password: " + JSON.stringify('new:#"pass'))
+          assert.notInclude(JSON.stringify(yield* valueLibrary(alice)), "new:#")
+          yield* deleteAppRecordEffect("cccccccccccc", appId)
+          assert.lengthOf((yield* valueLibrary(alice)).links, 1)
         })
     )
     it.effect(
