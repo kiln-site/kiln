@@ -146,9 +146,13 @@ when the instance is deleted or the caller may no longer read it, and
 after 5 minutes at most, so the CLI opens it again and its credential is
 checked again. `kiln wait` and `kiln watch` read it.
 
-A Relay's info (`/relays/:id`) adds its `capacity` when it is connected
-and the caller has `relay.read`, else null. Its totals count every
-instance; it lists only those the caller may read.
+A Relay's info (`/relays/:id`) separates Hearth's connection (`address`)
+from the Relay's own `advertisedHost` and the intended `webDnsTarget`.
+The target names the host and its [source](domains.md), including when
+Hearth falls back to its connection hostname. This read makes no DNS query.
+The response includes `capacity` when the Relay is connected and the caller
+has `relay.read`, else null. Its totals count every instance and it lists
+only those the caller may read.
 
 Files (`/instances/:id/files`) are a game server's and an App's. A
 database has none to browse, and is refused by name: its data is reached

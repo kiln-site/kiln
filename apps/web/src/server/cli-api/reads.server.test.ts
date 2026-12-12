@@ -73,6 +73,7 @@ const server = relayInstanceSchema.parse({
   javaVersion: "21",
   name: "Survival",
   observedState: "running",
+  publicHost: "play.example.test",
   service: "survival",
   status: "running",
   variables: { rcon_password: "rcon-password-never-shown" },
@@ -80,6 +81,18 @@ const server = relayInstanceSchema.parse({
 })
 const snapshot = relaySnapshotSchema.parse({
   instances: [server],
+  relay: {
+    id: relayId,
+    name: "Relay",
+    publicHost: "203.0.113.11",
+    sftp: {
+      developmentAuthentication: false,
+      host: "203.0.113.10",
+      hostKeyFingerprint: "SHA256:host-key",
+      port: 2022,
+    },
+    tls: null,
+  },
   node: {
     arch: "arm64",
     connectedAt: "2026-01-01T00:00:00.000Z",
@@ -377,6 +390,15 @@ const seed = Effect.gen(function* () {
       }
     ) => {
       if (operation === "relay.snapshot") return snapshot
+      if (operation === "relay.capacity.read") {
+        const pool = { poolBytes: 1, allocatedBytes: 0, assignableBytes: 1 }
+        return {
+          memory: pool,
+          disk: pool,
+          cpu: { cores: 4, limitMillis: 4000, allocatedMillis: 0 },
+          instances: [],
+        }
+      }
       if (operation === "instance.network.routes.read") return serverRoutes
       if (operation === "tunnel.list") {
         return (listedGateways[_relay.id] ?? []).map(gateway)
@@ -418,6 +440,55 @@ describeMysql("what the CLI API lets a caller read", () => {
   afterEach(() => relay.rpc.mockReset())
 
   layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps the advertised host and web DNS target visible after changing Hearth's connection",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const { token } = yield* insertCliCredential("admin")
+          const moved = yield* askCliApi(`/relays/${relayId}`, {
+            method: "PATCH",
+            body: { hostname: "203.0.113.12" },
+            token,
+          })
+          assert.strictEqual(moved.status, 200, moved.text)
+
+          const info = (id: string) =>
+            askCliApi(`/relays/${id}`, { token: tokens.admin })
+          const shown = yield* info(relayId)
+          assert.strictEqual(shown.status, 200, shown.text)
+          assert.containsSubset(shown.body, {
+            address: { hostname: "203.0.113.12" },
+            advertisedHost: "203.0.113.10",
+            webDnsTarget: { host: "203.0.113.11", source: "relay" },
+          })
+          assert.notInclude(shown.text, "SHA256:host-key")
+
+          const report = snapshot.relay
+          delete snapshot.relay
+          const fallback = yield* info(relayId).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                snapshot.relay = report
+              })
+            )
+          )
+          assert.strictEqual(fallback.body?.advertisedHost, null)
+          assert.deepStrictEqual(fallback.body?.webDnsTarget, {
+            host: "play.example.test",
+            source: "instance",
+          })
+
+          const other = yield* info(otherRelayId)
+          assert.strictEqual(other.status, 200, other.text)
+          assert.strictEqual(other.body?.advertisedHost, null)
+          assert.deepStrictEqual(other.body?.webDnsTarget, {
+            host: `${otherRelayId}.relay.test`,
+            source: "connection",
+          })
+        })
+    )
+
     it.effect(
       "lists and shows each caller only the instances they may read",
       () =>

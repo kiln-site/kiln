@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 
-import type { RelayInstance } from "@workspace/contracts"
+import type { RelayInstance, RelaySnapshot } from "@workspace/contracts"
 import {
   relayInstanceSchema,
   relaySnapshotSchema,
@@ -508,17 +508,24 @@ export const loadManagedDomainAddressesEffect = Effect.fn(
 // added to the token since.
 const zoneRefreshIntervalMs = 60_000
 
+/** What the Relay reports for web DNS, before the connection fallback. */
+export function reportedWebDnsTarget(snapshot: RelaySnapshot | null) {
+  const host = snapshot?.relay?.publicHost
+  if (host) return { host, source: "relay" as const }
+  const gameHost = snapshot?.instances.find(
+    (instance) => instance.publicHost
+  )?.publicHost
+  return gameHost ? { host: gameHost, source: "instance" as const } : null
+}
+
 /**
  * The public address a Relay's web routes are served at, as it reports it,
  * or its game servers' address, or the address Hearth reaches it at.
  */
 export const relayPublicHostEffect = Effect.fn("addresses.relayHost")(
   function* (relayId: string) {
-    const snapshot = relayConnectionSnapshot(relayId)
-    const reported =
-      snapshot?.relay?.publicHost ??
-      snapshot?.instances.find((instance) => instance.publicHost)?.publicHost
-    if (reported) return reported
+    const reported = reportedWebDnsTarget(relayConnectionSnapshot(relayId))
+    if (reported) return reported.host
     const relay = yield* promiseEffect(() => activeRelay(relayId)).pipe(
       Effect.mapError(() =>
         DomainConfigurationError.make({

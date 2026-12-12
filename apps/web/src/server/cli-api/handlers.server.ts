@@ -225,6 +225,7 @@ import {
   readRelayDirectoryPage,
   readRelayFile,
   readRelayOverviews,
+  relayAddressDetails,
 } from "@/server/relay-snapshots.server"
 import { relayCapacityFor } from "@/server/relay-capacity.server"
 
@@ -452,6 +453,7 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
         const user = yield* person
         const overview = yield* visibleRelay(params.relayId)
         const { node } = overview
+        const addresses = relayAddressDetails(overview.relay)
         const capacity =
           overview.status === "connected"
             ? yield* promiseEffect(() =>
@@ -469,6 +471,7 @@ const relays = HttpApiBuilder.group(CliApi, "relays", (handlers) =>
         return {
           relay: relaySummary(overview),
           address: addressOf(overview.relay),
+          ...addresses,
           capacity,
           node: node
             ? {

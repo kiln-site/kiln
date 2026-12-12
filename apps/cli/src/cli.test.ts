@@ -200,6 +200,39 @@ const refusal = (tag: string, status: number) => ({
 })
 
 describe("kiln", () => {
+  it.effect(
+    "keeps the Relay's advertised host and web DNS target separate from Hearth's connection",
+    () =>
+      Effect.gen(function* () {
+        const body = {
+          relay: {
+            id: ID,
+            name: "Edge",
+            status: "connected",
+            version: null,
+            platform: null,
+            arch: null,
+          },
+          address: { hostname: "2001:db8::7", port: 4100 },
+          advertisedHost: "203.0.113.10",
+          webDnsTarget: { host: "203.0.113.11", source: "relay" },
+          node: null,
+          capacity: null,
+        }
+        const args = ["relay", "info", ID, ...auth]
+        const shown = yield* kiln(args, { status: 200, body })
+        assert.strictEqual(shown.exitCode, 0, shown.stderr)
+        assert.include(shown.stdout, "[2001:db8::7]:4100")
+        assert.include(shown.stdout, body.advertisedHost)
+        assert.include(shown.stdout, body.webDnsTarget.host)
+        assert.strictEqual(shown.stderr, "")
+
+        const json = yield* kiln([...args, "--json"], { status: 200, body })
+        assert.strictEqual(json.exitCode, 0, json.stderr)
+        assert.deepStrictEqual(JSON.parse(json.stdout), body)
+      })
+  )
+
   for (const [tag, status, exitCode, code] of [
     ["CliUnauthenticated", 401, 3, "authentication_required"],
   ] as const) {

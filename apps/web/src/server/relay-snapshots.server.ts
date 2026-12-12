@@ -42,7 +42,10 @@ import {
   listPersistedRelays,
   type PersistedRelay,
 } from "@/lib/relay-registry"
-import { applyManagedDomainAddressesEffect } from "@/server/addresses.server"
+import {
+  applyManagedDomainAddressesEffect,
+  reportedWebDnsTarget,
+} from "@/server/addresses.server"
 
 // The Relays and game servers a person can see, from what each Relay last
 // pushed Hearth or Hearth holds of it, and the file roots they may read:
@@ -366,6 +369,22 @@ export async function readRelayOverviews(
         : ("unreachable" as const),
     node: relay.enabled ? relayConnectionNode(relay.id) : null,
   }))
+}
+
+/**
+ * For a Relay the caller may read. The Relay advertises its own host
+ * through SFTP and can report a different public host for web DNS.
+ */
+export function relayAddressDetails(relay: PersistedRelay) {
+  if (!relay.enabled) return { advertisedHost: null, webDnsTarget: null }
+  const snapshot = relayConnectionSnapshot(relay.id)
+  return {
+    advertisedHost: snapshot?.relay?.sftp.host ?? null,
+    webDnsTarget: reportedWebDnsTarget(snapshot) ?? {
+      host: relay.hostname,
+      source: "connection" as const,
+    },
+  }
 }
 
 /**
