@@ -18,6 +18,8 @@ it("keeps a shared build step without attributing it to another Dockerfile's sta
     "#5 [compile 2/2] RUN echo example > /marker",
     "#5 CACHED",
     "#6 [final 1/1] COPY --from=compile /marker /marker",
+    " > [compile 2/2] RUN echo example > /marker:",
+    " > [final 1/1] COPY --from=compile /marker /marker:",
   ]
   expect(progress.map(build("compile"))).toEqual(progress)
   expect(progress.map(build("generate"))).toEqual([
@@ -25,6 +27,8 @@ it("keeps a shared build step without attributing it to another Dockerfile's sta
     "#5 RUN echo example > /marker",
     "#5 CACHED",
     "#6 [final 1/1] COPY --from=<shared> /marker /marker",
+    " > RUN echo example > /marker:",
+    " > [final 1/1] COPY --from=<shared> /marker /marker:",
   ])
 })
 

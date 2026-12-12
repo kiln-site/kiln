@@ -20,7 +20,7 @@ export function dockerfileProgress(source: string) {
   return (line: string) => {
     // Plain progress prefixes command output with a time, so a build's
     // own output isn't mistaken for one of the builder's headings.
-    const step = /^(#\d+ )\[(?:([a-z][\w.-]*) )?\d+\/\d+\] /iu.exec(line)
+    const step = /^(#\d+ | > )\[(?:([a-z][\w.-]*) )?\d+\/\d+\] /iu.exec(line)
     if (!step) return line
     const stage = step[2]?.toLowerCase()
     const prefix =
