@@ -1,3 +1,5 @@
+import { hash } from "node:crypto"
+
 import {
   cliLogEventMaxBytes,
   relayInstanceLifecycleEventTime as lifecycleEventTime,
@@ -24,8 +26,7 @@ export const cliLogLine = (line: RelayConsoleLine) => ({
 const OLDER_LINES_WAIT_MS = 500
 const FIRST_LINES_WAIT_MS = 3_000
 
-// Room in a batch for what isn't its lines: its type, its flag and the
-// brackets around them.
+// Room for the batch's type, cursor, flag and brackets.
 const BATCH_ENVELOPE_BYTES = 256
 
 type CliLogLine = ReturnType<typeof cliLogLine>
@@ -44,10 +45,11 @@ const newestThatFit = (lines: ReadonlyArray<CliLogLine>) => {
   return lines.slice(start)
 }
 
-const lineEvent = (line: RelayConsoleLine): CliLogEvent => ({
-  type: "line",
-  line: cliLogLine(line),
-})
+// Cursor parts are 128-bit digests to keep each event small. A build can
+// repeat both text and timestamp, but the Relay gives each line its own ID.
+const digest = (value: string) => hash("sha256", value).slice(0, 32)
+const sessionCursor = (stream: string | undefined, startedAt: string | null) =>
+  `${digest(JSON.stringify([stream, startedAt]))}.`
 
 /**
  * A Relay console as the CLI follows it. The Relay starts each log, when it
@@ -59,17 +61,26 @@ const lineEvent = (line: RelayConsoleLine): CliLogEvent => ({
  * that come meanwhile follow it, each once and in order. Older lines that
  * come once a batch has gone, such as from a slow backfill, came before what
  * was sent and are dropped. Only the lines `filter` keeps are sent, and
- * `limit` counts those.
+ * `limit` counts those. With `after`, the first batch instead fills in
+ * any missed lines from the same session or signals a gap or replacement.
  */
 export const followedLog = <E>(
   events: Stream.Stream<RelayLogEvent, E>,
   limit: number,
-  filter: LogFilter
+  filter: LogFilter,
+  { after, stream }: { after?: string; stream?: string } = {}
 ): Stream.Stream<CliLogEvent, E> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const queue = yield* Stream.toQueue(events, { capacity: 64 })
       let sent = false
+      let session = sessionCursor(stream, null)
+      const cursor = (line: RelayConsoleLine) => session + digest(line.id)
+      const lineEvent = (line: RelayConsoleLine): CliLogEvent => ({
+        type: "line",
+        cursor: cursor(line),
+        line: cliLogLine(line),
+      })
       // A new log that came while the last one's lines were gathered.
       let replacing: RelayLogBatch | undefined
 
@@ -80,7 +91,14 @@ export const followedLog = <E>(
       // as the error it ended with, isn't lost.
       const gather = Effect.fnUntraced(function* (reset: RelayLogBatch) {
         const startedAt = lifecycleEventTime(reset.lifecycle, "started")
+        session = sessionCursor(stream, startedAt)
+        const resume = !sent && after !== undefined && after.startsWith(session)
+        const findCursor = (batch: ReadonlyArray<RelayConsoleLine>) =>
+          resume && after !== session
+            ? batch.findIndex((line) => cursor(line) === after)
+            : -1
         let lines = [...reset.lines]
+        let position = findCursor(lines)
         let kept = lines.filter(filter.keeps).length
         const newer: Array<RelayConsoleLine> = []
         let truncated = reset.truncated
@@ -89,7 +107,13 @@ export const followedLog = <E>(
         const began = yield* Clock.currentTimeMillis
         const cap = began + FIRST_LINES_WAIT_MS
         let until = Math.min(began + OLDER_LINES_WAIT_MS, cap)
-        while (truncated && kept < limit && !exhausted()) {
+        // On reconnect, look back to the last delivered line even when
+        // more than --limit new lines arrived during the interruption.
+        while (
+          truncated &&
+          (resume ? position < 0 : kept < limit) &&
+          !exhausted()
+        ) {
           const now = yield* Clock.currentTimeMillis
           if (now >= until) break
           const next = yield* Queue.take(queue).pipe(
@@ -106,6 +130,7 @@ export const followedLog = <E>(
           } else if (
             lifecycleEventTime(event.lifecycle, "started") === startedAt
           ) {
+            position = findCursor(event.lines)
             lines = [...event.lines, ...lines]
             kept += event.lines.filter(filter.keeps).length
             truncated = event.truncated
@@ -115,16 +140,44 @@ export const followedLog = <E>(
             )
           }
         }
+        const live = newer.filter(filter.keeps).map(lineEvent)
+        if (
+          resume &&
+          (position >= 0 || (after === session && (!truncated || exhausted())))
+        ) {
+          sent = true
+          const missed = [
+            ...lines
+              .slice(position + 1)
+              .filter(filter.keeps)
+              .map(lineEvent),
+            ...live,
+          ]
+          // Start even a quiet HTTP response now, without replaying a line.
+          if (Arr.isArrayNonEmpty(missed)) return missed
+          return Arr.of<CliLogEvent>({
+            type: "history",
+            cursor: after,
+            lines: [],
+            truncated: false,
+          })
+        }
+        // If the cursor fell out of retained history, report the gap. A
+        // different session is a real reset, even if its first line repeats.
         const matching = lines.filter(filter.keeps)
         const batchLines = newestThatFit(matching.slice(-limit).map(cliLogLine))
         const batch: CliLogEvent = {
-          type: sent ? "reset" : "history",
+          type: sent || (after !== undefined && !resume) ? "reset" : "history",
+          // A filtered batch may be empty even though we have a position.
+          cursor: lines.length ? cursor(lines.at(-1)!) : session,
           lines: batchLines,
           truncated:
-            (truncated && !exhausted()) || batchLines.length < matching.length,
+            resume ||
+            (truncated && !exhausted()) ||
+            batchLines.length < matching.length,
         }
         sent = true
-        return Arr.prepend(newer.filter(filter.keeps).map(lineEvent), batch)
+        return Arr.prepend(live, batch)
       })
 
       const pull = Effect.gen(function* () {

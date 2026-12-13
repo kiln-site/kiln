@@ -1858,11 +1858,12 @@ const relayLogEvents = Effect.fnUntraced(function* (
   const rest: AsyncIterable<RelayConsoleStreamEvent> = {
     [Symbol.asyncIterator]: () => iterator,
   }
-  return Stream.fromIterable(first.done ? [] : [first.value]).pipe(
+  const events = Stream.fromIterable(first.done ? [] : [first.value]).pipe(
     Stream.concat(Stream.fromAsyncIterable(rest, (cause) => cause)),
     // Its readiness says nothing the CLI shows.
     Stream.filter((event): event is RelayLogEvent => event.type !== "ready")
   )
+  return { events, stream }
 })
 
 const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
@@ -1892,7 +1893,7 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
         }
         // Any other log's latest lines are those it starts with when followed.
         const first = yield* Effect.scoped(
-          Effect.flatMap(relayLogEvents(target, query), (events) =>
+          Effect.flatMap(relayLogEvents(target, query), ({ events }) =>
             Stream.runHead(followedLog(events, query.limit, filter))
           )
         )
@@ -1908,8 +1909,11 @@ const logs = HttpApiBuilder.group(CliApi, "logs", (handlers) =>
     .handle("stream", ({ params, query }) =>
       Effect.gen(function* () {
         const target = yield* located(params.id)
-        const events = yield* relayLogEvents(target, query)
-        return followedLog(events, query.limit, logFilter(query))
+        const { events, stream } = yield* relayLogEvents(target, query)
+        return followedLog(events, query.limit, logFilter(query), {
+          stream,
+          after: query.after,
+        })
       }).pipe(refusals)
     )
 )

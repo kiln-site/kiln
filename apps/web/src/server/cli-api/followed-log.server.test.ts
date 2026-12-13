@@ -127,6 +127,91 @@ describe("followedLog", () => {
     }).pipe(Effect.scoped)
   )
 
+  it.effect(
+    "resumes from older frames without replaying or merging identical lines",
+    () =>
+      Effect.gen(function* () {
+        const first = yield* following(1)
+        yield* first.send(reset(range(1, 2), false), newLine(3))
+        yield* first.next
+        const after = (yield* first.next).event.cursor
+        const repeated = { ...line(3), id: "another-line" }
+        const resumed = yield* Stream.runCollect(
+          followedLog(
+            Stream.make(
+              reset([line(5)], true),
+              newLine(6),
+              history([line(3), repeated, line(4)], true),
+              history(range(1, 2), false),
+              reset([line(3)], false, REDEPLOYED)
+            ),
+            1,
+            logFilter({}),
+            { after }
+          )
+        )
+        assert.deepStrictEqual(
+          resumed.map((event) => [event.type, ...texts(event)]),
+          [
+            ["line", "step 3"],
+            ["line", "step 4"],
+            ["line", "step 5"],
+            ["line", "step 6"],
+            ["reset", "step 3"],
+          ]
+        )
+      }).pipe(Effect.scoped)
+  )
+
+  it.effect("distinguishes a gap from a new log during a disconnect", () =>
+    Effect.gen(function* () {
+      const first = yield* following(2)
+      yield* first.send(reset(range(1, 2), false))
+      const after = (yield* first.next).event.cursor
+      const resume = (snapshot: RelayLogEvent) =>
+        Stream.runCollect(
+          followedLog(Stream.make(snapshot, newLine(6)), 2, logFilter({}), {
+            after,
+          })
+        )
+
+      const gap = yield* resume(reset(range(3, 5), false))
+      assert.deepInclude(gap[0]!, { type: "history", truncated: true })
+      assert.deepStrictEqual(gap.flatMap(texts), steps(4, 6))
+
+      const changed = yield* resume(reset(range(1, 2), false, REDEPLOYED))
+      assert.strictEqual(changed[0]!.type, "reset")
+      assert.deepStrictEqual(changed.flatMap(texts), [...steps(1, 2), "step 6"])
+
+      const quiet = yield* resume(reset(range(1, 2), false))
+      assert.deepStrictEqual(quiet.flatMap(texts), ["step 6"])
+    }).pipe(Effect.scoped)
+  )
+
+  it.effect("resumes a filtered log whose first batch was empty", () =>
+    Effect.gen(function* () {
+      const filter = logFilter({ grep: "step 4" })
+      const first = yield* following(1, filter)
+      yield* first.send(reset(range(1, 3), false))
+      const after = (yield* first.next).event.cursor
+      const resumed = yield* Stream.runCollect(
+        followedLog(
+          Stream.make(reset(range(3, 5), true), newLine(40)),
+          1,
+          filter,
+          { after }
+        )
+      )
+      assert.deepStrictEqual(
+        resumed.map((event) => [event.type, ...texts(event)]),
+        [
+          ["line", "step 4"],
+          ["line", "step 40"],
+        ]
+      )
+    }).pipe(Effect.scoped)
+  )
+
   it.effect("sends at most `limit` of a log's latest lines first", () =>
     Effect.gen(function* () {
       const { next, send } = yield* following(25)

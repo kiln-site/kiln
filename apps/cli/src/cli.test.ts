@@ -607,6 +607,7 @@ describe("kiln", () => {
         level: "info",
         text,
       })
+      const cursor = `${"a".repeat(32)}.${"b".repeat(32)}`
       const events = [
         {
           type: "history",
@@ -624,7 +625,9 @@ describe("kiln", () => {
       ]
       const result = yield* kiln(["logs", ID, "--follow", ...auth], {
         status: 200,
-        body: events.map((event) => `${JSON.stringify(event)}\n`).join(""),
+        body: events
+          .map((event) => `${JSON.stringify({ ...event, cursor })}\n`)
+          .join(""),
         raw: true,
         headers: { "content-type": "application/x-ndjson" },
       })
