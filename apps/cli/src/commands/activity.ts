@@ -1,3 +1,4 @@
+import type { CliActivityEntry } from "@workspace/contracts"
 import { Effect } from "effect"
 import { Command } from "effect/cli"
 
@@ -6,6 +7,13 @@ import { answer, tableOr } from "../output.js"
 import { limit } from "../params.js"
 
 // `kiln activity list`.
+
+function activitySource({ actor, source }: typeof CliActivityEntry.Type) {
+  // As in Hearth, an event without a person has no Web or CLI caller.
+  if (actor.id === "system") return "Kiln system"
+  if (source === "cli") return "CLI"
+  return source === "web" ? "Web" : source
+}
 
 const list = Command.make(
   "list",
@@ -26,7 +34,7 @@ const list = Command.make(
             entry.label,
             entry.target?.name ?? "-",
             entry.relay.name,
-            entry.source,
+            activitySource(entry),
           ])
         )
       )

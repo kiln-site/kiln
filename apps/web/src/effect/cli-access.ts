@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 
 import {
   cliAccessTokenPrefix,
+  cliLoginSessionId,
   couldBeCliAccessToken,
   type CliAccessDuration,
   type CliAccessMode,
@@ -634,7 +635,7 @@ export const revokeCliCredentialEffect = Effect.fn("cli.credentials.revoke")(
             )
             const targets = yield* enabledRelayTargetsEffect(transaction, {
               kind: "login_session",
-              loginSessionId: `cli:${input.credentialId}`,
+              loginSessionId: cliLoginSessionId(input.credentialId),
             })
             const change = yield* advanceAuthorizationRevisionEffect(
               transaction,

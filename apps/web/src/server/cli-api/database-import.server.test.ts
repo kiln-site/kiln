@@ -2,8 +2,14 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto"
 import { gzipSync } from "node:zlib"
 
 import { assert, layer } from "@effect/vitest"
-import { databaseFileRootId } from "@workspace/contracts"
-import { Effect } from "effect"
+import {
+  CliActivity,
+  databaseFileRootId,
+  relayAuditSubject,
+  RelayBrowserCapabilitySchema,
+  type RelayAuditRecord,
+} from "@workspace/contracts"
+import { Effect, Schema } from "effect"
 import { afterAll, vi } from "vite-plus/test"
 
 import { InstanceDirectory } from "@/effect/instance-ids"
@@ -37,6 +43,7 @@ const relay = vi.hoisted(() => ({
   files: new Map<string, Buffer>(),
   corrupt: false,
   imported: [] as Array<Record<string, unknown>>,
+  audits: [] as Array<RelayAuditRecord>,
 }))
 
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
@@ -56,10 +63,25 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   relayRpc: async (
     _relay: unknown,
     operation: string,
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    _timeout: number,
+    subject: string
   ) => {
+    if (operation === "relay.audit.list") return relay.audits
     if (operation === "database.dump.import") {
       relay.imported.push(payload)
+      relay.audits.unshift({
+        id: "import",
+        event: "control.mutation",
+        clientId: null,
+        requestId: null,
+        occurredAt: 2,
+        details: {
+          ...relayAuditSubject(subject),
+          databaseId: payload.databaseId,
+          operation,
+        },
+      })
       return { databaseId: payload.databaseId, imported: true }
     }
     throw new Error(`Unexpected Relay operation ${operation}`)
@@ -77,6 +99,23 @@ vi.mock("@/lib/relay-browser-passthrough.server", () => ({
     if (relay.refusal === "busy") {
       return Response.json({ error: "Too many transfers" }, { status: 429 })
     }
+    const header = request.headers.get("authorization") ?? ""
+    const encoded = header.slice("Kiln ".length).split(".")[0]!
+    const capability = Schema.decodeUnknownSync(RelayBrowserCapabilitySchema)(
+      JSON.parse(Buffer.from(encoded, "base64url").toString())
+    )
+    relay.audits.unshift({
+      id: "upload",
+      event: "browser.file.upload",
+      clientId: capability.issuer,
+      requestId: capability.capabilityId,
+      occurredAt: 1,
+      details: {
+        ...relayAuditSubject(capability.subject, capability.loginSessionId),
+        instanceId: capability.instanceId,
+        permission: capability.actions[0],
+      },
+    })
     const path = new URL(request.url).searchParams.get("path") ?? ""
     const bytes = Buffer.from(await request.arrayBuffer())
     if (relay.corrupt) bytes.fill(0)
@@ -128,6 +167,7 @@ const seed = Effect.gen(function* () {
   relay.corrupt = false
   relay.files.clear()
   relay.imported.length = 0
+  relay.audits.length = 0
   const { privateKey } = generateKeyPairSync("ed25519")
   yield* insertRelay(relayId, {
     client_private_key_ciphertext: encryptPrivateKey(
@@ -164,8 +204,10 @@ const seed = Effect.gen(function* () {
     "database.read",
     "database.dump.export",
   ])
+  const importer = yield* insertCliCredential("importer")
   return {
-    importer: (yield* insertCliCredential("importer")).token,
+    importer: importer.token,
+    importerCredentialId: importer.id,
     reader: (yield* insertCliCredential("reader")).token,
   }
 })
@@ -179,6 +221,51 @@ const importInto = (id: string, token: string, dump: string | Blob) =>
 
 describeMysql("importing a dump from the CLI", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "shows the upload and import on the database to an auditor without disclosing the CLI credential",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          yield* insertUser("auditor", { ...verified, role: "admin" })
+          const auditor = yield* insertCliCredential("auditor", {
+            mode: "read_only",
+          })
+          const imported = yield* importInto(
+            databaseId,
+            tokens.importer,
+            "SELECT 123;"
+          )
+          assert.strictEqual(imported.status, 200, imported.text)
+
+          const activity = (token: string) =>
+            askCliApi("/activity?limit=10", { token })
+          const result = yield* activity(auditor.token)
+          assert.strictEqual(result.status, 200, result.text)
+          const { entries } = Schema.decodeUnknownSync(CliActivity)(result.body)
+          assert.deepStrictEqual(
+            entries.map((entry) => entry.type),
+            ["server", "files"]
+          )
+          for (const entry of entries) {
+            assert.strictEqual(entry.actor.id, "importer")
+            assert.strictEqual(entry.source, "cli")
+            assert.strictEqual(entry.permission, "database.dump.import")
+            assert.deepStrictEqual(entry.target, {
+              id: databaseId,
+              kind: "database",
+              name: "Shop",
+            })
+          }
+          assert.notInclude(result.text, tokens.importerCredentialId)
+          assert.notInclude(result.text, "SELECT 123")
+          assert.notInclude(result.text, "db-password-never-shown")
+          // Reading the database and one game server doesn't confer Relay audit access.
+          assert.deepStrictEqual((yield* activity(tokens.importer)).body, {
+            entries: [],
+          })
+        })
+    )
+
     it.effect(
       "imports the dump it uploaded, for someone who may import, and nothing else",
       () =>

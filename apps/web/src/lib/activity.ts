@@ -1,6 +1,9 @@
 import {
   aNoun,
+  databaseIdFromFileRoot,
+  fileTransferAction,
   instanceNouns,
+  isServerFileRoot,
   parseCliRelaySubject,
   type RelayAuditRecord,
   type RelayControlOperation,
@@ -98,14 +101,19 @@ export interface ActivityScope {
 }
 
 export function auditInstanceId(audit: RelayAuditRecord): string | null {
-  return typeof audit.details.instanceId === "string"
-    ? audit.details.instanceId
+  const { instanceId } = audit.details
+  // A dump folder occupies the file transfer's instanceId field. It must
+  // never match a game server grant or a game server's inherited history.
+  return typeof instanceId === "string" && !databaseIdFromFileRoot(instanceId)
+    ? instanceId
     : null
 }
 
 export function auditDatabaseId(audit: RelayAuditRecord): string | null {
-  return typeof audit.details.databaseId === "string"
-    ? audit.details.databaseId
+  const { databaseId, instanceId } = audit.details
+  if (typeof databaseId === "string") return databaseId
+  return typeof instanceId === "string"
+    ? databaseIdFromFileRoot(instanceId)
     : null
 }
 
@@ -267,6 +275,9 @@ export function scopeAllowsAudit(
   const instanceId = auditInstanceId(audit)
   return (
     instanceId !== null &&
+    // App and Relay file roots also occupy instanceId on transfers.
+    // Keep the root for display, but never grant access through it.
+    isServerFileRoot(instanceId) &&
     (scope.allInstances || scope.instanceIds.has(instanceId))
   )
 }
@@ -349,6 +360,8 @@ export function activityTypeForAudit(audit: RelayAuditRecord): ActivityType {
   }
   if (
     operation?.startsWith("instance.") ||
+    operation === "database.dump.import" ||
+    operation === "database.dump.export" ||
     audit.event.startsWith("instance.")
   ) {
     return "server"
@@ -376,6 +389,18 @@ export function activityTypeForAudit(audit: RelayAuditRecord): ActivityType {
 export function activityLabelForAudit(audit: RelayAuditRecord): string {
   const operation = auditOperation(audit)
   if (audit.event === "browser.console.write") return "Sent a console command"
+  // Uploading the dump can succeed even if the later import is refused.
+  if (audit.event === "browser.file.upload" && auditDatabaseId(audit)) {
+    return "Uploaded a database dump for import"
+  }
+  if (audit.event === "browser.file.download" && auditDatabaseId(audit)) {
+    if (audit.details.method === "HEAD") return "Inspected a database dump"
+    return audit.details.outcome === "aborted"
+      ? "Database dump download interrupted"
+      : "Downloaded a database dump"
+  }
+  if (operation === "database.dump.import") return "Imported a database dump"
+  if (operation === "database.dump.export") return "Exported a database dump"
   if (audit.event === "browser.file.upload") return "Uploaded a file"
   if (audit.event === "browser.file.download") return "Downloaded a file"
   if (audit.event === "browser.backup.download") return "Downloaded a backup"
@@ -518,11 +543,16 @@ export function activityPermissionForAudit(
   if (audit.event === "browser.console.write") {
     return "instance.console.write"
   }
-  if (audit.event === "browser.file.upload") {
-    return "instance.files.upload"
-  }
-  if (audit.event === "browser.file.download") {
-    return "instance.files.download"
+  if (
+    audit.event === "browser.file.upload" ||
+    audit.event === "browser.file.download"
+  ) {
+    const { instanceId } = audit.details
+    const direction =
+      audit.event === "browser.file.upload" ? "upload" : "download"
+    return typeof instanceId === "string"
+      ? fileTransferAction(instanceId, direction)
+      : `instance.files.${direction}`
   }
   if (audit.event === "peer.transfer.download") {
     return "instance.files.download"
@@ -535,6 +565,12 @@ export function activityPermissionForAudit(
   if (audit.event === "relay.renamed") return "relay.rename"
 
   const operation = auditOperation(audit)
+  if (
+    operation === "database.dump.import" ||
+    operation === "database.dump.export"
+  ) {
+    return operation
+  }
   if (
     operation === "transfer.source.prepare" ||
     operation === "transfer.source.discard"

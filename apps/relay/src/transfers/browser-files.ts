@@ -102,7 +102,6 @@ interface BrowserFileAuthentication {
   readonly capabilityId: string
   readonly clientId: string
   readonly instanceId: string
-  readonly subject: string
 }
 
 interface FileRootSource {
@@ -307,7 +306,6 @@ export function browserFileTransfers(
         capabilityId: parsed.payload.capabilityId,
         clientId: client.id,
         instanceId: parsed.payload.instanceId,
-        subject: parsed.payload.subject,
       } satisfies BrowserFileAuthentication
     }
   )
@@ -327,7 +325,10 @@ export function browserFileTransfers(
           method,
           outcome,
           permission: browserFileAction(method, authentication.instanceId),
-          ...relayAuditSubject(authentication.subject),
+          ...relayAuditSubject(
+            authentication.authority.subject,
+            authentication.authority.loginSessionId
+          ),
         },
         event:
           method === "PUT" ? "browser.file.upload" : "browser.file.download",

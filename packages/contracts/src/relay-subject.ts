@@ -9,6 +9,19 @@ const cliSubjectPattern = /^cli\/([^/]+)\/([0-9A-Za-z_-]{1,64})$/u
 // A credential's ID is a UUID as Hearth issues it (`randomUUID`), and nothing
 // that only looks like one.
 const credentialIdSchema = z.uuid()
+const cliSessionPrefix = "cli:"
+
+// A file capability keeps the user as its subject for revocation and
+// per-user limits. Its signed login session identifies the CLI credential.
+export function cliLoginSessionId(credentialId: string): string {
+  return `${cliSessionPrefix}${credentialId}`
+}
+
+function sessionCredentialId(session: string | undefined): string | null {
+  if (!session?.startsWith(cliSessionPrefix)) return null
+  const id = session.slice(cliSessionPrefix.length)
+  return credentialIdSchema.safeParse(id).success ? id : null
+}
 
 /** The subject for a person, or for a CLI credential acting for them. */
 export function relaySubject(caller: {
@@ -38,7 +51,10 @@ export function parseCliRelaySubject(
  * writes from a subject spreads this into its details, so Hearth's activity
  * finds the person whichever way the request came.
  */
-export function relayAuditSubject(subject: string):
+export function relayAuditSubject(
+  subject: string,
+  loginSessionId?: string
+):
   | { readonly subject: string }
   | {
       readonly cliCredentialId: string
@@ -46,7 +62,12 @@ export function relayAuditSubject(subject: string):
       readonly subject: string
     } {
   const cli = parseCliRelaySubject(subject)
-  return cli
-    ? { cliCredentialId: cli.credentialId, source: "cli", subject: cli.userId }
+  const credentialId = cli?.credentialId ?? sessionCredentialId(loginSessionId)
+  return credentialId
+    ? {
+        cliCredentialId: credentialId,
+        source: "cli",
+        subject: cli?.userId ?? subject,
+      }
     : { subject }
 }

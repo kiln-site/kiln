@@ -191,9 +191,11 @@ one file's bytes, with their count in `x-kiln-size`. Hearth fetches it as a
 browser's download is fetched (`server/cli-file-transfer.server.ts`): under
 a file capability issued for the CLI's credential, signed with a key made
 for that one request, through the pass-through that reaches any Relay
-Hearth can. So it takes the permission a browser's download takes, ends
-when that credential or the person's access is revoked, and the Relay
-audits it as theirs; the CLI never reaches the Relay itself. A Relay
+Hearth can. The CLI never reaches the Relay itself. The download takes
+the same permission as a browser download and ends when that credential
+or the person's access is revoked. The capability's subject stays the user
+ID. The Relay identifies CLI transfers by the signed login session
+(`cli:<credential>`) for its audit. A Relay
 Hearth can't reach answers `relay_unavailable` (503), which a retry may
 mend, and a download that ends short of its size fails rather than
 replacing the local file.
@@ -358,7 +360,9 @@ check Hearth's dialog runs (`databaseDumpRefusal` in
 dump for any other engine in its own words. A failure of the database's
 client is the Relay's own, answered without its text. An import refused
 before it runs, as while something else holds the database, leaves its
-upload in the dump folder, as a page's does.
+upload in the dump folder, as a page's does. Activity shows the upload
+and the successful import separately, both on the database. An upload
+alone does not establish that an import ran.
 
 A hostname and a path, in a request to add one or naming one to change,
 remove or star, are taken as a web route's are saved: both trimmed, the hostname

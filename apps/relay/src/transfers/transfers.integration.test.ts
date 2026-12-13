@@ -19,6 +19,7 @@ vi.mock("node:fs/promises", async (importOriginal) =>
 )
 
 import {
+  cliLoginSessionId,
   relayBrowserRequestProofTranscript,
   type RelayBrowserCapability,
 } from "@workspace/contracts"
@@ -55,6 +56,63 @@ afterEach(async () => {
 const itOnLinux = it.runIf(process.platform === "linux")
 
 describe("browser file transfers", () => {
+  itOnLinux(
+    "recognizes CLI uploads and downloads by their signed session and keeps the user",
+    async () => {
+      const relay = await startRelay()
+      const credentialId = randomUUID()
+      const session = cliLoginSessionId(credentialId)
+      const path = "server.properties"
+      const upload = await relay.signedRequest({
+        loginSessionId: session,
+        method: "PUT",
+        path,
+      })
+      expect(
+        (await send(relay.port, { ...upload, body: "motd=test" })).status
+      ).toBe(200)
+      for (const loginSessionId of [session, "login-1", "cli:not-a-uuid"]) {
+        const download = await relay.signedRequest({
+          loginSessionId,
+          method: "GET",
+          path,
+        })
+        expect((await send(relay.port, download)).status).toBe(200)
+      }
+
+      await vi.waitFor(async () => {
+        const records = await relay.audits()
+        const actors = (event: string) =>
+          records
+            .filter((record) => record.event === event)
+            .map(({ details: { subject, source, cliCredentialId } }) => ({
+              subject,
+              source,
+              cliCredentialId,
+            }))
+        const cli = {
+          subject: "user-1",
+          source: "cli",
+          cliCredentialId: credentialId,
+        }
+        const web = {
+          subject: "user-1",
+          source: undefined,
+          cliCredentialId: undefined,
+        }
+        expect(actors("browser.file.upload")).toEqual([cli])
+        const downloads = actors("browser.file.download")
+        expect(downloads.filter((actor) => actor.source === "cli")).toEqual([
+          cli,
+        ])
+        expect(downloads.filter((actor) => actor.source !== "cli")).toEqual([
+          web,
+          web,
+        ])
+      })
+    }
+  )
+
   it("refuses a capability issued for a different file", async () => {
     const relay = await startRelay()
     const request = await relay.signedRequest({
@@ -491,6 +549,7 @@ async function startRelay(
     signedRequest: async (input: {
       action?: string
       capabilityPath?: string
+      loginSessionId?: string
       method: "GET" | "HEAD" | "PUT"
       operation?: "file" | "preview"
       path: string
@@ -522,7 +581,7 @@ async function startRelay(
         keyThumbprint: createHash("sha256")
           .update(JSON.stringify(publicKeyJwk))
           .digest("base64url"),
-        loginSessionId: "login-1",
+        loginSessionId: input.loginSessionId ?? "login-1",
         operation: input.operation ?? "file",
         origin,
         path: input.capabilityPath ?? input.path,
