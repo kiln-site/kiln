@@ -180,6 +180,7 @@ isn't saved and list the saved ones until you choose one with
 ```sh
 kiln relays list
 kiln relay info <relay-id>
+kiln relay update <relay-id> --hostname relay.example.com
 kiln activity list --limit 200
 kiln list
 kiln list --kind app
@@ -272,6 +273,13 @@ kind checked. A kind without a verb, such as a tunnel's limits, is refused by
 Hearth with its reason. Files are a game server's and an App's; a database
 has none to browse. Ports are a game server's and an App's. A game server's
 Brick and startup and its console are a game server's alone.
+
+`kiln relay info` shows where Hearth connects, the host the Relay advertises
+for SFTP and the target Kiln uses for managed web DNS. These can differ on
+purpose. After an IP change, `kiln relay update --hostname` changes where
+Hearth connects. If the DNS target is stale, check `KILN_RELAY_GAME_HOST`
+and `KILN_RELAY_HOST` on the Relay. Once it reports the right target, use
+**Sync DNS records** on Hearth's Domains page.
 
 `kiln servers create`, `kiln apps create` and `kiln databases create` make
 an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you

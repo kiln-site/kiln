@@ -114,6 +114,15 @@ const CliRelayAddress = Schema.Struct({
 export const CliRelayInfo = Schema.Struct({
   relay: CliRelay,
   address: CliRelayAddress,
+  // The Relay's own advertised host, when it has reported one.
+  advertisedHost: Schema.NullOr(Schema.String),
+  // Where managed web records should point, not a lookup of existing records.
+  webDnsTarget: Schema.NullOr(
+    Schema.Struct({
+      host: Schema.String,
+      source: Schema.Literals(["relay", "instance", "connection"]),
+    })
+  ),
   // Null while Hearth has no live connection to it.
   node: Schema.NullOr(
     Schema.Struct({

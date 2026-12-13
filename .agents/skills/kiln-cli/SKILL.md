@@ -290,8 +290,24 @@ kiln relay info <relay-id> --instances
 ```
 
 The account must have Relay-level read access. An instance-only grant does not
-grant access to node metadata. `Address` is the hostname and port Hearth
-reaches the Relay at.
+grant access to node metadata. Compare these values after a change of public IP.
+
+- **Hearth connection** (`address`) is the hostname and port Hearth dials.
+- **Advertised host** (`advertisedHost`) is the host the Relay advertises for
+  SFTP, or null in JSON while it hasn't reported one.
+- **Managed web DNS target** (`webDnsTarget`) is where Kiln intends to point
+  managed web records. Its `host` comes from the Relay's public host
+  (`source: "relay"`), then a game server's public host (`"instance"`), then
+  Hearth's connection hostname (`"connection"`). A paused Relay has a null
+  target. This command doesn't look up records at the DNS provider.
+
+The addresses may differ, for example when Hearth connects over a private
+network. `relay update --hostname` only changes where Hearth connects. If
+the DNS target is stale, check `KILN_RELAY_GAME_HOST` on the Relay. By
+default a standalone Relay uses its advertised host (`KILN_RELAY_HOST` or
+the host inferred at startup). A Relay hosting Kiln defaults to the host
+in Hearth's URL. After correcting the settings, check `relay info` again
+once the Relay reconnects, then use **Sync DNS records** on Hearth's Domains page.
 
 Besides live usage, it shows the node's capacity for limits:
 

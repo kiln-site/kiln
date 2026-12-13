@@ -72,7 +72,11 @@ const info = Command.make(
       return answer(found, (value) => describe(value, instances))
     })
   )
-).pipe(Command.withDescription("Show a Relay and its node's capacity"))
+).pipe(
+  Command.withDescription(
+    "Show a Relay's connection, advertised host, web DNS target and node capacity"
+  )
+)
 
 // As the Files page's Mount host files button: the Relay restarts with its
 // host's filesystem mounted, and puts itself back if that fails.
@@ -106,8 +110,21 @@ function hostPort({ hostname, port }: { hostname: string; port: number }) {
   return `${hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname}:${port}`
 }
 
+const dnsSources = {
+  relay: "Relay public host",
+  instance: "game server fallback",
+  connection: "Hearth connection fallback",
+}
+
 function describe(
-  { address, capacity, node, relay }: CliRelayInfo,
+  {
+    address,
+    advertisedHost,
+    capacity,
+    node,
+    relay,
+    webDnsTarget,
+  }: CliRelayInfo,
   instances: boolean
 ): string {
   return (
@@ -117,7 +134,11 @@ function describe(
       `Status: ${relay.status}`,
       `Version: ${relay.version ?? "unknown"}`,
       `Platform: ${platformOf(relay) || "unknown"}`,
-      `Address: ${hostPort(address)}`,
+      `Hearth connection: ${hostPort(address)}`,
+      `Advertised host (SFTP): ${advertisedHost ?? "unknown"}`,
+      webDnsTarget
+        ? `Managed web DNS target: ${webDnsTarget.host} (${dnsSources[webDnsTarget.source]})`
+        : "Managed web DNS target: unavailable",
       ...(node
         ? [
             `Can provision servers: ${node.canProvisionServers ? "yes" : "no"}`,
@@ -149,7 +170,7 @@ const update = Command.make(
     ),
     hostname: Flag.String("hostname").pipe(
       Flag.withDescription(
-        "The hostname or IP address Hearth reaches it at, as after a new public IP"
+        "The hostname or IP address Hearth connects to. The Relay sets its own advertised host."
       ),
       Flag.filter(
         (value) => !/[/\s]/u.test(value),
@@ -203,9 +224,8 @@ const update = Command.make(
 
 function describeUpdate({ address, before, relay }: CliRelayUpdated): string {
   const renamed = before.name !== relay.name
-  const moved =
-    before.address.hostname !== address.hostname ||
-    before.address.port !== address.port
+  const hostnameChanged = before.address.hostname !== address.hostname
+  const moved = hostnameChanged || before.address.port !== address.port
   if (!renamed && !moved) {
     return line(`Relay ${relay.id} already has that name and address.`)
   }
@@ -213,12 +233,16 @@ function describeUpdate({ address, before, relay }: CliRelayUpdated): string {
     `Updated Relay ${relay.id}:`,
     ...(renamed ? [`  Name: ${before.name} -> ${relay.name}`] : []),
     ...(moved
-      ? [`  Address: ${hostPort(before.address)} -> ${hostPort(address)}`]
+      ? [
+          `  Hearth connection: ${hostPort(before.address)} -> ${hostPort(address)}`,
+        ]
       : []),
     // Its status may be its own connection to Hearth, which says nothing
     // of the new address.
-    ...(moved
-      ? [`Hearth reaches it at ${hostPort(address)} from now on.`]
+    ...(hostnameChanged
+      ? [
+          `The Relay still sets its own advertised host. Check its web DNS target with \`kiln relay info ${relay.id}\`.`,
+        ]
       : []),
     `Status: ${relay.status}`,
   ])
