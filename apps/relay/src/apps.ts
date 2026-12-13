@@ -285,7 +285,6 @@ interface AppContainer extends RelayAppContainer {
   health: string | null
   // The digest an image app deployed, from its label.
   imageDigest: string | null
-  imageId: string | null
   networkMode: string | null
   oomKilled: boolean
   // Exited since it started, and Docker restarted it or is about to.
@@ -3086,6 +3085,8 @@ export class AppDriver {
           exposedPorts: container.exposedPorts,
           id: container.id,
           image: container.image,
+          imageId: container.imageId,
+          imageReference: container.imageReference,
           labels: container.labels,
           limits: container.limits,
           mounts: container.mounts,
@@ -3184,6 +3185,7 @@ export class AppDriver {
         image: labels[IMAGE_LABEL] ?? container.Config.Image,
         imageDigest: labels[IMAGE_DIGEST_LABEL] ?? null,
         imageId: container.Image ?? null,
+        imageReference: container.Config.Image,
         labels: Object.fromEntries(
           Object.entries(labels).flatMap(([key, value]) =>
             value === undefined ? [] : [[key, value]]

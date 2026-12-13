@@ -137,6 +137,24 @@ Relay can't give in time, as an App's volumes or its domains, is null
 rather than holding up the rest. `?details=skip` leaves those parts out,
 for a caller that only checks its kind.
 
+For an App, `/instances/:id` and `/instances/:id/config` both return
+`deployed` with `app.read`. Hearth matches the ID the Relay assigned the
+successful deployment to the deployment label on each container. While a
+newer attempt runs or after it fails, Hearth checks its last successful
+record on that Relay. Stopped containers still identify their deployment.
+A missing match, an unavailable Relay or `?details=skip` on info leaves
+`deployed` null.
+
+- `deployed.commitSha` is the full Git commit, null for a build without one.
+- `deployed.images` has one entry per matching container, with its `service`,
+  `running` flag, Docker image reference (`image`) and local `imageId`.
+  `imageDigest` is the registry manifest digest when Docker created the
+  container from a pinned reference. A tag alone or a local Dockerfile
+  build leaves it null.
+- `deployment` on instance info describes the Relay's latest attempt,
+  including its own `commitSha`. The top-level `source` and the configuration's
+  `image` are saved settings for the next deployment.
+
 A watch (`/instances/:id/watch`) streams an instance's status as NDJSON:
 what it is now, then each change, and the same again at least every 20
 seconds so a stalled stream can be told from a quiet one. A game server's

@@ -195,6 +195,7 @@ function describe(info: CliInstanceInfo & { panelUrl: string }): string {
         `State: ${info.state ?? "unknown"}`,
         `Created: ${info.createdAt}`,
         ...deploymentLines(info),
+        ...deployedLines(info.deployed),
         ...(info.containers
           ? [
               `Containers: ${info.containers.running} of ${info.containers.total} running`,
@@ -272,22 +273,40 @@ type AppInfo = Extract<CliInstanceInfo, { kind: "app" }>
 
 // Includes one Hearth started or queued that its Relay doesn't report yet.
 function deploymentLines({
+  deployed,
   deployment,
   pendingDeployment,
 }: AppInfo): Array<string> {
-  const reported =
-    pendingDeployment?.started && deployment?.state !== "running"
-      ? "starting"
-      : deployment
-        ? `${deployment.state}, started ${deployment.startedAt}${
-            deployment.finishedAt ? `, finished ${deployment.finishedAt}` : ""
-          }`
-        : null
+  const starting = pendingDeployment?.started && deployment?.state !== "running"
+  const reported = starting
+    ? "starting"
+    : deployment
+      ? `${deployment.state}, started ${deployment.startedAt}${
+          deployment.finishedAt ? `, finished ${deployment.finishedAt}` : ""
+        }`
+      : null
+  const attempted = starting ? null : deployment?.commitSha
   return [
     ...(reported ? [`Deployment: ${reported}`] : []),
+    ...(attempted && attempted !== deployed?.commitSha
+      ? [`Latest attempt commit: ${attempted}`]
+      : []),
     ...(pendingDeployment?.queued
       ? [reported ? "Next deployment: queued" : "Deployment: queued"]
       : []),
+  ]
+}
+
+/** The revision and images confirmed on the Relay, shared with app config. */
+export function deployedLines(deployed: AppInfo["deployed"]): Array<string> {
+  if (!deployed) return ["Deployed revision and images: unknown"]
+  return [
+    ...(deployed.commitSha ? [`Deployed commit: ${deployed.commitSha}`] : []),
+    ...deployed.images.flatMap((container) => [
+      `Deployed image (${container.service}${container.running ? "" : ", stopped"}): ${container.image ?? "unknown"}`,
+      `  Image ID: ${container.imageId ?? "unknown"}`,
+      `  Registry digest: ${container.imageDigest ?? "unknown"}`,
+    ]),
   ]
 }
 
@@ -296,7 +315,7 @@ export function sourceLines(
   source: NonNullable<AppInfo["source"]>
 ): Array<string> {
   return [
-    `Source: ${source.repository}, branch ${source.branch}`,
+    `Configured source: ${source.repository}, branch ${source.branch}`,
     `Builds: ${source.build === "compose" ? "Compose file" : "Dockerfile"} at ${source.path}`,
     `Deploy on push: ${source.autoDeploy ? "on" : "off"}`,
   ]

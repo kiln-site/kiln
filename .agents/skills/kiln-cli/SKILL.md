@@ -487,6 +487,18 @@ branch, the file it builds and whether each push deploys), a database (its
 engine, limits and its data volume's size once its Relay has measured it),
 a tunnel (its domains and gateways), or a gateway.
 
+For an App, use `kiln info <id> --json` or `kiln app config <id> --json`
+to check what deployed. Read `deployed.commitSha` for the full Git revision
+and `deployed.images[]` for each container's service, image reference
+(`image`), Docker image ID (`imageId`), registry digest (`imageDigest`) and
+`running` flag. A local Dockerfile build can have an image ID and no
+registry digest. A missing value is null. If `deployed` is null, Kiln
+couldn't confirm a deployment against the Relay's containers.
+
+The `deployment` in `info` describes the Relay's latest attempt. Its
+`commitSha` can differ from the deployed commit after a failure or during a
+rollout. The saved branch and image can also change before a deploy.
+
 Every kind shows its page in Hearth as `Panel: <url>`, and `--json` answers
 it as `panelUrl`: the profile's Hearth URL with `/server/<id>`, `/app/<id>`,
 `/db/<id>` or `/tunnel/<id>` (a gateway's tunnel). Hearth also opens any
@@ -876,13 +888,14 @@ kiln app config <app-id> --command "node server.js" --health-check "wget -qO- lo
 kiln app config <app-id> --no-command --no-health-check
 ```
 
-With no flags it shows what the App runs (an image, a Compose file, a
-Dockerfile or a repository, with the repository's branch, the file it builds
-and whether each push deploys; `--json` answers that as `source`), its
-image, start command, health check and
-published ports, how many characters its saved Compose file and Dockerfile
-hold (never their text), and the Brick or Kiln file it follows. Never its
-environment or the files it mounts.
+With no flags it shows the deployed revision and images (see Inspect an
+instance) alongside the saved configuration. This includes what the App
+will deploy (an image, a Compose file, a Dockerfile or a repository). For
+a repository, `source` in `--json` gives its branch, the file it builds
+and whether each push deploys. The command also shows the saved image,
+start command, health check and published ports, the lengths of saved
+Compose files and Dockerfiles, and the Brick or Kiln file it follows.
+It omits file contents, environment variables and mounts.
 
 - `--image`, `--compose <file|->` and `--dockerfile <file|->` each make
   the App run that, keeping the others saved; one at a time. A file is at

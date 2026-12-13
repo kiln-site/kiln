@@ -311,8 +311,14 @@ describe("an App whose configuration gives a health check", () => {
 
   it("keeps the running container when the new one fails it", async () => {
     const harness = await createdApp()
-    await deploy(harness, {})
+    await deploy(harness, {
+      sourceType: "dockerfile",
+      dockerfile: "FROM nginx:alpine",
+    })
     const [running] = appContainers()
+    const built = await Effect.runPromise(
+      new DockerEngine(harness.config.dockerSocket).inspectImage(running!.image)
+    )
     // Whatever checks this image finds it unhealthy.
     fakeDocker.unhealthyImages.add("nginx:alpine")
 
@@ -320,6 +326,10 @@ describe("an App whose configuration gives a health check", () => {
 
     expect(failed.deployment).toMatchObject({ state: "failed" })
     expect(failed.deployment?.error).toContain("health check")
+    expect(failed.containers[0]).toMatchObject({
+      imageReference: running!.image,
+      imageId: built.Id,
+    })
     expect(appContainers().map((container) => container.id)).toEqual([
       running!.id,
     ])
