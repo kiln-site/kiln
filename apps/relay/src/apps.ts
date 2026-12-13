@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import { createReadStream } from "node:fs"
 import {
   lstat,
   mkdir,
@@ -9,6 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { text as readText } from "node:stream/consumers"
 
 import type {
   AppConfig,
@@ -70,6 +72,7 @@ import {
   type DockerConsoleSession,
 } from "./docker.js"
 import type { DockerCleanup } from "./docker-cleanup.js"
+import { dockerfileProgress } from "./dockerfile-progress.js"
 import {
   createContainer,
   ramInBytes,
@@ -1670,6 +1673,7 @@ export class AppDriver {
   ) {
     const tag = `kiln-app-${physicalKey(input.appId)}:${deployment.id}`
     let dockerfile = this.#dockerfilePath(input.appId)
+    let source = input.config.dockerfile
     let context = this.#appDirectory(input.appId)
     if (checkout && input.github) {
       const found = await checkoutFile(checkout, input.github.path)
@@ -1678,6 +1682,9 @@ export class AppDriver {
       }
       dockerfile = found
       context = checkout
+      // Bound the text used for stage names even if the selected file
+      // is huge. Buildx still reads the whole file itself.
+      source = await readText(createReadStream(found, { end: 256 * 1024 - 1 }))
     } else {
       await mkdir(join(this.#config.dataDirectory, "app-builds"), {
         recursive: true,
@@ -1690,9 +1697,8 @@ export class AppDriver {
       deployment,
       `Building ${tag}${input.noCache ? " without the cache" : ""}`
     )
-    await this.#stream(
-      input.appId,
-      deployment,
+    const progress = dockerfileProgress(source)
+    await commandLines(
       BUILDX,
       [
         "build",
@@ -1706,9 +1712,11 @@ export class AppDriver {
         dockerfile,
         context,
       ],
+      (line) => this.#logOutput(input.appId, deployment, progress(line)),
       // Docker's own builder, which loads the image into Docker.
       {
         env: { ...process.env, BUILDX_BUILDER: "default" },
+        signal: deployment.abort.signal,
         timeout: BUILD_TIMEOUT_MS,
       }
     )
