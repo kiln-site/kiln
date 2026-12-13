@@ -1,4 +1,5 @@
 import {
+  relaySubject,
   relayControlDeadlineMs,
   relayInstanceWebRoutesCheckSchema,
   relayInstanceWebRouteStateSchema,
@@ -57,6 +58,7 @@ export interface MigrationSide {
 
 /** A migration as a kind is told of it. */
 export interface Migration {
+  readonly credentialId?: string | undefined
   /** Where a backup first goes, settled when it was asked for. */
   readonly backupStorageIds: ReadonlyArray<string | null>
   /** The key the copy is made under, however often it's asked. */
@@ -613,7 +615,7 @@ export const copyWebRoutes = Effect.fnUntraced(function* (
     copy: yield* webRoutes(
       destination,
       "instance.network.routes.write",
-      actor.id,
+      relaySubject({ user: actor, credentialId: migration.credentialId }),
       {
         holdCertificates: [...new Set(old.flatMap(routeHostnames))].filter(
           (name) => !unmade.has(name)
@@ -691,11 +693,16 @@ export function moveWebRoutes(
       if (chosen) {
         yield* setPrimaryAddressEffect(to, { kind: "route", ref: chosen.id })
       }
-      yield* webRoutes(source, "instance.network.routes.write", actor.id, {
-        id: from.id,
-        kind,
-        routes: [],
-      })
+      yield* webRoutes(
+        source,
+        "instance.network.routes.write",
+        relaySubject({ user: actor, credentialId: migration.credentialId }),
+        {
+          id: from.id,
+          kind,
+          routes: [],
+        }
+      )
     }
     // A name in a tunnel stays the old one's: it isn't handed over.
     if (primary?.kind === "route") yield* forgetPrimaryAddressEffect(from)

@@ -21,7 +21,7 @@ import { group, groups } from "./commands/groups.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
 import { mounts } from "./commands/mounts.js"
-import { move } from "./commands/move.js"
+import { move, moves } from "./commands/move.js"
 import { ports } from "./commands/ports.js"
 import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
@@ -117,6 +117,7 @@ export const kiln = Command.make("kiln").pipe(
         rename(),
         limits(),
         move(),
+        moves,
         remove(),
         logs(),
         consoleCommand(),

@@ -267,8 +267,12 @@ its ID as soon as it's answered: the start records the move before its
 workflow does. The move's progress
 and end are read by its ID (`GET /migrations/:migrationId`), as the
 progress toast reads them: only the caller's own, and another's is not
-found. Run for a credential, a move is recorded as its person's, as from the
-page: a migration keeps who asked, not through what.
+found. `POST /migrations/:migrationId/cancel` requests cancellation of
+the caller's move with a writable credential. Check the final state before
+restarting either side. The `resource.migration.request` audit records the
+CLI credential. The durable workflow keeps the user ID for permissions and
+the credential ID for attribution. Background work such as deployment
+continues under its existing identity.
 
 An instance's domains (`/instances/:id/domains`) are a game server's, an
 App's and a database's, read, added, changed, removed and starred one at a

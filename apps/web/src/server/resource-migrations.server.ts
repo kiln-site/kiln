@@ -10,7 +10,8 @@ import {
   ResourceNotFoundError,
   StateConflictError,
 } from "@/effect/errors"
-import { recoverPromise } from "@/effect/promise"
+import { promiseEffect, recoverPromise } from "@/effect/promise"
+import { operation, signedIn } from "@/operations/operation"
 import { runAppEffect } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { requireBackupStorageSelection } from "@/lib/backup-storage-selection.server"
@@ -162,7 +163,8 @@ export async function previewResourceMigrationHandler(
     user,
     data
   )
-  if (description.unbuildable) throw new Error(description.unbuildable)
+  if (description.unbuildable)
+    throw new StateConflictError({ message: description.unbuildable })
   const relays = (await listPersistedRelays()).filter((item) => item.enabled)
   // Asked once: the same for every Relay it could go to.
   const creates = destinationPermissions(kind, {
@@ -285,7 +287,8 @@ export async function previewResourceMigrationHandler(
 
 export async function startResourceMigrationHandler(
   user: AuthenticatedUser,
-  data: z.infer<typeof startResourceMigrationInputSchema>
+  data: z.infer<typeof startResourceMigrationInputSchema>,
+  credentialId?: string | null
 ): Promise<{ id: string }> {
   const { description, kind, relay } = await authorizeSource(user, data)
   if (description.provisioning) {
@@ -416,6 +419,7 @@ export async function startResourceMigrationHandler(
     "resourceMigrations.start",
     startResourceMigrationEffect({
       actor: user,
+      ...(credentialId ? { credentialId } : {}),
       backupStorageIds,
       destinationName: data.name,
       destinationRelayId: destination.id,
@@ -435,14 +439,35 @@ export async function startResourceMigrationHandler(
  * Refuses what the dialog wouldn't start. Answers the move's ID, whether
  * its copy starts empty, and what the dialog would have said to know first.
  */
-export async function startResourceMoveHandler(
+type MoveInput = z.infer<typeof resourceReferenceSchema> & {
+  readonly destinationRelayId: string
+  readonly writersStopped: boolean
+  readonly allowEmpty: boolean
+  readonly name?: string | undefined
+}
+
+// Record who requested the move separately from the durable workflow,
+// which acquires the resource lanes and rechecks permissions on admission.
+export const requestMove = operation<MoveInput>()({
+  name: "resource.migration.request",
+  doing: "Requesting a move",
+  authorize: ({ user }) => signedIn(user),
+  locks: () => [],
+  run: ({ actor, context: person, input }) =>
+    promiseEffect(() =>
+      startResourceMoveHandler(person, input, actor.credentialId)
+    ),
+  audit: ({ input }) => ({
+    id: input.id,
+    kind: input.kind,
+    relayId: input.relayId,
+  }),
+})
+
+async function startResourceMoveHandler(
   user: AuthenticatedUser,
-  data: z.infer<typeof resourceReferenceSchema> & {
-    readonly destinationRelayId: string
-    readonly writersStopped: boolean
-    readonly allowEmpty: boolean
-    readonly name?: string | undefined
-  }
+  data: MoveInput,
+  credentialId: string | null
 ): Promise<{ id: string; emptyCopy: boolean; notes: Array<string> }> {
   if (data.kind === "database" && !data.writersStopped) {
     throw new InvalidRequestError({
@@ -488,7 +513,8 @@ export async function startResourceMoveHandler(
       message: `${source.relayName} couldn't say which domains ${source.name} has. Try again`,
     })
   }
-  const name = data.name ?? source.name.slice(0, offers.nameLimit)
+  const name = data.name?.trim() ?? source.name.slice(0, offers.nameLimit)
+  if (!name) throw new InvalidRequestError({ message: "Give the copy a name" })
   if (name.length > offers.nameLimit) {
     throw new InvalidRequestError({
       message: `${nounLabel(noun)} names are at most ${offers.nameLimit} characters`,
@@ -507,24 +533,28 @@ export async function startResourceMoveHandler(
     allowed.linkBackups &&
     preview.backups.anywhere > 0
   const deployCopy = offers.deploy && source.deploys
-  const { id } = await startResourceMigrationHandler(user, {
-    ...reference,
-    destinationRelayId: destination.id,
-    mode: "migrate",
-    name,
-    options: {
-      backup: null,
-      copyAccess,
-      deleteSource: null,
-      deployCopy,
-      keepActivity: offers.activity,
-      limits: null,
-      linkBackups,
-      moveDomain: moveNames && gameNames.length > 0,
-      moveWebRoutes: moveNames && webNames.length > 0,
-      stopSource: true,
+  const { id } = await startResourceMigrationHandler(
+    user,
+    {
+      ...reference,
+      destinationRelayId: destination.id,
+      mode: "migrate",
+      name,
+      options: {
+        backup: null,
+        copyAccess,
+        deleteSource: null,
+        deployCopy,
+        keepActivity: offers.activity,
+        limits: null,
+        linkBackups,
+        moveDomain: moveNames && gameNames.length > 0,
+        moveWebRoutes: moveNames && webNames.length > 0,
+        stopSource: true,
+      },
     },
-  })
+    credentialId
+  )
   // What the dialog says to know first, and what it can't carry.
   const manual = new Set(preview.manualDns)
   const staying = destination.schedulesStaying

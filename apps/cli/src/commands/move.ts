@@ -1,6 +1,10 @@
-import { CliMigration, type CliMoveStarted } from "@workspace/contracts"
+import {
+  CliMigrationId,
+  CliMigration,
+  type CliMoveStarted,
+} from "@workspace/contracts"
 import { Duration, Effect, Option, Schema } from "effect"
-import { Command, Flag } from "effect/cli"
+import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { durationFlag } from "../durations.js"
@@ -129,7 +133,7 @@ function startedLines(move: CliMoveStarted) {
   const { destination, source } = move
   return lines([
     `Moving ${source.name} to ${destination.relay.name} in the background. Its new ID will be ${destination.id}.`,
-    "Hearth notifies you how it ends.",
+    "Follow it with kiln moves info " + move.id + ".",
     ...move.notes.map((note) => `Note: ${note}`),
   ])
 }
@@ -220,12 +224,18 @@ export const move = (kind?: InstanceKind) =>
             })
             .pipe(Effect.provideService(RequestTimeout, longRequest))
           if (noWait) return answer(started, startedLines)
-          // What the dialog would say first, such as to stop what writes to a
-          // database, is said before the move goes on, not once it's done.
-          if (!(yield* Json) && started.notes.length > 0) {
+          // Leave both IDs behind if the caller interrupts the wait.
+          if (!(yield* Json)) {
             yield* Effect.sync(() =>
               process.stderr.write(
-                lines(started.notes.map((note) => `Note: ${note}`))
+                lines([
+                  "Move " +
+                    started.id +
+                    " (destination " +
+                    started.destination.id +
+                    ")",
+                  ...started.notes.map((note) => `Note: ${note}`),
+                ])
               )
             )
           }
@@ -239,7 +249,7 @@ export const move = (kind?: InstanceKind) =>
               code: "timeout",
               exitCode: exitCodes.timeout,
               message: `Moving ${started.source.name} wasn't done within ${Duration.format(Option.getOrThrow(timeout))}.`,
-              hint: `It goes on in the background; its new ID will be ${started.destination.id}.`,
+              hint: `Check it with kiln moves info ${started.id}. Its new ID will be ${started.destination.id}.`,
             })
           }
           const move = {
@@ -258,9 +268,58 @@ export const move = (kind?: InstanceKind) =>
         `Move ${kind ? aNoun(kind) : "a game server, App or database"} to another Relay, as a copy with a new ID; waits until it ends.`,
         ...(kind === undefined || kind === "database"
           ? [
-              "Stop database writers through cutover and confirm with --writers-stopped. Redis and Valkey also require --allow-empty.",
+              "Stop database writers through cutover and confirm with --writers-stopped. Engines Kiln cannot dump also require --allow-empty.",
             ]
           : []),
       ].join(" ")
     )
   )
+
+const migrationId = Argument.String("migration-id").pipe(
+  Argument.filter(Schema.is(CliMigrationId), () => "the move ID")
+)
+const inspectMove = (command: "info" | "cancel") =>
+  Command.make(
+    command,
+    { migrationId },
+    asking(({ migrationId }) =>
+      Effect.gen(function* () {
+        const { api } = yield* Hearth
+        const value = yield* api.migrations[
+          command === "info" ? "status" : "cancel"
+        ]({ params: { migrationId } })
+        return answer(value, (migration) =>
+          lines([
+            "Move " +
+              migration.id +
+              " is " +
+              migration.state +
+              " (" +
+              migration.step +
+              ").",
+            "Source: " +
+              migration.source.id +
+              " on " +
+              migration.source.relay.name,
+            "Destination: " +
+              migration.destination.id +
+              " on " +
+              migration.destination.relay.name,
+            ...(migration.state === "failed" || migration.state === "cancelled"
+              ? [failureOf(migration).message, failureOf(migration).hint ?? ""]
+              : []),
+          ])
+        )
+      })
+    )
+  ).pipe(
+    Command.withDescription(
+      command === "info"
+        ? "Inspect a move you started"
+        : "Ask Hearth to cancel your move. Check both instances before recovery."
+    )
+  )
+export const moves = Command.make("moves").pipe(
+  Command.withDescription("Inspect or cancel your moves"),
+  Command.withSubcommands([inspectMove("info"), inspectMove("cancel")])
+)

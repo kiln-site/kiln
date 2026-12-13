@@ -25,6 +25,7 @@ import {
   insertRelay,
   insertRows,
   insertUser,
+  selectRows,
 } from "@/test/seed"
 
 // Before the imports above load Better Auth, which reads it.
@@ -237,6 +238,25 @@ describeMysql("importing a dump from the CLI", () => {
           })
           assert.strictEqual(result.status, 400, result.text)
           assert.strictEqual(result.body?._tag, "CliInvalid")
+          const audit = yield* selectRows<{
+            action: string
+            actor_credential_id: string
+            actor_kind: string
+            target_id: string
+          }>("audit_event").pipe(
+            Effect.map((rows) =>
+              rows.find((row) => row.action === "resource.migration.request")
+            ),
+            Effect.filterOrFail((row) => row !== undefined),
+            Effect.eventually
+          )
+          assert.strictEqual(audit.actor_kind, "cli")
+          assert.strictEqual(
+            audit.actor_credential_id,
+            tokens.importerCredentialId
+          )
+          assert.strictEqual(audit.target_id, databaseId)
+          assert.isEmpty(yield* selectRows("resource_migration"))
         })
     )
     it.effect(

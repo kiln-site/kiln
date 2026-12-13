@@ -622,6 +622,8 @@ kiln move <id> <relay-id> --name "web 2" # the copy's name there
 kiln database move <id> <relay-id> --writers-stopped
 kiln move <id> <relay-id> --no-wait      # starts it and returns
 kiln app move <id> <relay-id> --timeout 2h
+kiln moves info <migration-id>
+kiln moves cancel <migration-id>
 ```
 
 A database is copied while it runs, so **stop what writes to it before
@@ -639,6 +641,11 @@ otherwise it isn't, and a `Note:` says to deploy it (`kiln deploy <new-id>`)
 once its settings are checked, such as which database it connects to.
 The old one stays where it was, stopped, with its ID; delete it with
 `kiln delete` once the copy works. A move never deletes it.
+
+Use the migration ID shown at the start or in the JSON response to check
+progress or request cancellation. A cancellation request can arrive too
+late. Wait for the final state with `kiln moves info <migration-id>` and
+inspect both instances before restarting either one.
 
 For databases, stop all writers first and pass `--writers-stopped` to
 confirm. Kiln cannot freeze writes. Keep writers stopped through cutover.

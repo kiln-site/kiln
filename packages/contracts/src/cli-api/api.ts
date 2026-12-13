@@ -253,6 +253,10 @@ export class CliMigrationsApi extends HttpApiGroup.make("migrations").add(
     payload: CliMoveRequest,
     success: CliMoveStarted,
   }).middleware(CliChanges),
+  HttpApiEndpoint.post("cancel", "/migrations/:migrationId/cancel", {
+    params: { migrationId: CliMigrationId },
+    success: CliMigration,
+  }).middleware(CliChanges),
   HttpApiEndpoint.get("status", "/migrations/:migrationId", {
     params: { migrationId: CliMigrationId },
     success: CliMigration,

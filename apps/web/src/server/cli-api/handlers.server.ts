@@ -71,6 +71,7 @@ import {
 } from "@/operations/operation"
 import { listPersistedRelays } from "@/lib/relay-registry"
 import {
+  cancelMigration,
   findResourceMigrationEffect,
   type ResourceMigrationView,
 } from "@/lib/resource-migrations.server"
@@ -239,7 +240,7 @@ import {
   relayAddressDetails,
 } from "@/server/relay-snapshots.server"
 import { relayCapacityFor } from "@/server/relay-capacity.server"
-import { startResourceMoveHandler } from "@/server/resource-migrations.server"
+import { requestMove } from "@/server/resource-migrations.server"
 
 import { cliRefusal, refusals } from "./errors.server"
 import { cliPrincipal } from "./middleware.server"
@@ -822,7 +823,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
 // A move as the CLI follows it, its Relays named as they are now.
 const migrationAnswer = (move: ResourceMigrationView) =>
   Effect.gen(function* () {
-    if (move.kind === "volume") {
+    if (move.kind === "volume" || move.mode !== "migrate") {
       return yield* new CliNotFound({
         message: "Move not found.",
         retryable: false,
@@ -886,23 +887,33 @@ const migrations = HttpApiBuilder.group(CliApi, "migrations", (handlers) =>
           )
         }
         yield* refuseFailedCreation(target)
-        const user = yield* person
-        const started = yield* promiseEffect(() =>
-          startResourceMoveHandler(user, {
-            writersStopped: payload.writersStopped,
-            allowEmpty: payload.allowEmpty,
-            id: target.id,
-            kind: scopeType(kind),
-            relayId,
-            destinationRelayId: payload.relayId,
-            name: payload.name,
-          })
-        )
+        const started = yield* operationFor(requestMove, {
+          writersStopped: payload.writersStopped,
+          allowEmpty: payload.allowEmpty,
+          id: target.id,
+          kind: scopeType(kind),
+          relayId,
+          destinationRelayId: payload.relayId,
+          name: payload.name,
+        })
         return {
           ...(yield* migrationOf(started.id)),
           emptyCopy: started.emptyCopy,
           notes: started.notes,
         }
+      }).pipe(refusals)
+    )
+    .handle("cancel", ({ params }) =>
+      Effect.gen(function* () {
+        const move = yield* migrationOf(params.migrationId)
+        yield* operationFor(cancelMigration, { id: move.id }).pipe(
+          Effect.catchTag("ResourceMigrationError", (error) =>
+            Effect.fail(
+              new CliConflict({ message: error.message, retryable: false })
+            )
+          )
+        )
+        return yield* migrationOf(move.id)
       }).pipe(refusals)
     )
     .handle("status", ({ params }) =>

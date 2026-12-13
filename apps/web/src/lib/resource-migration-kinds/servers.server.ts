@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 
 import {
   DEFAULT_INSTANCE_DISK_LIMIT_BYTES,
+  relaySubject,
   relayCreateInstanceSchema,
   relaySnapshotSchema,
   type RelayInstance,
@@ -185,7 +186,10 @@ export const servers: MigratedKind = {
           ownerId: actor.id,
           relay: destination,
           requestedBy: actor.id,
-          subject: actor.id,
+          subject: relaySubject({
+            user: actor,
+            credentialId: migration.credentialId,
+          }),
         })
       )
     })
