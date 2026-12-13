@@ -234,13 +234,13 @@ Images are removed by unforced removal only, so Docker keeps any a
 container uses, even a stopped one, and never one Kiln can't tell is its
 own:
 
-- **App builds and images.** Deployments share the cleanup lane until they
-  record the outcome. The two newest successes keep every service image.
+- **App builds and images.** The two newest successes keep every service image.
   The newest failed Dockerfile build gets its own slot for 24 hours. After
   handover, a worker removes older deployment tags individually, checking
   the image ID before each removal. A cache hit can share an ID across
-  deployments. Other tags stay. Builds with no recorded outcome get a
-  day of grace. Images an App pulled follow the usual unused-image rule
+  deployments. Other tags stay. The UTC timestamp in each unrecorded
+  tag gives builds a day of grace, even on a cache hit. Deployments can
+  run alongside cleanup. Images an App pulled follow the usual unused-image rule
   once outside its retained deployments.
 - **Hearth and Relay images.** Only those this Relay's update records name
   (the image each update replaced, as `previousImageId`, the one it put in

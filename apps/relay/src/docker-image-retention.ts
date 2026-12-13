@@ -126,6 +126,12 @@ export function removableImages(
     if (retained.has(deploymentKey(record))) kept.add(record.imageId)
     else superseded.add(buildKey(record))
   }
+  // A cache hit inherits the old image's creation time. The deployment tag
+  // itself carries the UTC start time, including before the build is recorded.
+  const expiredBefore = new Date(facts.now - BUILD_GRACE_MS)
+    .toISOString()
+    .replace(/[-:T]/gu, "")
+    .slice(0, 14)
   const usedTags = new Set(facts.containers.map((c) => c.Image))
   // An App this Relay deployed, runs, or built for, even one whose first
   // deployment failed.
@@ -162,16 +168,18 @@ export function removableImages(
     const appId = labels[APP_IMAGE_LABEL]
       ? currentId(labels[APP_IMAGE_LABEL])
       : undefined
-    if (appId && apps.has(appId)) {
-      if (legacy.has(image.Id)) continue
-      // A build Docker took from its cache keeps the first one's time, so
-      // when it was last built counts too.
+    if (appId) {
+      // Even a first build can be visible before it has an owner record.
+      // Never let it fall through to manual unknown-image removal.
+      if (!apps.has(appId) || legacy.has(image.Id)) continue
       const built = Math.max(
         (image.Created ?? 0) * 1000,
         lastUsed.get(image.Id) ?? 0
       )
       const stale = facts.now - built >= BUILD_GRACE_MS
-      const tags = image.RepoTags ?? []
+      const tags = (image.RepoTags ?? []).filter(
+        (tag) => tag !== "<none>:<none>"
+      )
       const owned = appBuildTags(image, appId).filter((tag) => {
         const deploymentId = tag.split(":")[1]!
         return (
@@ -180,7 +188,7 @@ export function removableImages(
           (superseded.has(
             buildKey({ appId, deploymentId, imageId: image.Id })
           ) ||
-            stale)
+            deploymentId < expiredBefore)
         )
       })
       if (owned.length > 0 && (!protectedImage || owned.length < tags.length)) {

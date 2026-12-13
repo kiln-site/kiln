@@ -615,7 +615,6 @@ export class AppDriver {
               // mount them.
               locks: [
                 ...appLifecycleLocks(input.appId),
-                shared(laneKeys.dockerCleanup),
                 ...[
                   ...new Set(
                     input.config.mounts.flatMap((mount) =>

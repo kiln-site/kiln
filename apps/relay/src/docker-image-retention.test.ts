@@ -95,3 +95,28 @@ it("drops only a superseded deployment tag when the same build has several names
   )
   expect(result.map((r) => r.tags)).toEqual([[tag(old)]])
 })
+
+it("protects an unrecorded cache hit during cleanup even on an App's first build", () => {
+  const appId = "a".repeat(12)
+  const tag = (stamp: string) => `kiln-app-${appId}:${stamp}`
+  const fresh = tag("20261212123001")
+  const old = tag("20261210123001")
+  const cache = { Id: "cache", Created: 1, Labels: { "kiln.app.id": appId } }
+  const facts = {
+    ...host,
+    now: Date.UTC(2026, 11, 12, 12, 31),
+    images: [{ ...cache, RepoTags: [fresh] }],
+    kilnUpdates: { kept: new Set<string>(), named: new Set<string>() },
+    records: [],
+  }
+  expect(removableImages(facts, { ...rules, unknownImages: true })).toEqual([])
+  const result = removableImages(
+    {
+      ...facts,
+      records: [{ imageId: "cache", owner: "app:" + appId, lastUsedAt: 1 }],
+      images: [{ ...cache, RepoTags: [old, fresh] }],
+    },
+    rules
+  )
+  expect(result.map((r) => r.tags)).toEqual([[old]])
+})

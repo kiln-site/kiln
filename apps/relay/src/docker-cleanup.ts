@@ -615,8 +615,6 @@ export class DockerCleanup {
     })
   }
 
-  // The deployment worker shares the cleanup lane until the new image
-  // is recorded. Independent Apps may still build in parallel.
   readonly #collect = operation<CollectInput>()({
     name: "relay.docker.cleanup.images",
     locks: ({ input }) => [
@@ -868,14 +866,29 @@ export class DockerCleanup {
     const engine = this.#engine
     return Effect.gen(function* () {
       if (!tags) {
+        if (kind === "app") {
+          // An untagged cache entry can gain a fresh deployment tag after
+          // the list call. Recheck before deleting the image by ID.
+          const current = yield* engine.inspectImage<DockerImageSummary>(
+            image.Id
+          )
+          if (current.RepoTags?.some((tag) => tag !== "<none>:<none>"))
+            return false
+        }
         yield* engine.removeImage(image.Id, { force: false })
         return true
       }
       for (const tag of tags) {
         // Docker resolves a tag at removal time. Never follow one that moved.
-        const target = yield* engine.inspectImage(tag)
-        if (target.Id !== image.Id) continue
-        yield* engine.removeImage(tag, { force: false })
+        yield* engine.inspectImage(tag).pipe(
+          Effect.flatMap((target) =>
+            target.Id === image.Id
+              ? engine.removeImage(tag, { force: false })
+              : Effect.void
+          ),
+          // A concurrent untag doesn't prevent retiring the other names.
+          Effect.catchIf(isDockerNotFound, () => Effect.void)
+        )
       }
       if (untagOnly) return false
       return yield* engine.inspectImage(image.Id).pipe(
