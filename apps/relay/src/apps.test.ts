@@ -221,6 +221,94 @@ describe("rolling deployments", () => {
 describe("an App whose configuration gives a health check", () => {
   const healthcheck = { command: "wget -qO- http://127.0.0.1/ >/dev/null" }
 
+  async function checking(harness: RelayHarness) {
+    useDeploymentClock()
+    await harness.apps.deploy(deployment({ healthcheck }))
+    return vi.waitUntil(
+      async () => {
+        const app = await harness.apps.get(appId)
+        const running = app.containers.find((container) => container.running)
+        return running && fakeDocker.container(running.id)
+      },
+      { timeout: 60_000 }
+    )
+  }
+
+  it("keeps the last probe failure alongside the container log without publishing probe output", async () => {
+    const harness = await createdApp()
+    const container = await checking(harness)
+    container.state.health = "unhealthy"
+    container.state.healthLog = [
+      { ExitCode: 7, Output: "Connection refused" },
+      {
+        ExitCode: 22,
+        Output: [
+          "Authorization: Bearer private-token",
+          "curl: (22) The requested URL returned error: 503",
+          "\u001b[31mhttps://user:private-password@example.test/",
+          "private-body".repeat(1_000),
+        ].join("\n"),
+      },
+    ]
+    container.logs.push({
+      text: "listening on port 80",
+      time: new Date().toISOString(),
+    })
+
+    const failed = await settledDeployment(harness)
+    const restored = await harness.restart()
+    const log = await restored.apps.readDeployment(appId, failed.deployment!.id)
+    const text = log?.lines.map((line) => line.text).join("\n")
+    expect(text).toContain("listening on port 80")
+    expect(text).toMatch(/exit.*22.*HTTP 503/iu)
+    expect(text).not.toMatch(/connection refused/iu)
+    expect(JSON.stringify(log)).not.toMatch(
+      /private-|Authorization|example\.test|\\u001b/u
+    )
+    expect(JSON.stringify(failed)).not.toMatch(/private-|HTTP 503/u)
+  })
+
+  it("reports a failed probe when Docker still says starting at the deadline", async () => {
+    const harness = await createdApp()
+    const container = await checking(harness)
+    container.state.health = "starting"
+    container.state.healthLog = [{ ExitCode: 42, Output: "private-response" }]
+    const inspect = fakeDocker.hold({
+      command: "inspect",
+      target: container.name,
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    await inspect.reached
+    vi.setSystemTime(Date.now() + 11 * 60_000)
+    inspect.release()
+
+    const failed = await settledDeployment(harness)
+    const log = await harness.apps.readDeployment(appId, failed.deployment!.id)
+    expect(failed.deployment?.state).toBe("failed")
+    expect(log?.lines.some((line) => /exit.*42/iu.test(line.text))).toBe(true)
+    expect(JSON.stringify(log)).not.toContain("private-response")
+  })
+
+  it("doesn't read or remove another App's container that took the same name", async () => {
+    const harness = await createdApp()
+    const original = await checking(harness)
+    fakeDocker.removeContainer(original.id)
+    const other = fakeDocker.addContainer({
+      labels: { ...original.labels, "kiln.app.id": "d".repeat(12) },
+      name: original.name,
+      running: true,
+    })
+    other.state.health = "unhealthy"
+    other.state.healthLog = [{ ExitCode: 1, Output: "HTTP 403" }]
+    other.logs.push({ text: "private-log", time: new Date().toISOString() })
+
+    const failed = await settledDeployment(harness)
+    const log = await harness.apps.readDeployment(appId, failed.deployment!.id)
+    expect(failed.deployment?.state).toBe("failed")
+    expect(JSON.stringify(log)).not.toMatch(/private-log|HTTP 403/u)
+    expect(fakeDocker.container(other.id)?.state.running).toBe(true)
+  })
+
   it("keeps the running container when the new one fails it", async () => {
     const harness = await createdApp()
     await deploy(harness, {})

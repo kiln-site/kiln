@@ -511,6 +511,12 @@ phase goes by. An App's is named by the Relay, which follows its output
 live in memory, as the App's console stream, and saves it once it ends;
 the latest is read back from disk after a restart.
 
+If Docker marks an App container unhealthy or the deployment times out
+waiting for it, the deployment log shows the last failed probe's exit code
+when Docker provides one. The Relay includes recognized causes such as
+HTTP 503 or a refused connection. It omits raw probe output because it can
+contain credentials.
+
 Hearth reads any of them with `instance.deployment.read`, naming the
 instance's kind beside its ID, and each instance's Logs page shows them
 the same way: one still running is read again each second, and one the
