@@ -32,13 +32,14 @@ import {
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { promiseEffect } from "@/effect/promise"
 import type { Asker } from "@/operations/operation"
-import { activeOperations } from "@/operations/records"
 import { requireRelayPermissionEffect } from "@/lib/access-control"
-import { deployAppKind } from "@/lib/app-deployments.server"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { getAppDirectoryHandler } from "@/server/app-access"
-import { readAppSourceAndLimits } from "@/server/app-deployments.server"
+import {
+  getAppDeployStatesHandler,
+  readAppSourceAndLimits,
+} from "@/server/app-deployments.server"
 import { readInfraServerDirectory } from "@/server/infra-directory.server"
 import { cliDomain, instanceDomains } from "@/server/instance-domains.server"
 import {
@@ -349,20 +350,37 @@ const domainsOf = (
       )
     : Effect.succeed(null)
 
-// Deployments Hearth started or queued that its Relay may not report yet.
-const pendingDeploymentOf = (app: {
-  readonly id: string
-  readonly relayId: string
-}) =>
-  Effect.map(activeOperations(deployAppKind), (active) => {
-    const mine = active.filter(({ input }) => {
-      const asked = input as { appId?: unknown; relayId?: unknown }
-      return asked.appId === app.id && asked.relayId === app.relayId
-    })
-    const started = mine.some(({ state }) => state === "running")
-    const queued = mine.some(({ state }) => state !== "running")
-    return started || queued ? { started, queued } : null
-  })
+/** The same App state for info and the watch that wait follows. */
+export const readAppStatus = Effect.fnUntraced(function* (
+  user: AuthenticatedUser,
+  app: { readonly id: string; readonly relayId: string }
+) {
+  // Read Hearth first. If a deploy ends during the read, we mustn't pair
+  // the Relay's previous result with a queue that has since emptied.
+  const states = yield* promiseEffect(() =>
+    getAppDeployStatesHandler(user, app)
+  )
+  const pending = states[app.id]
+  const { detail, relayApp } = yield* observeApp(user, app)
+  const reported = relayApp && "containers" in relayApp ? relayApp : null
+  const runtime = stateOf(detail)
+  const awaitingRelay = pending && reported?.deployment?.state !== "running"
+  const starting =
+    awaitingRelay && runtime !== null && runtime !== "provisioning"
+  return {
+    state: starting ? "starting" : runtime,
+    reason: starting
+      ? pending.deploying
+        ? "Deploying"
+        : "Deployment queued"
+      : reported?.status,
+    relayApp:
+      awaitingRelay && reported ? { ...reported, deployment: null } : reported,
+    pendingDeployment: pending
+      ? { started: pending.deploying, queued: pending.queuedId !== null }
+      : null,
+  }
+})
 
 /**
  * One instance a person may read, by its ID alone, as its kind shows it.
@@ -441,16 +459,14 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
       if (!app) return yield* notFound
       const where = { appId: id, relayId: app.relayId }
       const [
-        { detail, relayApp },
+        { state, relayApp, pendingDeployment },
         { source, serviceLimits },
-        pendingDeployment,
         domains,
         volumes,
       ] = yield* Effect.all(
         [
-          observeApp(user, { id, relayId: app.relayId }),
+          readAppStatus(user, target),
           promiseEffect(() => readAppSourceAndLimits(user, where)),
-          pendingDeploymentOf({ id, relayId: app.relayId }),
           domainsOf(asker, "app", target, options.details),
           // What it is is known without them: a Relay that can't say
           // soon, or doesn't know yet which volumes its Apps name, leaves
@@ -486,7 +502,7 @@ export const readInstanceInfo = Effect.fn("Instances.info")(function* (
         id,
         name: app.name,
         relay: { id: app.relayId, name: app.relayName },
-        state: stateOf(detail),
+        state,
         createdAt: app.createdAt,
         group,
         deployed: options.details

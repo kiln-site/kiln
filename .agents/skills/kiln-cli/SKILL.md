@@ -623,10 +623,19 @@ kiln server wait <id>
 kiln watch <id>                         # one line per change, until interrupted
 ```
 
+For an App, `--json` shows `pendingDeployment` while Hearth has a deployment
+queued (`queued`) or in progress (`started`). Both can be true. While the
+Relay still reports a previous result, `deployment` is null and the App
+shows `starting`, even if its old containers are running.
+
 `wait` blocks until the instance reaches `--state` (`running`, the
 default, or `stopped`) and prints `Survival is running.` (or its status
-with `--json`). An App is `running` once any of its containers runs; check
-`kiln info` when every service must be up. A game server is `running` once
+with `--json`). You can run `kiln app wait <id>` immediately after
+`kiln deploy <id>`. While Hearth has a deployment queued or in progress,
+the previous run cannot end the wait. An App can still be `running` after a
+failed deployment if the old containers stayed up. Check `deployment.state`
+in `kiln info <id> --json` to confirm success, and check each service if
+they must all be running. A game server is `running` once
 its Brick's ready line (such as Paper's `Done (`) appeared or its health
 check passed, or after two minutes without either. `--timeout` defaults to 10m. It exits 1
 (`instance_failed`) when the instance fails instead and 6 (`timeout`) with

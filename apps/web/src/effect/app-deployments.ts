@@ -757,13 +757,15 @@ export const latestDeploymentStartedAtEffect = Effect.fn(
 
 export const loadRunningAppDeploymentsEffect = Effect.fn(
   "apps.deployments.running"
-)(function* () {
+)(function* (appId?: string) {
   const database = yield* Database
   const rows = yield* database.queryRows<DeploymentRow>(
     "apps.deployments.running",
     `SELECT ${deploymentColumns}
        FROM ${deploymentTable()}
-      WHERE instance_kind = 'app' AND status = 'running'`
+      WHERE instance_kind = 'app' AND status = 'running'
+        ${appId === undefined ? "" : "AND instance_id = ?"}`,
+    appId === undefined ? [] : [appId]
   )
   return rows.map(toAppDeployment)
 })

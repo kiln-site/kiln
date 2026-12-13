@@ -159,8 +159,16 @@ A watch (`/instances/:id/watch`) streams an instance's status as NDJSON:
 what it is now, then each change, and the same again at least every 20
 seconds so a stalled stream can be told from a quiet one. A game server's
 is read again when Hearth hears news of it or its Relay; an App's, a
-database's and a gateway's every 2 seconds, as their pages poll. It ends
-when the instance is deleted or the caller may no longer read it, and
+database's and a gateway's every 2 seconds, as their pages poll.
+
+An App's info and watch check the same queued operations and running
+deployments as Hearth's Deploy button before reading the Relay. While the
+Relay still reports an earlier result, both show `starting` and leave
+`deployment` null. Info also reports `pendingDeployment`, with `started`
+and `queued` both true if another deployment is waiting behind one in
+progress. An unreachable Relay still leaves the App's state unknown.
+
+The watch ends when the instance is deleted or the caller loses access, and
 after 5 minutes at most, so the CLI opens it again and its credential is
 checked again. `kiln wait` and `kiln watch` read it.
 
