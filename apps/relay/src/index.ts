@@ -121,6 +121,7 @@ import {
   relayVolumeCreateSchema,
   relayVolumeDeleteSchema,
   relayDockerCleanupRequestSchema,
+  relayDockerPolicyWriteSchema,
   relayAppVolumesImportSchema,
   relayAppVolumesKeepSchema,
   relayAppVolumesWriteSchema,
@@ -3023,6 +3024,15 @@ async function executeControlRequest(
         ...(await runRelayEffect("relay.volumes.read", volumes.list())),
         filesAvailable: await hostFiles.ready(),
       }
+    case "relay.docker.policy.read":
+      return runRelayEffect("relay.docker.policy.read", dockerCleanup.policy())
+    case "relay.docker.policy.write":
+      return runRelayEffect(
+        "relay.docker.policy.write",
+        dockerCleanup.savePolicy(
+          relayDockerPolicyWriteSchema.parse(request.payload)
+        )
+      )
     case "relay.docker.storage":
       return runRelayEffect("relay.docker.storage", dockerCleanup.storage())
     case "relay.docker.cleanup":

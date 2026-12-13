@@ -232,6 +232,7 @@ export class DockerEngine {
   version(): Effect.Effect<
     {
       readonly Version: string
+      readonly ApiVersion?: string
       // Podman's compatible API names itself here, as "Podman Engine".
       readonly Components?: ReadonlyArray<{ readonly Name?: string }> | null
     },
@@ -245,6 +246,7 @@ export class DockerEngine {
       readonly Architecture?: string
       readonly CgroupDriver?: string
       readonly CgroupVersion?: string
+      readonly DockerRootDir?: string
       readonly KernelVersion?: string
       readonly Labels?: ReadonlyArray<string> | null
       // The host's memory in bytes and its CPUs, or its VM's under Docker
@@ -1311,13 +1313,20 @@ export class DockerEngine {
    * `docker builder prune`: BuildKit's cache that no build is using, of
    * every builder on the daemon, the host's own builds' too.
    */
-  pruneBuildCache(): Effect.Effect<
-    { readonly SpaceReclaimed?: number },
-    DockerEngineError
-  > {
+  pruneBuildCache(bounds?: {
+    readonly hours: number
+    readonly minFreeBytes: number
+  }): Effect.Effect<{ readonly SpaceReclaimed?: number }, DockerEngineError> {
     return this.#json({
       method: "POST",
-      path: "/build/prune",
+      path:
+        "/build/prune" +
+        (bounds
+          ? query({
+              "min-free-space": bounds.minFreeBytes,
+              filters: JSON.stringify({ until: [bounds.hours + "h"] }),
+            })
+          : ""),
       timeout: 10 * 60_000,
     })
   }

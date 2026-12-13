@@ -4,11 +4,28 @@ import { join } from "node:path"
 
 import {
   defaultAppConfig,
+  defaultDockerPolicy,
   relayDeployAppSchema,
   type AppConfig,
 } from "@workspace/contracts"
 import { Effect } from "effect"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
+
+const disk = vi.hoisted(() => ({
+  available: 50,
+  dockerAvailable: null as number | null,
+  afterRead: null as number | null,
+}))
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  statfs: async (path: string) => {
+    const bavail = path.endsWith("/var/lib/docker")
+      ? (disk.dockerAvailable ?? disk.available)
+      : disk.available
+    disk.available = disk.afterRead ?? bavail
+    return { bsize: 4096, blocks: 100, bavail }
+  },
+}))
 
 vi.mock("./command.js", () => import("./test/docker.js"))
 
@@ -29,6 +46,9 @@ const appId = "d".repeat(12)
 let clock = 0
 
 afterEach(() => {
+  disk.available = 50
+  disk.afterRead = null
+  disk.dockerAvailable = null
   vi.useRealTimers()
 })
 
@@ -431,6 +451,93 @@ it("expires a burst of superseded builds and keeps the latest failure separately
   vi.useFakeTimers({ now: Date.now() + 25 * 60 * 60_000, toFake: ["Date"] })
   await Effect.runPromise(restarted.cleanup.pass({ kind: "timer" }))
   expect([...fakeDocker.images.keys()]).toEqual([tags[4], tags[5]])
+  await Effect.runPromise(
+    restarted.cleanup.savePolicy({
+      previous: defaultDockerPolicy,
+      policy: { ...defaultDockerPolicy, appRetention: { [appId]: 1 } },
+    })
+  )
+  await Effect.runPromise(restarted.cleanup.pruneAppImages(appId))
+  expect([...fakeDocker.images.keys()]).toEqual([tags[5]])
+})
+
+describe("automatic Docker cleanup", () => {
+  it("requires opt-in and a bounded Engine, and preserves recent and busy cache before builds", async () => {
+    const harness = await relayHarness()
+    disk.available = 12
+    fakeDocker.buildCache = [
+      { InUse: false, Size: 100, unusedHours: 48 },
+      { InUse: false, Size: 20, unusedHours: 27 },
+      { InUse: true, Size: 50, unusedHours: 72 },
+    ]
+    fakeDocker.images.set("someone/tool:1", {})
+    await Effect.runPromise(harness.cleanup.beforeBuild(() => {}))
+    expect(fakeDocker.buildCache).toHaveLength(3)
+    const policy = { ...defaultDockerPolicy, pruneCache: true, cacheHours: 36 }
+    await expect(
+      Effect.runPromise(
+        harness.cleanup.savePolicy({ previous: defaultDockerPolicy, policy })
+      )
+    ).rejects.toThrow(/Docker Engine/)
+    fakeDocker.apiVersion = "1.48"
+    await Effect.runPromise(
+      harness.cleanup.savePolicy({ previous: defaultDockerPolicy, policy })
+    )
+    fakeDocker.apiVersion = "1.47"
+    const restarted = await harness.restart()
+    await expect(
+      Effect.runPromise(
+        restarted.cleanup.savePolicy({
+          previous: defaultDockerPolicy,
+          policy: defaultDockerPolicy,
+        })
+      )
+    ).rejects.toThrow(/changed/)
+    await Effect.runPromise(restarted.cleanup.pass({ kind: "timer" }))
+    expect(fakeDocker.buildCache).toHaveLength(3)
+    fakeDocker.apiVersion = "1.48"
+    fakeDocker.info.DockerRootDir = "/var/lib/docker"
+    const ready = await harness.restart()
+    disk.dockerAvailable = 16
+    await Effect.runPromise(ready.cleanup.beforeBuild(() => {}))
+    expect(fakeDocker.buildCache).toHaveLength(3)
+    disk.dockerAvailable = 15
+    await Effect.runPromise(ready.cleanup.beforeBuild(() => {}))
+    expect(fakeDocker.buildCache.map((record) => record.Size)).toEqual([20, 50])
+    expect([...fakeDocker.images.keys()]).toEqual(["someone/tool:1"])
+  })
+
+  it("relaxes only the unused image grace at critical pressure and stops at the target", async () => {
+    const harness = await relayHarness()
+    fakeDocker.apiVersion = "1.48"
+    const policy = {
+      ...defaultDockerPolicy,
+      pruneCache: true,
+      criticalPercent: 90,
+      targetPercent: 80,
+    }
+    await Effect.runPromise(
+      harness.cleanup.savePolicy({ previous: defaultDockerPolicy, policy })
+    )
+    for (const image of ["postgres:16", "postgres:17"]) {
+      fakeDocker.images.set(image, {})
+      await Effect.runPromise(
+        harness.state.noteDockerImagesUsed(
+          [{ imageId: "sha256:" + image, owner: "database:abc" }],
+          Date.now()
+        )
+      )
+    }
+    disk.available = 11
+    await Effect.runPromise(harness.cleanup.pass({ kind: "timer" }))
+    expect(fakeDocker.images.size).toBe(2)
+    fakeDocker.buildCache = [{ InUse: false, Size: 42, unusedHours: 72 }]
+    disk.available = 10
+    disk.afterRead = 20
+    await Effect.runPromise(harness.cleanup.pass({ kind: "timer" }))
+    expect(fakeDocker.images.size).toBe(1)
+    expect(fakeDocker.buildCache).toHaveLength(1)
+  })
 })
 
 it("lets a deployment finish while an unrelated manual cache cleanup is running", async () => {

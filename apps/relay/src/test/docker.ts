@@ -237,7 +237,13 @@ export class FakeDocker {
   /** Local images no tag names any longer, as after a pull moved the tag. */
   readonly untaggedImages = new Set<string>()
   /** BuildKit's cache records, for `docker system df` and its prune. */
-  buildCache: Array<{ InUse: boolean; Size: number }> = []
+  apiVersion = "1.47"
+  buildCache: Array<{
+    InUse: boolean
+    Size: number
+    Shared?: boolean
+    unusedHours?: number
+  }> = []
   /**
    * Programs that fail when a container runs them, with what they print to
    * stderr; they exit with code 1.
@@ -333,6 +339,7 @@ export class FakeDocker {
     this.images.clear()
     this.imageCreated.clear()
     this.untaggedImages.clear()
+    this.apiVersion = "1.47"
     this.buildCache = []
     this.pulls.clear()
     this.imageConfigs.clear()
@@ -1789,7 +1796,7 @@ export class FakeDocker {
 
     if (method === "GET" && path === "/info") return json(200, this.info)
     if (method === "GET" && path === "/version") {
-      return json(200, { ApiVersion: "1.47", Version: "27.3.1" })
+      return json(200, { ApiVersion: this.apiVersion, Version: "27.3.1" })
     }
     if (method === "GET" && path === "/containers/json") {
       // Targeted by its filters, or "" for every container.
@@ -2210,8 +2217,16 @@ export class FakeDocker {
     }
     if (method === "POST" && path === "/build/prune") {
       await this.#checkpoint("builder prune")
-      const unused = this.buildCache.filter((record) => !record.InUse)
-      this.buildCache = this.buildCache.filter((record) => record.InUse)
+      const filters = JSON.parse(url.searchParams.get("filters") ?? "{}") as {
+        until?: string[]
+      }
+      const hours = Number.parseInt(filters.until?.[0] ?? "0", 10)
+      const unused = this.buildCache.filter(
+        (record) => !record.InUse && (record.unusedHours ?? 0) >= hours
+      )
+      this.buildCache = this.buildCache.filter(
+        (record) => !unused.includes(record)
+      )
       return json(200, {
         SpaceReclaimed: unused.reduce(
           (total, record) => total + record.Size,

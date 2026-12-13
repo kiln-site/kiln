@@ -1828,6 +1828,8 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.volumes.create":
     case "relay.volumes.rename":
     case "relay.volumes.delete":
+    case "relay.docker.policy.read":
+    case "relay.docker.policy.write":
     case "relay.docker.cleanup":
       return "relay.configure"
     case "relay.volumes.references.import":

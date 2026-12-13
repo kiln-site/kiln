@@ -628,6 +628,21 @@ export class AppDriver {
             },
             promiseEffect(() => this.#runDeployment(input, deployment))
           )
+          // Try to make room before taking the App lifecycle lane.
+          .pipe((run) =>
+            input.config.sourceType === "image"
+              ? run
+              : Effect.andThen(
+                  this.#cleanup.beforeBuild((used) =>
+                    this.#log(
+                      input.appId,
+                      deployment,
+                      `Disk is ${used}% full. Cleaning up before the build.`
+                    )
+                  ),
+                  run
+                )
+          )
           // The whole deployment, from its wait for the app's lifecycle lock
           // through each step.
           .pipe((run) =>
