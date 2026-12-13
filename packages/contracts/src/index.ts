@@ -898,6 +898,34 @@ export const relayAppVolumesImportSchema = z.strictObject({
   apps: z.array(relayAppVolumesWriteSchema).max(10_000),
   unresolvedAppIds: z.array(volumeAppIdSchema).max(10_000),
 })
+export const relayDockerPolicySchema = z
+  .strictObject({
+    appRetention: z.record(instanceIdSchema, z.number().int().min(1).max(20)),
+    cacheHours: z.number().int().min(1).max(8760),
+    criticalPercent: z.number().int().min(3).max(100),
+    pruneCache: z.boolean(),
+    startPercent: z.number().int().min(2).max(99),
+    targetPercent: z.number().int().min(1).max(98),
+  })
+  .refine(
+    ({ targetPercent, startPercent, criticalPercent }) =>
+      targetPercent < startPercent && startPercent < criticalPercent,
+    "Target must be below start, and start below critical."
+  )
+export type RelayDockerPolicy = z.infer<typeof relayDockerPolicySchema>
+export const defaultDockerPolicy: RelayDockerPolicy = {
+  appRetention: {},
+  cacheHours: 24,
+  criticalPercent: 95,
+  pruneCache: false,
+  startPercent: 85,
+  targetPercent: 75,
+}
+export const relayDockerPolicyWriteSchema = z.strictObject({
+  previous: relayDockerPolicySchema,
+  policy: relayDockerPolicySchema,
+})
+
 // What a cleanup a person asks for removes beyond what the Relay's passes
 // do (docs/relay-runtime.md#docker-cleanup).
 export const relayDockerCleanupRequestSchema = z.strictObject({

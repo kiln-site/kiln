@@ -498,6 +498,7 @@ export function controlRequestLocks(
     case "relay.resources.read":
     case "relay.capacity.read":
     case "relay.volumes.read":
+    case "relay.docker.policy.read":
     case "relay.docker.storage":
     case "relay.rename":
     case "relay.audit.list":
@@ -600,6 +601,9 @@ export function controlRequestLocks(
     case "relay.host.restart":
     case "relay.host.files.mount":
       return null
+
+    case "relay.docker.policy.write":
+      return [exclusive(laneKeys.settings)]
 
     // Each part of a cleanup admits itself (docker-cleanup.ts).
     case "relay.docker.cleanup":

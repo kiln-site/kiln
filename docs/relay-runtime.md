@@ -234,7 +234,8 @@ Images are removed by unforced removal only, so Docker keeps any a
 container uses, even a stopped one, and never one Kiln can't tell is its
 own:
 
-- **App builds and images.** The two newest successes keep every service image.
+- **App builds and images.** By default, the two newest successes keep
+  every service image. Each App can keep between one and twenty on this Relay.
   The newest failed Dockerfile build gets its own slot for 24 hours. After
   handover, a worker removes older deployment tags individually, checking
   the image ID before each removal. A cache hit can share an ID across
@@ -258,13 +259,27 @@ own:
   `kiln-containers.ts`) with the time (`relay_docker_images`). An image
   none of Kiln's containers has used for a day is removed: a deleted game
   server's or database's, an old Traefik or CoreDNS, a turned-off
-  service's. A pass removes at most 50. An image no Kiln container ever
+  service's. A routine pass removes at most 50. An image no Kiln container ever
   ran, such as one a person pulled or one Kiln stopped using before this
   record existed, is never removed automatically.
 
 Named volumes are never removed by cleanup; they go only with the deletion
-that owns them. Passes leave BuildKit's cache alone too: App builds share
-Docker's default builder with the host, and Docker trims that cache itself.
+that owns them. The Relay checks the filesystem holding its data (usually
+Docker's too) before builds and on its timer. At 85% used, a pressure pass
+tries up to 500 eligible images, oldest first, stopping at 75% used. At
+95% used it can also skip the day of grace for other unused images Kiln
+ran. The App and update protections still apply. A busy lane skips the
+pre-build pass and pressure checks back off for ten minutes after a pass.
+
+If still above target, the Relay can ask Docker to prune unused build
+cache older than 24 hours toward the same free-space target. This is off
+by default because builds share the daemon's cache with other users.
+Automatic pruning requires Engine API 1.48 for the free-space bound.
+The target is best effort. Docker checks free space on the builder's own
+filesystem, which can differ from the Relay's. A user with
+`relay.configure` can change these defaults per Relay. Concurrent edits
+are checked against the saved policy in the Relay's SQLite metadata.
+A running pass finishes with the policy it started with.
 
 A Relay's Info page in Hearth shows its Docker storage
 (`relay.docker.storage`, for anyone with `relay.read`): its images, what
@@ -281,8 +296,7 @@ BuildKit's unused cache (`POST /build/prune`, the host's own builds' too).
 App retention and volume protections stay as above.
 
 A pass runs a minute after the Relay starts and then every hour, and every
-ten minutes while the filesystem holding the Relay's data, usually Docker's
-too, is 90% full. Each part of it waits for nothing: work in its way leaves
+ten minutes while the Relay is under disk pressure. Each part of it waits for nothing: work in its way leaves
 it for the next pass. A container create that finds its image removed
 meanwhile pulls it again (`createContainer` in `docker-container-spec.ts`),
 so a removal racing a create costs a download, never the create.
