@@ -29,8 +29,19 @@ import { recoverPromise } from "./effect/promise.js"
 import type { RelayStoredWebRoute } from "./effect/state.js"
 import { appIdFromRouteOwner } from "./relay-resources.js"
 
-/** Whether a name resolves: `unknown` when its nameservers didn't say. */
-export type NameAnswer = "found" | "missing" | "unknown"
+/** A complete set of records, or just whether the name resolves. */
+export type NameAnswer =
+  | { readonly records: string }
+  | "found"
+  | "missing"
+  | "unknown"
+
+interface NameLookup {
+  readonly answer: NameAnswer
+  /** The same pending name and ask must still be current in the routes lane. */
+  readonly pending: Readonly<Pending>
+  readonly since: number
+}
 
 /** What Traefik's file configuration asks of its certificate resolver. */
 export interface TraefikCertificateGate {
@@ -69,7 +80,7 @@ export interface ByHand {
 
 /** What looking up names found, for `apply`. */
 export interface NameLookups {
-  readonly answers: ReadonlyMap<string, NameAnswer>
+  readonly answers: ReadonlyMap<string, NameLookup>
   /** Whether `apply` has anything to do. */
   readonly due: boolean
 }
@@ -92,6 +103,12 @@ interface Pending {
   /** When Traefik last started asking for it. */
   since: number
   waitingFor: RelayPendingCertificate["waitingFor"]
+  watch?: {
+    records: string | null
+    candidate: string | null
+    retries: number
+    readonly until: number
+  }
 }
 
 const second = 1_000
@@ -100,6 +117,11 @@ const hour = 60 * minute
 // DNS checks cost nothing at Let's Encrypt.
 const dnsDelays = [15 * second, 30 * second, minute, 2 * minute, 5 * minute]
 const dnsDelayCap = 10 * minute
+// A staged route may still point elsewhere long after the initial asks
+// fail. Allow separate IPv4 and IPv6 corrections within the first day.
+const watchDuration = 24 * hour
+const watchInterval = 5 * minute
+const confirmChangeAfter = 2 * minute
 // Issuance takes seconds; still missing after this, it most likely failed.
 const issueTime = 2 * minute
 // Let's Encrypt allows five failed validations per hostname an hour, and the
@@ -159,10 +181,9 @@ export class WebCertificates {
   #issued: ReadonlySet<string> | null = null
   // Names that resolve, but not here yet.
   readonly #held = new Set<string>()
-  // Names whose records were just pointed here, and how often each has been
-  // asked for again.
+  // Names with scheduled retries left after a move, and how many ran.
   readonly #moved = new Map<string, number>()
-  // Asks by hand within the last hour.
+  // Retries, both automatic and by hand, within the last hour.
   #asks: Array<number> = []
   #retry = 0
   #served: ReadonlyMap<string, Pending["owner"]> = new Map()
@@ -305,16 +326,17 @@ export class WebCertificates {
    */
   async lookUp(byHand?: ByHand): Promise<NameLookups> {
     const hostname = byHand?.hostname.toLowerCase()
-    const answers = new Map<string, NameAnswer>()
+    const answers = new Map<string, NameLookup>()
     const now = Date.now()
     for (const [name, pending] of this.#pending) {
-      const wanted =
+      if (
         hostname === undefined
-          ? pending.waitingFor === "dns" &&
-            pending.nextCheckAt <= now &&
-            !this.#held.has(name)
+          ? this.#dnsDue(name, pending, now)
           : name === hostname
-      if (wanted) answers.set(name, await this.#resolve(name))
+      ) {
+        const { since } = pending
+        answers.set(name, { pending, since, answer: await this.#resolve(name) })
+      }
     }
     // Waiting hostnames may also have their certificate now, or be due to
     // show as failed; applying finds out.
@@ -334,10 +356,7 @@ export class WebCertificates {
     return { answers, due }
   }
 
-  /**
-   * Applies what `lookUp` found, under the routes lock. Only a hostname
-   * checked by hand, and served by its owner's routes, has Traefik ask again.
-   */
+  /** Applies what `lookUp` found, under the routes lock. */
   async apply(
     lookups: NameLookups,
     byHand?: ByHand
@@ -362,6 +381,36 @@ export class WebCertificates {
       )
     }
     return hostname
+  }
+
+  // Once Traefik is asking, let the existing move retries finish first.
+  #dnsDue(name: string, pending: Pending, now: number): boolean {
+    if (this.#held.has(name) || pending.nextCheckAt > now) return false
+    if (pending.waitingFor === "dns") return true
+    return (
+      pending.watch !== undefined &&
+      now < pending.watch.until &&
+      now - pending.since >= issueTime &&
+      !this.#moved.has(name)
+    )
+  }
+
+  // A partial answer, a timeout or a name briefly disappearing must never
+  // look like a move. Require the same new records on two successive checks.
+  #dnsChanged(pending: Pending, answer: NameAnswer, now: number): boolean {
+    const watch = pending.watch
+    if (!watch) return false
+    pending.nextCheckAt = now + watchInterval
+    const records = typeof answer === "object" ? answer.records : null
+    watch.records ??= records
+    if (records === null || records === watch.records) {
+      watch.candidate = null
+      return false
+    }
+    if (records === watch.candidate) return true
+    watch.candidate = records
+    pending.nextCheckAt = now + confirmChangeAfter
+    return false
   }
 
   // Whether a moved name is due to be asked for again.
@@ -395,21 +444,12 @@ export class WebCertificates {
 
   #applyLookups(
     result: { asked: boolean; changed: boolean },
-    answers: ReadonlyMap<string, NameAnswer>,
+    answers: ReadonlyMap<string, NameLookup>,
     hostname: string | undefined
   ): void {
     const now = Date.now()
-    const again = [...this.#pending].filter(
-      ([name, pending]) =>
-        !this.#hasCertificate(name) && this.#askAgain(name, pending, now)
-    )
-    if (again.length > 0 && this.#mayAsk(now)) {
-      for (const [name] of again) {
-        this.#moved.set(name, (this.#moved.get(name) ?? 0) + 1)
-      }
-      this.#ask(now)
-      result.changed = true
-    }
+    const scheduled: Array<string> = []
+    const changedDns: Array<Pending> = []
     for (const [name, pending] of this.#pending) {
       if (this.#hasCertificate(name)) {
         this.#pending.delete(name)
@@ -426,8 +466,19 @@ export class WebCertificates {
         pending.failed = true
         result.changed = true
       }
-      const answer = answers.get(name)
-      if (answer === undefined) continue
+      if (this.#askAgain(name, pending, now)) scheduled.push(name)
+      const lookup = answers.get(name)
+      if (lookup?.pending !== pending || lookup.since !== pending.since) {
+        continue
+      }
+      const { answer } = lookup
+      if (name !== hostname) {
+        if (!this.#dnsDue(name, pending, now)) continue
+        if (pending.waitingFor === "certificate") {
+          if (this.#dnsChanged(pending, answer, now)) changedDns.push(pending)
+          continue
+        }
+      }
       if (answer === "missing") {
         if (pending.waitingFor === "certificate") {
           pending.waitingFor = "dns"
@@ -442,6 +493,12 @@ export class WebCertificates {
         continue
       }
       if (pending.waitingFor === "dns") {
+        pending.watch = {
+          records: typeof answer === "object" ? answer.records : null,
+          candidate: null,
+          retries: 0,
+          until: now + watchDuration,
+        }
         pending.waitingFor = "certificate"
         pending.failed = false
         pending.since = now
@@ -455,6 +512,33 @@ export class WebCertificates {
       if (!this.#mayAsk(now)) continue
       this.#ask(now)
       result.asked = true
+      result.changed = true
+      if (pending.watch && typeof answer === "object") {
+        pending.watch.records = answer.records
+        pending.watch.candidate = null
+      }
+    }
+    // One configuration change reaches every missing certificate. Leave a
+    // confirmed change to be rechecked later if the hourly budget is spent.
+    if (
+      !result.asked &&
+      (scheduled.length > 0 || changedDns.length > 0) &&
+      this.#mayAsk(now)
+    ) {
+      for (const name of scheduled) {
+        const retries = (this.#moved.get(name) ?? 0) + 1
+        if (retries < movedRetries.length) this.#moved.set(name, retries)
+        else this.#moved.delete(name)
+      }
+      for (const pending of changedDns) {
+        const watch = pending.watch!
+        // Only a new, confirmed answer can spend the second retry. Do
+        // not extend the original deadline or follow rotating DNS forever.
+        watch.records = watch.candidate
+        watch.candidate = null
+        if (++watch.retries === 2) delete pending.watch
+      }
+      this.#ask(now)
       result.changed = true
     }
   }
@@ -601,7 +685,7 @@ export interface DnsQueries {
     servers: ReadonlyArray<string>,
     name: string,
     type: "A" | "AAAA" | "CNAME"
-  ) => Promise<ReadonlyArray<unknown>>
+  ) => Promise<ReadonlyArray<string>>
 }
 
 const lookupTimeout = { timeout: 2_000, tries: 2 }
@@ -657,22 +741,33 @@ export function nameResolver(
     servers: ReadonlyArray<string>,
     name: string
   ): Promise<NameAnswer | "nodata"> => {
-    for (const type of ["A", "AAAA", "CNAME"] as const) {
-      const answer = await recoverPromise(
-        async (): Promise<NameAnswer | null> =>
-          (await queries.records(servers, name, type)).length > 0
-            ? "found"
-            : null,
-        (cause): NameAnswer | null =>
-          hasCode(cause, dns.NOTFOUND)
-            ? "missing"
-            : hasCode(cause, dns.NODATA)
-              ? null
-              : "unknown"
+    // An unchanged A can hide a changed AAAA. Compare complete answers,
+    // ignoring record order, duplicates and the spelling of a CNAME.
+    const answers = await Promise.all(
+      (["A", "AAAA", "CNAME"] as const).map((type) =>
+        recoverPromise(
+          async () =>
+            (await queries.records(servers, name, type)).map(
+              (value) => `${type}:${value.toLowerCase().replace(/\.$/u, "")}`
+            ),
+          (cause): [] | "missing" | "unknown" =>
+            hasCode(cause, dns.NODATA)
+              ? []
+              : hasCode(cause, dns.NOTFOUND)
+                ? "missing"
+                : "unknown"
+        )
       )
-      if (answer) return answer
+    )
+    const records = answers.flatMap((answer) =>
+      typeof answer === "string" ? [] : answer
+    )
+    if (records.length === 0) {
+      if (answers.includes("missing")) return "missing"
+      return answers.includes("unknown") ? "unknown" : "nodata"
     }
-    return "nodata"
+    if (answers.some((answer) => typeof answer === "string")) return "found"
+    return { records: JSON.stringify([...new Set(records)].sort()) }
   }
   return async (hostname) => {
     // Its zone, searched from its parent so the name never reaches a
