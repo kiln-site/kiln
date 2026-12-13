@@ -421,7 +421,7 @@ export function InfoDangerZone({ children }: { children: React.ReactNode }) {
     <DangerZone
       className="mt-auto"
       action={
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 @max-xs:w-full">
           {children}
         </div>
       }
@@ -449,6 +449,7 @@ export function InfoDangerAction({
       <Button
         type="button"
         variant="destructive"
+        className="grow"
         disabled={Boolean(disabledReason)}
         title={disabledReason}
         onClick={() => setOpen(true)}
