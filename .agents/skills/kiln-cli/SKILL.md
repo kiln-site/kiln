@@ -544,6 +544,9 @@ state, beside what it was asked to be where that differs, such as
 pulls a game server's or a database's image anew and replaces its container,
 leaving it running or stopped as it was asked to be; an App's deployment is
 queued and follows on its own, and `--no-cache` rebuilds every layer.
+Hearth keeps one waiting deployment per App. If a deployment
+is still queued, a manual `kiln deploy` updates that request. If a deploy
+is already running, it continues and the latest request runs next.
 
 `limits` changes only the limits it names; at least one of `--memory`,
 `--cpu` (cores, such as `1.5`) or `--disk` is required, and `none` removes
@@ -825,9 +828,11 @@ kiln app env unset <app-id> LOG_LEVEL OLD_FLAG
   else is refused (exit 4, `forbidden`).
 - `set` takes `KEY=VALUE`, the value being everything after the first `=`
   exactly as the shell passed it (so it may hold `=`, `#` and quotes).
-  `--file` reads `KEY=VALUE` lines as an env file: comments and blank lines
-  are skipped, quotes around a value come off, a later line wins, and the
-  command line wins over the file. A value on the command line lands in
+  With `--file`, blank lines and lines starting with `#` after whitespace
+  are skipped. Kiln trims the value, then removes one matching pair of
+  single or double quotes. In a value, `#`, `$` and backslashes are literal.
+  For example, `KEY="a#b$c\d"` sets `a#b$c\d`. A later line wins, and
+  the command line wins over the file. A value on the command line lands in
   shell history; for secrets pass `--file -` and give the lines on standard
   input.
 - Only the lines of the variables that change are touched. A variable set
@@ -1607,8 +1612,15 @@ connection string, and dump export, are Hearth's pages' alone.
 ## Importing a dump
 
 `kiln database import` runs a SQL dump into a database, as the database's
-Settings page imports one: with the database's own login, against its data
-as it is, without clearing it first.
+Settings page imports one, using the database's own login without first
+clearing its data. Back up a populated target first. The dump itself can
+drop tables.
+
+For MySQL and MariaDB, export just the source database without
+`--databases` or `--all-databases`. Check an existing dump for
+`CREATE DATABASE` and `USE` statements naming the old database. They can
+fail under the destination login or select the wrong schema. Prefer
+exporting again over deleting matching lines from arbitrary SQL.
 
 ```sh
 kiln database import <database-id> dump.sql

@@ -188,6 +188,13 @@ its `database.network.write` and `database.credentials.read`, as choosing a
 database for a new App by hand does. A followed file keeps each database to
 its `inputs`, so one chosen for it must have been made with them.
 
+When two Apps follow different files and share a database, keep the
+database's `inputs.version` in both files aligned with the installed
+version. For an upgrade, back up the database and change the version on
+its own page. Update both repositories before deploying either App again.
+An App's file cannot upgrade a database while other instances use it,
+and an old version in either file can block that App's next deployment.
+
 Hearth asks too whether to keep the App and the databases made with it in a
 group, named as the App is: they are, unless that is turned off. The
 choice is Hearth's and the file never says it: a group is how its owner
