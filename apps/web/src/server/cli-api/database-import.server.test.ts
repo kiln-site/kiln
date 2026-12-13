@@ -222,6 +222,24 @@ const importInto = (id: string, token: string, dump: string | Blob) =>
 describeMysql("importing a dump from the CLI", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "refuses a database move before preflight without writer confirmation",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const result = yield* askCliApi(`/instances/${databaseId}/move`, {
+            token: tokens.importer,
+            method: "POST",
+            body: {
+              relayId: "2".repeat(12),
+              writersStopped: false,
+              allowEmpty: true,
+            },
+          })
+          assert.strictEqual(result.status, 400, result.text)
+          assert.strictEqual(result.body?._tag, "CliInvalid")
+        })
+    )
+    it.effect(
       "shows the upload and import on the database to an auditor without disclosing the CLI credential",
       () =>
         Effect.gen(function* () {

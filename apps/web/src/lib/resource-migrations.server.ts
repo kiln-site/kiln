@@ -326,10 +326,18 @@ export const startResourceMigrationEffect = Effect.fn(
     requestedBy: input.actor.id,
     source: input.source,
   }
-  yield* startDurableOperation(resourceMigration, migration, {
-    actorId: input.actor.id,
-    authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
-  })
+  const operationId = yield* startDurableOperation(
+    resourceMigration,
+    migration,
+    {
+      actorId: input.actor.id,
+      authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
+    }
+  )
+  // Recorded before its ID is answered, so whoever asked can read it at
+  // once: its workflow starts off this fiber and records it again, as its
+  // first step, which finds it there.
+  yield* recordMigration(migration, operationId)
   return migration.migrationId
 })
 
@@ -361,6 +369,14 @@ export const listResourceMigrationsEffect = Effect.fn(
   )
   return rows.map(migrationView)
 })
+
+/** One of the person's migrations, however long ago it ended; null if none. */
+export const findResourceMigrationEffect = Effect.fn("resourceMigrations.find")(
+  function* (userId: string, id: string) {
+    const row = yield* loadMigration(id)
+    return row?.requested_by === userId ? migrationView(row) : null
+  }
+)
 
 /**
  * Asks the person's running migration to stop, in one write its workflow
