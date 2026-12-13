@@ -403,3 +403,32 @@ describe("cleanup a person asks for", () => {
     expect(fakeDocker.buildCache).toEqual([{ InUse: true, Size: 2_000_000 }])
   })
 })
+
+it("expires a burst of superseded builds and keeps the latest failure separately across restart", async () => {
+  const harness = await relayHarness()
+  const tags = []
+  for (let i = 0; i < 8; i++) {
+    const deploymentId = `2026121300000${i}`
+    const tag = `kiln-app-${appId}:${deploymentId}`
+    tags.push(tag)
+    fakeDocker.images.set(tag, {
+      "kiln.app.id": appId,
+      "kiln.relay.owner": TEST_NAMESPACE,
+    })
+    fakeDocker.imageCreated.set(tag, Math.floor(Date.now() / 1000))
+    await Effect.runPromise(
+      harness.cleanup.recordDeployment({
+        appId,
+        deploymentId,
+        imageIds: [`sha256:${tag}`],
+        failed: i >= 6,
+      })
+    )
+  }
+  const restarted = await harness.restart()
+  await Effect.runPromise(restarted.cleanup.pruneAppImages(appId))
+  expect([...fakeDocker.images.keys()]).toEqual([tags[4], tags[5], tags[7]])
+  vi.useFakeTimers({ now: Date.now() + 25 * 60 * 60_000, toFake: ["Date"] })
+  await Effect.runPromise(restarted.cleanup.pass({ kind: "timer" }))
+  expect([...fakeDocker.images.keys()]).toEqual([tags[4], tags[5]])
+})

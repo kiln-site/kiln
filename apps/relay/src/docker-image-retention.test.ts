@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test"
 
-import { removableImages } from "./docker-image-retention.js"
+import { distinctImages, removableImages } from "./docker-image-retention.js"
 
 const repo = "registry.example:5000/kiln/relay"
 const pull = (hex: string) => `${repo}@sha256:${hex.repeat(64)}`
@@ -63,4 +63,35 @@ it("keeps the newest digest-only build when no rollback is recorded", () => {
   )
 
   expect(removals.map(({ image }) => image.Id)).toEqual(["old"])
+})
+
+it("drops only a superseded deployment tag when the same build has several names", () => {
+  const appId = "b".repeat(12)
+  const tag = (id: string) => `kiln-app-${appId}:${id}`
+  const old = "20261213000001",
+    recent = "20261213000002"
+  const image = { Id: "shared", Labels: { "kiln.app.id": appId } }
+  const images = distinctImages(
+    [tag(old), tag(recent), "personal:latest"].map((name) => ({
+      ...image,
+      RepoTags: [name],
+    }))
+  )
+  const result = removableImages(
+    {
+      ...host,
+      images,
+      deployments: [old, recent].map((deploymentId, finishedAt) => ({
+        appId,
+        deploymentId,
+        imageId: image.Id,
+        finishedAt,
+        failed: 0,
+      })),
+      kilnUpdates: { kept: new Set(), named: new Set() },
+      records: [],
+    },
+    { ...rules, retention: { [appId]: 1 } }
+  )
+  expect(result.map((r) => r.tags)).toEqual([[tag(old)]])
 })
