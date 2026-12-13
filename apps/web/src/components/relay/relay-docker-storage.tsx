@@ -55,13 +55,16 @@ export function RelayDockerStorageSection({
   useCleanupFinishedToast(relay, storage)
   const running = storage?.cleaning ?? null
   const action =
-    canClean && storage && connected ? (
+    canClean && connected ? (
       <div className="flex gap-2">
         <Button size="sm" variant="ghost" onClick={() => setSettings(true)}>
           Settings
         </Button>
+        {settings ? (
+          <PolicyDialog relay={relay} close={() => setSettings(false)} />
+        ) : null}
         <Button
-          disabled={running !== null}
+          disabled={!storage || running !== null}
           size="sm"
           variant="outline"
           onClick={() => setChoosing(true)}
@@ -73,7 +76,7 @@ export function RelayDockerStorageSection({
 
   if (!storage || !connected) {
     return (
-      <InfoSection icon={<HardDrive />} title="Docker storage">
+      <InfoSection icon={<HardDrive />} title="Docker storage" action={action}>
         <p className="py-3 text-[0.8125rem] text-muted-foreground">
           {!relay.enabled
             ? "Resume this Relay to see its Docker storage."
@@ -137,9 +140,6 @@ export function RelayDockerStorageSection({
           <LastCleanup cleanup={storage.lastCleanup} />
         )}
       </InfoFact>
-      {settings && canClean ? (
-        <PolicyDialog relay={relay} close={() => setSettings(false)} />
-      ) : null}
       {choosing ? (
         <CleanUpDialog
           relay={relay}
@@ -397,7 +397,7 @@ function PolicyDialog({
   close: () => void
 }) {
   const client = useQueryClient()
-  const key = ["relays", "docker-policy", relay.id] as const
+  const key = queryKeys.relayDockerPolicy(relay.id)
   const settings = useQuery({
     queryKey: key,
     queryFn: () => getRelayDockerPolicy({ data: { relayId: relay.id } }),
@@ -422,12 +422,21 @@ function PolicyDialog({
       close()
       showToast({ message: "Saved Docker cleanup settings", type: "success" })
     },
-    onError: (cause) =>
+    onError: async (cause, { previous }) => {
+      // Keep the draft on transient errors. A stale form must reopen with
+      // the newer settings before the user can try saving again.
+      const current = await settings.refetch()
+      if (
+        current.data &&
+        JSON.stringify(current.data) !== JSON.stringify(previous)
+      )
+        close()
       showToast({
         message: "Could not save Docker cleanup settings",
         description: messageFrom(cause, "Reopen settings and try again."),
         type: "error",
-      }),
+      })
+    },
   })
   return (
     <Dialog
@@ -464,6 +473,12 @@ function PolicyDialog({
     </Dialog>
   )
 }
+
+const thresholds = [
+  ["targetPercent", "Target", 1, 98],
+  ["startPercent", "Start", 2, 99],
+  ["criticalPercent", "Critical", 3, 100],
+] as const
 
 function PolicyForm({
   initial,
@@ -504,7 +519,16 @@ function PolicyForm({
       criticalPercent: Number(data.get("criticalPercent")),
     })
     if (!result.success) {
-      setError(result.error.issues[0]?.message ?? "Check the cleanup settings.")
+      const issue = result.error.issues[0]
+      const [field, id] = issue?.path ?? []
+      const label =
+        field === "appRetention"
+          ? (apps?.find((app) => app.id === id)?.name ?? "App image retention")
+          : field === "cacheHours"
+            ? "Minimum time unused"
+            : thresholds.find(([key]) => key === field)?.[1]
+      const message = issue?.message ?? "Check the cleanup settings."
+      setError(label ? `${label} — ${message}` : message)
       return
     }
     setError(null)
@@ -515,30 +539,25 @@ function PolicyForm({
       <fieldset className="space-y-2" disabled={pending}>
         <legend className="font-medium">Disk usage</legend>
         <div className="grid grid-cols-3 gap-3">
-          {(
-            [
-              ["targetPercent", "Target"],
-              ["startPercent", "Start"],
-              ["criticalPercent", "Critical"],
-            ] as const
-          ).map(([key, label]) => (
+          {thresholds.map(([key, label, min, max]) => (
             <label key={key} className="space-y-1 text-xs">
               {label} (%)
               <Input
                 type="number"
                 name={key}
                 required
-                min={1}
-                max={100}
+                min={min}
+                max={max}
                 defaultValue={previous[key]}
               />
             </label>
           ))}
         </div>
         <p className="text-xs leading-5 text-muted-foreground">
-          At start, the Relay removes eligible images toward the target before
-          builds and on schedule. At critical, it skips the one-day wait for
-          other unused images Kiln ran.
+          The Relay checks disk usage before builds and on schedule. At the
+          start threshold, it removes eligible images until it reaches the
+          target or runs out of candidates. At the critical threshold, other
+          unused images Kiln ran can go without the one-day wait.
         </p>
       </fieldset>
       <fieldset disabled={pending} className="space-y-2">
