@@ -337,6 +337,8 @@ export const queryKeys = {
   appVolumes: (relayId: string, appId: string) =>
     ["relays", "volumes", relayId, "app", appId] as const,
   relayVolumes: (relayId: string) => ["relays", "volumes", relayId] as const,
+  relayDockerPolicy: (relayId: string) =>
+    ["relays", "docker-policy", relayId] as const,
   relayDockerStorage: (relayId: string) =>
     ["relays", "docker-storage", relayId] as const,
   relayProxyModes: ["relays", "proxy-modes"] as const,

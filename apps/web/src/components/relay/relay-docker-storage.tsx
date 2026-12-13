@@ -1,8 +1,13 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { HardDrive, Images, Layers } from "lucide-react"
-import type { RelayDockerStorage } from "@workspace/contracts"
+import {
+  relayDockerPolicySchema,
+  type RelayDockerPolicy,
+  type RelayDockerStorage,
+} from "@workspace/contracts"
 
+import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
@@ -20,9 +25,17 @@ import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { useRelayPermission } from "@/components/relay/relay-settings"
 import { RelativeTime } from "@/components/relative-time"
 import { formatBytes } from "@/lib/format-bytes"
-import { queryKeys, relayDockerStorageQueryOptions } from "@/lib/query-options"
+import {
+  appDirectoryQueryOptions,
+  queryKeys,
+  relayDockerStorageQueryOptions,
+} from "@/lib/query-options"
 import type { RelayDirectoryEntry } from "@/lib/relay-route"
-import { cleanUpRelayDocker } from "@/server/relay-docker"
+import {
+  cleanUpRelayDocker,
+  getRelayDockerPolicy,
+  saveRelayDockerPolicy,
+} from "@/server/relay-docker"
 
 // What Docker holds on the Relay's host, what Kiln's cleanup could remove
 // of it, and a cleanup now for someone who may configure the Relay.
@@ -33,6 +46,7 @@ export function RelayDockerStorageSection({
 }) {
   const { connected } = useRelayLiveStatus(relay)
   const canClean = useRelayPermission(relay.id, "relay.configure")
+  const [settings, setSettings] = React.useState(false)
   const [choosing, setChoosing] = React.useState(false)
   const { data: storage, error } = useQuery({
     ...relayDockerStorageQueryOptions(relay.id),
@@ -41,20 +55,28 @@ export function RelayDockerStorageSection({
   useCleanupFinishedToast(relay, storage)
   const running = storage?.cleaning ?? null
   const action =
-    canClean && storage && connected ? (
-      <Button
-        disabled={running !== null}
-        size="sm"
-        variant="outline"
-        onClick={() => setChoosing(true)}
-      >
-        {running ? "Cleaning up…" : "Clean up"}
-      </Button>
+    canClean && connected ? (
+      <div className="flex gap-2">
+        <Button size="sm" variant="ghost" onClick={() => setSettings(true)}>
+          Settings
+        </Button>
+        {settings ? (
+          <PolicyDialog relay={relay} close={() => setSettings(false)} />
+        ) : null}
+        <Button
+          disabled={!storage || running !== null}
+          size="sm"
+          variant="outline"
+          onClick={() => setChoosing(true)}
+        >
+          {running ? "Cleaning up…" : "Clean up"}
+        </Button>
+      </div>
     ) : null
 
   if (!storage || !connected) {
     return (
-      <InfoSection icon={<HardDrive />} title="Docker storage">
+      <InfoSection icon={<HardDrive />} title="Docker storage" action={action}>
         <p className="py-3 text-[0.8125rem] text-muted-foreground">
           {!relay.enabled
             ? "Resume this Relay to see its Docker storage."
@@ -77,10 +99,11 @@ export function RelayDockerStorageSection({
         {amount(storage.reclaimable)}
         <InfoHint label="What Kiln removes" title="What Kiln removes">
           <p>
-            The Relay keeps each App’s two latest successful deployments and its
-            latest failed build for a day. It protects every container’s image
-            and the previous Hearth and Relay versions. Cleaning up now skips
-            the usual one-day wait for other unused images.
+            Each App keeps its configured number of successful deployments (two
+            by default) and its latest failed build for a day. The Relay
+            protects every container’s image and the previous Hearth and Relay
+            versions. Cleaning up now skips the usual one-day wait for other
+            unused images.
           </p>
         </InfoHint>
       </InfoFact>
@@ -100,7 +123,7 @@ export function RelayDockerStorageSection({
       <InfoFact label="Build cache">
         {formatBytes(storage.buildCache.bytes)}
         {storage.buildCache.reclaimableBytes > 0
-          ? ` · ${formatBytes(storage.buildCache.reclaimableBytes)} unused`
+          ? ` · ${formatBytes(storage.buildCache.reclaimableBytes)} unused and unshared`
           : null}
       </InfoFact>
       {storage.leftoverContainers > 0 ? (
@@ -192,21 +215,17 @@ function LastCleanup({
   )
 }
 
-// "freed 1.2 GiB, 3 containers", or that there was nothing to remove.
+// Image sizes include layers Docker may keep. Only the daemon's cache
+// result measures reclaimed space.
 function cleanupSummary({
   buildCacheBytes,
   containers,
-  imageBytes,
   images,
-}: {
-  buildCacheBytes: number
-  containers: number
-  imageBytes: number
-  images: number
-}) {
+}: NonNullable<RelayDockerStorage["lastCleanup"]>) {
   const parts = [
-    ...(images > 0 || buildCacheBytes > 0
-      ? [`freed ${formatBytes(imageBytes + buildCacheBytes)}`]
+    ...(images > 0 ? [`${images} ${images === 1 ? "image" : "images"}`] : []),
+    ...(buildCacheBytes > 0
+      ? [`${formatBytes(buildCacheBytes)} of cache freed`]
       : []),
     ...(containers > 0
       ? [`${containers} ${containers === 1 ? "container" : "containers"}`]
@@ -299,7 +318,7 @@ function CleanUpDialog({
             checked={buildCache}
             disabled={pending}
             icon={<Layers />}
-            title={`Also clear unused build cache (${formatBytes(storage.buildCache.reclaimableBytes)})`}
+            title={`Also clear unused build cache (about ${formatBytes(storage.buildCache.reclaimableBytes)} unshared)`}
             onChange={setBuildCache}
           >
             Docker’s build cache is shared with every build on this host, so the
@@ -367,5 +386,262 @@ function CleanUpOption({
         </span>
       </span>
     </label>
+  )
+}
+
+function PolicyDialog({
+  relay,
+  close,
+}: {
+  relay: RelayDirectoryEntry
+  close: () => void
+}) {
+  const client = useQueryClient()
+  const key = queryKeys.relayDockerPolicy(relay.id)
+  const settings = useQuery({
+    queryKey: key,
+    queryFn: () => getRelayDockerPolicy({ data: { relayId: relay.id } }),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  })
+  const apps = useQuery(appDirectoryQueryOptions())
+  const save = useMutation({
+    mutationFn: ({
+      policy,
+      previous,
+    }: {
+      policy: RelayDockerPolicy
+      previous: RelayDockerPolicy
+    }) =>
+      saveRelayDockerPolicy({ data: { relayId: relay.id, policy, previous } }),
+    onSuccess: (saved) => {
+      client.setQueryData(key, saved)
+      void client.invalidateQueries({
+        queryKey: queryKeys.relayDockerStorage(relay.id),
+      })
+      close()
+      showToast({ message: "Saved Docker cleanup settings", type: "success" })
+    },
+    onError: async (cause, { previous }) => {
+      // Keep the draft on transient errors. A stale form must reopen with
+      // the newer settings before the user can try saving again.
+      const current = await settings.refetch()
+      if (
+        current.data &&
+        JSON.stringify(current.data) !== JSON.stringify(previous)
+      )
+        close()
+      showToast({
+        message: "Could not save Docker cleanup settings",
+        description: messageFrom(cause, "Reopen settings and try again."),
+        type: "error",
+      })
+    },
+  })
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !save.isPending) close()
+      }}
+    >
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Docker cleanup</DialogTitle>
+          <DialogDescription>
+            Applies to future cleanups on {relay.name}. Volumes and images used
+            by containers stay protected.
+          </DialogDescription>
+        </DialogHeader>
+        {settings.data ? (
+          <PolicyForm
+            initial={settings.data}
+            apps={apps.data?.filter((app) => app.relayId === relay.id)}
+            appsError={apps.isError}
+            close={close}
+            pending={save.isPending}
+            save={save.mutate}
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {settings.error
+              ? messageFrom(settings.error, "Could not load settings.")
+              : "Loading settings…"}
+          </p>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const thresholds = [
+  ["targetPercent", "Target", 1, 98],
+  ["startPercent", "Start", 2, 99],
+  ["criticalPercent", "Critical", 3, 100],
+] as const
+
+function PolicyForm({
+  initial,
+  apps,
+  appsError,
+  close,
+  pending,
+  save,
+}: {
+  initial: RelayDockerPolicy
+  apps: ReadonlyArray<{ id: string; name: string }> | undefined
+  appsError: boolean
+  close: () => void
+  pending: boolean
+  save: (data: {
+    previous: RelayDockerPolicy
+    policy: RelayDockerPolicy
+  }) => void
+}) {
+  // Keep the original values for conflict detection even if a refetch lands.
+  const [previous] = React.useState(initial)
+  const [error, setError] = React.useState<string | null>(null)
+  const submit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const appRetention = { ...previous.appRetention }
+    for (const app of apps ?? []) {
+      const count = Number(data.get(app.id))
+      if (count === 2) delete appRetention[app.id]
+      else appRetention[app.id] = count
+    }
+    const result = relayDockerPolicySchema.safeParse({
+      appRetention,
+      cacheHours: Number(data.get("cacheHours")),
+      pruneCache: data.has("pruneCache"),
+      startPercent: Number(data.get("startPercent")),
+      targetPercent: Number(data.get("targetPercent")),
+      criticalPercent: Number(data.get("criticalPercent")),
+    })
+    if (!result.success) {
+      const issue = result.error.issues[0]
+      const [field, id] = issue?.path ?? []
+      const label =
+        field === "appRetention"
+          ? (apps?.find((app) => app.id === id)?.name ?? "App image retention")
+          : field === "cacheHours"
+            ? "Minimum time unused"
+            : thresholds.find(([key]) => key === field)?.[1]
+      const message = issue?.message ?? "Check the cleanup settings."
+      setError(label ? `${label} — ${message}` : message)
+      return
+    }
+    setError(null)
+    save({ previous, policy: result.data })
+  }
+  return (
+    <form className="space-y-5 text-sm" onSubmit={submit}>
+      <fieldset className="space-y-2" disabled={pending}>
+        <legend className="font-medium">Disk usage</legend>
+        <div className="grid grid-cols-3 gap-3">
+          {thresholds.map(([key, label, min, max]) => (
+            <label key={key} className="space-y-1 text-xs">
+              {label} (%)
+              <Input
+                type="number"
+                name={key}
+                required
+                min={min}
+                max={max}
+                defaultValue={previous[key]}
+              />
+            </label>
+          ))}
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">
+          The Relay checks disk usage before builds and on schedule. At the
+          start threshold, it removes eligible images until it reaches the
+          target or runs out of candidates. At the critical threshold, other
+          unused images Kiln ran can go without the one-day wait.
+        </p>
+      </fieldset>
+      <fieldset disabled={pending} className="space-y-2">
+        <legend className="font-medium">Build cache</legend>
+        <label className="flex items-center gap-2">
+          <input
+            className="size-4 accent-primary"
+            type="checkbox"
+            name="pruneCache"
+            defaultChecked={previous.pruneCache}
+          />
+          Trim unused cache if disk usage stays above target
+        </label>
+        <label className="flex items-center justify-between gap-3 text-xs">
+          Minimum time unused (hours)
+          <Input
+            type="number"
+            name="cacheHours"
+            required
+            min={1}
+            max={8760}
+            className="w-24"
+            defaultValue={previous.cacheHours}
+          />
+        </label>
+        <p className="text-xs leading-5 text-muted-foreground">
+          This can slow down every build on the host, including builds outside
+          Kiln. Requires Docker Engine API 1.48 or later.
+        </p>
+      </fieldset>
+      <fieldset disabled={pending} className="space-y-2">
+        <legend className="font-medium">App image retention</legend>
+        <p className="text-xs leading-5 text-muted-foreground">
+          Keep 1–20 successful deployments per App. The latest failed build
+          stays for one day separately.
+        </p>
+        {apps?.length ? (
+          <div className="max-h-40 space-y-2 overflow-y-auto">
+            {apps.map((app) => (
+              <label
+                className="flex items-center justify-between gap-3"
+                key={app.id}
+              >
+                <span className="truncate">{app.name}</span>
+                <Input
+                  className="w-24 shrink-0"
+                  name={app.id}
+                  type="number"
+                  min={1}
+                  max={20}
+                  required
+                  defaultValue={previous.appRetention[app.id] ?? 2}
+                />
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {appsError
+              ? "Could not load Apps. Existing limits will be preserved."
+              : apps
+                ? "No Apps on this Relay. New Apps keep two deployments."
+                : "Loading Apps…"}
+          </p>
+        )}
+      </fieldset>
+      {error ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={pending}
+          onClick={close}
+        >
+          Cancel
+        </Button>
+        <Button type="submit" disabled={pending}>
+          {pending ? "Saving…" : "Save settings"}
+        </Button>
+      </DialogFooter>
+    </form>
   )
 }
