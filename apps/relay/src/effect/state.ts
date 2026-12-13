@@ -214,6 +214,7 @@ export interface RelayDockerCleanupRecord {
 
 /** An image one of an App's deployments ran, kept to choose what to keep. */
 export interface RelayAppDeploymentImage {
+  readonly failed: number
   readonly appId: string
   readonly deploymentId: string
   readonly finishedAt: number
@@ -689,7 +690,7 @@ export class RelayStateStore extends Context.Service<
     readonly forgetDockerCleanup: (
       containerId: string
     ) => Effect.Effect<void, RelayStateError>
-    /** Records the images a successful deployment runs. */
+    /** Records the images a deployment ran or built before failing. */
     readonly recordAppDeploymentImages: (
       input: Omit<RelayAppDeploymentImage, "imageId"> & {
         readonly imageIds: ReadonlyArray<string>
@@ -2196,6 +2197,15 @@ const migrations = SqliteMigrator.fromRecord({
         CHECK (kiln_file IN (0, 1))
     `
   }),
+  "57_failed_app_builds": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const columns = yield* sql<{ name: string }>`
+      SELECT name FROM pragma_table_info('relay_app_deployment_images')
+    `
+    if (columns.some((column) => column.name === "failed")) return
+    yield* sql`ALTER TABLE relay_app_deployment_images
+      ADD COLUMN failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1))`
+  }),
 })
 
 // A public database's names, as saved; none when unreadable, which no
@@ -3498,9 +3508,9 @@ const makeRelayStateStore = Effect.gen(function* () {
             input.imageIds,
             (imageId) => sql`
               INSERT OR IGNORE INTO relay_app_deployment_images
-                (app_id, deployment_id, image_id, finished_at)
+                (app_id, deployment_id, image_id, finished_at, failed)
               VALUES (${input.appId}, ${input.deploymentId}, ${imageId},
-                      ${input.finishedAt})
+                      ${input.finishedAt}, ${input.failed})
             `,
             { discard: true }
           )
@@ -3511,7 +3521,7 @@ const makeRelayStateStore = Effect.gen(function* () {
         "list_app_deployment_images",
         sql<RelayAppDeploymentImage>`
           SELECT app_id AS appId, deployment_id AS deploymentId,
-                 image_id AS imageId, finished_at AS finishedAt
+                 image_id AS imageId, finished_at AS finishedAt, failed
             FROM relay_app_deployment_images
         `
       ),

@@ -234,17 +234,14 @@ Images are removed by unforced removal only, so Docker keeps any a
 container uses, even a stopped one, and never one Kiln can't tell is its
 own:
 
-- **App builds and images.** Each build is recorded as it finishes, and
-  each successful deployment records the image IDs its containers run
-  (`relay_app_deployment_images`). The App keeps the images of its 5 newest
-  successful deployments; any other build for it (`kiln.app.id`) is removed
-  a day after it was built, which keeps a failed deployment's build, its
-  first deployment's too, for a day to look into. An image a deployment
-  pulled goes like any other image Kiln ran (below). Builds from before
-  builds were recorded: for an App with no deployment record yet, its
-  newest 5 stand in until it deploys. After each successful deployment
-  this runs in the background, behind other cleanup but not the App's next
-  deployment, which pulls an image again if it's gone; passes run it too.
+- **App builds and images.** The two newest successes keep every service image.
+  The newest failed Dockerfile build gets its own slot for 24 hours. After
+  handover, a worker removes older deployment tags individually, checking
+  the image ID before each removal. A cache hit can share an ID across
+  deployments. Other tags stay. The UTC timestamp in each unrecorded
+  tag gives builds a day of grace, even on a cache hit. Deployments can
+  run alongside cleanup. Images an App pulled follow the usual unused-image rule
+  once outside its retained deployments.
 - **Hearth and Relay images.** Only those this Relay's update records name
   (the image each update replaced, as `previousImageId`, the one it put in
   place, and the Relay image its helper ran, as `helperImage`) or its own
@@ -281,7 +278,7 @@ seconds without Docker counting layers mid-removal. It removes what a pass
 removes, without waiting the day for images no Kiln container
 uses, and, if they choose, unused images no Kiln container ran and
 BuildKit's unused cache (`POST /build/prune`, the host's own builds' too).
-App builds keep their day, and retention and volumes stay as above.
+App retention and volume protections stay as above.
 
 A pass runs a minute after the Relay starts and then every hour, and every
 ten minutes while the filesystem holding the Relay's data, usually Docker's

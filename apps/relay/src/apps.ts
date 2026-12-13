@@ -121,6 +121,7 @@ import {
   type ResourceAllocations,
   widestResourceLimits,
 } from "./resource-limits.js"
+import { appBuildTags } from "./docker-image-retention.js"
 import {
   APP_SERVICE,
   relayOwnerLabel,
@@ -1016,9 +1017,16 @@ export class AppDriver {
             Effect.forEach(
               images,
               (image) =>
-                engine
-                  .removeImage(image.Id, { force: false })
-                  .pipe(Effect.ignore),
+                Effect.forEach(
+                  relayOwnsLabels(this.#config, image.Labels ?? null)
+                    ? appBuildTags(image, input.appId)
+                    : [],
+                  (tag) =>
+                    engine
+                      .removeImage(tag, { force: false })
+                      .pipe(Effect.ignore),
+                  { discard: true }
+                ),
               { discard: true }
             )
           ),
@@ -1207,6 +1215,7 @@ export class AppDriver {
       this.#log(input.appId, deployment, text, level)
     // The volumes its Compose file declares that Kiln keeps, by their keys.
     let declared: ReadonlyArray<string> = []
+    let builtImageId: string | null = null
     const outcome = await Effect.runPromise(
       Effect.result(
         promiseEffect(async () => {
@@ -1256,7 +1265,10 @@ export class AppDriver {
                     : await traceRelayPromise(
                         "relay.apps.deployment.build",
                         () => this.#buildImage(input, deployment, checkout)
-                      ).then((reference) => ({ labels: {}, reference }))
+                      ).then(({ reference, imageId }) => {
+                        builtImageId = imageId
+                        return { labels: {}, reference }
+                      })
                 // Its one service's limits count once the image is ready.
                 await this.#reserving(
                   input.appId,
@@ -1318,11 +1330,21 @@ export class AppDriver {
           appId: input.appId,
           deploymentId: deployment.id,
           imageIds,
+          failed: false,
+        })
+      )
+    } else if (builtImageId) {
+      await Effect.runPromise(
+        this.#cleanup.recordDeployment({
+          appId: input.appId,
+          deploymentId: deployment.id,
+          imageIds: [builtImageId],
+          failed: true,
         })
       )
     }
     await this.#finishDeployment(input.appId, deployment, message)
-    if (message === null) {
+    if (message === null || builtImageId) {
       Effect.runFork(this.#cleanup.pruneAppImages(input.appId))
     }
   }
@@ -1750,17 +1772,13 @@ export class AppDriver {
         timeout: BUILD_TIMEOUT_MS,
       }
     )
-    // The build is the App's from now, whatever becomes of the deployment,
-    // so a failed one's stays its day (docker-cleanup.ts).
-    await Effect.runPromise(
+    const imageId = await Effect.runPromise(
       this.#engine.inspectImage(tag).pipe(
-        Effect.flatMap((image) =>
-          this.#cleanup.noteBuild(input.appId, image.Id)
-        ),
-        Effect.ignore
+        Effect.map((image) => image.Id),
+        Effect.orElseSucceed(() => null)
       )
     )
-    return tag
+    return { reference: tag, imageId }
   }
 
   // Holds the host ports a deployment publishes while it makes the

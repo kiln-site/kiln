@@ -77,10 +77,10 @@ export function RelayDockerStorageSection({
         {amount(storage.reclaimable)}
         <InfoHint label="What Kiln removes" title="What Kiln removes">
           <p>
-            The Relay removes images no Kiln container has used for a day, App
-            images older than each App’s 5 newest deployments, and old Hearth
-            and Relay images but the one before the latest update. It checks
-            every hour. Cleaning up now removes them without waiting the day.
+            The Relay keeps each App’s two latest successful deployments and its
+            latest failed build for a day. It protects every container’s image
+            and the previous Hearth and Relay versions. Cleaning up now skips
+            the usual one-day wait for other unused images.
           </p>
         </InfoHint>
       </InfoFact>
