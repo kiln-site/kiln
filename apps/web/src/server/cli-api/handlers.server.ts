@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import {
   CliApi,
@@ -16,6 +16,7 @@ import {
   databaseFileRootId,
   databaseQueryInputSchema,
   databaseQueryResultSchema,
+  relayFileTransferMaxBytes,
   relayFileRootId,
   relaySubject,
   aNoun,
@@ -33,7 +34,7 @@ import {
   type RelayConsoleResource,
   type RelayConsoleStreamEvent,
 } from "@workspace/contracts"
-import { Effect, Layer, Option, Schema, Stream } from "effect"
+import { Channel, Effect, Layer, Option, Schema, Stream } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { z } from "zod"
 
@@ -87,6 +88,7 @@ import { containerPath } from "@/server/app-mounts.server"
 import {
   downloadFileForCli,
   uploadFileForCli,
+  type CliFileUpload,
 } from "@/server/cli-file-transfer.server"
 import { readAppStorage } from "@/server/app-storage.server"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
@@ -1523,6 +1525,99 @@ const connection = (
     return yield* databaseConnections(database, changed)
   }).pipe(refusals)
 
+// The checksum covers the dump the database will read. Only a clean end
+// (including gzip's trailer) and a matching Relay receipt allow an import.
+function dumpUpload(
+  payload: Stream.Stream<Uint8Array, unknown>,
+  gzip: boolean
+) {
+  const hash = createHash("sha256")
+  let size = 0
+  let sha256: string | undefined
+  let invalid: CliInvalid | undefined
+  const bytes = gzip
+    ? payload.pipe(
+        // The web transform needs an ArrayBuffer-backed view. Reuse
+        // ordinary request chunks and copy only a shared buffer.
+        Stream.map((chunk) =>
+          chunk.buffer instanceof ArrayBuffer
+            ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : new Uint8Array(chunk)
+        ),
+        Stream.pipeThroughChannelOrFail(
+          Channel.fromTransformStream({
+            evaluate: () => new DecompressionStream("gzip"),
+            onError: () =>
+              new CliInvalid({
+                message: "The compressed dump is incomplete or corrupt.",
+                retryable: false,
+              }),
+          })
+        )
+      )
+    : payload
+  // A transform starts its writer when opened. Defer opening it until
+  // the pass-through pulls the body, after it has checked the capability.
+  const stream = Stream.unwrap(Effect.succeed(bytes)).pipe(
+    Stream.tap((chunk) => {
+      size += chunk.byteLength
+      if (size > relayFileTransferMaxBytes) {
+        return Effect.fail(
+          new CliInvalid({
+            message: "The dump exceeds the Relay's 20 GiB transfer limit.",
+            retryable: false,
+          })
+        )
+      }
+      hash.update(chunk)
+      return Effect.void
+    }),
+    Stream.onEnd(
+      Effect.sync(() => {
+        sha256 = hash.digest("hex")
+      })
+    ),
+    // The pass-through sees a broken body as a lost connection. Keep the
+    // actual refusal so it isn't reported as a busy or unreachable Relay.
+    Stream.tapError((cause) =>
+      Effect.sync(() => {
+        if (cause instanceof CliInvalid) invalid = cause
+      })
+    )
+  )
+  const verify = (answer: CliFileUpload, path: string) => {
+    if (invalid) return Effect.fail(invalid)
+    if (!answer.ok && answer.status === 413) {
+      return Effect.fail(
+        new CliInvalid({
+          message:
+            "HTTP 413 while uploading the uncompressed dump to the Relay. Check the upload limit between Hearth and the Relay. Nothing was imported.",
+          retryable: false,
+        })
+      )
+    }
+    if (!answer.ok) return transferRefused(answer)
+    if (
+      size === 0 ||
+      answer.path !== path ||
+      answer.size !== size ||
+      answer.sha256 !== sha256
+    ) {
+      return Effect.fail(
+        new CliInvalid({
+          message:
+            size === 0
+              ? "The dump is empty. Nothing was imported."
+              : "The Relay did not receive the complete dump. Nothing was imported.",
+          retryable: false,
+        })
+      )
+    }
+    return Effect.succeed(answer)
+  }
+  return { stream, verify }
+}
+
 const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
   handlers
     .handle("connections", ({ params }) =>
@@ -1536,7 +1631,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
     // Uploaded as the page's import dialog uploads it, to the database's
     // dump folder under a name of its own, then run from there by the same
     // operation. The Relay removes it once it has run.
-    .handle("import", ({ params, payload }) =>
+    .handle("import", ({ params, payload, request }) =>
       Effect.gen(function* () {
         const database = yield* databaseOf(
           params.id,
@@ -1555,8 +1650,16 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
           (controller) => Effect.sync(() => controller.abort())
         )
         // A refusal before the Relay reads it lets the request go.
+        const dump = dumpUpload(
+          payload,
+          /^application\/gzip\s*(?:;|$)/iu.test(
+            request.headers["content-type"]?.trim() ?? ""
+          )
+        )
         const body = yield* Effect.acquireRelease(
-          Stream.toReadableStreamEffect(payload),
+          Stream.toReadableStreamEffect(dump.stream, {
+            strategy: { highWaterMark: 0 },
+          }),
           (readable) =>
             readable.locked
               ? Effect.void
@@ -1577,8 +1680,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
               user: principal.user,
             })
           )
-          if (!answer.ok) return yield* transferRefused(answer)
-          return answer
+          return yield* dump.verify(answer, input.fileName)
         }).pipe(
           // Not ready for the transfer, such as while it reconnects.
           Effect.catchIf(

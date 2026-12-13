@@ -1,6 +1,7 @@
 import { createReadStream } from "node:fs"
 import { stat } from "node:fs/promises"
 import { basename } from "node:path"
+import { createGzip } from "node:zlib"
 
 import {
   DATABASE_BROWSER_MAX_QUERY_LENGTH,
@@ -8,6 +9,7 @@ import {
   DATABASE_DUMP_HEAD_BYTES,
   databaseDumpRefusal,
   isInstanceId,
+  relayFileTransferMaxBytes,
   type CliDatabaseConnections,
   type CliDatabaseQueryResult,
 } from "@workspace/contracts"
@@ -205,6 +207,13 @@ const dumpOf = Effect.fn("cli.database.dump")(function* (source: string) {
   if (!details.isFile()) {
     return yield* usageError(`${source} is not a regular file.`)
   }
+  if (details.size > relayFileTransferMaxBytes) {
+    return yield* commandError({
+      code: "invalid_input",
+      exitCode: exitCodes.usage,
+      message: "The dump exceeds the Relay's 20 GiB transfer limit.",
+    })
+  }
   return {
     name: basename(source),
     size: details.size,
@@ -259,12 +268,22 @@ const importRequest = Duration.hours(2)
 const importUnsettled = (id: string, cause: unknown) => {
   if (refusedBeforeChanging(cause)) return cause
   const error = toCommandError(cause)
+  const tooLarge = error.code === "http_413"
   return commandError({
     code: error.code,
     exitCode: error.exitCode,
-    message: error.message,
+    message: tooLarge
+      ? "HTTP 413. The compressed dump exceeded a request body limit."
+      : error.message,
+    ...(tooLarge
+      ? {
+          hint: `Raise the proxy or CDN upload limit for POST /api/cli/v2/instances/${id}/import or sign in to a trusted direct HTTPS address for the same Hearth. The Relay's 20 GiB limit applies to the uncompressed dump.`,
+        }
+      : {}),
     ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
-    detail: `${error.detail ? `${error.detail} ` : ""}Some of the dump may have been imported into ${id}; check its data before importing again.`,
+    detail: tooLarge
+      ? `Hearth requires a complete, verified upload before it can import into ${id}.`
+      : `${error.detail ? `${error.detail} ` : ""}Some of the dump may have been imported into ${id}. Check its data before importing again.`,
   })
 }
 
@@ -285,7 +304,10 @@ export const importDump = Command.make(
       const imported = yield* api.databases
         .import({
           params: { id },
-          payload: bytes.pipe(Stream.onEnd(say(`Importing into ${id}...\n`))),
+          payload: bytes.pipe(
+            NodeStream.pipeThroughSimple(() => createGzip({ level: 1 })),
+            Stream.onEnd(say(`Importing into ${id}...\n`))
+          ),
         })
         .pipe(
           Effect.provideService(RequestTimeout, importRequest),
@@ -302,7 +324,7 @@ export const importDump = Command.make(
 ).pipe(
   Command.withShortDescription("Import a SQL dump into a database"),
   Command.withDescription(
-    "Import a dump into a database as its own login, as its Settings page does: a text dump from mysqldump, mariadb-dump or pg_dump, or a PostgreSQL custom-format dump (pg_dump -Fc). It runs against the database's data as it is, without clearing it first. The dump is read from a file, or from standard input with -, and sent to the database's Relay through Hearth. It takes the database's import permission."
+    "Import a text dump from mysqldump, mariadb-dump or pg_dump, or a PostgreSQL custom-format dump (pg_dump -Fc). It runs with the database's own login against existing data without clearing it first. The CLI reads up to 20 GiB from a file or standard input (-) and compresses the upload to Hearth. The compressed request must fit any proxy limits. It takes the database's import permission."
   ),
   Command.withExamples([
     {
