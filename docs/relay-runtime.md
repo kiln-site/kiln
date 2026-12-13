@@ -264,8 +264,10 @@ own:
   record existed, is never removed automatically.
 
 Named volumes are never removed by cleanup; they go only with the deletion
-that owns them. The Relay checks the filesystem holding its data (usually
-Docker's too) before builds and on its timer. At 85% used, a pressure pass
+that owns them. Before builds and on its timer, the Relay measures Docker's
+data root through the host mount. Without access, it uses the filesystem
+holding Relay data as a proxy. Reserved blocks count as unavailable.
+At 85% used, a pressure pass
 tries up to 500 eligible images, oldest first, stopping at 75% used. At
 95% used it can also skip the day of grace for other unused images Kiln
 ran. The App and update protections still apply. A busy lane skips the
@@ -296,7 +298,8 @@ BuildKit's unused cache (`POST /build/prune`, the host's own builds' too).
 App retention and volume protections stay as above.
 
 A pass runs a minute after the Relay starts and then every hour, and every
-ten minutes while the Relay is under disk pressure. Each part of it waits for nothing: work in its way leaves
+ten minutes while the Relay is under disk pressure. Each part of it
+waits for nothing. Work in its way leaves
 it for the next pass. A container create that finds its image removed
 meanwhile pulls it again (`createContainer` in `docker-container-spec.ts`),
 so a removal racing a create costs a download, never the create.

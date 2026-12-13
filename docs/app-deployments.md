@@ -8,7 +8,9 @@ person can read apps on, beside game servers' deployments (see
 Deployment card on its Info rail, it's that app's history. Its logs open
 on the app's Logs page (see [Deployment logs](#deployment-logs)): the one
 the Relay is on is followed live, and any other reads the log the Relay
-saved. The Relay keeps the images of each app's two newest successful deployments, and the latest failed build for a day; older ones are removed (see
+saved. By default, the Relay keeps the images of each App's two newest
+successful deployments, plus the latest failed build for a day. Change
+the number of successful deployments on Relay Info (see
 [Relay runtime](relay-runtime.md#docker-cleanup)). Deploying an older one
 again builds or pulls it again.
 

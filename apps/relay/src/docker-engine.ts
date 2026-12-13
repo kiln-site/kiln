@@ -246,6 +246,7 @@ export class DockerEngine {
       readonly Architecture?: string
       readonly CgroupDriver?: string
       readonly CgroupVersion?: string
+      readonly DockerRootDir?: string
       readonly KernelVersion?: string
       readonly Labels?: ReadonlyArray<string> | null
       // The host's memory in bytes and its CPUs, or its VM's under Docker

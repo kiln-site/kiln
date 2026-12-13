@@ -16,7 +16,7 @@
  * docs/relay-runtime.md.
  */
 import { statfs } from "node:fs/promises"
-
+import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import {
   defaultDockerPolicy,
@@ -178,6 +178,7 @@ export interface DockerStorage {
 }
 
 interface CollectInput {
+  readonly onPressure?: (percent: number) => void
   readonly mode: "scheduled" | "beforeBuild" | "manual" | "app"
   readonly request: DockerCleanupRequest
   /** Only an App's builds, after its deployment. */
@@ -195,6 +196,8 @@ const NOTHING: DockerCleanupResult = {
 type CleanupConfig = Pick<
   RelayConfig,
   | "dataDirectory"
+  | "hostAccess"
+  | "hostRootDirectory"
   | "desktopImage"
   | "installationId"
   | "mode"
@@ -218,6 +221,7 @@ export class DockerCleanup {
   readonly #lanes: OperationLanes
   readonly #state: RelayStateStore["Service"]
   readonly #updates: DockerCleanupOptions["updates"]
+  #diskDirectory: string | undefined
   #lastPressurePass = Number.NEGATIVE_INFINITY
   #lastCleanup: DockerStorage["lastCleanup"] = null
   // A cleanup someone asked for, while it runs in the background.
@@ -265,14 +269,15 @@ export class DockerCleanup {
           )
         )
       }
+      if (policy.pruneCache && !previous.pruneCache)
+        yield* this.#checkCacheSupport()
       yield* this.#state.setMetadata(POLICY_KEY, JSON.stringify(policy))
       return policy
     })
   }
 
-  // Best effort, before taking the deployment lane. Another build or a
-  // cleanup in progress takes precedence.
-  beforeBuild(): Effect.Effect<void> {
+  // Another cleanup takes precedence. Independent builds can keep running.
+  beforeBuild(onPressure: (percent: number) => void): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       if (!(yield* this.#underPressure())) return
       const result = yield* runOperation(
@@ -281,10 +286,12 @@ export class DockerCleanup {
         {
           appId: null,
           mode: "beforeBuild" as const,
+          onPressure,
           request: { buildCache: false, unknownImages: false },
         },
         { kind: "worker" }
       )
+      if (!result.images && !result.buildCacheBytes && !result.error) return
       this.#lastCleanup = {
         ...result,
         finishedAt: yield* Clock.currentTimeMillis,
@@ -532,8 +539,7 @@ export class DockerCleanup {
 
   /**
    * Passes for as long as the Relay runs: a minute after it starts, then
-   * hourly, and every ten minutes while the disk holding the Relay's data,
-   * usually Docker's too, is nearly full. Each pass is its own operations.
+   * hourly, and every ten minutes while the disk is under pressure. Each pass is its own operations.
    */
   run(): Effect.Effect<never> {
     let lastPass = Number.NEGATIVE_INFINITY
@@ -635,18 +641,33 @@ export class DockerCleanup {
     })
   }
 
+  // Prefer the daemon's own filesystem on Relays with the host mounted.
+  // A host mount change recreates the Relay, so only resolve the path once.
   #disk() {
-    return Effect.tryPromise(() => statfs(this.#config.dataDirectory)).pipe(
-      Effect.map((disk) =>
-        disk.blocks > 0 && disk.bsize > 0
-          ? {
-              used: (100 * (disk.blocks - disk.bavail)) / disk.blocks,
-              bytes: disk.blocks * disk.bsize,
-            }
-          : null
-      ),
-      Effect.orElseSucceed(() => null)
-    )
+    return Effect.gen({ self: this }, function* () {
+      const config = this.#config
+      if (this.#diskDirectory === undefined) {
+        const root = config.hostAccess
+          ? (yield* this.#engine.info({ timeout: 2_500 })).DockerRootDir
+          : undefined
+        this.#diskDirectory = root?.startsWith("/")
+          ? join(config.hostRootDirectory, root)
+          : config.dataDirectory
+      }
+      const path = this.#diskDirectory
+      const disk = yield* Effect.tryPromise(() => statfs(path)).pipe(
+        Effect.catch(() => {
+          this.#diskDirectory = config.dataDirectory
+          return Effect.tryPromise(() => statfs(config.dataDirectory))
+        })
+      )
+      return disk.blocks > 0 && disk.bsize > 0
+        ? {
+            used: (100 * (disk.blocks - disk.bavail)) / disk.blocks,
+            bytes: disk.blocks * disk.bsize,
+          }
+        : null
+    }).pipe(Effect.orElseSucceed(() => null))
   }
 
   #underPressure(): Effect.Effect<boolean> {
@@ -661,22 +682,32 @@ export class DockerCleanup {
     }).pipe(Effect.orElseSucceed(() => false))
   }
 
-  #trimCache(policy: RelayDockerPolicy) {
+  // Older daemons ignore the free-space bound. Check both on opt-in and
+  // before pruning in case the Engine changed while the policy was saved.
+  #checkCacheSupport() {
     return Effect.gen({ self: this }, function* () {
-      const disk = yield* this.#disk()
-      if (!disk || disk.used <= policy.targetPercent)
-        return { SpaceReclaimed: 0 }
-      // Older daemons ignore the free space bound. Never fall back to
-      // the unbounded manual prune for an automated pass.
       const version = yield* this.#engine.version()
-      const match = /^1\.(\d+)$/u.exec(version.ApiVersion ?? "")
-      if (!match || Number(match[1]) < 48) {
+      const match = /^(\d+)\.(\d+)$/u.exec(version.ApiVersion ?? "")
+      if (
+        !match ||
+        Number(match[1]) < 1 ||
+        (Number(match[1]) === 1 && Number(match[2]) < 48)
+      ) {
         return yield* Effect.fail(
           new Error(
             "Automatic cache cleanup requires Docker Engine API 1.48 or later."
           )
         )
       }
+    })
+  }
+
+  #trimCache(policy: RelayDockerPolicy) {
+    return Effect.gen({ self: this }, function* () {
+      const disk = yield* this.#disk()
+      if (!disk || disk.used <= policy.targetPercent)
+        return { SpaceReclaimed: 0 }
+      yield* this.#checkCacheSupport()
       return yield* this.#engine.pruneBuildCache({
         hours: policy.cacheHours,
         minFreeBytes: Math.ceil(
@@ -749,7 +780,10 @@ export class DockerCleanup {
             now - this.#lastPressurePass < PRESSURE_PASS_INTERVAL_MS)
         )
           return NOTHING
-        if (pressure) this.#lastPressurePass = now
+        if (pressure) {
+          this.#lastPressurePass = now
+          input.onPressure?.(Math.floor(pressure.used))
+        }
         const critical =
           pressure !== null && pressure.used >= policy.criticalPercent
         const limit =
