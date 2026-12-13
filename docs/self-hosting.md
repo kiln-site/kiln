@@ -66,8 +66,8 @@ of the process list and shell history (under `sudo`, pass it on with
 names another volume for the Relay's data than `kiln-relay-data`. Running it again downloads the chosen Relay image and
 replaces the running Relay, keeping its settings and data (or leaves it as it
 is when it can't), then prints the installation's status and setup link.
-`--env` and `--data-volume` change nothing then, and it says so: to change a
-setting, recreate the container.
+`--env` and `--data-volume` change nothing then. To change the container's
+environment, recreate it as in [Changing a Relay's address](#changing-a-relays-address).
 
 The installer and Kiln send telemetry to QuartzDev by default. As
 it runs, the installer reports each step it finishes or fails at, the
@@ -229,6 +229,67 @@ Set `KILN_RELAY_DIAL_URL` on Hearth when Relays should connect to another
 address than `KILN_URL`. Hearth doesn't ask Relays to connect when
 `KILN_URL` is on `localhost`.
 
+#### Changing a Relay's address
+
+After an IP change, a Relay can be connected while new websites still get
+DNS records pointing at the old address. Check both ends before switching
+traffic.
+
+- **Hearth's connection.** `kiln relay info <relay-id>` shows where Hearth
+  reaches the Relay. If that address changed, use **Edit connection** or
+  `kiln relay update <relay-id> --hostname relay.example.com`. Add `--port`
+  if the port changed. This updates Hearth's saved address only.
+- **The Relay's public address.** On an added machine, `KILN_RELAY_HOST`
+  (`--relay-host` at install) is the address the Relay advertises for
+  itself. Web DNS and game servers use it too unless `KILN_RELAY_GAME_HOST`
+  (`--game-host`) overrides it. For example, a private control address can
+  stay private while `KILN_RELAY_GAME_HOST` points at a public IP. Use a
+  hostname or IP without a scheme, port or path.
+- **On the Relay running Hearth**, keep `KILN_RELAY_HOST` as its internal
+  Docker hostname. The public address defaults to the host in `KILN_URL`.
+  Set `KILN_RELAY_GAME_HOST` to override it. If the URL people use to reach
+  Hearth changes too, update [Kiln's address](kiln-settings.md#kilns-address).
+
+Check the running container on the Relay's machine, using its actual name.
+Keep the full inspection private because it can contain credentials.
+
+```sh
+docker inspect kiln-relay --format '{{range .Config.Env}}{{println .}}{{end}}' |
+  grep -E '^KILN_RELAY_(MODE|HOST|GAME_HOST|RESOURCE_NAMESPACE)='
+docker inspect kiln-relay --format '{{.Config.Image}} {{json .HostConfig.RestartPolicy}}'
+docker inspect kiln-relay --format '{{json .HostConfig.PortBindings}}'
+docker inspect kiln-relay --format '{{json .Mounts}}'
+```
+
+If the container's address needs changing, plan a brief interruption to
+Relay access. A restart or another run of the installer keeps its existing
+environment, even with `--relay-host` or `--game-host`.
+
+1. Identify the **existing mount at `/data`**. It holds this Relay's identity,
+   pairing and state. Stop here if you can't identify it. Keep the same
+   image, name, namespace, labels, networks, port bindings (including SFTP),
+   Docker socket and other mounts, including the access and propagation of
+   `/host` if present. Keep the other settings and change only the affected
+   host values. An external TLS certificate must cover the new Relay name.
+2. For [this repository's Compose deployment](../compose.yaml), edit
+   `.env` and run `docker compose up -d kiln-relay` from its original
+   directory. For a standalone container, prepare a `docker run` command
+   matching the existing configuration. Record its restart policy, disable
+   automatic restart on the old container (`docker update --restart no kiln-relay`),
+   then stop it and rename it for rollback. Start the replacement under
+   the original name with the same data mount. Never run two Relays on
+   that data or pair a new Relay for this change.
+3. Check that the original Relay reconnects under the same ID and its
+   instances reappear. To roll back in Compose, undo the edit and run
+   the same command again. For a standalone container, disable automatic
+   restart on the failed replacement and stop it before restoring the old
+   container's name, restart policy and service. Remove the unused container
+   once everything works, keeping all volumes.
+4. In **Infrastructure → Domains**, choose **Sync DNS records** to refresh
+   records Kiln manages. Update external DNS separately. Verify the
+   [destination and certificate](domains.md#moving-a-live-website) for each
+   hostname before retiring the old address.
+
 #### Installation IDs
 
 A Relay takes the installation ID of the first Hearth that pairs it and
@@ -314,7 +375,7 @@ Set these on the Relay. Everything else is generated.
 | `KILN_PLATFORM_PROXY`              | `none` (Compose: `traefik`; the installer asks) | `traefik` runs Traefik on 80 and 443 for an https `KILN_URL`; `coolify` labels Hearth for Coolify's proxy |
 | `KILN_RELAY_ACME_CA_SERVER`        | Let's Encrypt                                   | Another ACME directory for Traefik, such as Let's Encrypt's staging one                                   |
 | `KILN_PLATFORM_HEARTH_BIND`        | `0.0.0.0`                                       | Host address for Hearth's port                                                                            |
-| `KILN_RELAY_GAME_HOST`             | The host in `KILN_URL`                          | Where players connect to game servers                                                                     |
+| `KILN_RELAY_GAME_HOST`             | The host in `KILN_URL`                          | Where players connect to game servers and where Kiln points web DNS                                       |
 | `KILN_PLATFORM_HEARTH_IMAGE`       | Hearth with the Relay's tag                     | First start only; Kiln's updates change it afterwards                                                     |
 | `KILN_PLATFORM_DATABASE_IMAGE`     | `mysql:8.4`                                     | First start only; a database engine is never swapped under its data                                       |
 | `KILN_PLATFORM_CACHE_IMAGE`        | `valkey/valkey:9.1.2-alpine`                    | First start only; `none` runs Hearth without a cache                                                      |
