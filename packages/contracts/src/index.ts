@@ -2177,7 +2177,9 @@ export const relayCertificateCheckInputSchema = z.object({
 export const relayCertificateReleaseInputSchema = z
   .object({
     hostnames: z.array(z.string().min(1).max(253)).min(1).max(1_000),
-    proxiedTarget: z.string().min(1).max(253).nullable(),
+    // Omitted at the end of a move. A confirmed DNS write supplies
+    // the proxy origin or null for a DNS-only record.
+    proxiedTarget: z.string().min(1).max(253).nullable().optional(),
   })
   .strict()
 

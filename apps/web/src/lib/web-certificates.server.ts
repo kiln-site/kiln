@@ -10,7 +10,7 @@ import { activeRelay } from "@/lib/relay-registry"
 export const releaseWebCertificatesEffect = Effect.fnUntraced(function* (
   relayId: string,
   hostnames: ReadonlyArray<string>,
-  proxiedTarget: string | null = null
+  proxiedTarget?: string | null
 ) {
   if (hostnames.length === 0) return
   yield* promiseEffect(async () => {

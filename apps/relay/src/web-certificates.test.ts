@@ -194,7 +194,9 @@ describe("bundled Traefik certificates", () => {
       },
       () => "192.0.2.1"
     )
-    expect(await resolve(route.hostname)).toBe("elsewhere")
+    expect(await resolve(route.hostname)).toMatchObject({
+      elsewhere: "192.0.2.1",
+    })
     ipv6 = false
     expect(await resolve(route.hostname)).toBe("propagating")
     stale = false
@@ -270,7 +272,7 @@ describe("bundled Traefik certificates", () => {
   })
 
   it("keeps deferrals through proxy switches and respects a confirmed proxy cutover", async () => {
-    answers.set(route.hostname, "elsewhere")
+    answers.set(route.hostname, { records: "edge-a", elsewhere: "192.0.2.1" })
     await certificates.defer([route.hostname], {
       kind: "server",
       id: route.instanceId,
@@ -278,18 +280,53 @@ describe("bundled Traefik certificates", () => {
     await certificates.track([route])
     certificates.suspend()
     await certificates.track([route])
-    certificates.release([route.hostname], true)
+    await certificates.release([route.hostname], "192.0.2.1")
     await advance(1)
     expect(routerTls()).toEqual({})
     expect((await manual("retry")).asked).toBe(true)
+    // A repeat confirmation of the same origin cannot rotate the pin.
+    await certificates.release([route.hostname], "192.0.2.1.")
+    answers.set(route.hostname, { records: "edge-b", elsewhere: "192.0.2.1" })
     await advance(6)
     expect(routerTls()).toEqual({})
-    certificates.release([route.hostname])
-    await advance(1)
-    expect(routerTls()).toEqual({})
-    certificates.release([route.hostname], true)
+    await certificates.release([route.hostname], "192.0.2.1")
     await advance(1)
     expect(routerTls()).toEqual({ certResolver: "kiln" })
+    await advance(2)
+    await certificates.release([route.hostname], null)
+    await advance(3)
+    expect(routerTls()).toEqual({})
+  })
+
+  it("waits out stale proxy DNS and keeps the confirmed retry schedule across restarts", async () => {
+    const restart = async () => {
+      certificates = new WebCertificates({
+        storePath: webCertificateStorePath(config),
+        readLog: async () => {},
+        resolve: async (host) => answers.get(host) ?? "missing",
+      })
+      await certificates.track([route])
+    }
+    answers.set(route.hostname, "propagating")
+    await certificates.track([route])
+    await certificates.release([route.hostname], "192.0.2.1")
+    await certificates.release([route.hostname])
+    await advance(6)
+    expect(routerTls()).toEqual({})
+    await restart()
+    answers.set(route.hostname, { records: "edge-a", elsewhere: "192.0.2.1" })
+    await advance(1)
+    expect(routerTls()).toEqual({ certResolver: "kiln" })
+    await advance(2)
+    await restart()
+    await advance(1)
+    expect(routerTls()).toEqual({})
+    await advance(2)
+    expect(routerTls()).toEqual({ certResolver: "kiln" })
+    await advance(10)
+    expect(routerTls()).toEqual({ certResolver: "kiln" })
+    await advance(2)
+    expect((await manual("retry")).asked).toBe(false)
   })
 
   it("batches simultaneous moved names and retains a manual retry", async () => {
@@ -297,7 +334,7 @@ describe("bundled Traefik certificates", () => {
     const names = [route.hostname, blog.hostname]
     for (const name of names) answers.set(name, "found")
     await certificates.track([route, blog])
-    certificates.release(names)
+    await certificates.release(names)
     for (const minutes of [1, 2, 3, 10, 2]) await advance(minutes)
     expect((await manual("retry")).asked).toBe(true)
     expect(certificates.gate().requests(blog.hostname)).toBe(false)
@@ -381,7 +418,7 @@ describe("bundled Traefik certificates", () => {
     await setDns({ A: ["192.0.2.1"] })
     certificates.hold([route.hostname])
     await certificates.track([route])
-    certificates.release([route.hostname])
+    await certificates.release([route.hostname])
     for (let passed = 0; passed < 30; passed++) await advance(1)
     expect(certificates.pending()).toMatchObject([{ failed: true }])
     const before = traefik()
@@ -522,7 +559,7 @@ describe("bundled Traefik certificates", () => {
     await certificates.check()
     expect(routerTls()).toEqual({})
 
-    certificates.release(["shop.example.com"])
+    await certificates.release(["shop.example.com"])
     await certificates.check()
     expect(routerTls()).toEqual({})
     vi.setSystemTime(Date.now() + 15_000)

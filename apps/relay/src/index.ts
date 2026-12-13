@@ -230,6 +230,7 @@ import {
 } from "./traefik.js"
 import {
   type CertificateCheck,
+  certificateTarget,
   nameResolver,
   networkDnsQueries,
   WebCertificates,
@@ -3006,9 +3007,14 @@ async function executeControlRequest(
     case "relay.certificates.release": {
       const { hostnames, proxiedTarget } =
         relayCertificateReleaseInputSchema.parse(request.payload)
-      lifecycle.certificates.release(
+      await lifecycle.certificates.release(
         hostnames,
-        proxiedTarget !== null && proxiedTarget === config.gameHost
+        proxiedTarget === undefined ||
+          (proxiedTarget !== null &&
+            certificateTarget(proxiedTarget) ===
+              certificateTarget(config.gameHost))
+          ? proxiedTarget
+          : null
       )
       return {}
     }

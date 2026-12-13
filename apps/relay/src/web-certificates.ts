@@ -14,12 +14,9 @@
  * ask, as from before the name was removed and added again, never explains
  * it.
  *
- * One failed because Let's Encrypt doesn't know Traefik's account, as it
- * briefly may not one just registered, fails that way until Traefik starts
- * again. Restarting the proxy interrupts every route on the Relay, so it's
- * only a confirmed administrator action can restart it, within the same
- * limit. `apply` only requests it from the caller, and
- * the refusal stays until Docker confirms the restart.
+ * A refused ACME account may need a proxy restart. That interrupts
+ * every route, so only an administrator can confirm it, within the same
+ * retry limit. The refusal stays until Docker confirms the restart.
  */
 import { X509Certificate } from "node:crypto"
 import { promises as dns } from "node:dns"
@@ -42,7 +39,7 @@ import { appIdFromRouteOwner } from "./relay-resources.js"
 
 /** A complete set of records, or just whether the name resolves. */
 export type NameAnswer =
-  | { readonly records: string }
+  | { readonly records: string; readonly elsewhere?: string }
   | "found"
   | "missing"
   | "unknown"
@@ -146,7 +143,7 @@ export type TraefikLogReader = (
 interface Pending {
   checkedAt: number | null
   generation: number
-  proxyConfirmedUntil: number
+  proxy: Policy["proxy"]
   dns: RelayPendingCertificate["dns"]
   retryAt: number | null
   deferred: boolean
@@ -251,9 +248,20 @@ const policySchema = z.array(
     owner: z.string(),
     deferred: z.boolean(),
     retryAt: z.number().nullable(),
+    proxy: z
+      .object({
+        target: z.string(),
+        records: z.string().nullable(),
+        until: z.number(),
+        since: z.number(),
+        retries: z.number().int().nonnegative(),
+      })
+      .nullable(),
   })
 )
 type Policy = z.infer<typeof policySchema>[number]
+export const certificateTarget = (host: string) =>
+  host.toLowerCase().replace(/\.$/u, "")
 const ownerKey = (owner: Pending["owner"]) => owner.kind + ":" + owner.id
 
 export class WebCertificates {
@@ -310,6 +318,7 @@ export class WebCertificates {
         owner: ownerKey(owner),
         deferred: true,
         retryAt: policies.get(hostname)?.retryAt ?? null,
+        proxy: null,
       })
     }
     await this.#savePolicies(policies)
@@ -325,12 +334,16 @@ export class WebCertificates {
         row.retryAt !== null &&
         row.retryAt > Date.now()
       )
-        policies.set(name, { ...row, deferred: false })
+        policies.set(name, { ...row, deferred: false, proxy: null })
     }
-    for (const [hostname, { owner, deferred, retryAt }] of this.#pending) {
-      if (deferred || retryAt !== null)
+    for (const [
+      hostname,
+      { owner, deferred, retryAt, proxy },
+    ] of this.#pending) {
+      if (deferred || retryAt !== null || proxy)
         policies.set(hostname, {
           hostname,
+          proxy,
           owner: ownerKey(owner),
           deferred,
           retryAt,
@@ -419,9 +432,18 @@ export class WebCertificates {
       if (pending && ownerKey(pending.owner) === ownerKey(owner)) {
         pending.owner = owner
       } else if (!this.#hasCertificate(hostname)) {
+        const proxy =
+          policy?.owner === ownerKey(owner) &&
+          policy.proxy &&
+          policy.proxy.until > now &&
+          !this.#held.has(hostname)
+            ? policy.proxy
+            : null
+        this.#moved.delete(hostname)
+        if (proxy) this.#moved.set(hostname, proxy.retries)
         this.#pending.set(hostname, {
           generation: 0,
-          proxyConfirmedUntil: 0,
+          proxy,
           dns: null,
           checkedAt: null,
           deferred:
@@ -429,15 +451,15 @@ export class WebCertificates {
             (policy?.owner === ownerKey(owner) && policy.deferred),
           retryAt: policy?.retryAt ?? null,
           attempts: 0,
-          failed: false,
+          failed: Boolean(proxy?.since),
           failure: null,
           logFrom: 0,
           logReadAt: 0,
           logReads: 0,
           nextCheckAt: now,
           owner,
-          since: 0,
-          waitingFor: "dns",
+          since: proxy?.since ?? 0,
+          waitingFor: proxy?.since ? "certificate" : "dns",
         })
         added = true
       }
@@ -452,15 +474,13 @@ export class WebCertificates {
       const name = hostname.toLowerCase()
       this.#held.add(name)
       const pending = this.#pending.get(name)
-      if (pending) pending.generation++
+      if (pending) {
+        pending.proxy = null
+        pending.generation++
+      }
     }
   }
 
-  /**
-   * Asks for these soon, held or not, now that their records point here. One
-   * asked for already, as by a Relay that restarted meanwhile, failed while
-   * they pointed elsewhere.
-   */
   // Leave persisted deferrals intact when another proxy takes over.
   suspend() {
     this.#served = new Map()
@@ -469,14 +489,39 @@ export class WebCertificates {
     this.#moved.clear()
   }
 
-  release(hostnames: Iterable<string>, managedProxy = false): void {
+  /**
+   * Asks for these soon, held or not, now that their records point here. One
+   * asked for already, as by a Relay that restarted meanwhile, failed while
+   * they pointed elsewhere.
+   */
+  async release(
+    hostnames: Iterable<string>,
+    target?: string | null
+  ): Promise<void> {
     const now = Date.now()
     for (const hostname of hostnames) {
       const name = hostname.toLowerCase()
       this.#held.delete(name)
       const pending = this.#pending.get(name)
       if (!pending) continue
-      if (managedProxy) pending.proxyConfirmedUntil = now + 5 * minute
+      // A generic move completion can follow a confirmed proxy write.
+      if (
+        pending.proxy &&
+        (target === undefined ||
+          (target !== null &&
+            pending.proxy.until > now &&
+            pending.proxy.target === certificateTarget(target)))
+      )
+        continue
+      pending.proxy = target
+        ? {
+            target: certificateTarget(target),
+            records: null,
+            retries: 0,
+            since: 0,
+            until: now + watchDuration,
+          }
+        : null
       this.#moved.set(name, 0)
       pending.attempts = 0
       pending.generation++
@@ -489,6 +534,7 @@ export class WebCertificates {
       this.#version++
       pending.nextCheckAt = now + settleTime
     }
+    if (this.#pending.size > 0) await this.#persist()
   }
 
   /** For writing Traefik's routes as things stand now. */
@@ -843,7 +889,13 @@ export class WebCertificates {
       pending.checkedAt = now
       pending.generation++
       pending.dns =
-        typeof answer === "object" || answer === "found" ? "ready" : answer
+        typeof answer === "object"
+          ? answer.elsewhere
+            ? "elsewhere"
+            : "ready"
+          : answer === "found"
+            ? "ready"
+            : answer
       result.changed = true
       if (
         this.#policyBroken ||
@@ -867,9 +919,25 @@ export class WebCertificates {
         pending.nextCheckAt = now + watchInterval
         continue
       }
+      // Bind Hearth's confirmation to the first consistent public answer.
+      // Propagation can take longer than the first few scheduled retries.
+      if (pending.proxy) {
+        const proxy = pending.proxy
+        if (now >= proxy.until || pending.dns === "ready") pending.proxy = null
+        else if (typeof answer === "object" && answer.elsewhere) {
+          if (
+            answer.elsewhere !== proxy.target ||
+            (proxy.records !== null && proxy.records !== answer.records)
+          ) {
+            pending.proxy = null
+          } else proxy.records = answer.records
+        }
+      }
       const ready =
         pending.dns === "ready" ||
-        (pending.dns === "elsewhere" && now < pending.proxyConfirmedUntil)
+        (typeof answer === "object" &&
+          !!answer.elsewhere &&
+          pending.proxy !== null)
       if (!ready && action !== "force") {
         pending.failed = true
         pending.nextCheckAt = now + backoff(++pending.attempts)
@@ -912,6 +980,14 @@ export class WebCertificates {
       } else {
         this.#ask(now, pending, !batched)
         batched = true
+      }
+      if (pending.proxy) {
+        const retries = this.#moved.get(name)
+        if (retries === undefined) pending.proxy = null
+        else {
+          pending.proxy.since = now
+          pending.proxy.retries = retries
+        }
       }
       if (manual) result.asked = true
     }
@@ -1222,7 +1298,7 @@ export function authoritativeNameResolver(
     }
     // Bun can report ENOTFOUND for an absent family even on a name
     // with valid A records. A timeout is still an incomplete answer.
-    if (answers.includes("unknown")) return "found"
+    if (answers.includes("unknown")) return "unknown"
     return { records: JSON.stringify([...new Set(records)].sort()) }
   }
   return async (hostname) => {
@@ -1299,7 +1375,7 @@ export function nameResolver(queries: DnsQueries, target: () => string) {
       async (): Promise<NameAnswer> => {
         const answer = await direct(hostname)
         if (typeof answer !== "object") return answer
-        const host = target().toLowerCase().replace(/\.$/u, "")
+        const host = certificateTarget(target())
         const targetAnswer = isIP(host) ? null : await direct(host)
         if (typeof targetAnswer === "string") return "unknown"
         const expected = new Set(
@@ -1314,7 +1390,8 @@ export function nameResolver(queries: DnsQueries, target: () => string) {
           actual.some((ip) => !observed.has(ip))
         )
           return "propagating"
-        if (actual.some((ip) => !expected.has(ip))) return "elsewhere"
+        if (actual.some((ip) => !expected.has(ip)))
+          return { ...answer, elsewhere: host }
         return answer
       },
       () => "unknown" as const

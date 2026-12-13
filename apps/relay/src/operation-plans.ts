@@ -664,10 +664,8 @@ export function controlRequestLocks(
     case "relay.proxy.trial":
     // May write the bundled Traefik's routes again.
     case "relay.certificates.check":
-      return [exclusive(laneKeys.routes)]
-    // Only says what to ask for next; the loop that asks takes the routes.
     case "relay.certificates.release":
-      return []
+      return [exclusive(laneKeys.routes)]
     case "relay.storage.sync":
       return [exclusive(laneKeys.storage)]
     case "relay.volumes.create":

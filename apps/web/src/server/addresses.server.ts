@@ -6,6 +6,7 @@ import {
   relaySnapshotSchema,
   instanceKind,
 } from "@workspace/contracts"
+import { logException } from "@workspace/telemetry"
 import { Clock, Effect, Result } from "effect"
 import { z } from "zod"
 
@@ -934,22 +935,38 @@ const syncRecordsEffect = Effect.fnUntraced(function* (
   // It resolved all along, to where it was before, so the Relay it points at
   // now held its certificate back, or was refused it. Told before the address
   // is in step, so one that couldn't be is told on the next try.
+  const moved = row.target !== null && row.target !== desired.target
   if (
     !row.game &&
-    ((row.target !== null && row.target !== desired.target) ||
-      (desired.proxied && (made || row.target === null)))
+    (moved ||
+      (desired.proxied &&
+        (made || row.target === null || row.status === "pending")))
   ) {
-    yield* releaseWebCertificatesEffect(
+    const release = releaseWebCertificatesEffect(
       row.relayId,
       [row.hostname],
       desired.proxied ? desired.target : null
-    ).pipe(
-      Effect.mapError(() =>
-        domainFailure(
-          `Points at ${desired.target}, whose Relay couldn't be told to ask for its certificate`
+    )
+    if (moved) {
+      yield* release.pipe(
+        Effect.mapError(() =>
+          domainFailure(
+            `Points at ${desired.target}, whose Relay couldn't be told to ask for its certificate`
+          )
         )
       )
-    )
+    } else {
+      // A new or adopted record has no move hold to release. An offline
+      // Relay can miss the proxy hint without invalidating the DNS change.
+      yield* release.pipe(
+        Effect.catch((cause) =>
+          logException(cause, {
+            attributes: { "relay.id": row.relayId },
+            operation: "addresses.confirmProxyTarget",
+          })
+        )
+      )
+    }
   }
   yield* activateAddressEffect({
     id: row.id,

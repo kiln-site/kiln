@@ -85,7 +85,10 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
         message: "Could not confirm the certificate for " + hostname,
         description:
           action === "restart" &&
-          /network|fetch|timed? out|timeout/i.test(cause.message)
+          (cause.name === "TimeoutError" ||
+            /^(?:failed to fetch|load failed|networkerror when attempting to fetch resource|the request timed out)\.?$/i.test(
+              cause.message
+            ))
             ? "Restarting the proxy can interrupt this request. Check its status again shortly."
             : cause.message,
         type: "error",

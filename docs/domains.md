@@ -242,9 +242,13 @@ checks. DNS servers elsewhere can still cache an older answer. A matching
 answer alone cannot establish that port 80 reaches Traefik. A Relay that
 cannot reach authoritative servers or the public resolver over port 53
 reports an unknown result. After Hearth writes a managed Cloudflare
-proxy record to this Relay, the Relay accepts matching public and
-authoritative proxy answers for five minutes. This exception never
-applies to a record someone else manages.
+proxy record to this Relay, the Relay waits for public and authoritative
+answers to agree. It pins those proxy addresses for the remaining move
+retries, for at most one day. Changing the addresses or the Relay target
+invalidates the confirmation. This exception never applies to a record
+someone else manages. If a Relay was offline when Hearth created or
+adopted a proxied record, it may miss the confirmation. Verify the origin
+and use **Force retry** if the name remains **Waiting for DNS**.
 
 Click a pending certificate in Hearth or run
 `kiln domains check <id> <hostname>` to check again without ordering.
