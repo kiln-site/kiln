@@ -57,6 +57,7 @@ import {
   CliDomainRequest,
   CliDomainUpdateRequest,
   CliDomains,
+  CliDomainsSynced,
   CliDownloadRequest,
   CliFile,
   CliFileMoved,
@@ -505,6 +506,10 @@ export class CliDomainsApi extends HttpApiGroup.make("domains").add(
     params: instance,
     success: CliDomains,
   }),
+  HttpApiEndpoint.post("sync", "/instances/:id/domains/sync", {
+    params: instance,
+    success: CliDomainsSynced,
+  }).middleware(CliChanges),
   HttpApiEndpoint.post("add", "/instances/:id/domains", {
     params: instance,
     payload: CliDomainRequest,

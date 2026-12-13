@@ -190,6 +190,7 @@ import {
   instanceDomains,
   primaryInstanceDomainFor,
   removeInstanceDomainFor,
+  syncInstanceDomains,
   updateInstanceDomainFor,
 } from "@/server/instance-domains.server"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
@@ -2602,6 +2603,12 @@ const domains = HttpApiBuilder.group(CliApi, "domains", (handlers) =>
         const target = yield* withDomains(params.id)
         const listed = yield* instanceDomains(yield* asker, target)
         return { domains: listed.map(cliDomain) }
+      }).pipe(refusals)
+    )
+    .handle("sync", ({ params }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        return yield* operationFor(syncInstanceDomains, target)
       }).pipe(refusals)
     )
     .handle("add", ({ params, payload }) =>

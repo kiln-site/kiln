@@ -299,6 +299,17 @@ its record goes through Cloudflare's proxy (`proxied`, false for DNS only)
 follows the rule its row in the Routes table does: null where Kiln keeps no
 record of its own for it.
 
+`POST /instances/:id/domains/sync` (`kiln domains sync <id>`) brings just
+that instance's managed DNS records in line with the public address its
+Relay reports. It requires a full-access credential and
+`instance.network.write` for a game server or App, or
+`database.network.public-port.write` for a database. It leaves external
+records and manual DNS alone, creates no vanity names and skips renames
+and removals in progress. It returns `{ synced }`, the number of hostnames
+synced, including those already current. If some records fail, others may
+already have changed. Check `kiln domains list <id>` before retrying.
+Verify HTTPS separately after DNS changes.
+
 A web route's fields are named as a Kiln file's `routes` name them, so one
 read can be written into the file: `targetPort` (null for a redirect),
 `service` (null for a redirect, whatever its Relay kept from before it was

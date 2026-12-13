@@ -227,6 +227,7 @@ kiln group split <group-id> <app-id> --name "Staging"
 kiln group rename <group-id> "New name"
 kiln group delete <group-id> --confirm "<group name>" --delete <app-id>
 kiln domains list <id>
+kiln domains sync <id>
 kiln domains add <server-id> play.example.com
 kiln domains add <app-id> shop.example.com --port 3000 --primary
 kiln domains add <database-id> --port 5432
@@ -358,6 +359,12 @@ name's DNS record; `update` also moves a web route's port or service, or a
 database's public port. Removing asks nothing; a database's last public
 name closes it to the internet. Where several web routes share a hostname,
 `--path` names one (`none` for the route with no path).
+
+After a Relay changes its public address, verify the address it advertises.
+Run `kiln domains sync <id>` to update one instance's managed DNS records.
+External records stay with their owner. The count includes hostnames that
+were already current. On partial failure, check `kiln domains list <id>`
+before retrying. Check HTTPS separately after the DNS change.
 
 `kiln ports` lists, adds, changes and removes a game server's or an App's
 ports, one at a time (`kiln server ports` and `kiln app ports` with the kind

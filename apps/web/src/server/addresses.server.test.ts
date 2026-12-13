@@ -32,6 +32,7 @@ import {
   removeRelayAddressesEffect,
 } from "./addresses.server"
 import { getDomainSettingsHandler } from "./domain-settings.server"
+import { syncInstanceDomains } from "./instance-domains.server"
 import {
   generateAppHostnameBestEffort,
   getResourceWebHostnamesHandler,
@@ -104,7 +105,9 @@ const relays = vi.hoisted(() => {
 vi.mock("@/lib/relay-connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/relay-connection")>()),
   relayConnectionSnapshot: (relayId: string) =>
-    relays.connected.has(relayId) ? relays.snapshot(relayId) : null,
+    relays.connected.has(relayId)
+      ? { ...relays.snapshot(relayId), relay: { publicHost: "203.0.113.25" } }
+      : null,
   relayRpc: async (
     relay: { id: string },
     operation: string,
@@ -264,6 +267,8 @@ function fakeCloudflare() {
     })
   )
   return {
+    external: (name: string, content: string) =>
+      records.set(name, { name, content, type: "A" }),
     /** Every record: `TYPE name content`, or an SRV's port and target. */
     records: () =>
       [...records.values()]
@@ -732,6 +737,52 @@ describeMysql("a game server's names when it or its Relay goes", () => {
       ])
       return cloudflare
     })
+
+    it.effect(
+      "syncs only the named instance's managed DNS when its Relay changes IP",
+      () =>
+        Effect.gen(function* () {
+          const cloudflare = yield* served
+          yield* runs(relayOne, gameServer(movedServerId))
+          yield* addAddress(relayOne, movedServerId, "other")
+          cloudflare.external("live.kiln.test", "203.0.113.42")
+          assert.isNull(yield* addRoutes(server, ["live.kiln.test"]))
+          const before = cloudflare.records()
+          const sync = () =>
+            runOperationPromise(
+              syncInstanceDomains,
+              { id: serverId, kind: "server", relayId: relayOne },
+              { user }
+            )
+          // No public address during reconnect. Keep every record in place.
+          assert.isNotNull(yield* refused(sync))
+          assert.deepEqual(cloudflare.records(), before)
+
+          relays.connected.add(relayOne)
+          relays.instances[relayOne] = [
+            gameServer(serverId, { publicHost: "203.0.113.25" }),
+            gameServer(movedServerId, { publicHost: "203.0.113.25" }),
+          ]
+          // Players can use the new IP but the Relay can't serve the site yet.
+          relays.withoutProxy.add(relayOne)
+          assert.isNotNull(yield* refused(sync))
+          assert.include(cloudflare.records(), "A arena.kiln.test 203.0.113.25")
+          assert.include(
+            cloudflare.records(),
+            `CNAME map.kiln.test ${webHost(relayOne)}`
+          )
+          relays.withoutProxy.clear()
+          assert.deepEqual(yield* Effect.promise(sync), { synced: 2 })
+          assert.deepEqual(cloudflare.records(), [
+            "A arena.kiln.test 203.0.113.25",
+            "A live.kiln.test 203.0.113.42",
+            "A map.kiln.test 203.0.113.25",
+            "A other.kiln.test 203.0.113.10",
+            "SRV _minecraft._tcp.arena.kiln.test 25565 arena.kiln.test",
+            "SRV _minecraft._tcp.other.kiln.test 25565 other.kiln.test",
+          ])
+        })
+    )
 
     // Moving a game server to another Relay makes a new server there. Its
     // names have to go with it: players and visitors keep the same names,

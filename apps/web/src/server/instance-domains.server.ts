@@ -29,17 +29,23 @@ import {
 import { promiseEffect } from "@/effect/promise"
 import type { AppServices } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { dnsKey } from "@/lib/dns-operations"
 import { vanityLabelSchema } from "@/lib/domain-schemas"
+import { exclusive } from "@/operations/lanes"
 import {
+  operation,
   runOperation,
+  signedIn,
   type Asker,
   type OperationCaller,
 } from "@/operations/operation"
 import {
   addInstanceDomain,
   joinVanityDomainsEffect,
+  publishWebHostnameChange,
   removeInstanceDomain,
   renameInstanceDomain,
+  syncManagedAddressesEffect,
 } from "@/server/addresses.server"
 import {
   addDatabaseName,
@@ -865,6 +871,24 @@ const mayChange = (caller: Caller, target: DomainTarget) =>
   promiseEffect(() =>
     requireResourcePermission(caller.user, resourceOf(target), true)
   )
+
+/** Retry this instance's managed records without changing its routes. */
+export const syncInstanceDomains = operation<DomainTarget>()({
+  name: "domains.sync",
+  doing: "Syncing its DNS records",
+  authorize: ({ input, user }) =>
+    signedIn(user).pipe(
+      Effect.flatMap((person) => mayChange({ user: person }, input))
+    ),
+  locks: ({ input }) => [exclusive(dnsKey(resourceOf(input)))],
+  run: ({ input }) => syncManagedAddressesEffect(resourceOf(input)),
+  audit: ({ input }) => ({
+    id: input.id,
+    kind: scopeType(input.kind),
+    relayId: input.relayId,
+  }),
+  publish: ({ input }) => publishWebHostnameChange([input.relayId]),
+})
 
 /** An instance's domains, as far as the person may read its network. */
 export const instanceDomains = (asker: Asker, target: DomainTarget) =>
