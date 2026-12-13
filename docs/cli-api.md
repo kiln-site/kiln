@@ -551,6 +551,12 @@ takes both:
   `sourceError`. `databases` names, by key, a database already on the Relay
   to use for one the file names; the rest are made. `group: false` keeps
   the App and the databases made with it out of a group.
+- Both App creation endpoints take `deploy: false` (`--no-deploy`) to skip
+  the initial deployment. Provisioning, database connections and source
+  setup still run. For GitHub, Hearth remembers the branch head at creation
+  so polling only deploys a new commit. `autoDeploy` controls later pushes
+  independently, under `source` for a Brick and at the top level for a
+  Kiln file.
 - Creating an App, from a Brick or a Kiln file, answers with the ID of
   everything made or connected with it, so a caller finds each again
   without listing: `databases` (each `{ id, key, made }`, in the file's

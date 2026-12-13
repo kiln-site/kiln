@@ -1208,6 +1208,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         const input = yield* validated(createAppInputSchema, {
           brick,
           ...(database ? { database } : {}),
+          deploy: payload.deploy,
           idempotencyKey: payload.idempotencyKey,
           name: payload.name,
           relayId,
@@ -1263,6 +1264,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           ...(payload.databases === undefined
             ? {}
             : { databases: payload.databases }),
+          deploy: payload.deploy,
           ...(payload.group === undefined ? {} : { group: payload.group }),
           idempotencyKey: payload.idempotencyKey,
           mode: payload.mode,

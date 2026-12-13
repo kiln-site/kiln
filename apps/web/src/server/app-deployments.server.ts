@@ -681,6 +681,8 @@ export async function saveAppGitHubSourceHandler(
   data: {
     appId: string
     autoDeploy?: boolean
+    /** The head read when creating an App without deploying it. */
+    baselineCommit?: string
     /** Its repository's default branch when none is named. */
     branch?: string
     build?: AppGitHubBuild
@@ -758,6 +760,11 @@ export async function saveAppGitHubSourceHandler(
     saveAppGitHubSourceEffect({
       appId: data.appId,
       autoDeploy,
+      // Editing the same source mustn't turn its original head into a push.
+      baselineCommit:
+        saved?.repositoryId === repository.id && saved.branch === branch
+          ? saved.baselineCommit
+          : data.baselineCommit,
       branch,
       build,
       connectionId,

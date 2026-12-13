@@ -219,8 +219,10 @@ every setting is its owner's again.
 
 Either way the file is read at the branch's newest commit, a volume it
 names is made for the App, called after the App and the name, and its
-repository is saved and its first deployment asked as choosing a repository
-for any App does. Initialized, its routes are its owner's like any other.
+repository is saved. The CLI's `--no-deploy` skips the first deployment
+so secrets can be set and databases seeded. Later pushes can still deploy
+the App unless `--no-auto-deploy` is also set. Initialized, its routes are
+its owner's like any other.
 
 ### What a followed file holds
 

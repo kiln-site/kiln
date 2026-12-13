@@ -43,6 +43,7 @@ const appInputSchema = z.strictObject({
 export const createAppInputSchema = z.strictObject({
   // The App Brick it is installed from, and its answers.
   brick: brickSourceSchema,
+  deploy: z.boolean().optional(),
   // A database to connect it to from the start, a new one or one on its
   // Relay, whose credentials go in its environment.
   database: z

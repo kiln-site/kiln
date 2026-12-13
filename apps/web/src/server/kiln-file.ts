@@ -52,6 +52,7 @@ export const createKilnFileAppInputSchema = z.strictObject({
   databases: z
     .record(z.string().regex(brickNamePattern), databaseIdSchema)
     .optional(),
+  deploy: z.boolean().optional(),
   /** The App and the databases made with it are a group unless false. */
   group: z.boolean().optional(),
   idempotencyKey: z.uuid(),

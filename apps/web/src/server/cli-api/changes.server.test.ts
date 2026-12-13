@@ -13,7 +13,10 @@ import { afterAll, afterEach, beforeAll, vi } from "vite-plus/test"
 
 import { encryptWithKeyring } from "../../../keyring.mjs"
 
-import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
+import {
+  loadAppGitHubSourceEffect,
+  saveAppGitHubSourceEffect,
+} from "@/effect/app-deployments"
 import { saveCustomBrickEffect } from "@/effect/custom-bricks"
 import { RelayUnavailableError } from "@/effect/errors"
 import { InstanceDirectory } from "@/effect/instance-ids"
@@ -24,10 +27,17 @@ import {
 } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
+import {
+  deployAppKind,
+  deployPushedAppsEffect,
+  startAppDeploymentPolling,
+  stopAppDeploymentPolling,
+} from "@/lib/app-deployments.server"
 import { databaseTableName } from "@/lib/database-config"
 import { listActivityAuditEvents } from "@/lib/hearth-audit.server"
 import { betterAuthSecrets } from "@/lib/environment"
 import type { AccessPermission } from "@/lib/permissions"
+import { activeOperations } from "@/operations/records"
 import { testBrick, testBrickSource } from "@/test/bricks"
 import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -131,8 +141,7 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
 vi.mock("@/lib/realtime-source.server", () => ({
   publishRealtimeChange: () => undefined,
 }))
-// Kiln's own catalog is fetched; its database Bricks are the ones a
-// database is created from. This one, as the repository has it.
+// Kiln's own catalog is fetched. Use the Bricks in this repository.
 vi.mock("@/server/brick-catalogs.server", async (importOriginal) => {
   const { readFileSync } = await import("node:fs")
   const { Result } = await import("effect")
@@ -144,20 +153,17 @@ vi.mock("@/server/brick-catalogs.server", async (importOriginal) => {
       typeof import("@/server/brick-catalogs.server")
     >()),
     defaultBrickCatalog: async () => ({
-      bricks: [
+      bricks: ["postgres", "compose"].map((id) =>
         brickSchema.parse({
           ...parse(
             readFileSync(
-              new URL(
-                "../../../../bricks/bricks/postgres.yml",
-                import.meta.url
-              ),
+              new URL(`../../../../bricks/bricks/${id}.yml`, import.meta.url),
               "utf8"
             )
           ),
-          source: "https://bricks.example/postgres.yml",
-        }),
-      ],
+          source: `https://bricks.example/${id}.yml`,
+        })
+      ),
     }),
   }
 })
@@ -209,6 +215,9 @@ const grant = (
 
 // GitHub, for the repository an App deploys from: any installation's token
 // reads it, and its Kiln file builds its Dockerfile.
+const initialCommit = "f".repeat(40)
+const pushedCommit = "a".repeat(40)
+let branchHead = initialCommit
 const github = vi.fn(async (input: RequestInfo | URL) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
   if (url.pathname.endsWith("/access_tokens")) {
@@ -226,9 +235,28 @@ const github = vi.fn(async (input: RequestInfo | URL) => {
       private: true,
     })
   }
-  if (url.pathname === "/repos/octo/site/git/trees/main") {
+  if (url.pathname === "/repos/octo/site/branches/main") {
     return Response.json({
-      sha: "f".repeat(40),
+      commit: { commit: { message: "Add Kiln file" }, sha: initialCommit },
+      name: "main",
+    })
+  }
+  if (url.pathname === "/repos/octo/site/commits/main") {
+    // A push lands while Hearth polls two Apps on the same branch.
+    const sha = branchHead
+    branchHead = pushedCommit
+    return Response.json({
+      author: null,
+      commit: { author: null, message: "Update site" },
+      sha,
+    })
+  }
+  if (
+    url.pathname === "/repos/octo/site/git/trees/main" ||
+    url.pathname === `/repos/octo/site/git/trees/${initialCommit}`
+  ) {
+    return Response.json({
+      sha: initialCommit,
       tree: ["Dockerfile", "kiln.yaml"].map((path) => ({
         path,
         sha: "e".repeat(40),
@@ -362,6 +390,11 @@ const brick = {
 }
 
 const verified = { emailVerifiedAt: new Date(Date.UTC(2026, 0, 1)) }
+
+// Include deployments that already finished, even if they failed.
+const deployments = selectRows<{ kind: string }>("operation").pipe(
+  Effect.map((rows) => rows.filter(({ kind }) => kind === deployAppKind))
+)
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
@@ -939,8 +972,8 @@ describeMysql("what the CLI API lets a caller change", () => {
       () =>
         Effect.gen(function* () {
           const { credentialId, tokens } = yield* seed
-          // An App Brick of the administrator's own whose file is still to
-          // be written, so nothing is deployed.
+          // A local file is saved even when the first deployment is deferred.
+          const file = "services:\n  web:\n    image: nginx\n"
           yield* saveCustomBrickEffect("admin", {
             format: "kiln.brick/v2",
             kind: "app",
@@ -961,12 +994,22 @@ describeMysql("what the CLI API lets a caller change", () => {
               name: "Site",
               idempotencyKey: randomUUID(),
               database: { brick: "postgres" },
+              source: { file },
+              deploy: false,
             },
             method: "POST",
             token: tokens.admin,
           })
 
           assert.strictEqual(created.status, 200, created.text)
+          assert.isNull(created.body?.sourceError)
+          assert.isNull(created.body?.deployError)
+          const app = yield* loadAppConfigEffect(
+            relayId,
+            String(created.body?.id)
+          )
+          assert.strictEqual(app?.config.compose, file)
+          assert.isEmpty(yield* deployments)
           const subject = `cli/${credentialId}/admin`
           assert.deepStrictEqual(
             [
@@ -1006,6 +1049,100 @@ describeMysql("what the CLI API lets a caller change", () => {
               },
             ]
           )
+        })
+    )
+
+    it.effect(
+      "can deploy a repository Brick once with pushes disabled or defer both",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          yield* insertGitHubConnection
+          for (const name of ["deferred", "immediate"]) {
+            const made = yield* askCliApi("/apps", {
+              body: {
+                relayId,
+                name,
+                brick: "compose",
+                source: { repository: "octo/site", autoDeploy: false },
+                ...(name === "deferred" ? { deploy: false } : {}),
+                idempotencyKey: randomUUID(),
+              },
+              method: "POST",
+              token: tokens.admin,
+            })
+            assert.strictEqual(made.status, 200, made.text)
+            assert.isNull(made.body?.sourceError, made.text)
+            const source = yield* loadAppGitHubSourceEffect(
+              String(made.body?.id)
+            )
+            assert.isFalse(source?.autoDeploy)
+            if (name === "deferred") {
+              assert.strictEqual(source?.baselineCommit, initialCommit)
+              assert.isEmpty(yield* deployments)
+            } else {
+              assert.isNotEmpty(yield* deployments)
+            }
+          }
+        })
+    )
+
+    it.effect(
+      "keeps the first deployment deferred through polling but picks up a new push",
+      () =>
+        Effect.gen(function* () {
+          const { tokens } = yield* seed
+          yield* insertGitHubConnection
+          for (const mode of ["follow", "init"] as const) {
+            const made = yield* askCliApi("/apps/kiln-file", {
+              body: {
+                relayId,
+                name: mode,
+                repository: "octo/site",
+                mode,
+                deploy: false,
+                idempotencyKey: randomUUID(),
+              },
+              method: "POST",
+              token: tokens.admin,
+            })
+            assert.strictEqual(made.status, 200, made.text)
+            assert.isNull(made.body?.sourceError, made.text)
+            const id = String(made.body?.id)
+            const app = yield* loadAppConfigEffect(relayId, id)
+            assert.strictEqual(
+              app?.kilnFile?.commit ?? null,
+              mode === "follow" ? initialCommit : null
+            )
+            assert.deepInclude(yield* loadAppGitHubSourceEffect(id), {
+              autoDeploy: true,
+              baselineCommit: initialCommit,
+            })
+          }
+          // A delayed webhook for the commit already present isn't a new push.
+          yield* deployPushedAppsEffect({
+            actor: null,
+            branch: "main",
+            commitSha: initialCommit,
+            connectionId,
+            repositoryId: 100,
+          })
+          assert.isEmpty(yield* deployments)
+
+          // With no webhook, a poll finds the push. Leave the Relay offline
+          // so what the poll asks for stays queued.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`UPDATE ${sql(databaseTableName("github_connection"))} SET webhook_active = 0`
+          yield* sql`UPDATE ${sql(databaseTableName("relay"))} SET enabled = 0`
+          branchHead = initialCommit
+          startAppDeploymentPolling()
+          const queued = yield* activeOperations(deployAppKind).pipe(
+            Effect.map((rows) => rows.map(({ input }) => input.commit?.value)),
+            Effect.filterOrFail((commits) => commits.includes(pushedCommit)),
+            Effect.eventually,
+            Effect.ensuring(Effect.promise(stopAppDeploymentPolling))
+          )
+          assert.deepStrictEqual(queued, [pushedCommit])
         })
     )
 
