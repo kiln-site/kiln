@@ -50,6 +50,7 @@ import {
   CliDeleted,
   CliDeployRequest,
   CliDirectory,
+  CliCertificateCheck,
   CliDomain,
   CliDomainHostname,
   CliDomainPath,
@@ -514,6 +515,17 @@ export class CliDomainsApi extends HttpApiGroup.make("domains").add(
     params: instance,
     success: CliDomains,
   }),
+  HttpApiEndpoint.post(
+    "certificate",
+    "/instances/:id/domains/:hostname/certificate",
+    {
+      params: { ...instance, hostname: CliDomainHostname },
+      payload: Schema.Struct({
+        action: Schema.Literals(["check", "retry", "force"]),
+      }),
+      success: CliCertificateCheck,
+    }
+  ).middleware(CliChanges),
   HttpApiEndpoint.post("sync", "/instances/:id/domains/sync", {
     params: instance,
     success: CliDomainsSynced,

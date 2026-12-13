@@ -1426,6 +1426,9 @@ its own.
 ```sh
 kiln domains list <id>
 kiln domains sync <id>
+kiln domains add <app-id> staged.example.com --port 3000 --defer-certificate
+kiln domains check <id> staged.example.com
+kiln domains retry <id> staged.example.com
 kiln domains add <server-id>
 kiln domains add <server-id> play.example.com
 kiln domains add <server-id> map.example.com --port 8100
@@ -1462,9 +1465,26 @@ a `*` on the primary address, its port (a web route's target port or a
 database's public port), an App route's service and a web route's path,
 whether its name goes through Cloudflare's proxy (`proxied`, `dns-only`, or
 `-` where Kiln keeps no DNS record of its own for it), its options, its DNS
-status, and its last error. A name with no status is one Hearth has no DNS
-record for, as for a name under no domain connected to Kiln; a line under
-the table names those. OPTIONS shows a redirect's URL (`→ https://…`) and,
+status, its certificate, and its last error. A name with no status is one
+Hearth has no DNS record for, as for a name under no domain connected to
+Kiln; a line under the table names those. CERTIFICATE is where a web
+route's or a public name's HTTPS certificate stands with the Relay's
+bundled Traefik. The status shows DNS readiness, a deferral, a retry
+deadline, verification or failure. A dash means no pending certificate.
+ERROR shows the DNS error or Traefik’s most recent issuance failure.
+
+Use `--defer-certificate` to stage a new web hostname on a bundled
+Traefik Relay. DNS management still runs. Check each hostname, including
+any www alias, with `kiln domains check <id> <hostname>`. This refreshes
+DNS without ordering. Use `kiln domains retry <id> <hostname>` once ready.
+For a proxy hiding the origin, independently verify that HTTP challenges
+reach this Relay before using `retry --force`. It bypasses DNS only and can
+consume a failed validation attempt. Never force through an unexplained
+mismatch. Neither command restarts the proxy. For an account refusal a
+Relay administrator can confirm a restart from Hearth. All the proxy's
+routes may briefly lose service.
+
+OPTIONS shows a redirect's URL (`→ https://…`) and,
 written as the flags that set them, only the options that differ from a
 new route's: `label="…"`, `www=…`, `no-https-redirect`, `no-strip-prefix`
 (on a route with a path), `temporary`, `no-keep-path`. A redirect shows no
@@ -1475,8 +1495,9 @@ port and no service.
 for a redirect), `service`, `path`, `name` (its label), `www`,
 `httpsRedirect`, `stripPrefix`, `redirect` (`to`, `permanent`,
 `preservePath`), `proxied` and `primary`. A database's public port is
-`port`. Fields that don't apply are null; drop them, and `use`, `status`
-and `error`, when writing a Kiln file. It isn't an exact export: `proxied`
+`port`. Fields that don't apply are null; drop them, and `use`, `status`,
+`certificate` (including `dns`, `checkedAt`, `deferred`, `retryAt`, `accountRefused`, `waitingFor`, `failed`, `error`) and `error`, when writing a
+Kiln file. It isn't an exact export: `proxied`
 is the route's hostname's, while a file's applies to its `www` name too.
 For example:
 

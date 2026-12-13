@@ -395,6 +395,13 @@ External records stay with their owner. The count includes hostnames that
 were already current. On partial failure, check `kiln domains list <id>`
 before retrying. Check HTTPS separately after the DNS change.
 
+To stage a new hostname with bundled Traefik, pass `--defer-certificate`
+to `kiln domains add`. Use `kiln domains check <id> <hostname>` to refresh
+DNS and `kiln domains retry <id> <hostname>` to request its certificate.
+Only use `retry --force` after verifying the challenge reaches this
+Relay. It bypasses DNS checks and still respects rate limits.
+See [Certificates](../../docs/domains.md#certificates).
+
 `kiln ports` lists, adds, changes and removes a game server's or an App's
 ports, one at a time (`kiln server ports` and `kiln app ports` with the kind
 checked); Hearth decides what each kind's port takes and refuses the rest.

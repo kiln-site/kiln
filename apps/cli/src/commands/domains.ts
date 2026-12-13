@@ -134,11 +134,34 @@ function optionsOf(domain: Domain): Array<string> {
   ]
 }
 
-// Where its DNS stands, when Hearth says.
+// What its certificate still waits for, as Hearth's Network page says it;
+// "-" once it has one, or where the Relay's Traefik doesn't get it.
+function certificateOf(domain: Domain): string {
+  const { certificate } = domain
+  if (!certificate) return "-"
+  if (certificate.retryAt && certificate.retryAt > Date.now())
+    return "limited until " + new Date(certificate.retryAt).toISOString()
+  if (certificate.deferred) return "deferred"
+  if (certificate.dns && certificate.dns !== "ready")
+    return "DNS " + certificate.dns
+  if (!certificate.failed) return "verifying"
+  return certificate.waitingFor === "dns" ? "waiting for dns" : "failed"
+}
+
+// Why it isn't working: its DNS first, then its certificate.
+const errorOf = (domain: Domain) =>
+  domain.error ?? domain.certificate?.error ?? null
+
+// Where its DNS and certificate stand, when Hearth says.
 function statusLines(domain: Domain): Array<string> {
+  const certificate = certificateOf(domain)
   return [
     ...(domain.status ? [`Status: ${domain.status}`] : []),
+    ...(certificate === "-" ? [] : [`Certificate: ${certificate}`]),
     ...(domain.error ? [`Error: ${domain.error}`] : []),
+    ...(domain.certificate?.error
+      ? [`Certificate error: ${domain.certificate.error}`]
+      : []),
   ]
 }
 
@@ -338,6 +361,7 @@ const list = Command.make(
             "PROXY",
             "OPTIONS",
             "STATUS",
+            "CERTIFICATE",
             "ERROR",
           ],
           domains.map((domain) => {
@@ -355,7 +379,8 @@ const list = Command.make(
                 ...options,
               ].join(" ") || "-",
               domain.status ?? "-",
-              domain.error ?? "",
+              certificateOf(domain),
+              errorOf(domain) ?? "",
             ]
           })
         )
@@ -397,6 +422,74 @@ const sync = Command.make(
   )
 )
 
+const certificate = (action: "check" | "retry") =>
+  Command.make(
+    action,
+    {
+      id: instanceId,
+      hostname,
+      force: switchFlag(
+        "force",
+        "Retry despite DNS checks. A failed validation can use a Let's Encrypt attempt."
+      ),
+    },
+    asking(({ id, hostname, force }) =>
+      Effect.gen(function* () {
+        if (action === "check" && force)
+          return yield* usageError("--force only applies to domains retry.")
+        const { api } = yield* Hearth
+        if (force)
+          yield* Effect.sync(() =>
+            process.stderr.write(
+              "Ignoring DNS readiness. A failed validation can count against Let's Encrypt limits.\n"
+            )
+          )
+        const result = yield* api.domains
+          .certificate({
+            params: { id, hostname },
+            payload: { action: force ? "force" : action },
+          })
+          .pipe(Effect.provideService(RequestTimeout, longRequest))
+        return answer(result, ({ asked, certificate: pending }) => {
+          if (!pending)
+            return line("No pending certificate for " + hostname + ".")
+          return lines([
+            asked
+              ? "Asked for a certificate for " + hostname + "."
+              : "No certificate requested for " + hostname + ".",
+            "DNS: " +
+              (pending.dns ?? "unchecked") +
+              (pending.checkedAt
+                ? " at " + new Date(pending.checkedAt).toISOString()
+                : ""),
+            ...(pending.deferred
+              ? [
+                  "Certificate deferred. Run kiln domains retry " +
+                    id +
+                    " " +
+                    hostname +
+                    " when ready.",
+                ]
+              : []),
+            ...(pending.retryAt
+              ? ["Retry after " + new Date(pending.retryAt).toISOString()]
+              : []),
+            ...(pending.error ? [pending.error] : []),
+            ...(pending.accountRefused
+              ? ["A Relay administrator can restart the proxy from Hearth."]
+              : []),
+          ])
+        })
+      })
+    )
+  ).pipe(
+    Command.withDescription(
+      action === "check"
+        ? "Refresh DNS and certificate status without placing an order"
+        : "Retry after a fresh DNS check. --force bypasses DNS readiness only."
+    )
+  )
+
 const add = Command.make(
   "add",
   {
@@ -415,6 +508,10 @@ const add = Command.make(
       "The App service a web route reaches; its one service when left out"
     ),
     path: pathFlag("The path a web route answers on; every path when left out"),
+    deferCertificate: switchFlag(
+      "defer-certificate",
+      "Stage a new web hostname until domains retry"
+    ),
     primary: switchFlag(
       "primary",
       "Make it the primary address: an App's web route, or a game server's join address, which becomes its connect address"
@@ -439,6 +536,7 @@ const add = Command.make(
             ...field("port", input.port),
             ...field("service", input.service),
             ...query(input.path),
+            ...(input.deferCertificate ? { deferCertificate: true } : {}),
             ...(input.primary ? { primary: true } : {}),
             ...options,
             ...Option.match(input.redirectTo, {
@@ -628,5 +726,14 @@ export const domains = Command.make("domains").pipe(
   Command.withDescription(
     "An instance's domains: join addresses, web routes and public names"
   ),
-  Command.withSubcommands([list, sync, add, update, remove, primary])
+  Command.withSubcommands([
+    list,
+    sync,
+    certificate("check"),
+    certificate("retry"),
+    add,
+    update,
+    remove,
+    primary,
+  ])
 )

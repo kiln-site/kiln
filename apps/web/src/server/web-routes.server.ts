@@ -78,6 +78,7 @@ export type SaveWebRoutesInput = WebHostnameResource & {
 // What every save of an instance's routes takes: the Kiln file's whole
 // list, or a person's list with one route changed.
 type RoutesSave = WebHostnameResource & {
+  deferCertificates?: string[]
   /**
    * Saved for the Kiln file an App follows, which says which routes are
    * its own. Anyone else's save leaves those as they are.
@@ -312,6 +313,7 @@ function refuseGameServerService(
  */
 export const addWebRoute = operation<
   WebRoutesResource & {
+    deferCertificate?: boolean
     /** Makes it its App's primary address, as its star does. */
     primary?: boolean
     /**
@@ -347,6 +349,7 @@ export const addWebRoute = operation<
   run: ({
     context: user,
     input: {
+      deferCertificate,
       position,
       primary,
       proxied,
@@ -382,11 +385,23 @@ export const addWebRoute = operation<
       }
       const relay = await activeRelay(resource.relayId)
       const { routes } = await routesOn(relay, resource, subject)
+      const names = new Set(routes.flatMap(webRouteHostnames))
+      if (
+        deferCertificate &&
+        webRouteHostnames(route).some((name) => names.has(name))
+      ) {
+        throw InvalidRequestError.make({
+          message: "A certificate can only be deferred for a new hostname",
+        })
+      }
       const at = Math.min(position ?? routes.length, routes.length)
       const state = await saveWebRoutesHandler(
         user,
         {
           ...resource,
+          ...(deferCertificate
+            ? { deferCertificates: webRouteHostnames(route) }
+            : {}),
           ...(proxied === undefined
             ? await carriedProxy(
                 resource,
@@ -675,6 +690,7 @@ async function saveWebRoutesHandler(
   user: AuthenticatedUser,
   {
     byKilnFile,
+    deferCertificates,
     proxy: asks,
     proxyAsked,
     routes: asked,
@@ -711,7 +727,11 @@ async function saveWebRoutesHandler(
         await relayRpc(
           relay,
           "instance.network.routes.write",
-          { ...relayInstance(resource), routes },
+          {
+            ...relayInstance(resource),
+            routes,
+            ...(deferCertificates ? { deferCertificates } : {}),
+          },
           240_000,
           subject
         )

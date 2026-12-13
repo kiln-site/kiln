@@ -739,6 +739,11 @@ describeMysql("what the CLI API lets a caller change", () => {
           const { tokens } = yield* seed
           for (const [path, method, body] of [
             [`/instances/${serverId}/power`, "POST", { action: "stop" }],
+            [
+              `/instances/${serverId}/domains/shop.example.com/certificate`,
+              "POST",
+              { action: "force" },
+            ],
             [`/instances/${serverId}/domains/sync`, "POST", {}],
             [`/instances/${databaseId}/domains/sync`, "POST", {}],
             [

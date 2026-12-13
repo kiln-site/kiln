@@ -189,7 +189,10 @@ const adoptWebHostnameRecordInputSchema = z.object({
 })
 
 const checkWebCertificateInputSchema = resourceWebHostnamesInputSchema.and(
-  z.object({ hostname: z.string().trim().toLowerCase().min(1).max(253) })
+  z.object({
+    action: z.enum(["check", "retry", "force", "restart"]),
+    hostname: z.string().trim().toLowerCase().min(1).max(253),
+  })
 )
 
 export type SaveDomainConnectionInput = z.infer<
@@ -332,6 +335,17 @@ export interface WebHostnameOverview {
  * keeps its own certificates.
  */
 export interface WebHostnameCertificate {
+  /**
+   * Let's Encrypt refused its Relay's Traefik's account, so a check restarts
+   * that Traefik, which registers a new one.
+   */
+  accountRefused: boolean
+  checkedAt: number | null
+  dns: "ready" | "missing" | "elsewhere" | "propagating" | "unknown" | null
+  deferred: boolean
+  retryAt: number | null
+  /** Why its Relay's Traefik last failed to get it; null when it didn't say. */
+  error: string | null
   /** A check or a request already failed, so the Relay is retrying. */
   failed: boolean
   /** `dns`: its name doesn't resolve yet. */
@@ -340,10 +354,13 @@ export interface WebHostnameCertificate {
 
 /** What checking a hostname's certificate now found. */
 export interface WebCertificateCheck {
+  canRestart: boolean
   /** Whether its Relay had Traefik ask Let's Encrypt; its limits may not allow. */
   asked: boolean
   /** What it still waits for; null once it has a certificate. */
   certificate: WebHostnameCertificate | null
+  /** Whether its Relay restarted Traefik to ask, for a refused account. */
+  restarted: boolean
 }
 
 /** A game server's or app's web hostnames, for its network page. */

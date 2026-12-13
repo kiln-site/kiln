@@ -1,15 +1,22 @@
 /**
  * Certificates for the web routes the bundled Traefik serves.
  *
- * Traefik asks Let's Encrypt for a missing certificate only when its
- * configuration changes. Asked before a new name resolves, it gets NXDOMAIN
- * and doesn't ask again. So Traefik asks for a hostname only once its name
- * resolves at its zone's own nameservers, and someone can have it ask again
- * by hand; that reaches every certificate it lacks, so it's limited per
- * Relay. A name being moved here resolves already, to where it's moved from,
- * so it's held until it's said to point here, and asked for a little after:
- * a changed record takes a while to reach everyone, and a proxied one's proxy
- * longer, so it's asked for again a few times while it's missing.
+ * Only a fresh DNS check or an explicit override admits a missing name.
+ * Once an attempt fails the next configuration excludes it, so unrelated
+ * route edits and retries cannot keep placing orders. Defer and cooldown
+ * state lives beside the ACME store, under the same routes lane.
+ *
+ * Traefik says why an ask failed only in its logs, so a failed name carries
+ * what Traefik last logged for it, read before the routes lane is taken, and
+ * read on, less and less often, until it says; a read that fails backs off
+ * the same way and keeps what it didn't read. Each name's log is read from
+ * its own ask on, by Docker's time for each line, so a line from an earlier
+ * ask, as from before the name was removed and added again, never explains
+ * it.
+ *
+ * A refused ACME account may need a proxy restart. That interrupts
+ * every route, so only an administrator can confirm it, within the same
+ * retry limit. The refusal stays until Docker confirms the restart.
  */
 import { X509Certificate } from "node:crypto"
 import { promises as dns } from "node:dns"
@@ -21,23 +28,28 @@ import {
   webRouteHostnames,
   type RelayPendingCertificate,
 } from "@workspace/contracts"
-import { Predicate, Result } from "effect"
+import { Effect, Predicate, Result } from "effect"
 import { z } from "zod"
 
 import type { RelayConfig } from "./config.js"
+import { writeFileAtomic } from "./effect/atomic-file.js"
 import { recoverPromise } from "./effect/promise.js"
 import type { RelayStoredWebRoute } from "./effect/state.js"
 import { appIdFromRouteOwner } from "./relay-resources.js"
 
 /** A complete set of records, or just whether the name resolves. */
 export type NameAnswer =
-  | { readonly records: string }
+  | { readonly records: string; readonly elsewhere?: string }
   | "found"
   | "missing"
   | "unknown"
+  | "elsewhere"
+  | "propagating"
 
 interface NameLookup {
   readonly answer: NameAnswer
+  readonly started: number
+  readonly generation: number
   /** The same pending name and ask must still be current in the routes lane. */
   readonly pending: Readonly<Pending>
   readonly since: number
@@ -74,8 +86,18 @@ export interface HeldCertificate {
 
 /** A hostname checked by hand, and the resource Hearth authorized. */
 export interface ByHand {
+  readonly action: "check" | "retry" | "force" | "restart"
   readonly hostname: string
   readonly owner: RelayPendingCertificate["owner"]
+}
+
+/**
+ * What Traefik's log said for one name's ask, which started at `ask`: null
+ * when it said nothing, or couldn't be read.
+ */
+export interface LoggedAsk {
+  readonly ask: number
+  readonly failure: TraefikFailure | null
 }
 
 /** What looking up names found, for `apply`. */
@@ -83,6 +105,15 @@ export interface NameLookups {
   readonly answers: ReadonlyMap<string, NameLookup>
   /** Whether `apply` has anything to do. */
   readonly due: boolean
+  /**
+   * What Traefik logged for each name whose certificate failed, or is due
+   * to, and null for one it logged nothing for, with when that ask started.
+   */
+  readonly failures: ReadonlyMap<string, LoggedAsk>
+  /** Whether Traefik's log could be read for `failures`. */
+  readonly logRead: boolean
+  /** Up to when Traefik's log was read for `failures`. */
+  readonly loggedUntil: number
 }
 
 export interface CertificateCheck {
@@ -90,14 +121,44 @@ export interface CertificateCheck {
   readonly asked: boolean
   /** What's pending changed, for the snapshot. */
   readonly changed: boolean
+  /**
+   * Traefik must start again to ask for the hostname checked by hand: Let's
+   * Encrypt refused its account, and the Traefik that holds it keeps asking
+   * with it. Call `restarted` once Docker has restarted it.
+   */
+  readonly restart: boolean
   /** Traefik's routes must be written again. */
   readonly rewrite: boolean
 }
 
+/**
+ * Hands each line Traefik logged since `since`, in milliseconds, to `onLine`,
+ * with Docker's RFC 3339 time and a space ahead of it.
+ */
+export type TraefikLogReader = (
+  since: number,
+  onLine: (line: string) => void
+) => Promise<void>
+
 interface Pending {
+  checkedAt: number | null
+  generation: number
+  proxy: Policy["proxy"]
+  dns: RelayPendingCertificate["dns"]
+  retryAt: number | null
+  deferred: boolean
   /** DNS checks that found it missing, for their backoff. */
   attempts: number
   failed: boolean
+  /** Why Traefik's last ask failed, as it logged it. */
+  failure: TraefikFailure | null
+  /**
+   * Where Traefik's log is next read from for why this ask failed; how many
+   * reads found nothing or failed, and when the last was, for their backoff.
+   */
+  logFrom: number
+  logReads: number
+  logReadAt: number
   nextCheckAt: number
   owner: RelayPendingCertificate["owner"]
   /** When Traefik last started asking for it. */
@@ -114,7 +175,7 @@ interface Pending {
 const second = 1_000
 const minute = 60 * second
 const hour = 60 * minute
-// DNS checks cost nothing at Let's Encrypt.
+// DNS checks cost nothing at Let's Encrypt; see `backoff`.
 const dnsDelays = [15 * second, 30 * second, minute, 2 * minute, 5 * minute]
 const dnsDelayCap = 10 * minute
 // A staged route may still point elsewhere long after the initial asks
@@ -125,12 +186,20 @@ const confirmChangeAfter = 2 * minute
 // Issuance takes seconds; still missing after this, it most likely failed.
 const issueTime = 2 * minute
 // Let's Encrypt allows five failed validations per hostname an hour, and the
-// first ask was one. Asks by hand reach every hostname, so this is per Relay.
+// first ask was one. Share a conservative retry budget across the Relay.
+// A single scheduled config change can retry several eligible names.
 const asksPerHour = 4
 // How long a record just changed is given before its certificate is asked
 // for, then how long each ask is given before the next.
 const settleTime = 15 * second
-const movedRetries = [45 * second, 2 * minute, 10 * minute]
+const movedRetries = [issueTime, 3 * minute, 10 * minute]
+// What Let's Encrypt answers for an account it doesn't know.
+const accountMissing = "accountDoesNotExist"
+// Traefik's log is read again a little before where it was last read up
+// to, for a line Docker hadn't written yet.
+const logOverlap = 15 * second
+// Longer than any reason Let's Encrypt gives.
+const errorLength = 500
 
 // Traefik's acme.json; only the certificates' names matter.
 const acmeStoreSchema = z.record(
@@ -173,9 +242,119 @@ const acmeCertificatesSchema = z.record(
     .nullable()
 )
 
+const policySchema = z.array(
+  z.object({
+    hostname: z.string(),
+    owner: z.string(),
+    deferred: z.boolean(),
+    retryAt: z.number().nullable(),
+    proxy: z
+      .object({
+        target: z.string(),
+        records: z.string().nullable(),
+        until: z.number(),
+        since: z.number(),
+        retries: z.number().int().nonnegative(),
+      })
+      .nullable(),
+  })
+)
+type Policy = z.infer<typeof policySchema>[number]
+export const certificateTarget = (host: string) =>
+  host.toLowerCase().replace(/\.$/u, "")
+const ownerKey = (owner: Pending["owner"]) => owner.kind + ":" + owner.id
+
 export class WebCertificates {
+  #policies: Map<string, Policy> | undefined
+  #saved = "[]"
+  #policyBroken = false
+
+  async #loadPolicies() {
+    if (this.#policies) return this.#policies
+    const raw = await recoverPromise(
+      () => readFile(this.#storePath + ".kiln", "utf8"),
+      (cause) => (hasCode(cause, "ENOENT") ? "[]" : null)
+    )
+    const result = policySchema.safeParse(
+      raw === null
+        ? null
+        : Result.getOrNull(Result.try(() => JSON.parse(raw) as unknown))
+    )
+    if (!result.success) {
+      // Keep serving existing routes but never erase unreadable holds.
+      console.error(
+        "Certificate policy unreadable. Repair acme.json.kiln and restart the Relay to resume issuance."
+      )
+      this.#policyBroken = true
+    }
+    this.#saved = raw ?? ""
+    this.#policies = new Map(
+      (result.data ?? []).map((row) => [row.hostname, row])
+    )
+    return this.#policies
+  }
+
+  async #savePolicies(policies: Map<string, Policy>) {
+    const value = JSON.stringify([...policies.values()])
+    if (value !== this.#saved) {
+      await Effect.runPromise(
+        writeFileAtomic(this.#storePath + ".kiln", value, 0o600)
+      )
+      this.#saved = value
+    }
+    this.#policies = policies
+  }
+
+  // Save before installing a new route so even a restart cannot order early.
+  async defer(names: ReadonlyArray<string>, owner: Pending["owner"]) {
+    const policies = new Map(await this.#loadPolicies())
+    if (this.#policyBroken)
+      throw new Error(
+        "The Relay cannot save a certificate deferral. Repair acme.json.kiln and restart it."
+      )
+    for (const hostname of names) {
+      policies.set(hostname, {
+        hostname,
+        owner: ownerKey(owner),
+        deferred: true,
+        retryAt: policies.get(hostname)?.retryAt ?? null,
+        proxy: null,
+      })
+    }
+    await this.#savePolicies(policies)
+  }
+
+  async #persist() {
+    if (this.#policyBroken) return
+    const policies = new Map<string, Policy>()
+    // A route removed and re-added during a cooldown still owes the wait.
+    for (const [name, row] of this.#policies ?? []) {
+      if (
+        !this.#served.has(name) &&
+        row.retryAt !== null &&
+        row.retryAt > Date.now()
+      )
+        policies.set(name, { ...row, deferred: false, proxy: null })
+    }
+    for (const [
+      hostname,
+      { owner, deferred, retryAt, proxy },
+    ] of this.#pending) {
+      if (deferred || retryAt !== null || proxy)
+        policies.set(hostname, {
+          hostname,
+          proxy,
+          owner: ownerKey(owner),
+          deferred,
+          retryAt,
+        })
+    }
+    await this.#savePolicies(policies)
+  }
+
   readonly #pending = new Map<string, Pending>()
   readonly #resolve: (hostname: string) => Promise<NameAnswer>
+  readonly #readLog: TraefikLogReader
   readonly #storePath: string
   // Names with a certificate; null (all count) until acme.json reads.
   #issued: ReadonlySet<string> | null = null
@@ -195,10 +374,13 @@ export class WebCertificates {
   #wake: (() => void) | null = null
 
   constructor(options: {
+    /** Traefik's logs, for why an ask failed. */
+    readonly readLog: TraefikLogReader
     readonly resolve: (hostname: string) => Promise<NameAnswer>
     /** Traefik's acme.json. */
     readonly storePath: string
   }) {
+    this.#readLog = options.readLog
     this.#resolve = options.resolve
     this.#storePath = options.storePath
   }
@@ -236,32 +418,75 @@ export class WebCertificates {
     for (const hostname of this.#moved.keys()) {
       if (!served.has(hostname)) this.#moved.delete(hostname)
     }
-    if (served.size === 0) return
+    const policies = await this.#loadPolicies()
+    if (served.size === 0) {
+      await this.#persist()
+      return
+    }
     await this.#readStore()
     let added = false
     const now = Date.now()
     for (const [hostname, owner] of served) {
       const pending = this.#pending.get(hostname)
-      if (pending) {
+      const policy = policies.get(hostname)
+      if (pending && ownerKey(pending.owner) === ownerKey(owner)) {
         pending.owner = owner
       } else if (!this.#hasCertificate(hostname)) {
+        const proxy =
+          policy?.owner === ownerKey(owner) &&
+          policy.proxy &&
+          policy.proxy.until > now &&
+          !this.#held.has(hostname)
+            ? policy.proxy
+            : null
+        this.#moved.delete(hostname)
+        if (proxy) this.#moved.set(hostname, proxy.retries)
         this.#pending.set(hostname, {
+          generation: 0,
+          proxy,
+          dns: null,
+          checkedAt: null,
+          deferred:
+            this.#policyBroken ||
+            (policy?.owner === ownerKey(owner) && policy.deferred),
+          retryAt: policy?.retryAt ?? null,
           attempts: 0,
-          failed: false,
+          failed: Boolean(proxy?.since),
+          failure: null,
+          logFrom: 0,
+          logReadAt: 0,
+          logReads: 0,
           nextCheckAt: now,
           owner,
-          since: 0,
-          waitingFor: "dns",
+          since: proxy?.since ?? 0,
+          waitingFor: proxy?.since ? "certificate" : "dns",
         })
         added = true
       }
     }
+    await this.#persist()
     if (added) this.#wake?.()
   }
 
   /** Asks for no certificate naming these until they're released. */
   hold(hostnames: Iterable<string>): void {
-    for (const hostname of hostnames) this.#held.add(hostname.toLowerCase())
+    for (const hostname of hostnames) {
+      const name = hostname.toLowerCase()
+      this.#held.add(name)
+      const pending = this.#pending.get(name)
+      if (pending) {
+        pending.proxy = null
+        pending.generation++
+      }
+    }
+  }
+
+  // Leave persisted deferrals intact when another proxy takes over.
+  suspend() {
+    this.#served = new Map()
+    this.#pending.clear()
+    this.#held.clear()
+    this.#moved.clear()
   }
 
   /**
@@ -269,25 +494,61 @@ export class WebCertificates {
    * asked for already, as by a Relay that restarted meanwhile, failed while
    * they pointed elsewhere.
    */
-  release(hostnames: Iterable<string>): void {
+  async release(
+    hostnames: Iterable<string>,
+    target?: string | null
+  ): Promise<void> {
     const now = Date.now()
     for (const hostname of hostnames) {
       const name = hostname.toLowerCase()
       this.#held.delete(name)
       const pending = this.#pending.get(name)
       if (!pending) continue
+      // A generic move completion can follow a confirmed proxy write.
+      if (
+        pending.proxy &&
+        (target === undefined ||
+          (target !== null &&
+            pending.proxy.until > now &&
+            pending.proxy.target === certificateTarget(target)))
+      )
+        continue
+      pending.proxy = target
+        ? {
+            target: certificateTarget(target),
+            records: null,
+            retries: 0,
+            since: 0,
+            until: now + watchDuration,
+          }
+        : null
       this.#moved.set(name, 0)
+      pending.attempts = 0
+      pending.generation++
+      // Never release into a second order while the first is in flight.
+      if (pending.waitingFor === "certificate" && !pending.failed) continue
+      pending.waitingFor = "dns"
+      pending.dns = null
+      pending.checkedAt = null
       pending.failed = false
-      if (pending.waitingFor === "dns") pending.nextCheckAt = now + settleTime
-      else pending.since = now
+      this.#version++
+      pending.nextCheckAt = now + settleTime
     }
+    if (this.#pending.size > 0) await this.#persist()
   }
 
   /** For writing Traefik's routes as things stand now. */
   gate(): TraefikCertificateGate {
     const unresolved = new Set(
       [...this.#pending]
-        .filter(([, pending]) => pending.waitingFor === "dns")
+        .filter(
+          ([name, pending]) =>
+            pending.waitingFor === "dns" ||
+            pending.failed ||
+            pending.deferred ||
+            this.#held.has(name) ||
+            pending.retryAt !== null
+        )
         .map(([hostname]) => hostname)
     )
     return {
@@ -307,6 +568,17 @@ export class WebCertificates {
     return [...this.#pending]
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([hostname, pending]) => ({
+        checkedAt: pending.checkedAt,
+        dns: pending.dns,
+        deferred: pending.deferred,
+        retryAt:
+          pending.retryAt && pending.retryAt > Date.now()
+            ? pending.retryAt
+            : null,
+        accountRefused: pending.failure?.type === accountMissing,
+        error: this.#policyBroken
+          ? "Repair acme.json.kiln and restart the Relay before requesting certificates."
+          : (pending.failure?.error ?? null),
         failed: pending.failed,
         hostname,
         owner: pending.owner,
@@ -328,16 +600,27 @@ export class WebCertificates {
     const hostname = byHand?.hostname.toLowerCase()
     const answers = new Map<string, NameLookup>()
     const now = Date.now()
-    for (const [name, pending] of this.#pending) {
-      if (
-        hostname === undefined
-          ? this.#dnsDue(name, pending, now)
-          : name === hostname
-      ) {
-        const { since } = pending
-        answers.set(name, { pending, since, answer: await this.#resolve(name) })
-      }
-    }
+    const dueNames = [...this.#pending].filter(([name, pending]) =>
+      hostname === undefined
+        ? this.#dnsDue(name, pending, now)
+        : name === hostname
+    )
+    // Bound fanout. Rotate slow lookups so a stalled zone cannot starve
+    // the rest, and cap each sample's age again under the routes lane.
+    dueNames.sort((a, b) => a[1].nextCheckAt - b[1].nextCheckAt)
+    await Promise.all(
+      dueNames.slice(0, 16).map(async ([name, pending]) => {
+        const { since, generation } = pending
+        const started = Date.now()
+        answers.set(name, {
+          pending,
+          since,
+          generation,
+          started,
+          answer: await this.#resolve(name),
+        })
+      })
+    )
     // Waiting hostnames may also have their certificate now, or be due to
     // show as failed; applying finds out.
     const due =
@@ -349,11 +632,68 @@ export class WebCertificates {
           !pending.failed &&
           now - pending.since >= issueTime
       ) ||
-      [...this.#pending].some(([name, pending]) =>
-        this.#askAgain(name, pending, now)
-      ) ||
       (this.#pending.size > 0 && (await this.#storeChanged()))
-    return { answers, due }
+    const { failures, read } = await this.#readFailures(now)
+    return {
+      answers,
+      due: due || failures.size > 0,
+      failures,
+      logRead: read,
+      loggedUntil: now,
+    }
+  }
+
+  // What Traefik logged for each name whose certificate failed, or is due
+  // to, and that it hasn't said why for yet, since its log was last read
+  // for it, and whether it could be read. Changes nothing.
+  async #readFailures(
+    now: number
+  ): Promise<{ failures: Map<string, LoggedAsk>; read: boolean }> {
+    // Each name's ask, and where its log is read from: never before it.
+    const asks = new Map(
+      [...this.#pending]
+        .filter(
+          ([, pending]) =>
+            pending.waitingFor === "certificate" &&
+            pending.failure === null &&
+            now >= nextLogRead(pending)
+        )
+        .map(([name, pending]) => [
+          name,
+          {
+            ask: pending.since,
+            from: Math.max(pending.since, pending.logFrom - logOverlap),
+          },
+        ])
+    )
+    const failures = new Map<string, LoggedAsk>()
+    if (asks.size === 0) return { failures, read: true }
+    const since = Math.min(...[...asks.values()].map(({ from }) => from))
+    const logged = new Map<string, TraefikFailure>()
+    const read = await recoverPromise(
+      async () => {
+        await this.#readLog(since, (line) => {
+          const failure = traefikFailure(line)
+          if (!failure) return
+          for (const domain of failure.domains) {
+            const from = asks.get(domain)?.from
+            if (from !== undefined && failure.at >= from) {
+              logged.set(domain, failure)
+            }
+          }
+        })
+        return true
+      },
+      () => false
+    )
+    // One that couldn't be read says nothing, and is read again later.
+    for (const [name, { ask }] of asks) {
+      failures.set(name, {
+        ask,
+        failure: read ? (logged.get(name) ?? null) : null,
+      })
+    }
+    return { failures, read }
   }
 
   /** Applies what `lookUp` found, under the routes lock. */
@@ -362,12 +702,79 @@ export class WebCertificates {
     byHand?: ByHand
   ): Promise<CertificateCheck> {
     const hostname = byHand ? this.#ownedHostname(byHand) : undefined
-    const result = { asked: false, changed: false }
+    const result = { asked: false, changed: false, restart: false }
     if (this.#pending.size > 0) {
       await this.#readStore()
-      this.#applyLookups(result, lookups.answers, hostname)
+      const now = Date.now()
+      for (const pending of this.#pending.values()) {
+        if (
+          pending.waitingFor === "certificate" &&
+          !pending.failed &&
+          now - pending.since >= issueTime
+        ) {
+          pending.failed = true
+          result.changed = true
+          this.#version++
+        }
+      }
+      this.#explain(result, lookups)
+      this.#applyLookups(result, lookups.answers, hostname, byHand?.action)
+      await this.#persist()
     }
     return { ...result, rewrite: this.#version !== this.#written }
+  }
+
+  // Gives each name that failed what Traefik logged for it, or notes how
+  // far its log was read for one it logged nothing for yet, or that it
+  // couldn't be read.
+  #explain(
+    result: { changed: boolean },
+    { failures, logRead, loggedUntil }: NameLookups
+  ): void {
+    for (const [name, { ask, failure }] of failures) {
+      const pending = this.#pending.get(name)
+      // One asked for again, or added again, since its log was read, or
+      // explained already.
+      if (
+        pending?.waitingFor !== "certificate" ||
+        pending.since !== ask ||
+        !pending.failed ||
+        pending.failure !== null
+      ) {
+        continue
+      }
+      if (!failure) {
+        if (logRead) pending.logFrom = Math.max(pending.logFrom, loggedUntil)
+        pending.logReadAt = Math.max(pending.logReadAt, loggedUntil)
+        pending.logReads += 1
+        continue
+      }
+      pending.failure = failure
+      if (failure.type === "rateLimited") {
+        const date =
+          /retry after (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC/iu.exec(
+            failure.error
+          )
+        const time = date ? Date.parse(date[1] + "T" + date[2] + "Z") : NaN
+        pending.retryAt = Number.isFinite(time) ? time : failure.at + hour
+        pending.nextCheckAt = pending.retryAt
+      }
+      result.changed = true
+    }
+  }
+
+  /** Only re-enable the requested name after Docker confirms the restart. */
+  restarted(hostname: string): void {
+    const pending = this.#pending.get(hostname)
+    if (!pending) return
+    for (const other of this.#pending.values()) {
+      if (other.failure?.type === accountMissing) {
+        other.failure = null
+        other.logFrom = Date.now() + logOverlap
+        other.generation++
+      }
+    }
+    this.#ask(Date.now(), pending, true)
   }
 
   #ownedHostname(byHand: ByHand): string {
@@ -385,7 +792,10 @@ export class WebCertificates {
 
   // Once Traefik is asking, let the existing move retries finish first.
   #dnsDue(name: string, pending: Pending, now: number): boolean {
-    if (this.#held.has(name) || pending.nextCheckAt > now) return false
+    if (this.#held.has(name) || pending.deferred || pending.nextCheckAt > now)
+      return false
+    if (pending.retryAt !== null) return now >= pending.retryAt
+    if (this.#askAgain(name, pending, now)) return true
     if (pending.waitingFor === "dns") return true
     return (
       pending.watch !== undefined &&
@@ -399,8 +809,8 @@ export class WebCertificates {
   // look like a move. Require the same new records on two successive checks.
   #dnsChanged(pending: Pending, answer: NameAnswer, now: number): boolean {
     const watch = pending.watch
-    if (!watch) return false
     pending.nextCheckAt = now + watchInterval
+    if (!watch) return false
     const records = typeof answer === "object" ? answer.records : null
     watch.records ??= records
     if (records === null || records === watch.records) {
@@ -429,121 +839,160 @@ export class WebCertificates {
     return this.#asks.length < asksPerHour
   }
 
-  // Has Traefik ask again, for every certificate it lacks, so each starts
-  // over.
-  #ask(now: number): void {
-    this.#asks.push(now)
-    for (const other of this.#pending.values()) {
-      if (other.waitingFor !== "certificate") continue
-      other.failed = false
-      other.since = now
+  #ask(now: number, pending: Pending, spend: boolean) {
+    if (spend) {
+      this.#asks.push(now)
+      this.#retry++
     }
-    this.#retry += 1
-    this.#version += 1
+    pending.waitingFor = "certificate"
+    pending.retryAt = null
+    pending.deferred = false
+    startAsk(pending, now)
+    this.#version++
   }
 
   #applyLookups(
-    result: { asked: boolean; changed: boolean },
+    result: { asked: boolean; changed: boolean; restart: boolean },
     answers: ReadonlyMap<string, NameLookup>,
-    hostname: string | undefined
-  ): void {
+    hostname: string | undefined,
+    action: ByHand["action"] | undefined
+  ) {
     const now = Date.now()
-    const scheduled: Array<string> = []
-    const changedDns: Array<Pending> = []
+    // All eligible retries on this pass share a single config write.
+    let batched = false
     for (const [name, pending] of this.#pending) {
       if (this.#hasCertificate(name)) {
         this.#pending.delete(name)
         this.#moved.delete(name)
         result.changed = true
-        if (pending.waitingFor === "dns") this.#version += 1
+        this.#version++
         continue
       }
-      if (
-        pending.waitingFor === "certificate" &&
-        !pending.failed &&
-        now - pending.since >= issueTime
-      ) {
-        pending.failed = true
-        result.changed = true
-      }
-      if (this.#askAgain(name, pending, now)) scheduled.push(name)
       const lookup = answers.get(name)
-      if (lookup?.pending !== pending || lookup.since !== pending.since) {
+      if (
+        lookup?.pending !== pending ||
+        lookup.generation !== pending.generation ||
+        lookup.since !== pending.since
+      )
+        continue
+      const manual = name === hostname
+      if (!manual && !this.#dnsDue(name, pending, now)) continue
+      // Discard answers delayed by other DNS work or waiting for the routes lane.
+      if (now - lookup.started > 30 * second) {
+        pending.nextCheckAt = now + 15 * second
+        pending.dns = "unknown"
+        pending.checkedAt = null
+        result.changed = true
         continue
       }
       const { answer } = lookup
-      if (name !== hostname) {
-        if (!this.#dnsDue(name, pending, now)) continue
-        if (pending.waitingFor === "certificate") {
-          if (this.#dnsChanged(pending, answer, now)) changedDns.push(pending)
-          continue
+      pending.checkedAt = now
+      pending.generation++
+      pending.dns =
+        typeof answer === "object"
+          ? answer.elsewhere
+            ? "elsewhere"
+            : "ready"
+          : answer === "found"
+            ? "ready"
+            : answer
+      result.changed = true
+      if (
+        this.#policyBroken ||
+        this.#held.has(name) ||
+        action === "check" ||
+        (!manual && pending.deferred)
+      )
+        continue
+      if (pending.retryAt !== null && now < pending.retryAt) continue
+      if (pending.waitingFor === "certificate" && !pending.failed) continue
+      // A confirmed restart replaces a shared failed account. A restart
+      // for a name hidden by a proxy also needs an explicit override.
+      if (action === "restart") {
+        if (pending.failure?.type === accountMissing && this.#mayAsk(now)) {
+          result.asked = true
+          result.restart = true
         }
-      }
-      if (answer === "missing") {
-        if (pending.waitingFor === "certificate") {
-          pending.waitingFor = "dns"
-          pending.attempts = 0
-          this.#version += 1
-        }
-        pending.attempts += 1
-        pending.failed = true
-        pending.nextCheckAt =
-          now + (dnsDelays[pending.attempts - 1] ?? dnsDelayCap)
-        result.changed = true
         continue
       }
-      if (pending.waitingFor === "dns") {
+      if (pending.failure?.type === accountMissing) {
+        pending.nextCheckAt = now + watchInterval
+        continue
+      }
+      // Bind Hearth's confirmation to the first consistent public answer.
+      // Propagation can take longer than the first few scheduled retries.
+      if (pending.proxy) {
+        const proxy = pending.proxy
+        if (now >= proxy.until || pending.dns === "ready") pending.proxy = null
+        else if (typeof answer === "object" && answer.elsewhere) {
+          if (
+            answer.elsewhere !== proxy.target ||
+            (proxy.records !== null && proxy.records !== answer.records)
+          ) {
+            pending.proxy = null
+          } else proxy.records = answer.records
+        }
+      }
+      const ready =
+        pending.dns === "ready" ||
+        (typeof answer === "object" &&
+          !!answer.elsewhere &&
+          pending.proxy !== null)
+      if (!ready && action !== "force") {
+        pending.failed = true
+        pending.nextCheckAt = now + backoff(++pending.attempts)
+        if (pending.watch) pending.watch.candidate = null
+        continue
+      }
+      const records = typeof answer === "object" ? answer.records : null
+      const released = pending.waitingFor === "dns" && this.#moved.has(name)
+      const moved = this.#askAgain(name, pending, now)
+      const first = pending.since === 0 && pending.retryAt === null
+      const changed =
+        !first && !manual && !moved && !released && pending.retryAt === null
+      if (changed && !this.#dnsChanged(pending, answer, now)) continue
+      if (!first && !batched && !this.#mayAsk(now)) {
+        pending.nextCheckAt = this.#asks[0]! + hour
+        continue
+      }
+      if (!pending.watch && (first || released || pending.retryAt !== null)) {
         pending.watch = {
-          records: typeof answer === "object" ? answer.records : null,
+          records,
           candidate: null,
           retries: 0,
           until: now + watchDuration,
         }
-        pending.waitingFor = "certificate"
-        pending.failed = false
-        pending.since = now
-        result.changed = true
-        if (name === hostname) result.asked = true
-        this.#version += 1
-        continue
-      }
-      // Asked again by hand.
-      if (name !== hostname) continue
-      if (!this.#mayAsk(now)) continue
-      this.#ask(now)
-      result.asked = true
-      result.changed = true
-      if (pending.watch && typeof answer === "object") {
-        pending.watch.records = answer.records
+      } else if (pending.watch) {
+        pending.watch.records = records
         pending.watch.candidate = null
+        if (changed && ++pending.watch.retries >= 2) delete pending.watch
       }
-    }
-    // One configuration change reaches every missing certificate. Leave a
-    // confirmed change to be rechecked later if the hourly budget is spent.
-    if (
-      !result.asked &&
-      (scheduled.length > 0 || changedDns.length > 0) &&
-      this.#mayAsk(now)
-    ) {
-      for (const name of scheduled) {
+      if (moved) {
         const retries = (this.#moved.get(name) ?? 0) + 1
         if (retries < movedRetries.length) this.#moved.set(name, retries)
         else this.#moved.delete(name)
       }
-      for (const pending of changedDns) {
-        const watch = pending.watch!
-        // Only a new, confirmed answer can spend the second retry. Do
-        // not extend the original deadline or follow rotating DNS forever.
-        watch.records = watch.candidate
-        watch.candidate = null
-        if (++watch.retries === 2) delete pending.watch
+      if (first) {
+        pending.waitingFor = "certificate"
+        pending.deferred = false
+        startAsk(pending, now)
+        this.#version++
+      } else {
+        this.#ask(now, pending, !batched)
+        batched = true
       }
-      this.#ask(now)
-      result.changed = true
+      if (pending.proxy) {
+        const retries = this.#moved.get(name)
+        if (retries === undefined) pending.proxy = null
+        else {
+          pending.proxy.since = now
+          pending.proxy.retries = retries
+        }
+      }
+      if (manual) result.asked = true
     }
   }
 
-  /** Resolves once a hostname newly waits. */
   woken(): Promise<void> {
     return new Promise((resolve) => {
       this.#wake = () => {
@@ -606,7 +1055,8 @@ export class WebCertificates {
   }
 
   #hasCertificate(hostname: string): boolean {
-    if (this.#issued === null || isIP(hostname) !== 0) return true
+    if (isIP(hostname) !== 0) return true
+    if (this.#issued === null) return false
     if (this.#issued.has(hostname)) return true
     const dot = hostname.indexOf(".")
     return dot > 0 && this.#issued.has(`*${hostname.slice(dot)}`)
@@ -661,6 +1111,86 @@ export class WebCertificates {
   }
 }
 
+// Traefik asks for a waiting name again from `now`.
+function startAsk(pending: Pending, now: number): void {
+  pending.nextCheckAt = now + issueTime
+  pending.failed = false
+  pending.failure = null
+  pending.logFrom = now
+  pending.logReadAt = now
+  pending.logReads = 0
+  pending.since = now
+}
+
+// How long after the last of `tries` in a row that came to nothing the next
+// is made, as DNS checks are.
+function backoff(tries: number): number {
+  return dnsDelays[tries - 1] ?? dnsDelayCap
+}
+
+// When Traefik's log is next read for why a name's ask failed: once it
+// most likely has, then backing off while it says nothing or can't be read.
+function nextLogRead(pending: Pending): number {
+  return pending.logReads === 0
+    ? pending.since + issueTime
+    : pending.logReadAt + backoff(pending.logReads)
+}
+
+export interface TraefikFailure {
+  /** When Docker took the line, in milliseconds. */
+  readonly at: number
+  readonly domains: ReadonlyArray<string>
+  readonly error: string
+  /** Let's Encrypt's error type, such as `accountDoesNotExist`. */
+  readonly type: string | null
+}
+
+// Traefik's error for a certificate it couldn't get, one JSON object a line
+// of its log, after Docker's timestamp:
+//   <time> {"level":"error","error":"...","domains":["a.example"],...,
+//   "message":"Unable to obtain ACME certificate for domains"}
+// Only a whole object at Traefik's error level counts. The access log, on
+// the same output, is JSON at info level, where what visitors send is only
+// ever a value.
+const traefikFailureSchema = z.object({
+  domains: z.array(z.string()),
+  error: z.string(),
+  level: z.literal("error"),
+  message: z.enum([
+    "Unable to obtain ACME certificate for domains",
+    // For the default certificate, which Kiln doesn't ask for by name.
+    "Unable to obtain ACME certificate for domain",
+  ]),
+})
+// Its type, and its detail up to the end of the line: lego puts each
+// domain's problem on a line of its own.
+const acmeProblem = /urn:ietf:params:acme:error:(\w+)(?: :: (.*))?/u
+
+/** A certificate Traefik failed to get, from one line of its log. */
+function traefikFailure(line: string): TraefikFailure | null {
+  const space = line.indexOf(" ")
+  // Docker's time, ahead of anything Traefik wrote.
+  const at = Date.parse(line.slice(0, space))
+  const logged = line.slice(space + 1)
+  if (Number.isNaN(at) || !logged.startsWith("{")) return null
+  const parsed = traefikFailureSchema.safeParse(
+    Result.getOrNull(Result.try(() => JSON.parse(logged) as unknown))
+  )
+  if (!parsed.success) return null
+  const { domains, error: message } = parsed.data
+  const problem = acmeProblem.exec(message)
+  // Traefik wraps the problem in `[domain: …]`, whose bracket ends the line.
+  const detail = problem?.[2]?.trim().replace(/\]+$/u, "").trim()
+  const type = problem?.[1] ?? null
+  const error = problem ? `Let's Encrypt: ${detail || type} (${type})` : message
+  return {
+    at,
+    domains: domains.map((domain) => domain.toLowerCase()),
+    error: error.replace(/\s+/gu, " ").trim().slice(0, errorLength),
+    type,
+  }
+}
+
 /** Where the bundled Traefik keeps its certificates. */
 export function webCertificateStorePath(
   config: Pick<RelayConfig, "dataDirectory">
@@ -711,7 +1241,7 @@ export const networkDnsQueries: DnsQueries = {
  * resolver asked too early would remember it as missing. `unknown` when
  * they can't be reached.
  */
-export function nameResolver(
+export function authoritativeNameResolver(
   queries: DnsQueries
 ): (hostname: string) => Promise<NameAnswer> {
   // Its own nameservers' addresses; null when they can't be found.
@@ -766,7 +1296,9 @@ export function nameResolver(
       if (answers.includes("missing")) return "missing"
       return answers.includes("unknown") ? "unknown" : "nodata"
     }
-    if (answers.some((answer) => typeof answer === "string")) return "found"
+    // Bun can report ENOTFOUND for an absent family even on a name
+    // with valid A records. A timeout is still an incomplete answer.
+    if (answers.includes("unknown")) return "unknown"
     return { records: JSON.stringify([...new Set(records)].sort()) }
   }
   return async (hostname) => {
@@ -793,6 +1325,77 @@ export function nameResolver(
     const delegated = await addressAnswer(own, hostname)
     return delegated === "nodata" ? "missing" : delegated
   }
+}
+
+// Follow CNAME targets at their own authoritative servers. Compare the
+// resulting addresses with a fresh recursive view and the Relay's public
+// target. No answer is retained between calls. Proxies and split DNS can
+// hide that target, so an operator can explicitly override this check.
+export function nameResolver(queries: DnsQueries, target: () => string) {
+  const authority = authoritativeNameResolver(queries)
+  const direct = async (host: string): Promise<NameAnswer> => {
+    const seen = new Set<string>()
+    const chain: string[] = []
+    for (let name = host; seen.size < 8 && !seen.has(name);) {
+      seen.add(name)
+      const answer = await authority(name)
+      if (typeof answer !== "object")
+        return answer === "missing" ? "missing" : "unknown"
+      const records = z.array(z.string()).parse(JSON.parse(answer.records))
+      const alias = records.find((record) => record.startsWith("CNAME:"))
+      if (!alias) return { records: JSON.stringify([...chain, ...records]) }
+      chain.push(alias)
+      name = alias.slice(6)
+    }
+    return "unknown"
+  }
+  const recursive = async (name: string) => {
+    const answers = await Promise.all(
+      (["A", "AAAA"] as const).map((type) =>
+        recoverPromise(
+          () => queries.records(["1.1.1.1", "8.8.8.8"], name, type),
+          (cause) => {
+            if (hasCode(cause, dns.NODATA) || hasCode(cause, dns.NOTFOUND))
+              return []
+            throw cause
+          }
+        )
+      )
+    )
+    return new Set(answers.flat())
+  }
+  const addresses = (answer: { records: string }) =>
+    z
+      .array(z.string())
+      .parse(JSON.parse(answer.records))
+      .filter((record) => !record.startsWith("CNAME:"))
+      .map((record) => record.slice(record.indexOf(":") + 1))
+  return (hostname: string): Promise<NameAnswer> =>
+    recoverPromise(
+      async (): Promise<NameAnswer> => {
+        const answer = await direct(hostname)
+        if (typeof answer !== "object") return answer
+        const host = certificateTarget(target())
+        const targetAnswer = isIP(host) ? null : await direct(host)
+        if (typeof targetAnswer === "string") return "unknown"
+        const expected = new Set(
+          targetAnswer ? addresses(targetAnswer) : [host]
+        )
+        const actual = addresses(answer)
+        if (!actual.length || !expected.size) return "unknown"
+        const observed = await recursive(hostname)
+        if (
+          !observed.size ||
+          [...observed].some((ip) => !actual.includes(ip)) ||
+          actual.some((ip) => !observed.has(ip))
+        )
+          return "propagating"
+        if (actual.some((ip) => !expected.has(ip)))
+          return { ...answer, elsewhere: host }
+        return answer
+      },
+      () => "unknown" as const
+    )
 }
 
 function hasCode(cause: unknown, code: string): boolean {

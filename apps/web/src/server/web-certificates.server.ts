@@ -40,7 +40,26 @@ export function pendingWebCertificate(
 }
 
 export function certificateState(
-  pending: Pick<RelayPendingCertificate, "failed" | "waitingFor">
+  pending: Pick<
+    RelayPendingCertificate,
+    | "checkedAt"
+    | "deferred"
+    | "dns"
+    | "retryAt"
+    | "accountRefused"
+    | "error"
+    | "failed"
+    | "waitingFor"
+  >
 ): WebHostnameCertificate {
-  return { failed: pending.failed, waitingFor: pending.waitingFor }
+  return {
+    checkedAt: pending.checkedAt,
+    deferred: pending.deferred,
+    dns: pending.dns,
+    retryAt: pending.retryAt,
+    accountRefused: pending.accountRefused,
+    error: pending.error,
+    failed: pending.failed,
+    waitingFor: pending.waitingFor,
+  }
 }
