@@ -18,7 +18,7 @@ import {
   wrongKind,
   type InstanceKind,
 } from "../kinds.js"
-import { answer, formatBytes, lines, tableOr } from "../output.js"
+import { answer, formatBytes, line, lines, tableOr } from "../output.js"
 import { instanceId } from "../params.js"
 
 // `kiln list` and `kiln info`, for every kind, and the kind nouns' `list`
@@ -45,8 +45,8 @@ const listing = (kind: CliListKind | undefined, relay: Option.Option<string>) =>
         }),
       },
     })
-    return answer(listed, ({ instances }) =>
-      tableOr(
+    return answer(listed, ({ instances }) => {
+      const table = tableOr(
         `No ${kind ? nounPlural(kind) : "instances"} found.`,
         [...(kind ? [] : ["KIND"]), "NAME", "STATE", "RELAY", "ID"],
         instances.map((row) => [
@@ -57,7 +57,15 @@ const listing = (kind: CliListKind | undefined, relay: Option.Option<string>) =>
           row.id,
         ])
       )
-    )
+      return instances.some(
+        (row) => row.kind !== "tunnel" && row.state === null
+      )
+        ? table +
+            line(
+              "Unknown means Hearth has no current state from the Relay. If it just restarted, check again after it reconnects."
+            )
+        : table
+    })
   })
 
 function rowState(row: CliInstanceRow): string {
