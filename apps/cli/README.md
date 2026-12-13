@@ -204,7 +204,7 @@ kiln sources repos [<source-id>]
 kiln apps create <relay-id> docker-image --name web --variable image=nginx:alpine --variable port=80
 kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
-kiln apps create <relay-id> --name site --repo owner/site --kiln-file follow
+kiln apps create <relay-id> --name site --repo owner/site --source <source-id> --kiln-file follow
 kiln app auto-deploy <app-id> off
 kiln app env list <app-id>
 kiln app env set <app-id> --file - < secrets.env
@@ -278,9 +278,16 @@ an instance on a Relay from a Brick; `kiln bricks list` shows the Bricks you
 can create from and the variables each takes, which `--variable` sets. An
 App whose Brick builds a file takes it from a GitHub repository with
 `--repo` (one a source of yours includes, `kiln sources repos`) or from a
-local file with `--file` (`-` for standard input), not both. `--new-database
-<brick>` makes a database for it, and `--database <id>` connects one. A
-repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
+local file with `--file` (`-` for standard input). Use only one of these flags.
+
+If several of your GitHub sources can read repositories, run
+`kiln sources list` and pick the account that has access to the repository.
+Check with `kiln sources repos <source-id>`, then pass that ID with
+`--source <source-id>` to `kiln apps create`. With one usable GitHub
+source of your own, you can leave out `--source`.
+
+`--new-database <brick>` makes a database for the App, and `--database <id>`
+connects one. A repository with a [Kiln file](../../docs/kiln-file.md) takes no Brick:
 `--repo` with `--kiln-file follow` or `--kiln-file init` makes the App the
 file describes, with the databases it names: `--kiln-database
 key=<database-id>` uses one already on the Relay for one of them, and

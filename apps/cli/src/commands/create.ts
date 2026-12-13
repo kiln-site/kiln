@@ -92,7 +92,7 @@ export const createApp = Command.make(
     ),
     source: Flag.String("source").pipe(
       Flag.withDescription(
-        "With --repo, the GitHub source to read it through; your one usable source when left out"
+        "With --repo, choose a GitHub source by ID from `kiln sources list`. Required if you have several usable sources"
       ),
       Flag.filter(
         isSourceId,
@@ -309,8 +309,8 @@ export const createApp = Command.make(
     },
     {
       command:
-        "kiln apps create <relay-id> dockerfile --name api --repo owner/api --branch main",
-      description: "A Dockerfile from a GitHub repository",
+        "kiln apps create <relay-id> dockerfile --name api --repo owner/api --source <source-id> --branch main",
+      description: "A Dockerfile from a selected GitHub source",
     },
     {
       command:

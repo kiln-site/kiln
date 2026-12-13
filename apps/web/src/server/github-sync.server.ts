@@ -960,7 +960,7 @@ export async function onlyUsableConnection(
     message:
       usable.length === 0
         ? "No GitHub source of yours can read repositories. Add one under Sources first."
-        : "More than one GitHub source of yours can read repositories; name the one to deploy from.",
+        : "Several of your GitHub sources can read repositories. Choose one to deploy from. In the CLI, run `kiln sources list` to find its ID, then retry with `--source <source-id>`.",
   })
 }
 
