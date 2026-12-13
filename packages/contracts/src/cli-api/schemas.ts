@@ -322,6 +322,24 @@ export const CliDomainRedirect = Schema.Struct({
 
 // A web route's fields are named as a Kiln file's `routes` name them, so
 // one listed copies into the file under the same names.
+const CliCertificate = Schema.Struct({
+  accountRefused: Schema.Boolean,
+  checkedAt: Schema.NullOr(Schema.Number),
+  deferred: Schema.Boolean,
+  dns: Schema.NullOr(
+    Schema.Literals(["ready", "missing", "elsewhere", "propagating", "unknown"])
+  ),
+  retryAt: Schema.NullOr(Schema.Number),
+  waitingFor: Schema.Literals(["certificate", "dns"]),
+  failed: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+})
+export const CliCertificateCheck = Schema.Struct({
+  asked: Schema.Boolean,
+  certificate: Schema.NullOr(CliCertificate),
+  restarted: Schema.Boolean,
+})
+
 export const CliDomain = Schema.Struct({
   hostname: Schema.String,
   // A game server's join address, a web route, a database's public name,
@@ -342,6 +360,9 @@ export const CliDomain = Schema.Struct({
   path: Schema.NullOr(Schema.String),
   // Why its DNS last failed.
   error: Schema.NullOr(Schema.String),
+  // What a web route's or a public name's certificate still waits for, as
+  // its Relay's Traefik gets it; null once it has one, and for anything else.
+  certificate: Schema.NullOr(CliCertificate),
   // Whether its record goes through Cloudflare's proxy (false: DNS only);
   // null where Kiln keeps no record of its own for it.
   proxied: Schema.NullOr(Schema.Boolean),
@@ -1885,6 +1906,7 @@ const routeOptions = {
  * name's proxy stays as it is.
  */
 export const CliDomainRequest = Schema.Struct({
+  deferCertificate: Schema.optionalKey(Schema.Boolean),
   hostname: Schema.optionalKey(CliDomainHostname),
   port: Schema.optionalKey(CliDomainPort),
   service: Schema.optionalKey(CliDomainService),

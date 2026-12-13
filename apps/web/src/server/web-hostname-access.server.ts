@@ -147,13 +147,21 @@ export async function getResourceWebHostnamesHandler(
 }
 
 // The Relay orders it; holding the resource shared lets a deletion turn it away.
-const checkCertificate = operation<CheckWebCertificateInput>()({
+export const checkCertificate = operation<CheckWebCertificateInput>()({
   name: "webHostname.certificate.check",
   doing: "Checking its certificate",
   authorize: ({ input, user }) =>
     signedIn(user).pipe(
       Effect.flatMap((person) =>
-        promiseEffect(() => requireResourcePermission(person, input, true))
+        promiseEffect(async () => {
+          await requireResourcePermission(person, input, true)
+          if (input.action === "restart")
+            await requireRelayPermission({
+              user: person,
+              relayId: input.relayId,
+              permission: "relay.configure",
+            })
+        })
       )
     ),
   locks: ({ input }) => [
@@ -161,23 +169,30 @@ const checkCertificate = operation<CheckWebCertificateInput>()({
   ],
   run: ({ input, user }) =>
     promiseEffect(async (): Promise<WebCertificateCheck> => {
-      const { asked, pending } = relayCertificateCheckResultSchema.parse(
-        await relayRpc(
-          await activeRelay(input.relayId),
-          "relay.certificates.check",
-          {
-            hostname: input.hostname,
-            // The Relay refuses a hostname this resource's routes don't serve.
-            owner: {
-              id: input.resourceId,
-              kind: instanceKind(input.resourceType),
+      const { asked, pending, restarted } =
+        relayCertificateCheckResultSchema.parse(
+          await relayRpc(
+            await activeRelay(input.relayId),
+            "relay.certificates.check",
+            {
+              action: input.action,
+              hostname: input.hostname,
+              // The Relay refuses a hostname this resource's routes don't serve.
+              owner: {
+                id: input.resourceId,
+                kind: instanceKind(input.resourceType),
+              },
             },
-          },
-          30_000,
-          user?.id
+            // Room for Docker to restart Traefik, for a refused account.
+            90_000,
+            user?.id
+          )
         )
-      )
-      return { asked, certificate: pending ? certificateState(pending) : null }
+      return {
+        asked,
+        certificate: pending ? certificateState(pending) : null,
+        restarted,
+      }
     }),
 })
 

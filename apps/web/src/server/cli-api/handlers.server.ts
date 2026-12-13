@@ -195,6 +195,7 @@ import {
   syncInstanceDomains,
   updateInstanceDomainFor,
 } from "@/server/instance-domains.server"
+import { checkCertificate } from "@/server/web-hostname-access.server"
 import { requireBackupTargetPermission } from "@/server/backup-target-access.server"
 import { openHearthRelayConsoleStream } from "@/server/relay-console-proxy"
 import { isWatched, watchInstanceStatus } from "@/server/instance-watch.server"
@@ -2711,6 +2712,18 @@ const domains = HttpApiBuilder.group(CliApi, "domains", (handlers) =>
         const target = yield* withDomains(params.id)
         const listed = yield* instanceDomains(yield* asker, target)
         return { domains: listed.map(cliDomain) }
+      }).pipe(refusals)
+    )
+    .handle("certificate", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* withDomains(params.id)
+        return yield* operationFor(checkCertificate, {
+          resourceType: scopeType(target.kind),
+          resourceId: target.id,
+          relayId: target.relayId,
+          hostname: params.hostname.toLowerCase(),
+          action: payload.action,
+        })
       }).pipe(refusals)
     )
     .handle("sync", ({ params }) =>

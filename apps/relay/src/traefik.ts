@@ -243,9 +243,14 @@ ${email}${directory}      storage: /var/lib/traefik/acme.json
 ${ipResolver}
 api:
   dashboard: false
+# Kiln reads why a certificate failed from Traefik's own log, one JSON
+# object a line, and only from that: the access log carries what visitors
+# send, so it's JSON too, which leaves no line of it to pass for Traefik's.
 log:
   level: INFO
-accessLog: {}
+  format: json
+accessLog:
+  format: json
 `
 }
 

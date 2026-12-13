@@ -234,42 +234,43 @@ challenge reachable. Check both HTTP and HTTPS through the proxy afterwards.
 
 ## Certificates
 
-A Relay running bundled Traefik gets each web route hostname's certificate
-from Let's Encrypt (`apps/relay/src/web-certificates.ts`). Traefik asks for
-one when a route naming it first appears, and again only when its
-configuration next changes. Asked before the hostname's record exists, Let's
-Encrypt answers NXDOMAIN and may remember that answer, and the route would
-serve Traefik's default certificate until some other route changed. So:
+A Relay running bundled Traefik checks new names before asking Let's
+Encrypt. It follows CNAMEs at the authoritative nameservers, checks both
+address families against the Relay's public DNS target, then compares
+them with a public recursive DNS answer. Kiln keeps no DNS answer between
+checks. DNS servers elsewhere can still cache an older answer. A matching
+answer alone cannot establish that port 80 reaches Traefik.
 
-- Traefik asks for a hostname's certificate only once its name resolves,
-  asked of its zone's own nameservers rather than a resolver, which could
-  itself remember the name as missing. A route's other names don't wait for
-  it. When the nameservers can't be reached or don't answer, Traefik asks
-  anyway.
-- Until the name resolves, the Relay checks it again: after 15 and 30
-  seconds, 1, 2 and 5 minutes, then every 10 minutes. That costs nothing at
-  Let's Encrypt.
-- Once Traefik has asked, the Relay doesn't ask again on its own. If Let's
-  Encrypt doesn't issue it, as when the name points elsewhere or port 80 is
-  closed, someone fixing that clicks the hostname's status to have Traefik
-  ask again. That changes Traefik's configuration, so Traefik asks again for
-  every certificate it lacks, not just that one; the Relay does this at most
-  four times an hour in all. Other route changes, and restarts, also have
-  Traefik ask again, so this keeps Kiln's own asks down without promising
-  to stay within Let's Encrypt's limits.
-- A name moved here resolves already, to where it's moved from, so Traefik
-  asks only once its record has changed (`holdCertificates`). A changed
-  record takes a while to reach everyone, so the Relay gives it 15 seconds
-  first, then has Traefik ask again after 45 seconds, 2 minutes and 10
-  minutes while there's no certificate. Those count toward the four.
-  Retrying anything else on its own is left for later.
+Click a pending certificate in Hearth or run
+`kiln domains check <id> <hostname>` to check again without ordering.
+**Waiting for DNS** means the name is missing, points elsewhere, has
+inconsistent answers or cannot be verified. The Relay checks new names
+again automatically with increasing delays up to ten minutes. A manual
+check is immediate. **Verifying** means an order is in progress.
+**Unverified** shows the last reported failure when available.
 
-The Relay reports the hostnames still waiting in its snapshot. Hearth shows
-them on the Domains page and beside each web route: **Verifying** while it
-checks and asks, **Waiting for DNS** while the name doesn't resolve, and
-**Unverified** when Traefik asked over two minutes ago and still has no
-certificate, which most likely means Let's Encrypt refused. Whoever may
-change the route can click the status to have the Relay check again now.
+Use `kiln domains add <id> <hostname> --port 3000 --defer-certificate` to
+hold issuance for a new web route, including its www alias. The route and
+any managed DNS records still go live. **Deferred** survives Relay restarts.
+Use **Retry** or `kiln domains retry <id> <hostname>` for each name after
+cutover. If a proxy hides the origin, first verify that HTTP challenges
+reach this Relay. **Force retry** or `retry --force` skips DNS readiness
+for that attempt and can consume a failed validation. It cannot bypass
+a move hold, an active attempt, the four hourly retries per Relay or
+a known Let's Encrypt cooldown.
+
+**Rate limited** shows when the Relay can retry. It saves the deadline
+from the ACME error, or waits an hour when the error gives no usable
+time. The Relay checks DNS again before retrying even if records have
+not changed. A failed hostname is excluded from unrelated configuration
+updates. Move retries and up to two confirmed DNS changes during the
+first day share the retry budget. Existing issued certificates remain
+available for normal renewal.
+
+If Let's Encrypt refuses the ACME account, a Relay administrator can
+confirm **Restart proxy** in Hearth. This can interrupt every route,
+including Hearth when served by that proxy. Kiln never restarts the
+proxy automatically in response to a certificate failure.
 
 ## Vanity domains
 

@@ -215,7 +215,11 @@ import {
 } from "./container-terminal.js"
 import { AppDriver } from "./apps.js"
 import { revokeStorage, syncStorage } from "./storage-gateway.js"
-import { appIdFromRouteOwner, appRouteOwner } from "./relay-resources.js"
+import {
+  appIdFromRouteOwner,
+  appRouteOwner,
+  relayResourceNames,
+} from "./relay-resources.js"
 import {
   isPlatformHostname,
   platformHostnameClaim,
@@ -774,7 +778,16 @@ const lifecycle = new LifecycleDriver(
   databaseConnections,
   lanes,
   new WebCertificates({
-    resolve: nameResolver(networkDnsQueries),
+    readLog: (since, onLine) =>
+      runRelayEffect(
+        "relay.certificates.traefikLog",
+        relayEngine.containerLogLines(
+          relayResourceNames(config).traefikContainer,
+          { since: new Date(since).toISOString(), timeout: 30_000, tty: false },
+          onLine
+        )
+      ),
+    resolve: nameResolver(networkDnsQueries, () => config.gameHost),
     storePath: webCertificateStorePath(config),
   })
 )
@@ -2970,23 +2983,24 @@ async function executeControlRequest(
         ),
       })
     case "relay.certificates.check": {
-      const { hostname, owner } = relayCertificateCheckInputSchema.parse(
-        request.payload
-      )
+      const { hostname, owner, action } =
+        relayCertificateCheckInputSchema.parse(request.payload)
       const name = hostname.toLowerCase()
       // Hearth checks the person may change `owner`'s routes; the Relay
       // refuses a hostname those routes don't serve.
       const checked = await lifecycle.certificates.check({
         hostname: name,
+        action,
         owner,
       })
-      await applyCertificateCheck(checked)
+      await applyCertificateCheck(checked, name)
       return relayCertificateCheckResultSchema.parse({
         asked: checked.asked,
         pending:
           lifecycle.certificates
             .pending()
             .find((pending) => pending.hostname === name) ?? null,
+        restarted: checked.restart,
       })
     }
     case "relay.certificates.release":
@@ -4367,6 +4381,13 @@ async function executeControlRequest(
     }
     case "instance.network.routes.write": {
       const input = relayInstanceWebRoutesWriteSchema.parse(payload)
+      if (input.deferCertificates?.length && !traefikServesWebRoutes(config)) {
+        throw RelayRefusalError.make({
+          code: "invalid_input",
+          message:
+            "Deferring certificates requires bundled Traefik on this Relay.",
+        })
+      }
       const owner = await webRouteOwner(input)
       const configuredRoutes = await runRelayEffect(
         "relay.network.routes.collisionCheck",
@@ -4404,6 +4425,12 @@ async function executeControlRequest(
       lifecycle.certificates.hold(input.holdCertificates ?? [])
       await Effect.runPromise(
         relayOperation(async () => {
+          if (input.deferCertificates?.length) {
+            await lifecycle.certificates.defer(input.deferCertificates, {
+              id: input.id,
+              kind: input.kind === "app" ? "app" : "server",
+            })
+          }
           await lifecycle.configureWebRoutes(
             await runRelayEffect(
               "relay.network.routes.all",
@@ -4936,7 +4963,10 @@ function certificateLoop() {
 
 // Rewrites Traefik's routes when owed and refreshes the snapshot. The caller
 // holds the routes lock.
-async function applyCertificateCheck(result: CertificateCheck): Promise<void> {
+async function applyCertificateCheck(
+  result: CertificateCheck,
+  hostname?: string
+): Promise<void> {
   if (result.rewrite) {
     await traceRelayPromise("relay.certificates.refresh", () =>
       lifecycle.refreshTraefikCertificates()
@@ -4945,6 +4975,16 @@ async function applyCertificateCheck(result: CertificateCheck): Promise<void> {
   if (result.changed || result.rewrite) await snapshotHub.refresh()
   // A public database's certificate may have just come.
   if (result.changed) publicDatabases.nudge()
+  // Only for a check by hand. Last, so a restart that fails fails the check
+  // and leaves the refusal for the next.
+  if (result.restart && hostname) {
+    await traceRelayPromise("relay.certificates.restartTraefik", () =>
+      lifecycle.restartTraefik()
+    )
+    lifecycle.certificates.restarted(hostname)
+    await lifecycle.refreshTraefikCertificates()
+    await snapshotHub.refresh()
+  }
 }
 
 /**

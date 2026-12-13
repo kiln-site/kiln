@@ -251,6 +251,14 @@ App's and a database's, read, added, changed, removed and starred one at a
 time through one instance feature (`server/instance-domains.server.ts`),
 which runs the operation that kind's Network page runs:
 
+- `POST /instances/:id/domains/:hostname/certificate` runs
+  `webHostname.certificate.check` with network write permission.
+  The `action` field accepts `check` (refresh without requesting),
+  `retry` (require DNS readiness) or `force` (override readiness once).
+  The result includes `asked`, `restarted` and the pending `certificate`
+  or null. Times are Unix milliseconds. CLI requests cannot restart the
+  shared proxy. Set `deferCertificate` on a new web route to hold issuance
+  until a manual retry. DNS changes still apply.
 - A game server's join addresses run `domain.add`, `domain.remove` and,
   to star one, `domain.rename` as the page's star does. A hostname left
   out is generated under the first vanity domain the caller may use, as

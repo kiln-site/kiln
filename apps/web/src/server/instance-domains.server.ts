@@ -52,6 +52,8 @@ import {
   databasePublicPortEffect,
   updateDatabaseName,
 } from "@/server/database-public.server"
+import type { WebHostnameCertificate } from "@/server/domains"
+import { pendingWebCertificate } from "@/server/web-certificates.server"
 import {
   releaseHostname,
   requireResourcePermission,
@@ -100,6 +102,11 @@ export interface InstanceDomain {
   /** Why its DNS last failed, as its row on the Network page says. */
   readonly error: string | null
   /**
+   * What its certificate still waits for, as its row on the Network page
+   * says; null once it has one, or where its Relay's Traefik doesn't serve it.
+   */
+  readonly certificate: WebHostnameCertificate | null
+  /**
    * Whether its record goes through Cloudflare's proxy, as its row on the
    * Network page says; null where Kiln keeps no record of its own for it.
    */
@@ -119,6 +126,7 @@ export const cliDomain = (domain: InstanceDomain): CliDomain => ({
   service: domain.service,
   path: domain.path,
   error: domain.error,
+  certificate: domain.certificate,
   proxied: domain.proxied,
   name: domain.route?.name ?? null,
   www: domain.route?.www ?? null,
@@ -156,6 +164,7 @@ export interface DomainTarget {
 
 /** What adding a domain asks; each kind takes what fits it. */
 export interface AddDomainInput {
+  readonly deferCertificate?: boolean | undefined
   /** Left out, one is generated, where its kind generates one. */
   readonly hostname?: string | undefined
   /** A web route's target port, or the port a database opens at. */
@@ -323,6 +332,7 @@ const joinDomain = (row: Address): InstanceDomain => ({
   service: null,
   path: null,
   error: row.lastError,
+  certificate: null,
   proxied: proxiedOf(row),
   route: null,
 })
@@ -344,6 +354,7 @@ const webDomain = (
     service: route.redirect ? null : (route.service ?? null),
     path: route.path,
     error: row?.lastError ?? null,
+    certificate: null,
     proxied: proxiedOf(row),
     route: {
       name: route.name,
@@ -376,6 +387,7 @@ const unroutedDomain = (row: Address): InstanceDomain => ({
   service: null,
   path: null,
   error: row.lastError,
+  certificate: null,
   proxied: proxiedOf(row),
   route: null,
 })
@@ -412,6 +424,7 @@ const webRoute = Effect.fnUntraced(function* (input: AddDomainInput) {
 })
 
 const routeOnlyFields = [
+  "deferCertificate",
   "service",
   "path",
   "name",
@@ -446,6 +459,7 @@ const addRoute = Effect.fnUntraced(function* (
     {
       ...resource,
       route,
+      ...(input.deferCertificate ? { deferCertificate: true } : {}),
       ...(input.primary ? { primary: true } : {}),
       ...(input.proxied === undefined ? {} : { proxied: input.proxied }),
     },
@@ -621,6 +635,7 @@ const serverDomains: DomainKind = {
             service: null,
             path: null,
             error: added.lastError,
+            certificate: null,
             proxied: null,
             route: null,
           }
@@ -766,6 +781,7 @@ const databaseDomain = Effect.fnUntraced(function* (
     service: null,
     path: null,
     error: row?.lastError ?? null,
+    certificate: null,
     proxied: proxiedOf(row),
     route: null,
   } satisfies InstanceDomain
@@ -793,6 +809,7 @@ const databaseDomains: DomainKind = {
         service: null,
         path: null,
         error: row.lastError,
+        certificate: null,
         proxied: proxiedOf(row),
         route: null,
       }))
@@ -891,8 +908,24 @@ export const syncInstanceDomains = operation<DomainTarget>()({
 })
 
 /** An instance's domains, as far as the person may read its network. */
+// A web route's or a public name's certificate, from its Relay's snapshot.
+const certified =
+  (target: DomainTarget) =>
+  (domain: InstanceDomain): InstanceDomain =>
+    domain.use === "web" || domain.use === "database"
+      ? {
+          ...domain,
+          certificate: pendingWebCertificate(
+            resourceOf(target),
+            domain.hostname
+          ),
+        }
+      : domain
+
 export const instanceDomains = (asker: Asker, target: DomainTarget) =>
-  kinds[target.kind].list(asker, target)
+  kinds[target.kind]
+    .list(asker, target)
+    .pipe(Effect.map((domains) => domains.map(certified(target))))
 
 /**
  * Gives an instance a domain: a game server a join address, or with a port
@@ -905,7 +938,8 @@ export const addInstanceDomainFor = (
 ) =>
   mayChange(caller, target).pipe(
     Effect.andThen(parsedAdd(input)),
-    Effect.flatMap((parsed) => kinds[target.kind].add(caller, target, parsed))
+    Effect.flatMap((parsed) => kinds[target.kind].add(caller, target, parsed)),
+    Effect.map(certified(target))
   )
 
 /**
@@ -927,7 +961,8 @@ export const updateInstanceDomainFor = (
             ...at,
             change: update.change,
           })
-        )
+        ),
+        Effect.map(certified(target))
       )
 
 /**
@@ -956,5 +991,6 @@ export const primaryInstanceDomainFor = (
     Effect.andThen(parsedAt(at)),
     Effect.flatMap((parsed) =>
       kinds[target.kind].primary(caller, target, parsed)
-    )
+    ),
+    Effect.map(certified(target))
   )
