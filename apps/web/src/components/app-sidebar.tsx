@@ -19,6 +19,7 @@ import {
 } from "lucide-react"
 import {
   Link,
+  linkOptions,
   useNavigate,
   useRouter,
   useRouterState,
@@ -144,6 +145,7 @@ import {
   accessibleDestinationsForServer,
   accessibleDestinationsForTunnel,
   accessibleInfrastructureDestinations,
+  appDestinations,
   canAccessActivity,
   canAccessAutomations,
   canAccessBackups,
@@ -151,7 +153,7 @@ import {
   kilnDestinations,
   relayDestinations,
   serverDestinations,
-  type AppDestinationId,
+  type AppDestination,
   type DatabaseDestinationId,
   type NavigationAccessCapabilities,
   type RelayDestinationId,
@@ -947,8 +949,7 @@ const AppTabNavigation = React.memo(function AppTabNavigation({
     <SidebarMenuItem key={item.id}>
       <SidebarMenuButton asChild tooltip={item.label}>
         <Link
-          to={appTabRoute(item.id)}
-          params={{ appId: app.id }}
+          {...appTabLink(item, app.id)}
           activeOptions={{ exact: item.id !== "files", includeSearch: false }}
           activeProps={{ "data-active": true }}
           preload="intent"
@@ -961,19 +962,11 @@ const AppTabNavigation = React.memo(function AppTabNavigation({
   ))
 })
 
-function appTabRoute(tab: AppDestinationId) {
-  switch (tab) {
-    case "files":
-      return "/app/$appId/files/$" as const
-    case "info":
-      return "/app/$appId/info" as const
-    case "logs":
-      return "/app/$appId/logs" as const
-    case "network":
-      return "/app/$appId/network" as const
-    case "terminal":
-      return "/app/$appId/terminal" as const
-  }
+function appTabLink(tab: AppDestination, appId: string) {
+  // An omitted splat inherits the current folder or even a 404's path.
+  return tab.id === "files"
+    ? linkOptions({ to: tab.to, params: { appId, _splat: "" } })
+    : linkOptions({ to: tab.to, params: { appId } })
 }
 
 function SidebarDatabaseNavigation({
@@ -1348,7 +1341,7 @@ const InstanceSelector = React.memo(function InstanceSelector({
         const tab = appTabFromPathname(window.location.pathname)
         void navigate(
           tab
-            ? { to: appTabRoute(tab), params: { appId } }
+            ? appTabLink(tab, appId)
             : { to: "/app/$appId", params: { appId } }
         )
         return
@@ -2246,10 +2239,9 @@ function instanceTabFromPathname(pathname: string): InstanceTab | null {
   return null
 }
 
-function appTabFromPathname(pathname: string): AppDestinationId | null {
-  const match =
-    /^\/app\/[^/]+\/(files|info|logs|network|terminal)(?:\/|$)/.exec(pathname)
-  return match ? (match[1] as AppDestinationId) : null
+function appTabFromPathname(pathname: string) {
+  const segment = /^\/app\/[^/]+\/([^/]+)/.exec(pathname)?.[1]
+  return appDestinations.find((destination) => destination.id === segment)
 }
 
 function tunnelTabFromPathname(pathname: string) {
