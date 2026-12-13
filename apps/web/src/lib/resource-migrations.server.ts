@@ -16,6 +16,7 @@
  */
 import { randomUUID } from "node:crypto"
 
+import { relaySubject } from "@workspace/contracts"
 import { Cause, Clock, Duration, Effect, Result, Schema } from "effect"
 import { Activity } from "effect/workflow"
 import type { RowDataPacket } from "mysql2/promise"
@@ -203,6 +204,7 @@ const Side = Schema.Struct({
 const MigrationInput = Schema.Struct({
   /** The person as they signed in, read again each time they act. */
   actor: Schema.Unknown,
+  credentialId: Schema.optionalKey(Schema.String),
   /** Where a backup first goes, settled when it was asked for. */
   backupStorageIds: Schema.Array(Schema.NullOr(Schema.String)),
   createKey: Schema.String,
@@ -293,6 +295,7 @@ export const resourceMigration = durableOperation({
 export const startResourceMigrationEffect = Effect.fn(
   "resourceMigrations.start"
 )(function* (input: {
+  readonly credentialId?: string
   readonly actor: AuthenticatedUser
   readonly backupStorageIds: ReadonlyArray<string | null>
   readonly destinationName: string
@@ -312,6 +315,7 @@ export const startResourceMigrationEffect = Effect.fn(
   const destinationId = yield* kindOf(input).reserveId(createKey)
   const migration: ResourceMigrationInput = {
     actor: input.actor,
+    ...(input.credentialId ? { credentialId: input.credentialId } : {}),
     backupStorageIds: input.backupStorageIds,
     createKey,
     destination: {
@@ -326,10 +330,18 @@ export const startResourceMigrationEffect = Effect.fn(
     requestedBy: input.actor.id,
     source: input.source,
   }
-  yield* startDurableOperation(resourceMigration, migration, {
-    actorId: input.actor.id,
-    authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
-  })
+  const operationId = yield* startDurableOperation(
+    resourceMigration,
+    migration,
+    {
+      actorId: input.actor.id,
+      authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
+    }
+  )
+  // Recorded before its ID is answered, so whoever asked can read it at
+  // once: its workflow starts off this fiber and records it again, as its
+  // first step, which finds it there.
+  yield* recordMigration(migration, operationId)
   return migration.migrationId
 })
 
@@ -361,6 +373,14 @@ export const listResourceMigrationsEffect = Effect.fn(
   )
   return rows.map(migrationView)
 })
+
+/** One of the person's migrations, however long ago it ended; null if none. */
+export const findResourceMigrationEffect = Effect.fn("resourceMigrations.find")(
+  function* (userId: string, id: string) {
+    const row = yield* loadMigration(id)
+    return row?.requested_by === userId ? migrationView(row) : null
+  }
+)
 
 /**
  * Asks the person's running migration to stop, in one write its workflow
@@ -394,13 +414,16 @@ export const cancelResourceMigrationEffect = Effect.fn(
 
 // Cancelling one migration's task: only who started it may, as its write
 // requires.
-const cancelMigration = operation<{ readonly id: string }>()({
+export const cancelMigration = operation<{ readonly id: string }>()({
   name: "resource.migration.cancel",
   doing: "Cancelling this copy",
   authorize: ({ user }) => signedIn(user),
   locks: ({ input }) => [exclusive(partKey(migrationKey(input.id), "task"))],
   run: ({ context: person, input }) =>
     cancelResourceMigrationEffect(person.id, input.id),
+  // The migration ID links the cancellation with the durable move even
+  // after a handover changes which instance the caller can access.
+  audit: ({ input }) => ({ id: input.id, kind: "resource-migration" }),
   publish: ({ context: person }) => publishMigrationChange(person.id),
 })
 
@@ -875,11 +898,16 @@ const stopSource = (input: ResourceMigrationInput, actor: AuthenticatedUser) =>
       [state.stopped ? 0 : 1, input.migrationId]
     )
     if (!state.stopped) {
-      yield* relayRequest(source, "instance.action", actor.id, {
-        action: "stop",
-        id: input.source.id,
-        kind: kind.kind,
-      })
+      yield* relayRequest(
+        source,
+        "instance.action",
+        relaySubject({ credentialId: input.credentialId, user: actor }),
+        {
+          action: "stop",
+          id: input.source.id,
+          kind: kind.kind,
+        }
+      )
     }
   })
 

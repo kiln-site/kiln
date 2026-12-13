@@ -241,10 +241,40 @@ restore of the backup's kind (`backup.instance.restore`,
 connections and `database.dump.import` for a dump imported into it; `volume.create`, `volume.rename` and `volume.delete` for a
 Relay's volumes; `relay.hostFiles.mount` to mount a Relay's host files, as
 its Files page does, answering whether it is restarting with them or
-already had them; and `cli.credentials.revoke` for the credential that
-asks.
+already had them; `resource.migration` to move a game server, an App or a
+database to another Relay (below); and `cli.credentials.revoke` for the
+credential that asks.
 Run for a credential, an operation's audit and the Relay's record the
 change as the CLI's (`cli/<credential>/<user>`).
+
+A move (`POST /instances/:id/move`) starts the durable `resource.migration`
+the Move dialog starts, through the same server-side handler
+(`startResourceMoveHandler`, `server/resource-migrations.server.ts`), with
+what the dialog chooses when nothing in it is changed: the instance's own
+name unless the request gives another, everything it can carry that the
+caller may carry, and its copy deployed where the dialog would deploy it.
+The request includes two booleans. A database move requires
+`writersStopped: true` to confirm the operator has stopped all writers
+through cutover. Kiln cannot enforce a write freeze. An engine without
+dump support also requires `allowEmpty: true`. On failure check both
+instances before recovery, as App storage may already have changed hands.
+What the dialog refuses to start, the move refuses before anything stops,
+as the start does: the Relay it is on, one the caller can't create it on,
+domains its Relay can't list. It answers the move as it stands, its Relays
+named, with the notes the dialog would show (`notes`) and whether its copy
+starts empty (`emptyCopy`, a database Kiln can't dump), and is readable by
+its ID as soon as it's answered: the start records the move before its
+workflow does. The move's progress
+and end are read by its ID (`GET /migrations/:migrationId`), as the
+progress toast reads them: only the caller's own, and another's is not
+found. `POST /migrations/:migrationId/cancel` requests cancellation of
+the caller's move with a writable credential. Check the final state before
+restarting either side. The `resource.migration.request` audit records the
+CLI credential. A `resource.migration.cancel` audit records the actor and
+migration ID for cancellation requests. The durable workflow keeps the
+user ID for permissions and the credential ID for attribution.
+Background work such as deployment
+continues under its existing identity.
 
 An instance's domains (`/instances/:id/domains`) are a game server's, an
 App's and a database's, read, added, changed, removed and starred one at a

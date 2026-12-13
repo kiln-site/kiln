@@ -25,6 +25,7 @@ import {
   insertRelay,
   insertRows,
   insertUser,
+  selectRows,
 } from "@/test/seed"
 
 // Before the imports above load Better Auth, which reads it.
@@ -221,6 +222,104 @@ const importInto = (id: string, token: string, dump: string | Blob) =>
 
 describeMysql("importing a dump from the CLI", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "refuses a database move before preflight without writer confirmation",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const result = yield* askCliApi(`/instances/${databaseId}/move`, {
+            token: tokens.importer,
+            method: "POST",
+            body: {
+              relayId: "2".repeat(12),
+              writersStopped: false,
+              allowEmpty: true,
+            },
+          })
+          assert.strictEqual(result.status, 400, result.text)
+          assert.strictEqual(result.body?._tag, "CliInvalid")
+          const audit = yield* selectRows<{
+            action: string
+            actor_credential_id: string
+            actor_kind: string
+            target_id: string
+          }>("audit_event").pipe(
+            Effect.map((rows) =>
+              rows.find((row) => row.action === "resource.migration.request")
+            ),
+            Effect.filterOrFail((row) => row !== undefined),
+            Effect.eventually
+          )
+          assert.strictEqual(audit.actor_kind, "cli")
+          assert.strictEqual(
+            audit.actor_credential_id,
+            tokens.importerCredentialId
+          )
+          assert.strictEqual(audit.target_id, databaseId)
+          assert.isEmpty(yield* selectRows("resource_migration"))
+        })
+    )
+    it.effect(
+      "lets only the requester cancel and records the cancelling credential",
+      () =>
+        Effect.gen(function* () {
+          const tokens = yield* seed
+          const id = randomUUID()
+          const destination = "2".repeat(12)
+          yield* insertRelay(destination, {
+            name: "Destination",
+            fingerprint: "t".repeat(43),
+          })
+          yield* insertRows("resource_migration", {
+            id,
+            operation_id: randomUUID(),
+            requested_by: "importer",
+            actor: JSON.stringify({ id: "importer" }),
+            kind: "database",
+            mode: "migrate",
+            source_relay_id: relayId,
+            source_id: databaseId,
+            source_name: "Shop",
+            destination_relay_id: destination,
+            destination_id: "b".repeat(12),
+            destination_name: "Copy",
+            create_key: randomUUID(),
+            options: JSON.stringify({ deleteSource: null }),
+            transfer_id: randomUUID(),
+            state: "running",
+            step: "copy",
+            created_at: Date.now(),
+            updated_at: Date.now(),
+          })
+          const cancel = (token: string) =>
+            askCliApi(`/migrations/${id}/cancel`, { token, method: "POST" })
+          const refused = yield* cancel(tokens.reader)
+          assert.strictEqual(refused.status, 404, refused.text)
+          const accepted = yield* cancel(tokens.importer)
+          assert.strictEqual(accepted.status, 200, accepted.text)
+          assert.strictEqual(accepted.body?.state, "cancelling")
+          const audit = yield* selectRows<{
+            action: string
+            actor_credential_id: string
+            actor_kind: string
+            target_kind: string
+            target_id: string
+          }>("audit_event").pipe(
+            Effect.map((rows) =>
+              rows.find((row) => row.action === "resource.migration.cancel")
+            ),
+            Effect.filterOrFail((row) => row !== undefined),
+            Effect.eventually
+          )
+          assert.strictEqual(audit.actor_kind, "cli")
+          assert.strictEqual(
+            audit.actor_credential_id,
+            tokens.importerCredentialId
+          )
+          assert.strictEqual(audit.target_kind, "resource-migration")
+          assert.strictEqual(audit.target_id, id)
+        })
+    )
     it.effect(
       "shows the upload and import on the database to an auditor without disclosing the CLI credential",
       () =>
