@@ -230,9 +230,27 @@ function exitWith(cause: Cause.Cause<unknown>, json: boolean) {
   return reportError(toCommandError(error), json)
 }
 
-/** `kiln help [command]`: the command's `--help`. */
+/** Only a `help` in the command position is shorthand for `--help`. */
 function withHelp(args: ReadonlyArray<string>): ReadonlyArray<string> {
-  return args[0] === "help" ? [...args.slice(1), "--help"] : args
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === "help") {
+      // Keep it ahead of any `--` that ends flag parsing.
+      return [...args.slice(0, i), "--help=true", ...args.slice(i + 1)]
+    }
+    // A profile, URL or token can itself be named "help".
+    if (arg === "--profile" || arg === "--url" || arg === "--token") {
+      i++
+    } else if (arg === "--json") {
+      if (/^(?:true|false|yes|no|on|off|1|0|y|n)$/u.test(args[i + 1] ?? "")) i++
+    } else if (
+      arg !== "--no-json" &&
+      !/^--(?:profile|url|token|json)=/u.test(arg ?? "")
+    ) {
+      break
+    }
+  }
+  return args
 }
 
 /**
