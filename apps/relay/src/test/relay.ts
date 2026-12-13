@@ -154,7 +154,7 @@ export async function relayHarness(
       lanes,
       new WebCertificates({
         readLog: async () => {},
-        // Tests reach no nameservers; Traefik asks as it would without them.
+        // Tests reach no nameservers. Issuance waits for DNS.
         resolve: async () => "unknown",
         storePath: webCertificateStorePath(config),
       })

@@ -3003,11 +3003,15 @@ async function executeControlRequest(
         restarted: checked.restart,
       })
     }
-    case "relay.certificates.release":
+    case "relay.certificates.release": {
+      const { hostnames, proxiedTarget } =
+        relayCertificateReleaseInputSchema.parse(request.payload)
       lifecycle.certificates.release(
-        relayCertificateReleaseInputSchema.parse(request.payload).hostnames
+        hostnames,
+        proxiedTarget !== null && proxiedTarget === config.gameHost
       )
       return {}
+    }
     case "relay.volumes.read":
       return {
         ...(await runRelayEffect("relay.volumes.read", volumes.list())),

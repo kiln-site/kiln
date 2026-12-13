@@ -2175,7 +2175,10 @@ export const relayCertificateCheckInputSchema = z.object({
 
 /** Names whose records now point at the Relay. */
 export const relayCertificateReleaseInputSchema = z
-  .object({ hostnames: z.array(z.string().min(1).max(253)).min(1).max(1_000) })
+  .object({
+    hostnames: z.array(z.string().min(1).max(253)).min(1).max(1_000),
+    proxiedTarget: z.string().min(1).max(253).nullable(),
+  })
   .strict()
 
 /**

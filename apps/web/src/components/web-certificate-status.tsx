@@ -59,7 +59,10 @@ export function certificatePresentation(
     .join("\n")
   if (retryAt) return { detail, label: "Rate limited", tone: "warning" }
   if (deferred) return { detail, label: "Deferred", tone: "info" }
-  if (certificate.waitingFor === "dns" || (failed && dns && dns !== "ready"))
+  if (
+    certificate.waitingFor === "dns" ||
+    (!error && failed && dns && dns !== "ready")
+  )
     return { detail, label: "Waiting for DNS", tone: "info" }
   if (failed) return { detail, label: "Unverified", tone: "danger" }
   return { detail, label: "Verifying", tone: "warning" }
@@ -81,12 +84,13 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
       showToast({
         message: "Could not confirm the certificate for " + hostname,
         description:
-          action === "restart"
+          action === "restart" &&
+          /network|fetch|timed? out|timeout/i.test(cause.message)
             ? "Restarting the proxy can interrupt this request. Check its status again shortly."
             : cause.message,
         type: "error",
       }),
-    onSuccess: ({ asked, certificate }, { hostname, action }) => {
+    onSuccess: ({ asked, certificate, canRestart }, { hostname, action }) => {
       if (!certificate)
         return showToast({
           message: "No pending certificate for " + hostname,
@@ -107,7 +111,16 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
         return showToast({ message: "Verifying " + hostname, type: "info" })
       const blocked = certificate.dns !== "ready"
       const restart = certificate.accountRefused
-      if (action !== "check" || (restart && blocked))
+      if (restart && !canRestart)
+        return showToast({
+          message: "The ACME account was refused",
+          description:
+            "Ask a Relay administrator to review the proxy for " +
+            hostname +
+            ".",
+          type: "warning",
+        })
+      if (action !== "check")
         return showToast({
           message: "No certificate requested for " + hostname,
           description: blocked
@@ -120,7 +133,10 @@ export function useCheckWebCertificate(resource: WebHostnameResourceRef) {
         message: hostname,
         duration: 15000,
         description: restart
-          ? "The ACME account was refused. Restarting this Relay’s proxy briefly interrupts every site it serves, including Hearth if hosted here."
+          ? "The ACME account was refused. Restarting this Relay’s proxy briefly interrupts every site it serves, including Hearth if hosted here." +
+            (blocked
+              ? " This retry overrides DNS readiness and could cost a failed validation."
+              : "")
           : blocked
             ? dnsDetail[certificate.dns ?? "unknown"] +
               " Forcing a request may use a failed validation attempt."

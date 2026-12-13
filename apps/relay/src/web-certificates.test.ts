@@ -188,6 +188,7 @@ describe("bundled Traefik certificates", () => {
             if (type === "AAAA" && ipv6) return ["2001:db8::1"]
             return type === "A" ? ["192.0.2.1"] : []
           }
+          if (ipv6) return type === "A" ? ["192.0.2.1"] : ["2001:db8::1"]
           return type === "A" ? [stale ? "192.0.2.2" : "192.0.2.1"] : []
         },
       },
@@ -257,6 +258,68 @@ describe("bundled Traefik certificates", () => {
     await manual("check")
     await certificates.apply(before)
     expect(routerTls()).toEqual({})
+  })
+
+  it("keeps serving routes without ordering or overwriting unreadable policy", async () => {
+    await writeFile(webCertificateStorePath(config) + ".kiln", "{broken")
+    answers.set(route.hostname, "found")
+    await certificates.track([route])
+    await advance(5)
+    expect(routerTls()).toEqual({})
+    expect((await manual("force")).asked).toBe(false)
+  })
+
+  it("keeps deferrals through proxy switches and respects a confirmed proxy cutover", async () => {
+    answers.set(route.hostname, "elsewhere")
+    await certificates.defer([route.hostname], {
+      kind: "server",
+      id: route.instanceId,
+    })
+    await certificates.track([route])
+    certificates.suspend()
+    await certificates.track([route])
+    certificates.release([route.hostname], true)
+    await advance(1)
+    expect(routerTls()).toEqual({})
+    expect((await manual("retry")).asked).toBe(true)
+    await advance(6)
+    expect(routerTls()).toEqual({})
+    certificates.release([route.hostname])
+    await advance(1)
+    expect(routerTls()).toEqual({})
+    certificates.release([route.hostname], true)
+    await advance(1)
+    expect(routerTls()).toEqual({ certResolver: "kiln" })
+  })
+
+  it("batches simultaneous moved names and retains a manual retry", async () => {
+    const blog = { ...route, id: "a00d4444", hostname: "blog.example.com" }
+    const names = [route.hostname, blog.hostname]
+    for (const name of names) answers.set(name, "found")
+    await certificates.track([route, blog])
+    certificates.release(names)
+    for (const minutes of [1, 2, 3, 10, 2]) await advance(minutes)
+    expect((await manual("retry")).asked).toBe(true)
+    expect(certificates.gate().requests(blog.hostname)).toBe(false)
+  })
+
+  it("clears all account refusals with one confirmed restart behind a proxy", async () => {
+    const blog = { ...route, id: "a00d4444", hostname: "blog.example.com" }
+    answers.set(route.hostname, "elsewhere")
+    answers.set(blog.hostname, "found")
+    await certificates.track([route, blog])
+    await manual("force")
+    await advance(0)
+    accountMissing(route.hostname, 4103721938)
+    accountMissing(blog.hostname, 4103721938)
+    await advance(2)
+    expect((await manual("force")).asked).toBe(false)
+    expect((await checkByHand()).restart).toBe(true)
+    expect(certificates.gate().requests(blog.hostname)).toBe(false)
+    expect(await checkByHand(blog.hostname)).toMatchObject({
+      asked: true,
+      restart: false,
+    })
   })
 
   it("asks for a new hostname's certificate only once its name resolves", async () => {

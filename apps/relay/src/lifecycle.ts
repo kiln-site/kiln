@@ -1546,10 +1546,8 @@ export class LifecycleDriver {
     const settings = configuredSettings ?? (await this.proxySettings())
     this.#webRoutes = routes
     const served = traefikServesWebRoutes(this.#config)
-    await this.certificates.track(
-      served ? routes : [],
-      served ? this.#databaseNames : []
-    )
+    if (served) await this.certificates.track(routes, this.#databaseNames)
+    else this.certificates.suspend()
     await this.#writeTraefikRoutes(routes, settings)
     if (settings.mode === "none" || settings.mode === "coolify") {
       await this.#serializeEdgeMutation(() =>

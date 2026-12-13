@@ -167,7 +167,7 @@ export const checkCertificate = operation<CheckWebCertificateInput>()({
   locks: ({ input }) => [
     shared(resourceKey(input.resourceType, input.relayId, input.resourceId)),
   ],
-  run: ({ input, user }) =>
+  run: ({ input, user, subject }) =>
     promiseEffect(async (): Promise<WebCertificateCheck> => {
       const { asked, pending, restarted } =
         relayCertificateCheckResultSchema.parse(
@@ -185,11 +185,24 @@ export const checkCertificate = operation<CheckWebCertificateInput>()({
             },
             // Room for Docker to restart Traefik, for a refused account.
             90_000,
-            user?.id
+            subject
           )
         )
+      const canRestart =
+        pending?.accountRefused && user
+          ? await recoverPromise(
+              () =>
+                requireRelayPermission({
+                  user,
+                  relayId: input.relayId,
+                  permission: "relay.configure",
+                }).then(() => true),
+              () => false
+            )
+          : false
       return {
         asked,
+        canRestart,
         certificate: pending ? certificateState(pending) : null,
         restarted,
       }

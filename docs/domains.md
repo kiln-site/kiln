@@ -239,7 +239,12 @@ Encrypt. It follows CNAMEs at the authoritative nameservers, checks both
 address families against the Relay's public DNS target, then compares
 them with a public recursive DNS answer. Kiln keeps no DNS answer between
 checks. DNS servers elsewhere can still cache an older answer. A matching
-answer alone cannot establish that port 80 reaches Traefik.
+answer alone cannot establish that port 80 reaches Traefik. A Relay that
+cannot reach authoritative servers or the public resolver over port 53
+reports an unknown result. After Hearth writes a managed Cloudflare
+proxy record to this Relay, the Relay accepts matching public and
+authoritative proxy answers for five minutes. This exception never
+applies to a record someone else manages.
 
 Click a pending certificate in Hearth or run
 `kiln domains check <id> <hostname>` to check again without ordering.
@@ -256,8 +261,8 @@ Use **Retry** or `kiln domains retry <id> <hostname>` for each name after
 cutover. If a proxy hides the origin, first verify that HTTP challenges
 reach this Relay. **Force retry** or `retry --force` skips DNS readiness
 for that attempt and can consume a failed validation. It cannot bypass
-a move hold, an active attempt, the four hourly retries per Relay or
-a known Let's Encrypt cooldown.
+a move hold, an active attempt, the four hourly retry batches per Relay
+or a known Let's Encrypt cooldown. Names due together share one batch.
 
 **Rate limited** shows when the Relay can retry. It saves the deadline
 from the ACME error, or waits an hour when the error gives no usable
@@ -270,7 +275,9 @@ available for normal renewal.
 If Let's Encrypt refuses the ACME account, a Relay administrator can
 confirm **Restart proxy** in Hearth. This can interrupt every route,
 including Hearth when served by that proxy. Kiln never restarts the
-proxy automatically in response to a certificate failure.
+proxy automatically in response to a certificate failure. The restart
+can override DNS for the requested name. Other refused names can be
+retried separately without another restart.
 
 ## Vanity domains
 

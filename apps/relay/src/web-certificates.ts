@@ -17,8 +17,8 @@
  * One failed because Let's Encrypt doesn't know Traefik's account, as it
  * briefly may not one just registered, fails that way until Traefik starts
  * again. Restarting the proxy interrupts every route on the Relay, so it's
- * never done on its own: checking such a name by hand restarts Traefik in
- * place of asking again, within the same limit. `apply` only says to;
+ * only a confirmed administrator action can restart it, within the same
+ * limit. `apply` only requests it from the caller, and
  * the refusal stays until Docker confirms the restart.
  */
 import { X509Certificate } from "node:crypto"
@@ -146,6 +146,7 @@ export type TraefikLogReader = (
 interface Pending {
   checkedAt: number | null
   generation: number
+  proxyConfirmedUntil: number
   dns: RelayPendingCertificate["dns"]
   retryAt: number | null
   deferred: boolean
@@ -188,7 +189,8 @@ const confirmChangeAfter = 2 * minute
 // Issuance takes seconds; still missing after this, it most likely failed.
 const issueTime = 2 * minute
 // Let's Encrypt allows five failed validations per hostname an hour, and the
-// first ask was one. Asks by hand reach every hostname, so this is per Relay.
+// first ask was one. Share a conservative retry budget across the Relay.
+// A single scheduled config change can retry several eligible names.
 const asksPerHour = 4
 // How long a record just changed is given before its certificate is asked
 // for, then how long each ask is given before the next.
@@ -257,19 +259,30 @@ const ownerKey = (owner: Pending["owner"]) => owner.kind + ":" + owner.id
 export class WebCertificates {
   #policies: Map<string, Policy> | undefined
   #saved = "[]"
+  #policyBroken = false
 
   async #loadPolicies() {
     if (this.#policies) return this.#policies
     const raw = await recoverPromise(
       () => readFile(this.#storePath + ".kiln", "utf8"),
-      (cause) => {
-        if (hasCode(cause, "ENOENT")) return "[]"
-        throw cause
-      }
+      (cause) => (hasCode(cause, "ENOENT") ? "[]" : null)
     )
-    const policies = policySchema.parse(JSON.parse(raw))
-    this.#saved = raw
-    this.#policies = new Map(policies.map((row) => [row.hostname, row]))
+    const result = policySchema.safeParse(
+      raw === null
+        ? null
+        : Result.getOrNull(Result.try(() => JSON.parse(raw) as unknown))
+    )
+    if (!result.success) {
+      // Keep serving existing routes but never erase unreadable holds.
+      console.error(
+        "Certificate policy unreadable. Repair acme.json.kiln and restart the Relay to resume issuance."
+      )
+      this.#policyBroken = true
+    }
+    this.#saved = raw ?? ""
+    this.#policies = new Map(
+      (result.data ?? []).map((row) => [row.hostname, row])
+    )
     return this.#policies
   }
 
@@ -287,6 +300,10 @@ export class WebCertificates {
   // Save before installing a new route so even a restart cannot order early.
   async defer(names: ReadonlyArray<string>, owner: Pending["owner"]) {
     const policies = new Map(await this.#loadPolicies())
+    if (this.#policyBroken)
+      throw new Error(
+        "The Relay cannot save a certificate deferral. Repair acme.json.kiln and restart it."
+      )
     for (const hostname of names) {
       policies.set(hostname, {
         hostname,
@@ -299,7 +316,17 @@ export class WebCertificates {
   }
 
   async #persist() {
+    if (this.#policyBroken) return
     const policies = new Map<string, Policy>()
+    // A route removed and re-added during a cooldown still owes the wait.
+    for (const [name, row] of this.#policies ?? []) {
+      if (
+        !this.#served.has(name) &&
+        row.retryAt !== null &&
+        row.retryAt > Date.now()
+      )
+        policies.set(name, { ...row, deferred: false })
+    }
     for (const [hostname, { owner, deferred, retryAt }] of this.#pending) {
       if (deferred || retryAt !== null)
         policies.set(hostname, {
@@ -394,9 +421,12 @@ export class WebCertificates {
       } else if (!this.#hasCertificate(hostname)) {
         this.#pending.set(hostname, {
           generation: 0,
+          proxyConfirmedUntil: 0,
           dns: null,
           checkedAt: null,
-          deferred: policy?.owner === ownerKey(owner) && policy.deferred,
+          deferred:
+            this.#policyBroken ||
+            (policy?.owner === ownerKey(owner) && policy.deferred),
           retryAt: policy?.retryAt ?? null,
           attempts: 0,
           failed: false,
@@ -431,15 +461,27 @@ export class WebCertificates {
    * asked for already, as by a Relay that restarted meanwhile, failed while
    * they pointed elsewhere.
    */
-  release(hostnames: Iterable<string>): void {
+  // Leave persisted deferrals intact when another proxy takes over.
+  suspend() {
+    this.#served = new Map()
+    this.#pending.clear()
+    this.#held.clear()
+    this.#moved.clear()
+  }
+
+  release(hostnames: Iterable<string>, managedProxy = false): void {
     const now = Date.now()
     for (const hostname of hostnames) {
       const name = hostname.toLowerCase()
       this.#held.delete(name)
       const pending = this.#pending.get(name)
       if (!pending) continue
+      if (managedProxy) pending.proxyConfirmedUntil = now + 5 * minute
       this.#moved.set(name, 0)
+      pending.attempts = 0
       pending.generation++
+      // Never release into a second order while the first is in flight.
+      if (pending.waitingFor === "certificate" && !pending.failed) continue
       pending.waitingFor = "dns"
       pending.dns = null
       pending.checkedAt = null
@@ -488,7 +530,9 @@ export class WebCertificates {
             ? pending.retryAt
             : null,
         accountRefused: pending.failure?.type === accountMissing,
-        error: pending.failure?.error ?? null,
+        error: this.#policyBroken
+          ? "Repair acme.json.kiln and restart the Relay before requesting certificates."
+          : (pending.failure?.error ?? null),
         failed: pending.failed,
         hostname,
         owner: pending.owner,
@@ -677,7 +721,14 @@ export class WebCertificates {
   restarted(hostname: string): void {
     const pending = this.#pending.get(hostname)
     if (!pending) return
-    this.#ask(Date.now(), pending)
+    for (const other of this.#pending.values()) {
+      if (other.failure?.type === accountMissing) {
+        other.failure = null
+        other.logFrom = Date.now() + logOverlap
+        other.generation++
+      }
+    }
+    this.#ask(Date.now(), pending, true)
   }
 
   #ownedHostname(byHand: ByHand): string {
@@ -712,8 +763,8 @@ export class WebCertificates {
   // look like a move. Require the same new records on two successive checks.
   #dnsChanged(pending: Pending, answer: NameAnswer, now: number): boolean {
     const watch = pending.watch
-    if (!watch) return false
     pending.nextCheckAt = now + watchInterval
+    if (!watch) return false
     const records = typeof answer === "object" ? answer.records : null
     watch.records ??= records
     if (records === null || records === watch.records) {
@@ -742,13 +793,15 @@ export class WebCertificates {
     return this.#asks.length < asksPerHour
   }
 
-  #ask(now: number, pending: Pending) {
-    this.#asks.push(now)
+  #ask(now: number, pending: Pending, spend: boolean) {
+    if (spend) {
+      this.#asks.push(now)
+      this.#retry++
+    }
     pending.waitingFor = "certificate"
     pending.retryAt = null
     pending.deferred = false
     startAsk(pending, now)
-    this.#retry++
     this.#version++
   }
 
@@ -759,6 +812,8 @@ export class WebCertificates {
     action: ByHand["action"] | undefined
   ) {
     const now = Date.now()
+    // All eligible retries on this pass share a single config write.
+    let batched = false
     for (const [name, pending] of this.#pending) {
       if (this.#hasCertificate(name)) {
         this.#pending.delete(name)
@@ -791,6 +846,7 @@ export class WebCertificates {
         typeof answer === "object" || answer === "found" ? "ready" : answer
       result.changed = true
       if (
+        this.#policyBroken ||
         this.#held.has(name) ||
         action === "check" ||
         (!manual && pending.deferred)
@@ -798,7 +854,22 @@ export class WebCertificates {
         continue
       if (pending.retryAt !== null && now < pending.retryAt) continue
       if (pending.waitingFor === "certificate" && !pending.failed) continue
-      const ready = pending.dns === "ready"
+      // A confirmed restart replaces a shared failed account. A restart
+      // for a name hidden by a proxy also needs an explicit override.
+      if (action === "restart") {
+        if (pending.failure?.type === accountMissing && this.#mayAsk(now)) {
+          result.asked = true
+          result.restart = true
+        }
+        continue
+      }
+      if (pending.failure?.type === accountMissing) {
+        pending.nextCheckAt = now + watchInterval
+        continue
+      }
+      const ready =
+        pending.dns === "ready" ||
+        (pending.dns === "elsewhere" && now < pending.proxyConfirmedUntil)
       if (!ready && action !== "force") {
         pending.failed = true
         pending.nextCheckAt = now + backoff(++pending.attempts)
@@ -806,24 +877,17 @@ export class WebCertificates {
         continue
       }
       const records = typeof answer === "object" ? answer.records : null
+      const released = pending.waitingFor === "dns" && this.#moved.has(name)
       const moved = this.#askAgain(name, pending, now)
       const first = pending.since === 0 && pending.retryAt === null
-      const changed = !first && !manual && !moved && pending.retryAt === null
+      const changed =
+        !first && !manual && !moved && !released && pending.retryAt === null
       if (changed && !this.#dnsChanged(pending, answer, now)) continue
-      if (!first && !this.#mayAsk(now)) {
+      if (!first && !batched && !this.#mayAsk(now)) {
         pending.nextCheckAt = this.#asks[0]! + hour
         continue
       }
-      if (pending.failure?.type === accountMissing) {
-        pending.nextCheckAt = now + watchInterval
-        if (action === "restart") {
-          result.asked = true
-          result.restart = true
-        }
-        continue
-      }
-      if (action === "restart") continue
-      if (!pending.watch && first) {
+      if (!pending.watch && (first || released || pending.retryAt !== null)) {
         pending.watch = {
           records,
           candidate: null,
@@ -845,7 +909,10 @@ export class WebCertificates {
         pending.deferred = false
         startAsk(pending, now)
         this.#version++
-      } else this.#ask(now, pending)
+      } else {
+        this.#ask(now, pending, !batched)
+        batched = true
+      }
       if (manual) result.asked = true
     }
   }
@@ -1153,7 +1220,9 @@ export function authoritativeNameResolver(
       if (answers.includes("missing")) return "missing"
       return answers.includes("unknown") ? "unknown" : "nodata"
     }
-    if (answers.some((answer) => typeof answer === "string")) return "found"
+    // Bun can report ENOTFOUND for an absent family even on a name
+    // with valid A records. A timeout is still an incomplete answer.
+    if (answers.includes("unknown")) return "found"
     return { records: JSON.stringify([...new Set(records)].sort()) }
   }
   return async (hostname) => {
@@ -1238,7 +1307,6 @@ export function nameResolver(queries: DnsQueries, target: () => string) {
         )
         const actual = addresses(answer)
         if (!actual.length || !expected.size) return "unknown"
-        if (actual.some((ip) => !expected.has(ip))) return "elsewhere"
         const observed = await recursive(hostname)
         if (
           !observed.size ||
@@ -1246,6 +1314,7 @@ export function nameResolver(queries: DnsQueries, target: () => string) {
           actual.some((ip) => !observed.has(ip))
         )
           return "propagating"
+        if (actual.some((ip) => !expected.has(ip))) return "elsewhere"
         return answer
       },
       () => "unknown" as const

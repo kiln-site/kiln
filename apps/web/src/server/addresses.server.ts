@@ -934,8 +934,16 @@ const syncRecordsEffect = Effect.fnUntraced(function* (
   // It resolved all along, to where it was before, so the Relay it points at
   // now held its certificate back, or was refused it. Told before the address
   // is in step, so one that couldn't be is told on the next try.
-  if (!row.game && row.target !== null && row.target !== desired.target) {
-    yield* releaseWebCertificatesEffect(row.relayId, [row.hostname]).pipe(
+  if (
+    !row.game &&
+    ((row.target !== null && row.target !== desired.target) ||
+      (desired.proxied && (made || row.target === null)))
+  ) {
+    yield* releaseWebCertificatesEffect(
+      row.relayId,
+      [row.hostname],
+      desired.proxied ? desired.target : null
+    ).pipe(
       Effect.mapError(() =>
         domainFailure(
           `Points at ${desired.target}, whose Relay couldn't be told to ask for its certificate`
