@@ -133,7 +133,7 @@ function startedLines(move: CliMoveStarted) {
   const { destination, source } = move
   return lines([
     `Moving ${source.name} to ${destination.relay.name} in the background. Its new ID will be ${destination.id}.`,
-    "Follow it with kiln moves info " + move.id + ".",
+    "Check it with kiln moves info " + move.id + ".",
     ...move.notes.map((note) => `Note: ${note}`),
   ])
 }
@@ -190,7 +190,7 @@ export const move = (kind?: InstanceKind) =>
       ),
       noWait: Flag.Boolean("no-wait").pipe(
         Flag.withDescription(
-          "Start the move and return; Hearth notifies you how it ends"
+          "Start the move and return its ID for kiln moves info"
         ),
         Flag.withoutNegation,
         Flag.withDefault(false)
@@ -288,28 +288,19 @@ const inspectMove = (command: "info" | "cancel") =>
         const value = yield* api.migrations[
           command === "info" ? "status" : "cancel"
         ]({ params: { migrationId } })
-        return answer(value, (migration) =>
-          lines([
-            "Move " +
-              migration.id +
-              " is " +
-              migration.state +
-              " (" +
-              migration.step +
-              ").",
-            "Source: " +
-              migration.source.id +
-              " on " +
-              migration.source.relay.name,
-            "Destination: " +
-              migration.destination.id +
-              " on " +
-              migration.destination.relay.name,
-            ...(migration.state === "failed" || migration.state === "cancelled"
-              ? [failureOf(migration).message, failureOf(migration).hint ?? ""]
-              : []),
+        return answer(value, (migration) => {
+          const failure =
+            migration.state === "failed" || migration.state === "cancelled"
+              ? failureOf(migration)
+              : null
+          return lines([
+            `Move ${migration.id} is ${migration.state} (${migration.step}).`,
+            `Source: ${migration.source.id} on ${migration.source.relay.name}`,
+            `Destination: ${migration.destination.id} on ${migration.destination.relay.name}`,
+            ...(failure ? [failure.message] : []),
+            ...(failure?.hint ? [failure.hint] : []),
           ])
-        )
+        })
       })
     )
   ).pipe(

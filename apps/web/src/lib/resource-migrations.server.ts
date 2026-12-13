@@ -421,6 +421,9 @@ export const cancelMigration = operation<{ readonly id: string }>()({
   locks: ({ input }) => [exclusive(partKey(migrationKey(input.id), "task"))],
   run: ({ context: person, input }) =>
     cancelResourceMigrationEffect(person.id, input.id),
+  // The migration ID links the cancellation with the durable move even
+  // after a handover changes which instance the caller can access.
+  audit: ({ input }) => ({ id: input.id, kind: "resource-migration" }),
   publish: ({ context: person }) => publishMigrationChange(person.id),
 })
 

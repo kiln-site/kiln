@@ -270,7 +270,8 @@ progress toast reads them: only the caller's own, and another's is not
 found. `POST /migrations/:migrationId/cancel` requests cancellation of
 the caller's move with a writable credential. Check the final state before
 restarting either side. The `resource.migration.request` audit records the
-CLI credential. The durable workflow keeps the user ID for permissions and
+CLI credential. A `resource.migration.cancel` audit records the actor and
+migration ID for cancellation requests. The durable workflow keeps the user ID for permissions and
 the credential ID for attribution. Background work such as deployment
 continues under its existing identity.
 

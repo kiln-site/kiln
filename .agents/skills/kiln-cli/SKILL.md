@@ -644,8 +644,9 @@ The old one stays where it was, stopped, with its ID; delete it with
 
 Use the migration ID shown at the start or in the JSON response to check
 progress or request cancellation. A cancellation request can arrive too
-late. Wait for the final state with `kiln moves info <migration-id>` and
-inspect both instances before restarting either one.
+late. Each `kiln moves info <migration-id>` checks once. Repeat until the
+move is completed, cancelled or failed. Inspect both instances before
+restarting either one.
 
 For databases, stop all writers first and pass `--writers-stopped` to
 confirm. Kiln cannot freeze writes. Keep writers stopped through cutover.
