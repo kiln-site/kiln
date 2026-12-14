@@ -130,9 +130,15 @@ const updating = (hint?: string) =>
       )
     ).pipe(
       Effect.map((result) => {
-        const warnings = [passedOver(result), hint && line(hint)].filter(
-          (warning) => warning !== undefined
-        )
+        const warnings = [
+          passedOver(result),
+          hint && line(hint),
+          result.updated
+            ? line(
+                "To refresh a Kiln-managed agent skill, run `kiln skill update` in its project or add --global for your user account."
+              )
+            : undefined,
+        ].filter((warning) => warning !== undefined)
         return answer(
           result,
           () =>

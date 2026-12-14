@@ -15,7 +15,15 @@ print credentials, even when troubleshooting.
 `kiln skill show apps` prints its offline App guide. Prefer bundled guidance
 if these local files are from another release. Read only the relevant guide.
 
+Check a local installation with `kiln skill status`. Run `kiln skill install`
+to add the bundled skill to a project or `kiln skill update` to refresh a
+managed copy. Use `--global` for a user installation and `--dry-run` to preview
+writes. Never overwrite local edits or unmanaged copies.
+
 ## Task guides
+
+Read any guide offline with `kiln skill show <topic>`. Use the filename
+without `.md` as the topic, for example `kiln skill show networking`.
 
 - [Preflight, Account and resource permissions, Update the CLI](references/setup.md)
 - [Resolve an instance, Inspect an instance, Change any instance, Wait for or watch an instance, Groups](references/instances.md)
