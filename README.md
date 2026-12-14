@@ -9,7 +9,8 @@ Install the [Kiln CLI](apps/cli/README.md) on your computer with
 source and documentation matching your release. `kiln skill show apps`
 walks through deploying a GitHub repository using its Dockerfile or
 [Kiln file](docs/kiln-file.md). The [agent skill](.agents/skills/kiln-cli/SKILL.md)
-and its topic guides work offline, before sign-in.
+and its topic guides work offline, before sign-in. Run `kiln skill install`
+in a project, or `kiln skill install --global` for your user account.
 
 ## Images
 

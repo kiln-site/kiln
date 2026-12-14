@@ -121,16 +121,35 @@ the selected guide has `topic`, `version` and Markdown `content`.
 
 ## Install the agent skill
 
-Install the Kiln skill globally so supported coding agents can discover and use
-the CLI across projects:
+The executable includes the complete skill for its release. No package
+manager, sign-in or network request is needed once the binary is installed.
 
 ```sh
-npx skills@latest add kiln-site/kiln --skill kiln-cli --global
+kiln skill install --dry-run
+kiln skill install
+kiln skill status --json
+kiln skill update
 ```
 
-The installer detects supported agents and places the standard Agent Skill in
-their user-level skill directories. Omit `--global` to install it only in the
-current project.
+The default scope is the current directory. Pass `--global` to any of
+these commands to use your home directory instead. Start a fresh agent
+session after installing. `kiln update` changes the executable. Run
+`kiln skill update` separately in each project or with `--global` to
+refresh its installed copy.
+
+Kiln writes `.agents/skills/kiln-cli` with its version and digest in
+`.kiln-skill.json`. It adds a Claude link and links for existing Cursor
+directories and global Codex installations. Existing unrelated links and
+redirected directories are left alone. Both install and update support
+`--dry-run` and refuse edits or unrecognized installations. Install can
+also refresh an unmodified copy or repair missing links. Status reports
+`missing`, `current`, `outdated`, `modified` or `unmanaged` for the copy,
+with separate states for agent links.
+
+If another tool installed the skill, keep using that manager or back up the
+old copy and move it out of the destination before installing with Kiln.
+The [repository skill](../../.agents/skills/kiln-cli/SKILL.md) tracks the
+repository revision and may describe a different release.
 
 ## Build locally
 

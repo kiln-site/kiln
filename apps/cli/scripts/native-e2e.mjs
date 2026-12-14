@@ -37,11 +37,21 @@ try {
   assert.equal(run(join(dist, binaryName), ["--version"]), `kiln ${version}`)
   // Release binaries must be able to supply every topic without a checkout.
   const skill = join(root, "../../.agents/skills/kiln-cli")
+  const installedSkill = join(directory, ".agents/skills/kiln-cli")
+  run(join(dist, binaryName), ["skill", "install"], { cwd: directory })
+  const status = run(join(dist, binaryName), ["skill", "status", "--json"], {
+    cwd: directory,
+  })
+  assert.equal(JSON.parse(status).state, "current")
   for (const file of await readdir(join(skill, "references"))) {
     const topic = file.slice(0, -".md".length)
     const text = run(join(dist, binaryName), ["skill", "show", topic], {
       cwd: directory,
     })
+    assert.equal(
+      (await readFile(join(installedSkill, "references", file), "utf8")).trim(),
+      text
+    )
     assert.equal(
       text,
       (await readFile(join(skill, "references", file), "utf8")).trim()

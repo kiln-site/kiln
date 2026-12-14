@@ -3,11 +3,12 @@ import {
   isKilnReleaseVersion,
 } from "@workspace/contracts"
 import { Effect, Option } from "effect"
-import { Argument, Command } from "effect/cli"
+import { Argument, Command, Flag } from "effect/cli"
 
 import { cliGitRepository, cliRelease, cliVersion } from "../distribution.js"
 import { answer, answering, lines } from "../output.js"
 import { guides, skillBundle } from "../skill-bundle.js"
+import { manageSkill, type SkillResult } from "../skill-install.js"
 
 const topics = Object.keys(guides) as Array<keyof typeof guides>
 
@@ -38,6 +39,7 @@ export const about = Command.make(
           lines([
             `Kiln CLI ${version} (${channel})`,
             "Read the offline guide with `kiln skill show` or `kiln skill show apps`.",
+            "Run `kiln skill install` in a project or add --global for all projects.",
             `Topics: ${topics.join(", ")}`,
             `CLI reference: ${info.docs}`,
             `Kiln file: ${info.kilnFile}`,
@@ -73,7 +75,80 @@ const show = Command.make(
   )
 )
 
+const global = Flag.Boolean("global").pipe(
+  Flag.withDefault(false),
+  Flag.withDescription(
+    "Use your home directory instead of the current directory"
+  )
+)
+const dryRun = Flag.Boolean("dry-run").pipe(
+  Flag.withDefault(false),
+  Flag.withDescription(
+    "Preview the destination and its current state without writing"
+  )
+)
+
+function describeSkill(result: SkillResult) {
+  const { state, scope, installedVersion, version, links, changed } = result
+  const suffix = scope === "global" ? " --global" : ""
+  const advice = {
+    current: changed
+      ? "Start a new agent session to load the skill."
+      : links.some((link) => link.state === "missing")
+        ? `Run \`kiln skill install${suffix}\` to add missing links.`
+        : "",
+    missing: `Run \`kiln skill install${suffix}\` to install the bundled skill.`,
+    outdated: `Run \`kiln skill update${suffix}\` to match this CLI.`,
+    modified: "Local edits detected. Kiln will leave this copy untouched.",
+    unmanaged:
+      "This location is managed outside Kiln. Kiln will leave it untouched.",
+  }
+  return lines([
+    `Kiln CLI skill (${scope}): ${state}`,
+    `Bundled: ${version}`,
+    ...(installedVersion ? [`Installed: ${installedVersion}`] : []),
+    `Path: ${result.path}`,
+    ...links.map((link) => `${link.state}: ${link.path}`),
+    ...(result.dryRun ? ["Preview only. No files changed."] : []),
+    ...(advice[state] ? [advice[state]] : []),
+  ])
+}
+
+const manage = (action: "status" | "install" | "update") =>
+  answering(
+    ({ global, dryRun = false }: { global: boolean; dryRun?: boolean }) =>
+      manageSkill(action, { global, dryRun }, skillBundle()).pipe(
+        Effect.map((result) => answer(result, describeSkill))
+      )
+  )
+
+const status = Command.make("status", { global }, manage("status")).pipe(
+  Command.withDescription(
+    "Check the installed skill against this CLI and list agent links"
+  )
+)
+const install = Command.make(
+  "install",
+  { global, dryRun },
+  manage("install")
+).pipe(
+  Command.withDescription(
+    "Install the bundled skill in .agents/skills and link it for coding agents"
+  )
+)
+const update = Command.make(
+  "update",
+  { global, dryRun },
+  manage("update")
+).pipe(
+  Command.withDescription(
+    "Refresh an unmodified Kiln-managed skill from this executable"
+  )
+)
+
 export const skill = Command.make("skill").pipe(
-  Command.withDescription("Read the Kiln CLI skill for coding agents"),
-  Command.withSubcommands([show])
+  Command.withDescription(
+    "Read, install or update the Kiln CLI skill for coding agents"
+  ),
+  Command.withSubcommands([show, status, install, update])
 )

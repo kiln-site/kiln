@@ -105,7 +105,7 @@ const settings = { version: cliVersion }
 
 export const kiln = Command.make("kiln").pipe(
   Command.withDescription(
-    "Manage game servers, Apps, databases, tunnels and Relays. Run `kiln about` for docs and source or `kiln skill show apps` for the offline deployment guide. Use plural commands to list and create (`kiln apps list`) and singular commands with an ID (`kiln app info <id>`)."
+    "Manage game servers, Apps, databases, tunnels and Relays. Run `kiln about` for docs and source or `kiln skill show apps` for the offline deployment guide. Run `kiln skill install` to add the guide to this project. Use plural commands to list and create (`kiln apps list`) and singular commands with an ID (`kiln app info <id>`)."
   ),
   Command.withSubcommands([
     { group: "Guides", commands: [about, skill] },

@@ -15,6 +15,11 @@ print credentials, even when troubleshooting.
 `kiln skill show apps` prints its offline App guide. Prefer bundled guidance
 if these local files are from another release. Read only the relevant guide.
 
+Check a local installation with `kiln skill status`. Run `kiln skill install`
+to add the bundled skill to a project or `kiln skill update` to refresh a
+managed copy. Use `--global` for a user installation and `--dry-run` to preview
+writes. Never overwrite local edits or unmanaged copies.
+
 ## Task guides
 
 - [Preflight, Account and resource permissions, Update the CLI](references/setup.md)
