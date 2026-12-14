@@ -1,14 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts"
 
-import { installCommand, safeOrigin } from "~/lib/site-origin"
+import { installSiteUrl } from "~/lib/site-config"
+import { installCommand } from "~/lib/site-origin"
 
 // One response for browsers, curl and agents, even through a shared cache.
-function guide(request: Request) {
-  const site =
-    safeOrigin(process.env.KILN_SITE_URL) ??
-    safeOrigin(request.url) ??
-    "https://kiln.site"
+function guide(site: string) {
   return `Kiln quick start
 
 Self-host Kiln on Linux
@@ -34,8 +31,8 @@ Source code         ${DEFAULT_KILN_GIT_REPO}
 export const Route = createFileRoute("/docs")({
   server: {
     handlers: {
-      GET: ({ request }) =>
-        new Response(guide(request), {
+      GET: async () =>
+        new Response(guide(await installSiteUrl()), {
           headers: {
             "Content-Type": "text/plain; charset=utf-8",
             "Cache-Control": "public, max-age=300, no-transform",

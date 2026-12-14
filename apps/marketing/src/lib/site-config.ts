@@ -32,7 +32,7 @@ export function siteUrl(): string {
 
 // It goes into a shell command people copy, so the configured address and
 // the request's pass the same check: only a plain name or address is used.
-async function installSiteUrl(): Promise<string> {
+export async function installSiteUrl(): Promise<string> {
   const configured = safeOrigin(process.env.KILN_SITE_URL)
   if (configured) return configured
   const { getRequestUrl } = await import("@tanstack/react-start/server")
