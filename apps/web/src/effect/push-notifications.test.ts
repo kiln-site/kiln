@@ -4,8 +4,14 @@ import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { vi } from "vite-plus/test"
 
-import { notifyUsersEffect } from "@/effect/notifications"
 import {
+  notifyUsersEffect,
+  listNotificationsEffect,
+  dismissNotificationEffect,
+  acknowledgeNotificationsSeenEffect,
+} from "@/effect/notifications"
+import {
+  nextPushDueEffect,
   WebPush,
   pushPendingNotificationsEffect,
   savePushSubscriptionEffect,
@@ -56,6 +62,9 @@ function fakePushService() {
     close: ReadonlyArray<string> | undefined
     endpoint: string
     title: string
+    tag: string
+    url: string
+    body: string | undefined
   }> = []
   const layer = Layer.succeed(
     WebPush,
@@ -66,6 +75,9 @@ function fakePushService() {
             close: message.close,
             endpoint: target.endpoint,
             title: message.title,
+            tag: message.tag,
+            url: message.url,
+            body: message.body,
           })
           return "delivered" as const
         }),
@@ -84,6 +96,81 @@ const subscriptionEndpoints = Effect.map(
 
 describeMysql("push notifications", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "coalesces due updates per user while preserving individual reads and dismissals",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(1_000_000)
+          const push = fakePushService()
+          const deliver = pushPendingNotificationsEffect().pipe(
+            Effect.provide(push.layer)
+          )
+          for (const user of ["alice", "bob"]) {
+            yield* insertMember(user)
+            yield* insertSession(user, user, 2_000_000)
+            yield* savePushSubscriptionEffect(user, user, subscription(user))
+          }
+          const offer = (name: string): NotificationContent => ({
+            kind: "instance.image-update",
+            image: "mysql:8",
+            digest: "target",
+            resource: { type: "database", id: name, name, relayId: "relay" },
+          })
+          yield* notifyUsersEffect(["alice", "bob"], "one", offer("one"))
+          yield* notifyUsersEffect(["alice"], "other", removed)
+          yield* TestClock.adjust("1 second")
+          yield* notifyUsersEffect(["alice"], "two", offer("private"))
+          yield* notifyUsersEffect(["alice"], "seen", offer("seen"))
+          const rows = yield* listNotificationsEffect("alice")
+          const seen = rows.find(
+            (row) =>
+              row.content.kind === "instance.image-update" &&
+              row.content.resource.name === "seen"
+          )
+          assert.isDefined(seen)
+          yield* acknowledgeNotificationsSeenEffect("alice", [seen.id])
+          yield* TestClock.adjust("4 seconds")
+          yield* deliver
+          assert.deepStrictEqual(
+            push.sent.map((row) => row.endpoint),
+            [subscription("alice").endpoint]
+          )
+          const next = yield* nextPushDueEffect()
+          assert.isNotNull(next)
+          yield* TestClock.setTime(next)
+          yield* deliver
+          const messages = push.sent.slice(1)
+          assert.strictEqual(messages.length, 2)
+          const summary = messages.find(
+            (row) => row.endpoint === subscription("alice").endpoint
+          )
+          const single = messages.find(
+            (row) => row.endpoint === subscription("bob").endpoint
+          )
+          assert.isDefined(summary)
+          assert.isDefined(single)
+          assert.include(summary.url, "review=instance.image-update")
+          assert.include(summary.body ?? "", "2 databases")
+          assert.notInclude(single.body ?? "", "private")
+          const bob = yield* listNotificationsEffect("bob")
+          assert.strictEqual(single.url, `/notifications/${bob[0]?.id}`)
+          const offers = rows.filter(
+            (row) =>
+              row.content.kind === "instance.image-update" && row.id !== seen.id
+          )
+          for (const [index, offer] of offers.entries()) {
+            yield* dismissNotificationEffect("alice", offer.id)
+            yield* notifyUsersEffect(["alice"], "removed:" + index, removed)
+            yield* pushDelay
+            yield* deliver
+            assert.strictEqual(
+              push.sent.at(-1)?.close?.includes(summary.tag),
+              index === offers.length - 1
+            )
+          }
+        })
+    )
     it.effect(
       "pushes each new notification once, only to signed-in devices",
       () =>
