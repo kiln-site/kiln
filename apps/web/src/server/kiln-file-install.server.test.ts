@@ -12,7 +12,10 @@ import { changeVariable } from "@/server/value-catalog.server"
 import { changeLink, deploymentValues } from "@/server/shared-values.server"
 import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
-import { loadAppConfigEffect } from "@/effect/managed-apps"
+import {
+  createAppRecordEffect,
+  loadAppConfigEffect,
+} from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
@@ -35,6 +38,15 @@ afterAll(() => disposeAppRuntime())
 // The Relay keeps each new instance's job, and the databases each App was
 // made connected to.
 const relay = vi.hoisted(() => ({
+  routes: new Map<
+    string,
+    {
+      hostname: string
+      id: string
+      path: string
+      targetPort: number
+    }
+  >(),
   connected: new Map<string, ReadonlyArray<string>>(),
   databases: new Map<string, Record<string, unknown>>(),
   jobs: [] as Array<string>,
@@ -99,15 +111,17 @@ vi.mock("@/lib/relay-connection", () => ({
         })
         return database
       }
-      case "instance.network.routes.read":
+      case "instance.network.routes.read": {
+        const route = relay.routes.get(String(payload.id))
         return {
           edgeConnected: true,
           message: "Ready",
           proxyConnected: true,
           requiresRestart: false,
-          routes: [],
+          routes: route ? [route] : [],
           status: "ready",
         }
+      }
       case "instance.deploy": {
         const id = String(payload.id)
         const database = relay.databases.get(id) ?? {}
@@ -209,9 +223,13 @@ vi.mock("@/server/brick-catalogs.server", async () => {
   )
   return { defaultBrickCatalog: async () => ({ bricks }) }
 })
-vi.mock("@/server/web-hostname-access.server", () => ({
-  generateAppHostnameBestEffort: () => Promise.resolve(),
-}))
+vi.mock(
+  import("@/server/web-hostname-access.server"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    generateAppHostnameBestEffort: () => Promise.resolve(),
+  })
+)
 
 import { encryptWithKeyring } from "../../keyring.mjs"
 import {
@@ -354,6 +372,7 @@ const seedDatabase = (id: string, engine: "mysql" | "postgres") =>
 const seed = (permissions: ReadonlyArray<AccessPermission>) =>
   Effect.gen(function* () {
     yield* resetDatabase
+    relay.routes.clear()
     relay.connected.clear()
     relay.databases.clear()
     relay.jobs.length = 0
@@ -413,6 +432,79 @@ const databases = selectRows<{
 
 describeMysql("Creating an App from a Kiln file with databases", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "resolves the current primary hostname and URL at deploy time and requires a grant for an App named domain",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "app.read"])
+          kilnFile = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+environment:
+  SITE_URL: "{{ self.url }}"
+mounts:
+  - path: /etc/site.conf
+    template: true
+    content: "host={{ self.domain }}"
+`
+          const { created, refused } = yield* create()
+          assert.isNull(refused)
+          const id = created!.id
+          const app = yield* loadAppConfigEffect(relayId, id)
+          const deploy = deploymentValues(relayId, id, app!.config)
+          assert.isTrue(yield* Effect.isFailure(deploy))
+          relay.routes.set(id, {
+            id: randomUUID(),
+            hostname: "shop.example.test",
+            path: "/store",
+            targetPort: 8080,
+          })
+          const sent = yield* deploy
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("SITE_URL"),
+            "https://shop.example.test/store"
+          )
+          assert.deepStrictEqual(sent.mounts[0]?.source, {
+            type: "file",
+            content: "host=shop.example.test",
+          })
+          const other = deploymentValues(relayId, id, {
+            ...app!.config,
+            environment: "OTHER={{ domain.url }}",
+          })
+          assert.isTrue(yield* Effect.isFailure(other))
+          const sourceId = "123456789aaa"
+          relay.routes.set(sourceId, {
+            id: randomUUID(),
+            hostname: "api.example.test",
+            path: "/v1",
+            targetPort: 8080,
+          })
+          yield* createAppRecordEffect({
+            appId: sourceId,
+            relayId,
+            name: "API",
+            createdBy: "alice",
+          })
+          yield* runOperation(
+            changeLink,
+            {
+              relayId,
+              appId: id,
+              name: "API_HOST",
+              alias: "domain",
+              source: { id: sourceId, field: "domain" },
+            },
+            { user: person("alice") }
+          )
+          // A hostname grant does not approve the URL and its path.
+          assert.isTrue(yield* Effect.isFailure(other))
+          const linked = yield* deploy
+          assert.equal(
+            appEnvironmentVariables(linked.environment).get("API_HOST"),
+            "api.example.test"
+          )
+        })
+    )
     it.effect(
       "renders only the explicitly selected variable when initializing from a repository",
       () =>

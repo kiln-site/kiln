@@ -2,11 +2,10 @@ import { z } from "zod"
 
 // Only the first segment is reserved. A variable can still be named "self".
 export const contextFields = {
-  self: ["id", "name", "alias", "url", "address", "host"],
+  self: ["id", "name", "alias", "domain", "url", "address", "host"],
   relay: ["id", "name", "hostname", "address"],
   group: ["id", "name"],
   account: ["id"],
-  domain: ["primary", "url"],
   git: ["commit", "branch", "repository"],
   deploy: ["id", "timestamp"],
   kiln: ["version", "installation-id", "environment"],
@@ -57,6 +56,7 @@ export function sourceReference(value: string | undefined) {
       "database",
       "username",
       "password",
+      "domain",
       "url",
       "address",
     ].includes(field)

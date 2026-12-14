@@ -157,11 +157,10 @@ when an image deployment asks for a Git commit.
 
 | Name | Fields |
 | --- | --- |
-| `self` | `id`, `name`, `alias`, `host`, `address`, `url` |
+| `self` | `id`, `name`, `alias`, `host`, `address`, `domain`, `url` |
 | `relay` | `id`, `name`, `hostname`, `address` |
 | `group` | `id`, `name` |
 | `account` | `id` of the App owner |
-| `domain` | `primary` hostname, `url` with path |
 | `git` | `repository`, `branch`, `commit` |
 | `deploy` | `id`, `timestamp` |
 | `brick` | `id`, `name`, `version` of a followed Brick |
@@ -173,4 +172,13 @@ An instance alias can provide `id`, `name` or `alias`. Databases also
 provide `host`, `port`, `username`, `password`, `database` and `url`.
 Use `mysql.name` for the instance's display name and `mysql.database` for
 its database name. Game servers can provide `address`, `host` and `port`.
-Apps can provide `host`, `url` and `address` where configured.
+Apps can provide `host`, `domain`, `url` and `address` where configured.
+
+For an App serving `https://shop.example.com/store`, `{{ self.domain }}`
+gives `shop.example.com` and `{{ self.url }}` gives the full HTTPS URL,
+including the path (or `/` at the root). Both use the primary web route
+at deploy time. A deployment that needs either fails without a web route.
+
+Replace the former built-ins `{{ domain.primary }}` and `{{ domain.url }}`
+with `{{ self.domain }}` and `{{ self.url }}` respectively. `domain` is now
+an ordinary instance alias and needs an explicit grant like any other.

@@ -125,6 +125,11 @@ in **Environment → Variables** before deployment. A missing input stops
 deployment. A reference takes the entire value and is expanded once.
 The mapping form accepts the same placeholders in quoted strings.
 
+For an App with a web route, use `SITE_URL={{ self.url }}` for the full
+HTTPS URL or `SITE_HOST={{ self.domain }}` for just the primary hostname.
+Kiln resolves both on each deployment. Declare the route in `routes`
+if the App needs it on its first deployment.
+
 ### Upgrading existing followed Apps
 
 Older installs may lack the approved database fields in Hearth. Changing

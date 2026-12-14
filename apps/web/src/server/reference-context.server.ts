@@ -56,7 +56,7 @@ export const contextValues = Effect.fn("SharedValues.context")(function* (
   const app = catalog.output.get(appId)
   const relay = catalog.output.get(relayId)
   const route =
-    keys.has("domain.primary") || keys.has("domain.url") || keys.has("self.url")
+    keys.has("self.domain") || keys.has("self.url")
       ? yield* readValue(
           catalog,
           { id: appId, field: "url" },
@@ -71,6 +71,7 @@ export const contextValues = Effect.fn("SharedValues.context")(function* (
     "self.host": "app-" + appId,
     "self.name": app?.title,
     "self.alias": app?.alias,
+    "self.domain": route ? new URL(route).hostname : undefined,
     "self.url": route,
     "self.address": app?.address,
     "account.id": catalog.user.id,
@@ -91,8 +92,6 @@ export const contextValues = Effect.fn("SharedValues.context")(function* (
       keys.has("kiln.installation-id") && isPlatformAdmin(catalog.user)
         ? kilnInstallationId()
         : undefined,
-    "domain.url": route,
-    "domain.primary": route ? new URL(route).hostname : undefined,
     "brick.id": deploy?.brick?.id,
     "brick.name": deploy?.brick?.name,
     "brick.version": deploy?.brick?.revision.toString(),

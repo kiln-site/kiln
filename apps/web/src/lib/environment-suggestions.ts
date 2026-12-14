@@ -65,12 +65,11 @@ export function environmentSuggestions(
     relay: "This Relay",
     group: "Instance group",
     account: "Owner",
-    domain: "Primary domain",
     git: "Git source",
     deploy: "Deployment",
     kiln: "Kiln",
     brick: "App Brick",
-  }
+  } satisfies Record<keyof typeof contextFields, string>
   for (const [key, fields] of Object.entries(contextFields))
     for (const field of fields)
       add(key + "." + field, builtins[key as keyof typeof contextFields], 4)
