@@ -7,6 +7,11 @@ import {
   type RequestedField,
   type EnvironmentEdits,
 } from "@/lib/shared-values"
+import {
+  AliasInput,
+  useAliasDraft,
+  useInstanceAlias,
+} from "@/components/instance-alias"
 import { ReferencePicker } from "@/components/reference-picker"
 import { library } from "@/components/value-source"
 import { ValuePicker } from "@/components/shared-values"
@@ -594,7 +599,7 @@ export function AppSourceDialog({
   onOpenChange,
   saved,
 }: {
-  app: Pick<App, "id" | "permissions" | "relayId">
+  app: Pick<App, "id" | "name" | "permissions" | "relayId">
   deploying: boolean
   onOpenChange: (open: boolean) => void
   saved: EditableAppConfig
@@ -627,34 +632,59 @@ export function AppSourceDialog({
   const [github, setGitHub] = React.useState<GitHubSourceDraft | null>(null)
   const githubDraft = github ?? savedGitHub ?? emptyGitHubSourceDraft()
   const save = useAppConfigSave(app)
-  const dirty =
+  const { alias: savedAlias, canRename } = useInstanceAlias(app.id, app.name)
+  const alias = useAliasDraft(app.id, savedAlias)
+  const [pending, setPending] = React.useState<SaveNext | null>(null)
+  const sourceChanged =
     draft.command !== initial.command ||
     draft.image !== initial.image ||
     draft.sourceType !== initial.sourceType ||
     (draft.sourceType === "github" && github !== null)
   const update = <K extends keyof SourceDraft>(key: K, value: SourceDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }))
+  const aliasChanged = canRename && alias.changed
+  const validAlias = !aliasChanged || alias.valid
+  const sourceReady =
+    draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
+  const ready = pending === null && validAlias
+  const canSave = ready && (sourceChanged ? sourceReady : aliasChanged)
+  const canDeploy = ready && sourceReady && !deploying
   const submit = async (next: SaveNext) => {
+    if (!(next === "stay" ? canSave : canDeploy)) return
+    setPending(next)
     const { sourceType, ...rest } = draft
     // Saving the repository makes GitHub the source. It's saved only when
     // it changes, since that needs its source's owner.
     const saveRepository =
       sourceType === "github" &&
       (github !== null || initial.sourceType !== "github")
+    // The alias belongs to Hearth. An alias-only edit never writes the
+    // Relay's source config or requires a GitHub connection.
+    const writeSource = sourceChanged || next === "deploy"
+    let renamed = false
     const done = await recoverPromise(
-      () =>
-        save
-          .mutateAsync(
+      async () => {
+        if (aliasChanged) {
+          await alias.save.mutateAsync()
+          renamed = true
+        }
+        if (writeSource) {
+          await save.mutateAsync(
             saveRepository
               ? { config: rest, github: githubDraft, next }
               : { config: draft, next }
           )
-          .then(() => true),
+        }
+        return true
+      },
       () => false
     )
+    // A source error leaves the dialog open with the alias already saved.
+    if (renamed && (!writeSource || !done))
+      showToast({ type: "success", message: "Alias updated" })
     if (done) onOpenChange(false)
+    else setPending(null)
   }
-  const pending = save.isPending ? save.variables.next : null
   const singleContainer =
     draft.sourceType === "github"
       ? githubDraft.build === "dockerfile"
@@ -663,16 +693,14 @@ export function AppSourceDialog({
     draft.sourceType === "image" || draft.sourceType === "github"
       ? null
       : appDocuments[draft.sourceType]
-  const ready =
-    draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[min(92dvh,52rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Source</DialogTitle>
+          <DialogTitle>Configure App</DialogTitle>
           <DialogDescription>
-            What the app deploys from. Changes apply on the next deploy.
+            Source changes apply on the next deploy.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -751,6 +779,16 @@ export function AppSourceDialog({
               />
             </SourceField>
           ) : null}
+          {canRename ? (
+            <AliasInput
+              instanceId={app.id}
+              labelClassName="type-technical-label block"
+              name={app.name}
+              value={alias.alias}
+              onChange={alias.set}
+              disabled={pending !== null}
+            />
+          ) : null}
           <DialogFooter>
             <Button
               type="button"
@@ -759,18 +797,14 @@ export function AppSourceDialog({
             >
               Cancel
             </Button>
-            <Button
-              disabled={pending !== null || !dirty || !ready}
-              type="submit"
-              variant="outline"
-            >
+            <Button disabled={!canSave} type="submit" variant="outline">
               {pending === "stay" ? (
                 <LoaderCircle className="animate-spin" />
               ) : null}
               Save
             </Button>
             <Button
-              disabled={pending !== null || deploying || !ready}
+              disabled={!canDeploy}
               type="button"
               onClick={() => void submit("deploy")}
             >

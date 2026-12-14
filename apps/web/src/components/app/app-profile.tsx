@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { appFileRootId, type AppBrickDeployType } from "@workspace/contracts"
 import {
   Box,
+  BrickWall,
   FileCode2,
   GitBranch,
   Layers,
@@ -77,12 +78,16 @@ export function AppProfile({
   const editor = useAppIconEditor(app)
   return (
     <InstanceProfile
-      alias
+      alias={
+        canManage && follows === undefined && brick.state !== "error"
+          ? "configure"
+          : "inline"
+      }
       brick={
         brick.state === "ready" ? (
           <AppBrickName deploys={brick.deploys} follows={brick.follows} />
         ) : (
-          <p className="mt-1 h-5 text-sm text-muted-foreground">…</p>
+          <p className="h-5 text-sm text-muted-foreground">…</p>
         )
       }
       brickAction={
@@ -369,10 +374,14 @@ function AppBrickName({
 }) {
   // An App that follows a Brick is that Brick's, whatever it deploys.
   if (follows !== undefined) {
-    return <InstanceProfileBrick icon={<Box />}>{follows}</InstanceProfileBrick>
+    return (
+      <InstanceProfileBrick icon={<BrickWall />}>
+        {follows}
+      </InstanceProfileBrick>
+    )
   }
   if (deploys === undefined) {
-    return <p className="mt-1 h-5 text-sm text-muted-foreground">…</p>
+    return <p className="h-5 text-sm text-muted-foreground">…</p>
   }
   const brick = appBricks[deploys]
   return (

@@ -28,12 +28,14 @@ export function AliasInput({
   onChange,
   name,
   instanceId,
+  labelClassName,
   disabled,
 }: {
   value: string
   onChange: (value: string) => void
   name: string
   instanceId?: string
+  labelClassName?: string
   disabled?: boolean
 }) {
   const { data } = useQuery(library)
@@ -44,7 +46,7 @@ export function AliasInput({
   const result = instanceAliasSchema.safeParse(proposed)
   return (
     <label className="block min-w-0 flex-1 space-y-1.5 text-xs font-medium text-muted-foreground">
-      <span>Instance alias</span>
+      <span className={labelClassName}>Instance alias</span>
       <Input
         {...notALoginField}
         maxLength={32}
@@ -68,6 +70,36 @@ export function AliasInput({
   )
 }
 
+export function useInstanceAlias(id: string, name: string) {
+  const { data, isError } = useQuery({
+    queryKey: [...sharedValuesKey, "alias", id],
+    queryFn: ({ signal }) => getInstanceAlias({ data: id, signal }),
+  })
+  return {
+    alias: data ? (data.alias ?? suggestedAlias(name)) : undefined,
+    canRename: data?.canRename ?? false,
+    isError,
+  }
+}
+
+export function useAliasDraft(id: string, initial: string | undefined) {
+  const client = useQueryClient()
+  const [draft, set] = React.useState<string>()
+  const alias = draft ?? initial ?? ""
+  const save = useMutation({
+    mutationFn: () => saveInstanceAlias({ data: { id, alias } }),
+    onSuccess: () => client.invalidateQueries({ queryKey: sharedValuesKey }),
+    onError: fail,
+  })
+  return {
+    alias,
+    set,
+    save,
+    changed: draft !== undefined && alias !== initial,
+    valid: instanceAliasSchema.safeParse(alias).success,
+  }
+}
+
 function EditAlias({
   id,
   initial,
@@ -77,24 +109,19 @@ function EditAlias({
   initial: string
   close: () => void
 }) {
-  const client = useQueryClient()
-  const [alias, set] = React.useState(initial)
-  const save = useMutation({
-    mutationFn: () => saveInstanceAlias({ data: { id, alias } }),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: sharedValuesKey })
-      close()
-      showToast({ type: "success", message: "Alias updated" })
-    },
-    onError: fail,
-  })
+  const { alias, set, save, changed, valid } = useAliasDraft(id, initial)
   return (
     <form
       className="flex items-center gap-2"
       onSubmit={(e) => {
         e.preventDefault()
-        if (alias !== initial && instanceAliasSchema.safeParse(alias).success)
-          save.mutate()
+        if (!changed || !valid || save.isPending) return
+        save.mutate(undefined, {
+          onSuccess: () => {
+            close()
+            showToast({ type: "success", message: "Alias updated" })
+          },
+        })
       }}
     >
       <AliasInput
@@ -108,11 +135,7 @@ function EditAlias({
         type="submit"
         size="sm"
         variant="outline"
-        disabled={
-          alias === initial ||
-          save.isPending ||
-          !instanceAliasSchema.safeParse(alias).success
-        }
+        disabled={!changed || save.isPending || !valid}
       >
         Save
       </Button>
@@ -120,24 +143,28 @@ function EditAlias({
   )
 }
 
-export function ProfileAlias({ id, name }: { id: string; name: string }) {
+export function ProfileAlias({
+  id,
+  name,
+  inline,
+}: {
+  id: string
+  name: string
+  inline: boolean
+}) {
   const [editing, setEditing] = React.useState(false)
-  const { data, isError } = useQuery({
-    queryKey: [...sharedValuesKey, "alias", id],
-    queryFn: ({ signal }) => getInstanceAlias({ data: id, signal }),
-  })
-  const alias = data?.alias ?? suggestedAlias(name)
+  const { alias, canRename, isError } = useInstanceAlias(id, name)
   return (
     <div className="type-meta flex h-6 min-w-0 items-center gap-1.5 text-muted-foreground">
       <span className="shrink-0">Alias</span>
-      {data ? (
+      {alias !== undefined ? (
         <>
           <InfoCopyValue
             className="text-foreground"
             label="instance alias"
             value={alias}
           />
-          {data.canRename ? (
+          {inline && canRename ? (
             <Dialog open={editing} onOpenChange={setEditing}>
               <Tooltip>
                 <TooltipTrigger asChild>
