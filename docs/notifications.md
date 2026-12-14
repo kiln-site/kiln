@@ -103,6 +103,7 @@ updates. Older rows without that key stay separate. A display name alone
 can't distinguish two publishers' recipes.
 
 A tab collects arrivals for 1.5 seconds, separately for images and Bricks.
-While the toast stays open, its counts follow new and settled offers. Review
+While the toast stays open, its counts follow new and settled offers. A later
+check joining a still-unread release updates the inbox quietly. Review
 opens the inbox with that kind expanded and reads its current offers. Other
 notifications stay unread. A single offer keeps its individual destination.

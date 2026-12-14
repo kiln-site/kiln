@@ -1,4 +1,8 @@
-import { updateKinds, type UpdateKind } from "@/lib/notification-groups"
+import {
+  notificationGroupKey,
+  updateKinds,
+  type UpdateKind,
+} from "@/lib/notification-groups"
 import type { KilnNotification } from "@/lib/notifications"
 
 interface Burst {
@@ -40,11 +44,17 @@ export function createUpdateToasts(
   }
   function refresh(
     arrived: readonly KilnNotification[],
-    unread: ReadonlySet<string>
+    unread: ReadonlyMap<string, KilnNotification>
   ) {
+    // The next instance on the same release can be checked a sweep later.
+    // Count it in a live toast, but don't start a new one for an unread
+    // group. Read state and settlement reset this without another timer.
     for (const kind of updateKinds) {
-      const added = arrived.filter((row) => row.content.kind === kind)
+      const incoming = arrived.filter((row) => row.content.kind === kind)
       const burst = bursts.get(kind)
+      const added = incoming.length
+        ? unannounced(incoming, unread, burst)
+        : incoming
       if (!burst) {
         const first = added[0]
         if (!first) continue
@@ -69,4 +79,20 @@ export function createUpdateToasts(
       for (const [kind, burst] of bursts) remove(kind, burst)
     },
   }
+}
+
+function unannounced(
+  incoming: KilnNotification[],
+  unread: ReadonlyMap<string, KilnNotification>,
+  burst: Burst | undefined
+) {
+  const ids = new Set(incoming.map((row) => row.id))
+  const existing = new Set<string>()
+  for (const row of unread.values()) {
+    if (row.content.kind === incoming[0]?.content.kind && !ids.has(row.id))
+      existing.add(notificationGroupKey(row))
+  }
+  for (const row of burst?.rows ?? [])
+    existing.delete(notificationGroupKey(row))
+  return incoming.filter((row) => !existing.has(notificationGroupKey(row)))
 }

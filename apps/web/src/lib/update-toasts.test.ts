@@ -79,20 +79,39 @@ it("folds arrivals across refreshes, removes settled offers and forgets dismisse
     },
     (id) => visible.delete(id)
   )
-  toasts.refresh([brick("a"), brick("b")], new Set(["a", "b"]))
-  toasts.refresh([brick("c")], new Set(["b", "c"]))
+  function refresh(
+    added: KilnNotification[],
+    previous: KilnNotification[] = []
+  ) {
+    const inbox = [...added, ...previous]
+    toasts.refresh(added, new Map(inbox.map((row) => [row.id, row])))
+  }
+  const a = brick("a", "origin"),
+    b = brick("b", "origin"),
+    c = brick("c", "origin"),
+    d = brick("d", "origin")
+  refresh([a, b])
+  refresh([c], [b])
   vi.runAllTimers()
   expect([...visible.values()]).toEqual([["c", "b"]])
-  toasts.refresh([brick("d")], new Set(["c", "d"]))
+  refresh([d], [c])
   expect([...visible.values()]).toEqual([["d", "c"]])
   expect(acknowledged).toEqual(["c", "b", "d"])
   close()
-  toasts.refresh([brick("e")], new Set(["c", "d", "e"]))
+  const later = brick("e", "origin")
+  refresh([later], [c, d])
   vi.runAllTimers()
-  expect([...visible.values()]).toEqual([["e"]])
-  toasts.refresh([], new Set())
   expect(visible.size).toBe(0)
-  toasts.refresh([brick("f")], new Set(["f"]))
+  refresh([brick("f", "next")], [later])
+  vi.runAllTimers()
+  expect([...visible.values()]).toEqual([["f"]])
+  refresh([])
+  expect(visible.size).toBe(0)
+  refresh([brick("g", "origin")])
+  vi.runAllTimers()
+  expect([...visible.values()]).toEqual([["g"]])
+  refresh([])
+  refresh([brick("h", "origin")])
   toasts.dispose()
   vi.runAllTimers()
   expect(visible.size).toBe(0)

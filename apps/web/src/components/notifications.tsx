@@ -352,11 +352,12 @@ function useArrivingNotificationToasts(queryClient: QueryClient) {
         seen = new Set(inbox.map((notification) => notification.id))
         return
       }
-      const unread = new Set<string>()
+      const unread = new Map<string, KilnNotification>()
       const arrived: Array<KilnNotification> = []
       const offers: KilnNotification[] = []
       for (const notification of inbox) {
-        if (notification.readAt === null) unread.add(notification.id)
+        if (notification.readAt === null)
+          unread.set(notification.id, notification)
         if (seen.has(notification.id)) continue
         seen.add(notification.id)
         if (notification.readAt !== null) continue
