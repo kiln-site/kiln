@@ -1,4 +1,4 @@
-import { Variable, UserRound } from "lucide-react"
+import { BrickWall, GitBranch, Rocket, Variable, UserRound } from "lucide-react"
 import { showToast } from "@workspace/ui/components/sonner"
 import { IdentityName } from "@/components/identity-name"
 import { InstanceCard } from "@/components/instance-card"
@@ -9,6 +9,8 @@ import {
   RelayKindIcon,
 } from "@/components/instance-kind-icon"
 import type { AnyPickerItem } from "@/lib/instance-picker-filters"
+import { HearthMark } from "@/components/hearth-mark"
+import { contextLabels, type ContextKey } from "@/lib/environment-suggestions"
 import { fieldLabels, type ValueSource } from "@/lib/shared-values"
 import { getValueLibrary } from "@/server/shared-values"
 
@@ -63,13 +65,36 @@ function sourceMeta(source: ValueSource) {
 
 // The environment shows the field alongside its owner. Leave the full
 // ID, status and other metadata in the source picker.
+const appearance = {
+  className: "gap-2 text-left",
+  iconClassName: "size-4 border-0 bg-transparent",
+  nameClassName: "type-control-sm font-medium",
+}
+
+const contextIcons = {
+  self: AppKindIcon,
+  relay: RelayKindIcon,
+  group: GroupKindIcon,
+  account: UserRound,
+  git: GitBranch,
+  deploy: Rocket,
+  kiln: HearthMark,
+  brick: BrickWall,
+} satisfies Record<ContextKey, React.ComponentType<{ className: string }>>
+
+export function InlineContext({ context }: { context: ContextKey }) {
+  const Icon = contextIcons[context]
+  return (
+    <IdentityName
+      {...appearance}
+      name={contextLabels[context]}
+      icon={<Icon className="size-4" />}
+    />
+  )
+}
+
 export function InlineSource({ source }: { source: ValueSource }) {
   const identity = sourceIdentity(source)
-  const appearance = {
-    className: "gap-2 text-left",
-    iconClassName: "size-4 border-0 bg-transparent",
-    nameClassName: "type-control-sm font-medium",
-  }
   if (identity.kind === "variable")
     return (
       <IdentityName

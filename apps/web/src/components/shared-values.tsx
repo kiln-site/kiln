@@ -26,6 +26,8 @@ import {
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Switch } from "@workspace/ui/components/switch"
+import { completionValue, type ContextKey } from "@/lib/environment-suggestions"
+import { WorkspaceCopyValueButton } from "@/components/workspace-header"
 import { VariableValue } from "@/components/variable-value"
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
@@ -46,11 +48,13 @@ import {
   sharedValuesKey,
   SourceCard,
   InlineSource,
+  InlineContext,
   sourceItem,
   type Library,
 } from "@/components/value-source"
 import {
   fieldLabels,
+  sourceField,
   variableName,
   type ValueReference,
   type ValueSource,
@@ -536,11 +540,28 @@ function SourceFields({
 
 type DeploymentVariable = Library["links"][number]
 
+type ContextReference = { key: ContextKey; field: string }
+
+function contextFieldLabel({ field }: ContextReference) {
+  switch (field) {
+    case "id":
+      return "ID"
+    case "url":
+    case "domain":
+      return fieldLabels[field]
+    case "installation-id":
+      return "Installation ID"
+    default:
+      return field.charAt(0).toUpperCase() + field.slice(1)
+  }
+}
+
 export const DeploymentSource = React.memo(function DeploymentSource({
   target,
   name,
   link,
   source,
+  context,
   loading,
   edit,
   remove,
@@ -551,17 +572,34 @@ export const DeploymentSource = React.memo(function DeploymentSource({
   remove: () => void
   canManage: boolean
   name: string
+  context: ContextReference | undefined
   link: DeploymentVariable | undefined
   source: ValueSource | undefined
   loading: boolean
 }) {
   const [open, setOpen] = React.useState(false)
   const editing = React.useRef(false)
-  const field = source?.scope
-    ? source.label === name
-      ? null
-      : source.label
-    : link && fieldLabels[link.field]
+  const field = context
+    ? contextFieldLabel(context)
+    : source?.scope
+      ? source.label === name
+        ? null
+        : source.label
+      : link && fieldLabels[link.field]
+  const onEdit = canManage
+    ? () => {
+        editing.current = true
+        setOpen(false)
+        edit()
+      }
+    : undefined
+  const onRemove =
+    canManage && !(name === link?.name && source?.scope?.kind === "app")
+      ? () => {
+          setOpen(false)
+          remove()
+        }
+      : undefined
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
       <DrawerPopoverTrigger asChild>
@@ -569,12 +607,16 @@ export const DeploymentSource = React.memo(function DeploymentSource({
           type="button"
           variant="ghost"
           className="h-8 min-w-0 flex-1 justify-start gap-1.5 px-2 text-left"
-          disabled={!link}
+          disabled={!link && !context}
           aria-label={"Source for " + name}
         >
-          {source ? (
+          {source || context ? (
             <>
-              <InlineSource source={source} />
+              {source ? (
+                <InlineSource source={source} />
+              ) : context ? (
+                <InlineContext context={context.key} />
+              ) : null}
               {field ? (
                 <>
                   <ChevronRight className="size-3 text-muted-foreground/70" />
@@ -609,28 +651,21 @@ export const DeploymentSource = React.memo(function DeploymentSource({
         className="z-[70] w-80 overflow-hidden p-0"
         align="start"
       >
-        {link && open ? (
+        {context && open ? (
+          <>
+            <ContextDetails
+              key={context.key + "." + context.field}
+              context={context}
+              source={source}
+            />
+            <SourceActions edit={onEdit} remove={onRemove} />
+          </>
+        ) : link && open ? (
           <DeploymentSourceDetails
             key={link.sourceId + link.field}
             editable={canManage && name === link.name}
-            edit={
-              canManage
-                ? () => {
-                    editing.current = true
-                    setOpen(false)
-                    edit()
-                  }
-                : undefined
-            }
-            remove={
-              canManage &&
-              !(name === link.name && source?.scope?.kind === "app")
-                ? () => {
-                    setOpen(false)
-                    remove()
-                  }
-                : undefined
-            }
+            edit={onEdit}
+            remove={onRemove}
             target={target}
             link={link}
             source={source}
@@ -640,6 +675,38 @@ export const DeploymentSource = React.memo(function DeploymentSource({
     </DrawerPopover>
   )
 })
+
+function ContextDetails({
+  context,
+  source,
+}: {
+  context: ContextReference
+  source: ValueSource | undefined
+}) {
+  // Only preview fields already readable through the catalog. A future
+  // deployment's commit, timestamp, etc. have no current value to freeze.
+  const field = source && sourceField(source, context.field)
+  return (
+    <>
+      {source && field ? (
+        <div className="flex h-12 min-w-0 items-center gap-1 px-3">
+          <VariableValue
+            label="Value"
+            hideLabel
+            reference={{ id: source.id, field }}
+          />
+        </div>
+      ) : null}
+      <div className="type-meta flex h-11 items-center justify-between gap-2 border-t px-3 text-muted-foreground first:border-t-0">
+        <WorkspaceCopyValueButton
+          label="reference"
+          value={completionValue(context.key + "." + context.field)}
+        />
+        <span className="shrink-0">On deploy</span>
+      </div>
+    </>
+  )
+}
 
 function DeploymentSourceDetails({
   target,
@@ -707,32 +774,40 @@ function DeploymentSourceDetails({
           />
         </label>
       ) : null}
-      {edit || remove ? (
-        <div className="flex h-11 items-center gap-1 border-t px-2">
-          {edit ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={mode.isPending}
-              onClick={edit}
-            >
-              <Pencil />
-              Edit
-            </Button>
-          ) : null}
-          {remove ? (
-            <Button
-              className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
-              size="sm"
-              variant="ghost"
-              disabled={mode.isPending}
-              onClick={remove}
-            >
-              <Trash2 />
-              Remove
-            </Button>
-          ) : null}
-        </div>
+      <SourceActions edit={edit} remove={remove} pending={mode.isPending} />
+    </div>
+  )
+}
+
+function SourceActions({
+  edit,
+  remove,
+  pending = false,
+}: {
+  edit: (() => void) | undefined
+  remove: (() => void) | undefined
+  pending?: boolean
+}) {
+  if (!edit && !remove) return null
+  return (
+    <div className="flex h-11 items-center gap-1 border-t px-2">
+      {edit ? (
+        <Button size="sm" variant="ghost" disabled={pending} onClick={edit}>
+          <Pencil />
+          Edit
+        </Button>
+      ) : null}
+      {remove ? (
+        <Button
+          className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
+          size="sm"
+          variant="ghost"
+          disabled={pending}
+          onClick={remove}
+        >
+          <Trash2 />
+          Remove
+        </Button>
       ) : null}
     </div>
   )
