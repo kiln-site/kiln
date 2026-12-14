@@ -1,4 +1,4 @@
 interface:
   display_name: "Kiln CLI"
-  short_description: "Manage Kiln and Hearth servers"
-  default_prompt: "Use $kiln-cli to inspect and manage my Kiln or self-hosted Hearth servers."
+  short_description: "Deploy apps and manage self-hosted Kiln workloads"
+  default_prompt: "Use $kiln-cli to check my project and explain how to deploy it to Kiln."
