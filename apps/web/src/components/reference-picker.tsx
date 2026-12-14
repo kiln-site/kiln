@@ -29,7 +29,11 @@ export function ReferencePicker({
   const { alias, field, name } = request
   const variable = alias === "var"
   const matches = variable
-    ? sources.filter((s) => availableVariable(s, target.id) && s.label === name)
+    ? sources.filter(
+        (s) =>
+          availableVariable(s, target.id, data?.personalAppIds) &&
+          s.label === name
+      )
     : aliasCandidates(sources, target, alias, field, pinned)
   const matchingIds = new Set(matches.map((s) => s.id))
   const rest = variable

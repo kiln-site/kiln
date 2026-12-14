@@ -290,8 +290,8 @@ export const requireSource = (
   if (
     !source ||
     (relayId !== undefined &&
-      (source.kind === "personal" ||
-        (source.scope?.kind === "app" && source.scope.id !== appId)))
+      source.scope?.kind === "app" &&
+      source.scope.id !== appId)
   )
     return Effect.fail(denied())
   if (relayId && source.kind === "database" && source.relayId !== relayId)
@@ -322,7 +322,8 @@ export const deploymentOwner = Effect.fn("SharedValues.owner")(function* (
   return person
 })
 
-// A manager may see more than the person who will run the deployment.
+// Both catalogs must contain the same source ID. A Personal source only
+// appears in its owner's catalog, so only that owner's Apps can use it.
 export const requireOwnerAccess = Effect.fn("SharedValues.ownerAccess")(
   function* (
     editor: Catalog,

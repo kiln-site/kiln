@@ -119,8 +119,9 @@ and `--shared-variable NETWORK_NAME=<variable-id>` to supply these choices.
 Repeat the flags for additional fields.
 
 `var.NETWORK_NAME` requests an input you assign to the App. Choose its
-source in **Environment variables** during setup. A later commit can use
-an input already granted to that App. If it requests a new input, add it
+Personal, group or Relay source in **Environment variables** during setup.
+Even if a Personal variable has the same name, you must select it for
+this App. A later commit can reuse a granted input. Add any new input
 in **Environment → Variables** before deployment. A missing input stops
 deployment. A reference takes the entire value and is expanded once.
 The mapping form accepts the same placeholders in quoted strings.

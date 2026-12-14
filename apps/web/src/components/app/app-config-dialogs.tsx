@@ -362,7 +362,8 @@ export function AppCodeDialog({
         ? environmentSuggestions(
             { id: app.id, relayId: app.relayId },
             values?.sources ?? [],
-            values?.links ?? []
+            values?.links ?? [],
+            values?.personalAppIds
           )
         : undefined,
     [environmentLinks, canManage, app.id, app.relayId, values]
@@ -405,7 +406,9 @@ export function AppCodeDialog({
         missing &&
         (missing.alias !== "var" ||
           values?.sources.some(
-            (s) => availableVariable(s, app.id) && s.label === missing.name
+            (s) =>
+              availableVariable(s, app.id, values.personalAppIds) &&
+              s.label === missing.name
           ))
       ) {
         resolve({ field: missing, next, approved })

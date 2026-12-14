@@ -12,6 +12,7 @@ import {
   type DeploymentContext,
 } from "@/server/reference-context.server"
 import { Clock, Effect } from "effect"
+import type { RowDataPacket } from "mysql2/promise"
 
 import type { z } from "zod"
 import { Database } from "@/effect/database"
@@ -53,9 +54,21 @@ export const valueLibrary = Effect.fn("SharedValues.library")(function* (
  LEFT JOIN ${databaseTable("database")} d ON d.database_id=l.source_id
  ORDER BY l.name`
   )
+  // Use the current owner for the picker, even when the viewer can
+  // manage other people's Apps. Saving still checks both catalogs.
+  const personalApps = sources.some((s) => s.kind === "personal")
+    ? yield* db.queryRows<RowDataPacket & { app_id: string }>(
+        "personal_variable_apps",
+        `SELECT app_id FROM ${databaseTable("app")} WHERE owner_id=?`,
+        [user.id]
+      )
+    : []
   return {
     sources,
     scopes,
+    personalAppIds: personalApps
+      .map((row) => row.app_id)
+      .filter((id) => apps.has(id)),
     links: links.flatMap((l) => {
       const appName = apps.get(l.app_id)
       return appName === undefined

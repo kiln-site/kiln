@@ -51,7 +51,6 @@ export function sourceIdentity(s: ValueSource): AnyPickerItem["identity"] {
   return { kind: "variable", id: s.id }
 }
 function sourceMeta(source: ValueSource) {
-  if (source.kind === "personal") return "Personal · Paste only"
   if (saved(source)) return source.context
   return source.kind === "node"
     ? source.id
@@ -99,6 +98,7 @@ export function InlineSource({ source }: { source: ValueSource }) {
     return (
       <IdentityName
         {...appearance}
+        className={appearance.className + " max-w-[42%] shrink-0"}
         name={source.context}
         icon={<Variable className="size-4" />}
       />
@@ -172,7 +172,7 @@ export function ScopeCard({ scope }: { scope: Scope }) {
       metaClassName="font-sans"
       meta={
         scope.kind === "personal"
-          ? "Only you · Paste only"
+          ? "Only you and Apps you choose"
           : (scope.kind === "relay"
               ? "Relay"
               : scope.kind === "app"

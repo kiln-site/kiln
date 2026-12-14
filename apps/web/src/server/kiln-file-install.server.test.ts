@@ -518,6 +518,7 @@ mounts:
     template: true
     content: "network={{ env.NETWORK }}"
 environment: |
+  TOKEN={{ var.TOKEN }}
   NETWORK={{ var.NETWORK }}
   PLUGIN_NETWORK={{ var.NETWORK }}
 `
@@ -531,9 +532,19 @@ environment: |
             },
             { user }
           )
+          const { id: tokenId } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              name: "TOKEN",
+              value: "personal-token",
+              scope: { kind: "personal", id: user.id },
+            },
+            { user }
+          )
           const missing = yield* create()
           assert.isNull(missing.created)
-          assert.include(missing.refused ?? "", "NETWORK")
+          assert.include(missing.refused ?? "", "TOKEN")
           assert.isEmpty(yield* apps)
           const { id } = yield* Effect.promise(() =>
             createAppFromKilnFile(
@@ -545,7 +556,10 @@ environment: |
                 name: "Stats",
                 relayId,
                 repository: "octo/site",
-                variables: [{ name: "NETWORK", sourceId }],
+                variables: [
+                  { name: "NETWORK", sourceId },
+                  { name: "TOKEN", sourceId: tokenId },
+                ],
               }
             )
           )
@@ -553,7 +567,12 @@ environment: |
           assert.isNotNull(saved)
           if (!saved) return
           assert.notInclude(JSON.stringify(saved.config), "pinewood")
+          assert.notInclude(JSON.stringify(saved.config), "personal-token")
           const sent = yield* deploymentValues(relayId, id, saved.config)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("TOKEN"),
+            "personal-token"
+          )
           assert.deepStrictEqual(sent.mounts[0]?.source, {
             type: "file",
             content: "network=pinewood",

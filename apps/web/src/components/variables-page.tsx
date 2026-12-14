@@ -233,7 +233,7 @@ function ScopeName({ scope }: { scope: Scope }) {
         className="px-3"
         icon={<UserRound className="size-4" />}
         name={label}
-        meta="Only you · Paste only"
+        meta="Only you and Apps you choose"
       />
     )
   if (kind === "group")
@@ -518,7 +518,7 @@ export function ChangeVariable({
                 {scope?.kind === "app"
                   ? "Set on every deploy of this App."
                   : scope?.kind === "personal"
-                    ? "Only you can copy or paste this variable."
+                    ? "Paste it anywhere or grant it to Apps you own."
                     : "Use in files or App environments."}
               </p>
             </>
