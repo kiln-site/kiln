@@ -20,10 +20,15 @@ export function safeOrigin(value: string | undefined): string | null {
   return `${url.protocol}//${url.host}`
 }
 
+export type InstallFlag = "--cli" | "--skill"
+
 /** Build the command from an origin checked by safeOrigin. */
-export function installCommand(installSiteUrl: string, cli = false): string {
+export function installCommand(
+  installSiteUrl: string,
+  flag?: InstallFlag
+): string {
   // An IPv6 address's brackets would be a glob to some shells, so quote it.
   const url = `${installSiteUrl}/install`
   const quoted = url.includes("[") ? `'${url}'` : url
-  return `curl -fsSL ${quoted} | sh${cli ? " -s -- --cli" : ""}`
+  return `curl -fsSL ${quoted} | sh${flag ? ` -s -- ${flag}` : ""}`
 }

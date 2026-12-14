@@ -9,7 +9,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
-import { installCommand } from "~/lib/site-origin"
+import { installCommand, type InstallFlag } from "~/lib/site-origin"
 import { useSiteConfig } from "~/lib/use-site-config"
 
 declare global {
@@ -23,14 +23,18 @@ declare global {
 function trackCopy(command: string) {
   window.umami?.track("Copy install command", {
     page: window.location.pathname,
-    command: command.includes("--cli") ? "cli" : "install",
+    command: command.endsWith("--skill")
+      ? "skill"
+      : command.endsWith("--cli")
+        ? "cli"
+        : "install",
   })
 }
 
-/** The command that installs Kiln, or just its CLI, from this site's `/install`. */
-export function useInstallCommand(options: { cli?: boolean } = {}): string {
+/** Install Kiln, its CLI or the agent skill from this site's `/install`. */
+export function useInstallCommand(flag?: InstallFlag): string {
   const { installSiteUrl } = useSiteConfig()
-  return installCommand(installSiteUrl, options.cli)
+  return installCommand(installSiteUrl, flag)
 }
 
 /** A shell prompt line with the command and a button that copies it. */
@@ -62,37 +66,35 @@ export function InstallCommand({
         {command}
       </code>
       <TooltipProvider delayDuration={250}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-label={copied ? "Command copied" : "Copy command"}
-            className={cn(
-              "grid size-8 shrink-0 place-items-center border border-border bg-background/60 transition-colors",
-              copied
-                ? "text-emerald-400"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-            onClick={() => {
-              void navigator.clipboard
-                ?.writeText(command)
-                .then(() => {
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              aria-label={copied ? "Command copied" : "Copy command"}
+              className={cn(
+                "grid size-8 shrink-0 place-items-center border border-border bg-background/60 transition-colors",
+                copied
+                  ? "text-emerald-400"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+              onClick={() => {
+                void navigator.clipboard?.writeText(command).then(() => {
                   setCopied(true)
                   trackCopy(command)
                 })
-            }}
-          >
-            {copied ? (
-              <Check className="size-3.5" />
-            ) : (
-              <Copy className="size-3.5" />
-            )}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="top" sideOffset={6}>
-          {copied ? "Copied" : "Copy command"}
-        </TooltipContent>
-      </Tooltip>
+              }}
+            >
+              {copied ? (
+                <Check className="size-3.5" />
+              ) : (
+                <Copy className="size-3.5" />
+              )}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={6}>
+            {copied ? "Copied" : "Copy command"}
+          </TooltipContent>
+        </Tooltip>
       </TooltipProvider>
     </div>
   )

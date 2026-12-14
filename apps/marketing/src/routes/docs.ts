@@ -12,14 +12,19 @@ Self-host Kiln on Linux
   ${installCommand(site)}
 
 Install just the CLI on Linux or macOS
-  ${installCommand(site, true)}
+  ${installCommand(site, "--cli")}
 
 Or use npm with Node.js 20+
   npm install --global kiln-cli
 
+Install the coding agent skill in this project on Linux or macOS
+  ${installCommand(site, "--skill")}
+  Add --cli to install both or --global for a user-wide skill.
+
 Run kiln about for the installed version, documentation and source.
 
 kiln skill show apps         Read the App deployment guide offline
+kiln skill show hearth       Find panel features and setup steps
 kiln skill install           Install the agent skill in this project
 kiln skill install --global  Install it for your user account
 
