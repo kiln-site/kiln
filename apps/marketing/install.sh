@@ -2151,6 +2151,7 @@ install_cli() {
     say "  $arrow ${bold}kiln login https://kiln.example.com$reset"
   fi
   say ""
+  say "  Run kiln about for help or kiln skill install in your project for coding agents."
   say "  ${dim}Update it later with kiln update. Install log: $log_file$reset"
   say ""
 }

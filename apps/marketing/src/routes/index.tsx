@@ -21,10 +21,7 @@ import { socialLinks } from "@/lib/social-links"
 
 import { CyclingWord } from "~/components/cycling-word"
 import { ComingSoon } from "~/components/coming-soon"
-import {
-  InstallCommand,
-  useInstallCommand,
-} from "~/components/install-command"
+import { InstallCommand, useInstallCommand } from "~/components/install-command"
 import { ClientDemo } from "~/components/demos/client-demo"
 import { BrandSvg } from "~/components/brand-svg"
 import { KindsSection } from "~/components/kinds-section"
@@ -419,8 +416,10 @@ function SelfHost() {
             title="On your computer, for the kiln command"
             command={cliCommand}
           >
-            Then sign in with <code className="font-mono">kiln login</code> and
-            your Kiln’s address. Linux and macOS.
+            On Linux or macOS, sign in with{" "}
+            <code className="font-mono">kiln login</code> and your Kiln’s
+            address. Run <code className="font-mono">kiln skill install</code>{" "}
+            in your project to give coding agents the CLI guide.
           </InstallStep>
         </div>
       </div>

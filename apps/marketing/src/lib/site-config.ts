@@ -18,7 +18,7 @@ export interface SiteConfig {
 export const getSiteConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<SiteConfig> => ({
     analytics: analyticsConfig(),
-    docsUrl: baseUrl(process.env.KILN_DOCS_URL, "https://docs.kiln.site"),
+    docsUrl: baseUrl(process.env.KILN_DOCS_URL, "/docs"),
     hearthUrl: baseUrl(process.env.KILN_HEARTH_URL, "https://panel.kiln.site"),
     installSiteUrl: await installSiteUrl(),
     siteUrl: siteUrl(),
@@ -32,7 +32,7 @@ export function siteUrl(): string {
 
 // It goes into a shell command people copy, so the configured address and
 // the request's pass the same check: only a plain name or address is used.
-async function installSiteUrl(): Promise<string> {
+export async function installSiteUrl(): Promise<string> {
   const configured = safeOrigin(process.env.KILN_SITE_URL)
   if (configured) return configured
   const { getRequestUrl } = await import("@tanstack/react-start/server")

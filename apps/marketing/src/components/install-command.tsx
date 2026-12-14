@@ -9,6 +9,7 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { installCommand } from "~/lib/site-origin"
 import { useSiteConfig } from "~/lib/use-site-config"
 
 declare global {
@@ -29,10 +30,7 @@ function trackCopy(command: string) {
 /** The command that installs Kiln, or just its CLI, from this site's `/install`. */
 export function useInstallCommand(options: { cli?: boolean } = {}): string {
   const { installSiteUrl } = useSiteConfig()
-  // An IPv6 address's brackets would be a glob to some shells, so quote it.
-  const url = `${installSiteUrl}/install`
-  const quoted = url.includes("[") ? `'${url}'` : url
-  return `curl -fsSL ${quoted} | sh${options.cli ? " -s -- --cli" : ""}`
+  return installCommand(installSiteUrl, options.cli)
 }
 
 /** A shell prompt line with the command and a button that copies it. */

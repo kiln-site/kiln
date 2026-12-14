@@ -19,3 +19,11 @@ export function safeOrigin(value: string | undefined): string | null {
   if (!/^\d*$/u.test(url.port)) return null
   return `${url.protocol}//${url.host}`
 }
+
+/** Build the command from an origin checked by safeOrigin. */
+export function installCommand(installSiteUrl: string, cli = false): string {
+  // An IPv6 address's brackets would be a glob to some shells, so quote it.
+  const url = `${installSiteUrl}/install`
+  const quoted = url.includes("[") ? `'${url}'` : url
+  return `curl -fsSL ${quoted} | sh${cli ? " -s -- --cli" : ""}`
+}

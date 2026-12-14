@@ -276,11 +276,12 @@ pnpm --filter marketing dev
 ```
 
 It serves `http://localhost:3100`. `KILN_HEARTH_URL` (default
-`https://panel.kiln.site`) is where Log in, Sign up, and plan buttons point, and
-`KILN_DOCS_URL` (default `https://docs.kiln.site`) is where docs links point,
-and `KILN_SITE_URL` (default `https://kiln.site`) is the site's own address for
-canonical links and link previews. All three are read when the site serves a
-request, not at build time. `robots.txt`, `sitemap.xml`, and `llms.txt` in
+`https://panel.kiln.site`) is where Log in, Sign up, and plan buttons point.
+Docs links go to `/docs` on this site, a plain-text CLI and agent skill guide
+readable with `curl -fsS https://kiln.site/docs`. Set `KILN_DOCS_URL` to an
+absolute URL to point the links elsewhere. `KILN_SITE_URL` (default
+`https://kiln.site`) is the site's own address for canonical links and link
+previews. All three are read at request time. `robots.txt`, `sitemap.xml`, and `llms.txt` in
 `apps/marketing/public` name `https://kiln.site` directly.
 
 Optional Umami tracking uses two runtime environment variables on the marketing
