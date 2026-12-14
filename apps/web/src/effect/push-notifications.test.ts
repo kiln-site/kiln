@@ -97,6 +97,46 @@ const subscriptionEndpoints = Effect.map(
 describeMysql("push notifications", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "announces a release once across sweeps until the last unread member settles",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* TestClock.setTime(1_000_000)
+          yield* insertMember("alice")
+          yield* insertSession("session", "alice", 10_000_000)
+          yield* savePushSubscriptionEffect(
+            "alice",
+            "session",
+            subscription("alice")
+          )
+          const push = fakePushService()
+          const sweep = (id: string, digest: string) =>
+            Effect.gen(function* () {
+              yield* notifyUsersEffect(["alice"], id, {
+                kind: "instance.image-update",
+                image: "mysql:8",
+                digest,
+                resource: { id, type: "database", name: id, relayId: "relay" },
+              })
+              yield* TestClock.adjust("5 minutes")
+              yield* pushPendingNotificationsEffect().pipe(
+                Effect.provide(push.layer)
+              )
+            })
+          yield* sweep("one", "v1")
+          yield* sweep("two", "v1")
+          assert.strictEqual(push.sent.length, 1)
+          const rows = yield* listNotificationsEffect("alice")
+          assert.strictEqual(rows.length, 2)
+          yield* sweep("three", "v2")
+          assert.strictEqual(push.sent.length, 2)
+          for (const row of rows)
+            yield* dismissNotificationEffect("alice", row.id)
+          yield* sweep("four", "v1")
+          assert.strictEqual(push.sent.length, 3)
+        })
+    )
+    it.effect(
       "coalesces due updates per user while preserving individual reads and dismissals",
       () =>
         Effect.gen(function* () {

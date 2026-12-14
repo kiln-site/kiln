@@ -110,7 +110,9 @@ notifications stay unread. A single offer keeps its individual destination.
 
 Hearth gives due image and Brick pushes an extra 1.5 seconds to collect
 other offers. It sends one summary per recipient and kind in each delivery
-batch, after excluding read, cleared and acknowledged rows. A summary opens
+batch, after excluding read, cleared and acknowledged rows. Offers that join
+a release with an unread, previously pushed or acknowledged member stay in
+the inbox without another push. A summary opens
 the same review view as a toast. Its device tag is scoped to the account and
 kind, so a subsequent summary replaces it. Individual pushes still open
 their own notification. The next push can close a summary once all recent

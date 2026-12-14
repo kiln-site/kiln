@@ -22,6 +22,7 @@ import {
 import { accountPolicyFromRow, isEligibleAccount } from "@/lib/account-policy"
 import {
   isUpdate,
+  notificationGroupKey,
   updateSummary,
   updateReviewHref,
   updateKinds,
@@ -429,6 +430,14 @@ const pushBatchSize = 200
 const updateWindowMs = 1500
 const updatePlaceholders = updateKinds.map(() => "?").join(", ")
 
+function announcementKey(
+  user: string,
+  id: string,
+  content: NotificationContent
+) {
+  return JSON.stringify([user, notificationGroupKey({ id, content })])
+}
+
 // Reuse one tag per account and kind, including across claim batches. Never
 // put an account identifier or a list of hundreds of IDs on the lock screen.
 function updateTag(userId: string, kind: UpdateKind) {
@@ -532,7 +541,7 @@ export const pushPendingNotificationsEffect = Effect.fn("notifications.push")(
       `SELECT 1 FROM ${databaseTable("push_subscription")} LIMIT 1`
     )
     const vapid = anySubscriptions.length ? yield* vapidKeysEffect() : null
-    const claimed = yield* database.transaction(
+    const { claimed, previous } = yield* database.transaction(
       "notifications.push.claim",
       (tx) =>
         Effect.gen(function* () {
@@ -556,15 +565,57 @@ export const pushPendingNotificationsEffect = Effect.fn("notifications.push")(
             if (Number(row.push_due_at) + updateWindowMs <= now) ready.add(key)
             return ready.has(key)
           })
+          // A release can be discovered over several sweeps. Check for
+          // earlier unread members before stamping this batch as pushed.
+          // A tab acknowledgement also counts as an announcement.
+          const recipients = [
+            ...new Set(
+              rows
+                .filter((row) => updateKinds.some((kind) => kind === row.kind))
+                .map((row) => row.user_id)
+            ),
+          ]
+          const previous = recipients.length
+            ? yield* tx.queryRows<
+                RowDataPacket & {
+                  id: string
+                  user_id: string
+                  kind: string
+                  data: unknown
+                  announced_at: number | string
+                }
+              >(
+                `SELECT id, user_id, kind, data, IF(pushed_at IS NULL, seen_at, 0) AS announced_at
+                 FROM ${table}
+                WHERE user_id IN (${recipients.map(() => "?").join(", ")})
+                  AND kind IN (${updatePlaceholders})
+                  AND dismissed_at IS NULL AND read_at IS NULL AND push_pending IS NULL
+                  AND (pushed_at IS NOT NULL OR seen_at IS NOT NULL)`,
+                [...recipients, ...updateKinds]
+              )
+            : []
           if (rows.length)
             yield* tx.execute(
               `UPDATE ${table} SET push_pending = NULL, pushed_at = ?
                 WHERE id IN (${rows.map(() => "?").join(", ")})`,
               [now, ...rows.map((row) => row.id)]
             )
-          return rows
+          return { claimed: rows, previous }
         })
     )
+    // A previous push covers even a large sweep split across claims. A
+    // tab can only acknowledge offers that existed when it saw the toast.
+    // Leave any unacknowledged peers from that same check eligible.
+    const announced = new Map<string, number>()
+    for (const row of previous) {
+      const decoded = decodeNotificationContent(row.kind, row.data)
+      if (Option.isNone(decoded)) continue
+      const key = announcementKey(row.user_id, row.id, decoded.value)
+      announced.set(
+        key,
+        Math.min(announced.get(key) ?? Infinity, Number(row.announced_at))
+      )
+    }
     const groups = new Map<
       string,
       {
@@ -582,6 +633,12 @@ export const pushPendingNotificationsEffect = Effect.fn("notifications.push")(
       const decoded = decodeNotificationContent(row.kind, row.data)
       if (Option.isNone(decoded)) continue
       const content = decoded.value
+      if (
+        isUpdate(content) &&
+        (announced.get(announcementKey(row.user_id, row.id, content)) ??
+          Infinity) < Number(row.created_at)
+      )
+        continue
       const key = isUpdate(content)
         ? updateTag(row.user_id, content.kind)
         : row.id
