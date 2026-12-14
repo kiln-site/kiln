@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: database
 type: valkey
+alias: valkey
 metadata:
   id: valkey
   name: Valkey
-  revision: 2
+  revision: 3
   summary: An open source, Redis-compatible key-value store that keeps its data on disk.
   author: Kiln
   icon: ../icons/valkey.svg
@@ -31,4 +32,4 @@ deploy:
   ready:
     command: valkey-cli ping | grep -qE '^(PONG|NOAUTH)'
 database:
-  connection: "redis://{{ database.username }}:{{ database.password }}@{{ database.host }}:{{ database.port }}"
+  connection: "redis://{{ self.username }}:{{ self.password }}@{{ self.host }}:{{ self.port }}"

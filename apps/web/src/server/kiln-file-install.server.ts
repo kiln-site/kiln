@@ -1,5 +1,15 @@
-import { requireSource, valueCatalog } from "@/server/value-catalog.server"
-import { connectionField, connectionLinks } from "@/lib/shared-values"
+import {
+  grantReferences,
+  requireSource,
+  valueCatalog,
+} from "@/server/value-catalog.server"
+import {
+  connectionField,
+  connectionLinks,
+  requestedFields,
+  type RequestedField,
+  type InstalledLink,
+} from "@/lib/shared-values"
 import {
   appEnvironmentWith,
   appEnvironmentVariables,
@@ -60,6 +70,7 @@ import { createManualInstanceGroup } from "@/server/instance-group-change.server
 import {
   kilnConnectedEnvironmentEffect,
   kilnConnectedNames,
+  databaseFields,
   kilnDatabaseBricksEffect,
   kilnDatabaseCreateInput,
   kilnDatabaseNameEffect,
@@ -87,6 +98,7 @@ export interface KilnFilePreview {
   problem: string | null
   /** What it sets, when it can. */
   reads: {
+    alias?: string
     build: AppGitHubBuild
     buildPath: string
     command: boolean
@@ -99,6 +111,7 @@ export interface KilnFilePreview {
     }>
     environment: Array<string>
     requiredVariables: string[]
+    references: RequestedField[]
     healthcheck: boolean
     limits: boolean
     mounts: Array<{ path: string; what: string }>
@@ -125,6 +138,7 @@ function previewOf(
   bricks: Readonly<Record<string, KilnDatabaseBrick>>
 ): NonNullable<KilnFilePreview["reads"]> {
   return {
+    ...(file.alias && { alias: file.alias }),
     build: file.build.type,
     buildPath: file.build.path,
     command: file.command !== undefined,
@@ -134,6 +148,7 @@ function previewOf(
       key,
     })),
     environment: Object.keys(file.environment),
+    references: requestedFields(Object.entries(file.environment)),
     requiredVariables: requiredVariables(file),
     healthcheck: file.healthcheck !== undefined,
     limits: Object.keys(file.limits).length > 0,
@@ -226,6 +241,8 @@ export async function previewKilnFile(
 }
 
 export interface CreateKilnAppInput {
+  references?: ReadonlyArray<RequestedField & { sourceId: string }> | undefined
+  alias?: string | undefined
   /** Deploys every push to its branch unless false. */
   autoDeploy?: boolean
   /** The repository's default branch when left out. */
@@ -264,6 +281,8 @@ interface PreparedKilnDatabase {
 }
 
 interface PreparedKilnApp {
+  references: NonNullable<CreateKilnAppInput["references"]>
+  alias?: string | undefined
   variables: NonNullable<CreateKilnAppInput["variables"]>
   /** What its App gets for reaching each database, by its key. */
   connect: KilnFile["connect"]
@@ -393,13 +412,21 @@ const createKilnApp = operation<PreparedKilnApp>()({
           message: `An app named "${input.name}" already exists on ${relay.name}`,
         })
       }
-      if (input.variables.length) {
+      const grants: InstalledLink[] = []
+      if (input.variables.length || input.references.length) {
         await runAppEffect(
           "kilnFile.install.variables",
           Effect.gen(function* () {
             const catalog = yield* valueCatalog(person)
             const environment = appEnvironmentVariables(
               input.made.config.environment
+            )
+            grants.push(
+              ...(yield* grantReferences(
+                catalog,
+                input.relayId,
+                input.references
+              ))
             )
             const taken = new Set(
               input.made.held.environment.filter(
@@ -443,8 +470,10 @@ const createKilnApp = operation<PreparedKilnApp>()({
         connected
       )
       const made = await provisionConfiguredApp(caller, relay, {
+        alias: input.alias,
         installedLinks: [
           ...connectionLinks(input.connect, bound),
+          ...grants,
           ...input.variables.map((v) => ({ ...v, field: "value" as const })),
         ],
         databaseIds: Object.values(bound),
@@ -457,6 +486,7 @@ const createKilnApp = operation<PreparedKilnApp>()({
           kilnFile: {
             ...input.made.held,
             ...input.follows,
+            databaseFields: databaseFields(input.connect, bound),
             databases: bound,
             disconnect: {},
             // Until a deployment has set one: a route that couldn't be
@@ -580,6 +610,7 @@ async function kilnDatabasesFor(
     await runOperationPromise(
       createDatabase,
       kilnDatabaseCreateInput(database, {
+        alias: database.alias ?? key,
         brick: brick.source,
         id,
         name,
@@ -689,6 +720,27 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       key,
     })
   }
+  const references = requestedFields(Object.entries(file.environment)).map(
+    (request) => {
+      const match = data.references?.find(
+        (r) =>
+          r.name === request.name &&
+          r.alias === request.alias &&
+          r.field === request.field
+      )
+      if (!match)
+        throw new KilnFileError({
+          message:
+            path +
+            ": Choose a source for " +
+            request.alias +
+            "." +
+            request.field +
+            " before installing.",
+        })
+      return match
+    }
+  )
   const selected = new Set(data.variables?.map((v) => v.name))
   for (const name of requiredVariables(file))
     if (!selected.has(name))
@@ -712,6 +764,8 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   const created = await runOperationPromise(
     createKilnApp,
     {
+      references,
+      alias: data.alias ?? file.alias,
       variables: data.variables ?? [],
       connect: file.connect,
       databases,

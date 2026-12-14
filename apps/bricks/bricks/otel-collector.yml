@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: otel-collector
 metadata:
   id: otel-collector
   name: OpenTelemetry Collector
-  revision: 1
+  revision: 2
   summary: Receive bearer-authenticated OTLP over HTTP and forward logs, traces and metrics to private backends.
   author: Kiln
   icon: ../icons/opentelemetry.svg

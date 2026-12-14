@@ -1717,7 +1717,8 @@ const asSent = (plan: DeployPlan) =>
       config: yield* deploymentValues(
         plan.record.relayId,
         plan.record.appId,
-        app.config
+        app.config,
+        { ...plan.record, brick: app.brick }
       ).pipe(Effect.mapError(sendError("app_config"))),
     }
     if (plan.token === null || payload.github === undefined) return payload

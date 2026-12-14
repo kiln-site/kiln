@@ -1,3 +1,9 @@
+import {
+  instanceAliasSchema,
+  sourceReference,
+  isContext,
+  referenceField,
+} from "./instance-alias.js"
 import { z } from "zod"
 
 // What an App's settings are, and their rules, are the App's own. Used only
@@ -6,13 +12,11 @@ import { appServiceNameSchema } from "./app-keys.js"
 import {
   appEnvironmentAssignment,
   appVariableReference,
-  databaseReference,
 } from "./app-environment.js"
 import {
   brickConnectionTemplateNames,
   brickIdSchema,
   brickInputValuesSchema,
-  brickNamePattern,
   brickTemplateProblem,
   type BrickInputValue,
 } from "./brick-recipe.js"
@@ -85,16 +89,12 @@ const variableNameSchema = z
   )
 
 // What the file knows a database by, as a group its members.
-const databaseKeySchema = z
-  .string()
-  .regex(
-    brickNamePattern,
-    "Name a database in lowercase letters, digits and dashes"
-  )
+const databaseKeySchema = instanceAliasSchema
 
 // A database it makes: one of Kiln's database Bricks, by its ID, with that
 // Brick's answers, and the names inside it, each used when it is made.
 const databaseSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
   brick: brickIdSchema,
   databaseName: z.string().min(1).max(64).optional(),
   inputs: brickInputValuesSchema.optional(),
@@ -146,6 +146,7 @@ const mountSchema = z
 
 // Read whole and strict: a key Kiln doesn't know is a slip, said back.
 const fileSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
   $schema: z.string().optional(),
   format: z.literal(KILN_FILE_FORMAT, {
     error: `Say which format it is written in: ${KILN_FILE_FORMAT}`,
@@ -226,6 +227,7 @@ const routeBesideSchema = z.object({
  * login take inside it. Each is used when the database is made.
  */
 export interface KilnDatabase {
+  alias?: string
   /** The database Brick it is made from, by its ID in Kiln's catalog. */
   brick: string
   databaseName?: string
@@ -235,6 +237,7 @@ export interface KilnDatabase {
 
 /** A Kiln file, read: the settings it sets, each as its App keeps them. */
 export interface KilnFile {
+  alias?: string
   /** What it builds, and from where in its repository. */
   build: { path: string; type: "compose" | "dockerfile" }
   /** Its start command, when it sets one. */
@@ -406,9 +409,9 @@ export function readKilnFile(
       return { problem: `environment.${name}: A variable is one line` }
     }
     if (
-      /^\{\{\s*(?:var|database)\./u.test(line) &&
+      /^\{\{\s*[\w-]+\./u.test(line) &&
       !appVariableReference(line) &&
-      !databaseReference(line)
+      !sourceReference(line)
     )
       return { problem: "environment." + name + ": Invalid variable reference" }
     environment[name] = line
@@ -424,6 +427,7 @@ export function readKilnFile(
   for (const [key, database] of declared) {
     databases[key] = {
       brick: database.brick,
+      ...(database.alias && { alias: database.alias }),
       ...(database.databaseName === undefined
         ? {}
         : { databaseName: database.databaseName }),
@@ -460,12 +464,13 @@ export function readKilnFile(
   // A database placeholder is the same grant as a whole-field connect
   // entry. It can only refer to a database declared by this file.
   for (const [name, value] of Object.entries(environment)) {
-    const ref = databaseReference(value)
-    if (!ref) continue
-    if (
-      !Object.hasOwn(databases, ref.key) ||
-      !brickConnectionTemplateNames.some((f) => f === ref.field)
+    const ref = sourceReference(value)
+    if (!ref || isContext(ref.key) || !Object.hasOwn(databases, ref.key))
+      continue
+    const field = brickConnectionTemplateNames.find(
+      (f) => referenceField(f) === ref.field
     )
+    if (!field)
       return {
         problem:
           "environment." +
@@ -478,7 +483,7 @@ export function readKilnFile(
     const fields = Object.hasOwn(connect, ref.key)
       ? connect[ref.key]!
       : (connect[ref.key] = {})
-    fields[name] = "{{ " + ref.field + " }}"
+    fields[name] = "{{ " + field + " }}"
     delete environment[name]
   }
   if (given.size > KILN_FILE_MAX_VARIABLES) {
@@ -653,6 +658,7 @@ export function readKilnFile(
   }
   return {
     file: {
+      ...(read.data.alias && { alias: read.data.alias }),
       build,
       ...(read.data.command === undefined ? {} : { command: command.data }),
       connect,

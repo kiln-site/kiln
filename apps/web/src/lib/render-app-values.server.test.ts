@@ -48,3 +48,19 @@ it("resolves only approved App inputs in environment assignments and never expan
   expect(sent.environment).toContain("ALIAS={{ var.PRIVATE }}")
   expect(sent.environment).toContain("NETWORK={{ var.PRIVATE }}")
 })
+
+it("renders authorized fields once in both environments and template mounts", () => {
+  const request = { ...config, environment: "FIRST={{ primary-db.password }}" }
+  const refs = new Map([
+    ["primary-db.password", "{{ private.password }}"],
+    ["private.password", "secret"],
+  ])
+  expect(() => renderAppValues(request, new Map())).toThrow(
+    /primary-db.password/u
+  )
+  const sent = renderAppValues(request, new Map(), refs)
+  expect(sent.environment).toBe("FIRST={{ private.password }}")
+  expect(sent.mounts[0]?.source).toMatchObject({
+    content: "token={{ private.password }}",
+  })
+})

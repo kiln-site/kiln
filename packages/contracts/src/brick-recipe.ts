@@ -1,3 +1,5 @@
+import { appVariableReference } from "./app-environment.js"
+import { sourceReference, instanceAliasSchema } from "./instance-alias.js"
 import { Result } from "effect"
 import { z } from "zod"
 
@@ -410,6 +412,7 @@ export const brickMinecraftSchema = z.strictObject({
 const inputsSchema = z.array(brickInputSchema)
 
 const instanceShape = {
+  alias: instanceAliasSchema.optional(),
   type: z.string().regex(namePattern).optional(),
   deploy: brickDeploySchema.optional(),
   "game-server": brickGameServerSchema.optional(),
@@ -429,6 +432,7 @@ const connectSchema = z.record(
 )
 export const brickGroupMemberSchema = z.union([
   z.strictObject({
+    alias: instanceAliasSchema.optional(),
     brick: z.union([brickIdSchema, z.url().max(2_048)]),
     /** App references inherit their inputs from a sibling catalog recipe. */
     kind: z.literal("app").optional(),
@@ -447,7 +451,7 @@ export type BrickGroupMember = z.infer<typeof brickGroupMemberSchema>
 
 export const brickGroupSchema = z.strictObject({
   members: z
-    .record(nameSchema, brickGroupMemberSchema)
+    .record(instanceAliasSchema, brickGroupMemberSchema)
     .refine((members) => Object.keys(members).length >= 1, {
       message: "A group needs at least one member",
     })
@@ -479,12 +483,19 @@ export const memberInstanceName = (
 ): string => (alone ? owner : `${owner} ${key}`).slice(0, 120).trim()
 
 /** What Kiln supplies to a database Brick's templates. */
+// Saved v2 database recipes predate self.*. Only these recipes can use
+// the old spellings. An App can freely name an instance "database".
 const databaseTemplateNames = [
   "database.name",
   "database.username",
   "database.password",
   "database.host",
   "database.port",
+  "self.database",
+  "self.username",
+  "self.password",
+  "self.host",
+  "self.port",
 ] as const
 
 const brickTemplateNames = ["brick.id", "brick.name"] as const
@@ -799,7 +810,13 @@ function checkInstance(
   ])
   for (const field of brickDeployTemplateFields) {
     const deploy: Record<string, unknown> | undefined = recipe.deploy
-    checkTemplates(deploy?.[field], known, [...path, "deploy", field], issue)
+    if (kind === "app" && field === "env" && recipe.deploy?.env) {
+      for (const [name, value] of Object.entries(recipe.deploy.env)) {
+        if (!sourceReference(value) && !appVariableReference(value))
+          checkTemplates(value, known, [...path, "deploy", field, name], issue)
+      }
+    } else
+      checkTemplates(deploy?.[field], known, [...path, "deploy", field], issue)
   }
   checkTemplates(recipe.database, known, [...path, "database"], issue)
 }

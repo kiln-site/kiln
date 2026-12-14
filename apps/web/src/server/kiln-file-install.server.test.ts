@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
+import { instanceAliases } from "@/effect/instance-aliases"
 import { runOperation } from "@/operations/operation"
 import { changeVariable } from "@/server/value-catalog.server"
 import { deploymentValues } from "@/server/shared-values.server"
@@ -478,13 +479,16 @@ environment: |
 
           kilnFile =
             mainOnly.split("connect:")[0] +
-            "environment: |\n  DB_HOST={{ database.main.host }}\n  DB_PASS={{ database.main.password }}\n"
+            "alias: backend\nenvironment: |\n  DB_HOST={{ main.host }}\n  DB_PASS={{ main.password }}\n"
           const { created, refused } = yield* create()
           assert.isNull(refused)
           const appId = created?.id ?? ""
 
           const [database] = yield* databases
           const databaseId = database?.database_id ?? ""
+          const aliases = yield* instanceAliases()
+          assert.equal(aliases.get(appId), "backend")
+          assert.equal(aliases.get(databaseId), "main")
           // Named as its App is, since it is the only one made.
           assert.strictEqual(database?.name, "Shop")
           assert.deepStrictEqual(relay.jobs, [
@@ -663,6 +667,34 @@ const deployed = (appId: string, commit: string) =>
 
 describeMysql("Deploying a commit of a followed Kiln file", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "blocks a commit adding a credential to an existing database or picking another instance",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+          kilnFile =
+            mainOnly.split("connect:")[0] +
+            "environment: |\n  HOST={{ main.host }}\n"
+          const { created } = yield* create()
+          const appId = created?.id ?? ""
+          yield* saveSource(appId)
+          const approved = kilnFile
+          for (const line of [
+            "  PASS={{ main.password }}",
+            "  PASS={{ oakcraft.password }}",
+            'connect:\n  main:\n    PASS: "secret={{ password }}"',
+          ]) {
+            kilnFile = approved + line + "\n"
+            assert.include(yield* deployed(appId, "a"), "Environment")
+            const saved = yield* loadAppConfigEffect(relayId, appId)
+            assert.isFalse(
+              appEnvironmentVariables(saved?.config.environment ?? "").has(
+                "PASS"
+              )
+            )
+          }
+        })
+    )
     it.effect(
       "makes and connects a database a commit adds, and disconnects and keeps one it drops",
       () =>

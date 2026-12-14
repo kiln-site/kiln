@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: game-server
 type: minecraft
+alias: velocity
 metadata:
   id: velocity
   name: Velocity
-  revision: 1
+  revision: 2
   summary: Modern Minecraft proxy running on Kiln's standard Java Ember.
   author: Kiln
   icon: ../icons/velocity.svg

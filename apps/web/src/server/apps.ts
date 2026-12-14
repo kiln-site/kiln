@@ -1,3 +1,5 @@
+import { sourceSelections, variableName } from "@/lib/shared-values"
+import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
@@ -42,6 +44,12 @@ const appInputSchema = z.strictObject({
   relayId: relayIdSchema,
 })
 export const createAppInputSchema = z.strictObject({
+  references: sourceSelections.optional(),
+  sharedVariables: z
+    .array(z.strictObject({ name: variableName, sourceId: z.uuid() }))
+    .max(1024)
+    .optional(),
+  alias: instanceAliasSchema.optional(),
   // The App Brick it is installed from, and its answers.
   brick: brickSourceSchema,
   deploy: z.boolean().optional(),
@@ -51,6 +59,7 @@ export const createAppInputSchema = z.strictObject({
     .discriminatedUnion("kind", [
       z.strictObject({
         ...newDatabaseNamesShape,
+        alias: instanceAliasSchema.optional(),
         brick: brickSourceSchema,
         kind: z.literal("new"),
         variables: brickVariableValuesSchema.optional(),
@@ -122,26 +131,10 @@ export const getAppConfig = createServerFn({ method: "GET" })
     const links = saved.environmentHidden
       ? []
       : await runAppEffect("apps.config.links", appValueLinks(data.appId))
-    // A stand-alone recipe with one bound database can be exported under
-    // "main". Only its existing field grants participate. Reading a repository
-    // still requires an explicit databases.main declaration.
-    const keys = new Map(
-      Object.entries(saved.kilnFile?.databases ?? {}).map(([key, id]) => [
-        id,
-        key,
-      ])
-    )
-    if (!saved.kilnFile) {
-      const installed = new Set(
-        links.filter((l) => l.installed).map((l) => l.source_id)
-      )
-      const [only] = installed
-      if (installed.size === 1 && only) keys.set(only, "main")
-    }
-    // Separate assignments of one field may have different fixed values.
+    // One source field can have multiple separately frozen snapshots.
     const counts = new Map<string, number>()
     for (const l of links) {
-      const field = l.source_id + "." + l.field
+      const field = l.reference_alias + "." + l.field
       counts.set(field, (counts.get(field) ?? 0) + 1)
     }
     return {
@@ -150,9 +143,9 @@ export const getAppConfig = createServerFn({ method: "GET" })
         name: l.name,
         installed: Boolean(l.installed),
         field: l.field,
-        database:
-          l.installed && counts.get(l.source_id + "." + l.field) === 1
-            ? (keys.get(l.source_id) ?? null)
+        alias:
+          counts.get(l.reference_alias + "." + l.field) === 1
+            ? l.reference_alias
             : null,
       })),
     }

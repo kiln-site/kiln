@@ -46,13 +46,6 @@ export function appVariableReference(value: string | undefined) {
   return value?.match(/^\{\{\s*var\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/u)?.[1]
 }
 
-export function databaseReference(value: string) {
-  const match = /^\{\{\s*database\.([a-z][a-z0-9-]*)\.([a-z]+)\s*\}\}$/u.exec(
-    value
-  )
-  if (match?.[1] && match[2]) return { key: match[1], field: match[2] }
-}
-
 // Its line, quoted when reading it back bare would give another value.
 const written = (name: string, value: string) =>
   `${name}=${unquoted(value) === value ? value : `"${value}"`}`

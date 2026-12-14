@@ -2,6 +2,8 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Clock, Effect } from "effect"
 import {
   appEnvironmentVariables,
+  referenceField,
+  sourceReference,
   appVariableReference,
 } from "@workspace/contracts"
 import { Database, type DatabaseTransaction } from "@/effect/database"
@@ -12,6 +14,7 @@ import type { InstalledLink, ValueReference } from "@/lib/shared-values"
 export interface LinkMetadata extends RowDataPacket {
   app_id: string
   name: string
+  reference_alias: string | null
   source_id: string
   field: ValueReference["field"]
   installed: number
@@ -27,7 +30,7 @@ export const appValueLinks = Effect.fn("SharedValues.links")(function* (
   const db = yield* Database
   return yield* db.queryRows<LinkRow>(
     "value_links",
-    `SELECT app_id,name,source_id,field,installed,fixed_value FROM ${databaseTable("value_link")} WHERE app_id=?`,
+    `SELECT app_id,name,reference_alias,source_id,field,installed,fixed_value FROM ${databaseTable("value_link")} WHERE app_id=?`,
     [appId]
   )
 })
@@ -46,7 +49,7 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   const old = appEnvironmentVariables(before)
   const next = appEnvironmentVariables(after)
   const links = yield* tx.queryRows<LinkRow>(
-    `SELECT name,installed,field,source_id FROM ${table} WHERE app_id=? FOR UPDATE`,
+    `SELECT name,installed,field,reference_alias,source_id FROM ${table} WHERE app_id=? FOR UPDATE`,
     [appId]
   )
   const keep = new Set<string>()
@@ -54,7 +57,13 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
     if (!link.installed) {
       if (
         next.has(link.name) &&
-        appVariableReference(next.get(link.name)) !== link.name
+        appVariableReference(next.get(link.name)) !== link.name &&
+        !(
+          link.reference_alias &&
+          sourceReference(next.get(link.name))?.key === link.reference_alias &&
+          sourceReference(next.get(link.name))?.field ===
+            referenceField(link.field)
+        )
       )
         return yield* new StateConflictError({
           message: `Remove ${link.name} from Variables before setting it directly.`,
@@ -65,7 +74,8 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
       (item) =>
         item.name === link.name &&
         item.sourceId === link.source_id &&
-        item.field === link.field
+        item.field === link.field &&
+        (!item.alias || item.alias === link.reference_alias)
     )
     if (same) {
       keep.add(link.name)
@@ -87,14 +97,16 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   )
   if (add.length)
     yield* tx.execute(
-      `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at) VALUES ${add.map(() => "(?,?,?,?,?,?)").join(",")}`,
+      `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at,reference_alias) VALUES ${add.map(() => "(?,?,?,?,?,?,COALESCE(?,(SELECT alias FROM " + databaseTable("instance_alias") + " WHERE instance_id=?)))").join(",")}`,
       add.flatMap((l) => [
         appId,
         l.name,
         l.sourceId,
         l.field,
-        l.field === "value" ? 0 : 1,
+        l.manual || l.field === "value" ? 0 : 1,
         now,
+        l.alias ?? null,
+        l.sourceId,
       ])
     )
 })

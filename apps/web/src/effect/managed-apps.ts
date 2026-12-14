@@ -93,6 +93,9 @@ interface AppConfigRow extends AppRow {
  * keeps it.
  */
 export const appKilnFileSchema = z.strictObject({
+  // Permission to read a database field outlives individual environment
+  // names. A followed repository cannot add a new credential by itself.
+  databaseFields: z.record(databaseIdSchema, z.array(z.string())).optional(),
   /** Empty until a deployment has read it. */
   commit: z.string().max(64),
   /**
@@ -132,6 +135,7 @@ const APP_BRICK_PURPOSE = "kiln-app-brick"
  * owner's.
  */
 export const appBrickRecordSchema = z.strictObject({
+  id: z.string().optional(),
   /** Its answers, a secret Kiln made among them. A group's are the group's. */
   answers: z.record(z.string(), brickInputValueSchema).default({}),
   /**

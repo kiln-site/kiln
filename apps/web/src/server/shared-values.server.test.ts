@@ -19,7 +19,11 @@ import {
   deploymentValues,
   valueLibrary,
 } from "@/server/shared-values.server"
-import { changeVariable, revealValue } from "@/server/value-catalog.server"
+import {
+  changeAlias,
+  changeVariable,
+  revealValue,
+} from "@/server/value-catalog.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertUser, insertRelay, selectRows } from "@/test/seed"
 
@@ -54,6 +58,58 @@ const seed = Effect.gen(function* () {
 
 describeMysql("Shared values", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "pins a field through alias collisions, renames and deletion, without granting other fields",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const first = "666666666666",
+            second = "777777777777"
+          for (const id of [first, second]) {
+            yield* createAppRecordEffect({
+              appId: id,
+              relayId,
+              createdBy: alice.id,
+              name: "Proxy " + id,
+            })
+            yield* runOperation(
+              changeAlias,
+              { id, alias: "velocity" },
+              { user: alice }
+            )
+          }
+          const deploy = (field: string) =>
+            deploymentValues(relayId, appId, {
+              ...defaultAppConfig,
+              environment:
+                "COPY={{ velocity." +
+                field +
+                " }}\nME={{ self.id }}\nOWNER={{ account.id }}\nNODE={{ relay.id }}",
+            })
+          assert.isTrue(yield* Effect.isFailure(deploy("id")))
+          const grant = (id: string, name: string) =>
+            runOperation(
+              changeLink,
+              { appId, relayId, name, source: { id, field: "id" } },
+              { user: alice }
+            )
+          yield* grant(first, "PROXY")
+          assert.isTrue(yield* Effect.isFailure(grant(second, "OTHER")))
+          assert.isTrue(yield* Effect.isFailure(deploy("name")))
+          yield* runOperation(
+            changeAlias,
+            { id: first, alias: "new-name" },
+            { user: alice }
+          )
+          const env = appEnvironmentVariables((yield* deploy("id")).environment)
+          assert.equal(env.get("COPY"), first)
+          assert.equal(env.get("NODE"), relayId)
+          assert.equal(env.get("ME"), appId)
+          assert.equal(env.get("OWNER"), alice.id)
+          yield* deleteAppRecordEffect(relayId, first)
+          assert.isTrue(yield* Effect.isFailure(deploy("id")))
+        })
+    )
     it.effect(
       "keeps App variables private to their App and applies them without a second step",
       () =>

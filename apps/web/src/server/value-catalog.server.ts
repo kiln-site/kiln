@@ -1,4 +1,11 @@
 import {
+  sourceField,
+  type InstalledLink,
+  type SourceSelections,
+} from "@/lib/shared-values"
+import {
+  scopeType,
+  suggestedAlias,
   appEnvironmentVariables,
   appVariableReference,
   appEnvironmentHolds,
@@ -11,6 +18,7 @@ import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import type { z } from "zod"
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
+import { instanceAliases } from "@/effect/instance-aliases"
 import { Database } from "@/effect/database"
 import {
   type AppError,
@@ -121,6 +129,8 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   }
   const groups = yield* listInstanceGroupsEffect()
   const memberAccess = yield* memberAccessEffect(user)
+  const groupIds = new Map<string, string>()
+  const aliases = yield* instanceAliases()
   const memberGroups = new Map<string, string>()
   for (const group of groups) {
     if (
@@ -131,7 +141,10 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     )
       scopes.push({ id: group.id, kind: "group", label: group.name })
     for (const m of group.members)
-      if (memberAccess(m, "read")) memberGroups.set(m.instanceId, group.name)
+      if (memberAccess(m, "read")) {
+        memberGroups.set(m.instanceId, group.name)
+        groupIds.set(m.instanceId, group.id)
+      }
   }
   const context = (id: string, relay: string) =>
     [memberGroups.get(id), relayNames.get(relay) ?? relay]
@@ -155,7 +168,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       kind: "database",
       label: name,
       context: `${engine} · ${context(id, relayId)}`,
-      fields: [...brickConnectionTemplateNames],
+      fields: [...brickConnectionTemplateNames, "id", "title"],
     })
   }
   for (const {
@@ -193,14 +206,25 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     }
     if (!can("app.read", { relayId, appId: id })) continue
     const address = tunnels.find((t) => t.instanceId === id)?.name
-    output.set(id, { id, title: name, ...(address ? { address } : {}) })
+    output.set(id, {
+      id,
+      title: name,
+      host: "app-" + id,
+      ...(address ? { address } : {}),
+    })
     sources.push({
       id,
       relayId,
       kind: "app",
       label: name,
       context: "App · " + context(id, relayId),
-      fields: ["id", "title", "url", ...(address ? ["address" as const] : [])],
+      fields: [
+        "id",
+        "title",
+        "host",
+        "url",
+        ...(address ? ["address" as const] : []),
+      ],
     })
   }
   const rows = yield* db.queryRows<VariableRow>(
@@ -226,6 +250,28 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
             : `${scope.kind === "relay" ? "Relay" : scope.kind === "app" ? "App" : "Group"} · ${scope.label}`,
         fields: ["value"],
       })
+  }
+  for (const s of sources) {
+    if (
+      s.scope ||
+      !s.relayId ||
+      (s.kind !== "database" && s.kind !== "server" && s.kind !== "app")
+    )
+      continue
+    const groupId = groupIds.get(s.id)
+    if (groupId) s.groupId = groupId
+    s.alias = aliases.get(s.id) ?? suggestedAlias(s.label)
+    s.canRename = memberAccess(
+      { instanceId: s.id, kind: s.kind, relayId: s.relayId },
+      "group"
+    )
+    s.fields.push("alias")
+    output.set(s.id, {
+      ...output.get(s.id),
+      alias: s.alias,
+      id: s.id,
+      title: s.label,
+    })
   }
   return { sources, scopes, apps, output, user }
 })
@@ -289,7 +335,11 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
   appId?: string
 ) {
   const source = yield* requireSource(catalog, ref, relayId, appId)
-  if (source.kind === "database" && source.relayId) {
+  if (
+    source.kind === "database" &&
+    source.relayId &&
+    brickConnectionTemplateNames.some((f) => f === ref.field)
+  ) {
     return yield* connectedField(catalog.user, source.relayId, ref, connections)
   }
   if (source.kind === "app" && ref.field === "url" && source.relayId) {
@@ -568,3 +618,100 @@ export const revealValue = operation<z.infer<typeof pasteSchema>>()({
     }),
   audit: ({ input }) => ({ id: input.id, kind: "variable" }),
 })
+
+export const changeAlias = operation<{ id: string; alias: string }>()<
+  { id: string; alias: string },
+  AppError,
+  Database,
+  { kind: "app" | "server" | "database"; relayId: string }
+>({
+  name: "instance.alias",
+  doing: "Changing an instance alias",
+  authorize: ({ input, user }) =>
+    Effect.gen(function* () {
+      const catalog = yield* valueCatalog(yield* signedIn(user))
+      const source = catalog.sources.find((s) => s.id === input.id && !s.scope)
+      if (
+        !source?.canRename ||
+        !source.relayId ||
+        (source.kind !== "app" &&
+          source.kind !== "server" &&
+          source.kind !== "database")
+      )
+        return yield* denied()
+      return { kind: source.kind, relayId: source.relayId }
+    }),
+  locks: ({ input, context }) => [
+    exclusive(resourceKey(scopeType(context.kind), context.relayId, input.id)),
+  ],
+  run: ({ input }) =>
+    Effect.gen(function* () {
+      const db = yield* Database
+      yield* db.execute(
+        "alias_change",
+        `INSERT INTO ${databaseTable("instance_alias")} (instance_id,alias) VALUES (?,?) ON DUPLICATE KEY UPDATE alias=?`,
+        [input.id, input.alias, input.alias]
+      )
+      return input
+    }),
+  audit: ({ input, context }) => ({
+    id: input.id,
+    kind: scopeType(context.kind),
+    relayId: context.relayId,
+  }),
+})
+
+// Creation has already succeeded. Warnings only describe resources this
+// caller can see, including when using the CLI through a delegated grant.
+export const aliasNotice = Effect.fn("SharedValues.aliasNotice")(
+  function* (user: AuthenticatedUser, id: string) {
+    const aliases = yield* instanceAliases()
+    const alias = aliases.get(id)
+    if (!alias) return {}
+    const { sources } = yield* valueCatalog(user)
+    const conflict = sources.some((s) => s.id !== id && s.alias === alias)
+    return {
+      alias,
+      ...(conflict
+        ? {
+            aliasWarning:
+              "Another instance uses " +
+              alias +
+              ". Choose a source when connecting.",
+          }
+        : {}),
+    }
+  },
+  Effect.catch(() => Effect.succeed({}))
+)
+
+export const grantReferences = Effect.fn("SharedValues.grantReferences")(
+  function* (
+    catalog: Catalog,
+    relayId: string,
+    items: Readonly<SourceSelections>
+  ) {
+    const grants: InstalledLink[] = []
+    const pinned = new Map<string, string>()
+    for (const item of items) {
+      const s = catalog.sources.find((s) => s.id === item.sourceId && s.alias)
+      const field = s && sourceField(s, item.field)
+      const prior = pinned.get(item.alias)
+      if (!s || !field || (prior && prior !== s.id))
+        return yield* new StateConflictError({
+          message: "Choose one instance for " + item.alias + ".",
+        })
+      yield* requireSource(catalog, { id: s.id, field }, relayId)
+      pinned.set(item.alias, s.id)
+      grants.push({
+        name: item.name,
+        sourceId: s.id,
+        alias: item.alias,
+        field,
+        manual: true,
+      })
+    }
+
+    return grants
+  }
+)

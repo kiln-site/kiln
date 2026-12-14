@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: database
 type: postgres
+alias: postgres
 metadata:
   id: postgres
   name: PostgreSQL
-  revision: 2
+  revision: 3
   summary: A relational database, with Kiln's table viewer, dumps and restores.
   author: Kiln
   icon: ../icons/postgres.svg
@@ -22,9 +23,9 @@ deploy:
   type: image
   image: postgres:{{ version }}
   env:
-    POSTGRES_DB: "{{ database.name }}"
-    POSTGRES_USER: "{{ database.username }}"
-    POSTGRES_PASSWORD: "{{ database.password }}"
+    POSTGRES_DB: "{{ self.database }}"
+    POSTGRES_USER: "{{ self.username }}"
+    POSTGRES_PASSWORD: "{{ self.password }}"
     # Where 17 and older keep it already. 18 moved it outside this volume,
     # and won't start with this volume mounted unless it is told.
     PGDATA: /var/lib/postgresql/data
@@ -36,4 +37,4 @@ deploy:
   ready:
     command: pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
 database:
-  connection: "postgresql://{{ database.username }}:{{ database.password }}@{{ database.host }}:{{ database.port }}/{{ database.name }}"
+  connection: "postgresql://{{ self.username }}:{{ self.password }}@{{ self.host }}:{{ self.port }}/{{ self.database }}"

@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: loki
 metadata:
   id: loki
   name: Loki
-  revision: 2
+  revision: 3
   summary: Store logs in an S3-compatible bucket or prefix, with a local write-ahead log and cache.
   author: Kiln
   icon: ../icons/loki.svg

@@ -9,6 +9,8 @@ Use the locally installed `kiln` command to operate Kiln and self-hosted Hearth
 servers. Run requested commands when the binary and authentication are already
 available; do not stop at providing command examples.
 
+Use `--alias <name>` with `kiln servers create`, `kiln apps create` or `kiln databases create` to override the default alias. A duplicate alias produces a warning. Keep using the full ID for CLI commands.
+
 Plural commands list and create (`kiln relays list`, `kiln apps create`);
 singular ones act on one by its ID (`kiln relay info <relay-id>`,
 `kiln app env list <id>`). `kiln info <id>` shows any game server, App,

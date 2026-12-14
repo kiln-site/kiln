@@ -1196,6 +1196,7 @@ const CliVariables = Schema.Record(
 )
 
 export const CliCreateServerRequest = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
   relayId: InstanceId,
   brick: CliBrick,
   name: Schema.String.check(
@@ -1215,6 +1216,8 @@ export const CliCreateServerRequest = Schema.Struct({
 })
 
 export const CliCreatedServer = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
+  aliasWarning: Schema.optionalKey(Schema.String),
   id: InstanceId,
   name: Name,
   relayId: InstanceId,
@@ -1476,6 +1479,7 @@ export const CliAppKilnFile = Schema.Struct({
  * the caller's sources, or the file itself.
  */
 export const CliCreateAppRequest = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
   relayId: InstanceId,
   brick: CliBrick,
   name: CliInstanceName,
@@ -1528,6 +1532,7 @@ export const CliCreateAppRequest = Schema.Struct({
  * what the file says stays the App's (`follow`).
  */
 export const CliCreateKilnFileAppRequest = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
   relayId: InstanceId,
   name: CliInstanceName,
   repository: CliGitHubRepository,
@@ -1555,6 +1560,8 @@ export const CliCreateKilnFileAppRequest = Schema.Struct({
  * the IDs that find each again.
  */
 export const CliCreatedApp = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
+  aliasWarning: Schema.optionalKey(Schema.String),
   id: InstanceId,
   name: Name,
   relayId: InstanceId,
@@ -1593,6 +1600,7 @@ export const CliCreatedApp = Schema.Struct({
 
 /** A database, from one of Kiln's database Bricks. */
 export const CliCreateDatabaseRequest = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
   relayId: InstanceId,
   brick: CliBrick,
   name: CliInstanceName,
@@ -1608,6 +1616,8 @@ export const CliCreateDatabaseRequest = Schema.Struct({
 })
 
 export const CliCreatedDatabase = Schema.Struct({
+  alias: Schema.optionalKey(Schema.String),
+  aliasWarning: Schema.optionalKey(Schema.String),
   id: InstanceId,
   name: Name,
   relayId: InstanceId,

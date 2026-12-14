@@ -50,7 +50,12 @@ export function sourceIdentity(s: ValueSource): AnyPickerItem["identity"] {
 function sourceMeta(source: ValueSource) {
   if (source.kind === "personal") return "Personal · Paste only"
   if (saved(source)) return source.context
-  return source.kind === "node" ? source.id : source.id + " · " + source.context
+  return source.kind === "node"
+    ? source.id
+    : source.id +
+        " · " +
+        (source.alias ? source.alias + " · " : "") +
+        source.context
 }
 
 export function SourceCard({ source }: { source: ValueSource }) {
@@ -83,7 +88,10 @@ export function sourceItem(source: ValueSource) {
     key: source.id,
     name: source.label,
     meta: sourceMeta(source),
-    searchText: source.fields.map((f) => fieldLabels[f]).join(" "),
+    searchText:
+      (source.alias ?? "") +
+      " " +
+      source.fields.map((f) => fieldLabels[f]).join(" "),
     card: saved(source) ? <SourceCard source={source} /> : undefined,
     source,
   } satisfies AnyPickerItem & { source: ValueSource }

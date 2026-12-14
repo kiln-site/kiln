@@ -1,3 +1,6 @@
+import { z } from "zod"
+import { instanceIdSchema, instanceAliasSchema } from "@workspace/contracts"
+import { changeAlias } from "@/server/value-catalog.server"
 import { createServerFn } from "@tanstack/react-start"
 import { linkChange, pasteSchema, variableChange } from "@/lib/shared-values"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -31,6 +34,15 @@ export const getValueForPaste = createServerFn({ method: "POST" })
   .validator(pasteSchema)
   .handler(async ({ data }) =>
     runOperationPromise(revealValue, data, {
+      user: await requireEligibleResourceUser(),
+    })
+  )
+export const saveInstanceAlias = createServerFn({ method: "POST" })
+  .validator(
+    z.strictObject({ id: instanceIdSchema, alias: instanceAliasSchema })
+  )
+  .handler(async ({ data }) =>
+    runOperationPromise(changeAlias, data, {
       user: await requireEligibleResourceUser(),
     })
   )

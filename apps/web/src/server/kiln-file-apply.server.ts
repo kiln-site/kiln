@@ -1,4 +1,6 @@
-import { connectionLinks } from "@/lib/shared-values"
+import { appValueLinks } from "@/effect/value-links"
+import { referenceField } from "@workspace/contracts"
+import { requestedFields, connectionLinks } from "@/lib/shared-values"
 import {
   databaseVersionChangeProblem,
   type KilnFile,
@@ -48,6 +50,7 @@ import {
   kilnBoundDatabaseEffect,
   kilnConnectedEnvironmentEffect,
   kilnConnectedNames,
+  databaseFields,
   kilnDatabaseBricksEffect,
   requireKilnDatabaseAccess,
 } from "@/server/kiln-file-databases.server"
@@ -109,6 +112,54 @@ const applyKilnFile = resourceOperation({
       "kilnFile.databases.followed",
       followedDatabasesEffect(follows, input)
     )
+    const grants = await runAppEffect(
+      "kilnFile.grants",
+      appValueLinks(app.appId)
+    )
+    for (const request of requestedFields(
+      Object.entries(input.file.environment)
+    )) {
+      if (
+        !grants.some(
+          (link) =>
+            link.reference_alias === request.alias &&
+            referenceField(link.field) === request.field
+        )
+      )
+        throw new KilnFileError({
+          message:
+            path +
+            ": Choose a source for " +
+            request.alias +
+            "." +
+            request.field +
+            " in Environment before deploying.",
+        })
+    }
+    const fields = databaseFields(input.file.connect, databases.bound)
+    const existing = new Set([
+      ...Object.values(follows.databases),
+      ...Object.values(follows.disconnect),
+    ])
+    for (const [id, names] of Object.entries(fields)) {
+      if (!existing.has(id)) continue
+      for (const field of names) {
+        if (
+          follows.databaseFields?.[id]?.includes(field) ||
+          grants.some((link) => link.source_id === id && link.field === field)
+        )
+          continue
+        throw new KilnFileError({
+          message:
+            path +
+            ": Grant " +
+            referenceField(field) +
+            " from database " +
+            id +
+            " in Environment before deploying.",
+        })
+      }
+    }
     let connected: Record<string, string> = kilnConnectedNames(input.file)
     const configured = (held: AppKilnFile, config: typeof app.config) =>
       kilnConfiguration({
@@ -266,6 +317,15 @@ const applyKilnFile = resourceOperation({
                 ),
                 kilnFile: {
                   ...next.held,
+                  databaseFields: {
+                    ...Object.fromEntries(
+                      Object.values(databases.disconnect).map((id) => [
+                        id,
+                        follows.databaseFields?.[id] ?? [],
+                      ])
+                    ),
+                    ...fields,
+                  },
                   commit: input.commit,
                   databases: databases.bound,
                   disconnect: databases.disconnect,

@@ -2,19 +2,21 @@ import {
   appEnvironmentAssignment,
   appEnvironmentVariables,
   appVariableReference,
-  databaseReference,
+  sourceReference,
+  referenceField,
+  isContext,
 } from "@workspace/contracts"
 
 export type EnvironmentLinks = readonly {
   name: string
   installed: boolean
   field: string
-  database: string | null
+  alias: string | null
 }[]
 
 function placeholder(link: EnvironmentLinks[number]) {
-  return link.database
-    ? "{{ database." + link.database + "." + link.field + " }}"
+  return link.alias
+    ? "{{ " + link.alias + "." + referenceField(link.field) + " }}"
     : "{{ var." + link.name + " }}"
 }
 
@@ -26,15 +28,18 @@ export function syncBindings(
   after: EnvironmentLinks
 ) {
   const names = new Set(after.map((l) => l.name))
-  const removed = new Set(
-    before.filter((l) => !l.installed && !names.has(l.name)).map((l) => l.name)
+  const removed = new Map(
+    before
+      .filter((l) => !l.installed && !names.has(l.name))
+      .map((l) => [l.name, placeholder(l)])
   )
   const lines = text.split("\n").filter((line) => {
     const entry = appEnvironmentAssignment(line)
     return (
       !entry ||
       !removed.has(entry.name) ||
-      appVariableReference(entry.value) !== entry.name
+      (appVariableReference(entry.value) !== entry.name &&
+        entry.value !== removed.get(entry.name))
     )
   })
   const present = appEnvironmentVariables(text)
@@ -62,14 +67,18 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
   const byName = new Map(links.map((l) => [l.name, l]))
   const fields = new Map(
     links
-      .filter((l) => l.database)
-      .map((l) => [l.database + "." + l.field, l.name])
+      .filter((l) => l.alias)
+      .map((l) => [l.alias + "." + referenceField(l.field), l.name])
   )
   const originals = new Map<string, string[]>()
   const lines = saved.split("\n").map((line) => {
     const entry = appEnvironmentAssignment(line)
     const link = entry && byName.get(entry.name)
-    if (!link?.installed) return line
+    if (
+      !link ||
+      (!link.installed && appVariableReference(entry?.value) !== link.name)
+    )
+      return line
     const start = line.indexOf("=") + 1
     const values = originals.get(link.name) ?? []
     values.push(line.slice(start))
@@ -84,7 +93,7 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
   const generated = links.filter((l) => !l.installed && !existing.has(l.name))
   const text = syncBindings(lines.join("\n"), [], generated)
   function source(value: string) {
-    const field = databaseReference(value)
+    const field = sourceReference(value)
     return field
       ? fields.get(field.key + "." + field.field)
       : appVariableReference(value)
@@ -92,19 +101,17 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
   function problem(draft: string) {
     const entries = appEnvironmentVariables(draft)
     for (const link of generated)
-      if (appVariableReference(entries.get(link.name)) !== link.name)
+      if (source(entries.get(link.name) ?? "") !== link.name)
         return (
           "Remove " + link.name + " from its source menu before changing it."
         )
     for (const [name, value] of entries) {
-      if (!/^\{\{\s*(?:var|database)\./u.test(value)) continue
+      if (!/^\{\{\s*[\w-]+\./u.test(value)) continue
+      const ref = sourceReference(value)
+      if (ref && isContext(ref.key)) continue
       const key = source(value)
       if (!key)
-        return (
-          "Unknown source for " +
-          name +
-          ". Check the variable or database field."
-        )
+        return "Unknown source for " + name + ". Choose a source in Variables."
       const linked = byName.get(key)
       if (
         !linked ||
@@ -128,7 +135,7 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
       const prefix = line.slice(0, line.indexOf("=") + 1)
       const original = originals.get(name)?.at(-offset)
       if (key === name && original !== undefined) output[i] = prefix + original
-      else if (key && databaseReference(value))
+      else if (key && key !== name && sourceReference(value))
         output[i] = prefix + "{{ var." + key + " }}"
     }
     return syncBindings(output.join("\n"), generated, [])

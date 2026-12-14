@@ -32,8 +32,8 @@ an App that follows a Kiln file with a database called `main` might have
 these lines.
 
 ```dotenv
-DB_HOST={{ database.main.host }}
-DB_PASS={{ database.main.password }}
+DB_HOST={{ main.host }}
+DB_PASS={{ main.password }}
 NETWORK_NAME={{ var.NETWORK_NAME }}
 PLUGIN_NETWORK={{ var.NETWORK_NAME }}
 ```

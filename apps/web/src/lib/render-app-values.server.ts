@@ -4,6 +4,7 @@ import {
   appEnvironmentHolds,
   appEnvironmentVariables,
   appVariableReference,
+  sourceReference,
   appEnvironmentWith,
   type AppConfig,
 } from "@workspace/contracts"
@@ -13,25 +14,39 @@ import { InvalidRequestError } from "@/effect/errors"
 // values nor unrelated template syntaxes are scanned for references.
 export function renderAppValues(
   config: AppConfig,
-  values: ReadonlyMap<string, string>
+  values: ReadonlyMap<string, string>,
+  references: ReadonlyMap<string, string> = new Map()
 ) {
   for (const [name, value] of values)
     if (!appEnvironmentHolds(value))
       throw new InvalidRequestError({
         message: `${name} can't fit on one environment line.`,
       })
-  const resolved = new Map(values)
-  for (const [name, text] of appEnvironmentVariables(config.environment)) {
-    if (values.has(name)) continue
+  const lookup = (text: string) => {
     const input = appVariableReference(text)
-    if (!input) continue
-    // Only the original set of grants is readable. Never recurse into a
-    // resolved credential or look up a new source by a repository's name.
-    const value = values.get(input)
+    const ref = sourceReference(text)
+    const key = ref ? ref.key + "." + ref.field : input
+    const value = input
+      ? values.get(input)
+      : key
+        ? references.get(key)
+        : undefined
     if (value === undefined)
       throw new InvalidRequestError({
         message:
-          "Choose a source for " + input + " in Environment before deploying.",
+          "Choose a source for " +
+          (key ?? "the invalid reference") +
+          " in Environment before deploying.",
+      })
+    return value
+  }
+  const resolved = new Map(values)
+  for (const [name, text] of appEnvironmentVariables(config.environment)) {
+    if (values.has(name) || !/^\{\{\s*[\w-]+\./u.test(text)) continue
+    const value = lookup(text)
+    if (!appEnvironmentHolds(value))
+      throw new InvalidRequestError({
+        message: name + " can't fit on one environment line.",
       })
     resolved.set(name, value)
   }
@@ -46,9 +61,9 @@ export function renderAppValues(
     if (source.type !== "file" || !source.template) return mount
     let length = 0
     const content = source.content.replace(
-      /\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/gu,
-      (_, name: string) => {
-        const value = variables.get(name)
+      /\{\{\s*([a-z][a-z0-9-]*)\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}/gu,
+      (text: string, key: string, name: string) => {
+        const value = key === "env" ? variables.get(name) : lookup(text)
         if (value === undefined)
           throw new InvalidRequestError({
             message: `Set ${name} before deploying ${mount.target}.`,

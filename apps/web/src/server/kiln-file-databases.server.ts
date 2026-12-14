@@ -1,4 +1,5 @@
 import {
+  brickTemplateReferences,
   groupConnectionEnvironment,
   memberInstanceName,
   type DatabaseEngine,
@@ -25,6 +26,22 @@ import { groupDatabaseConnection } from "@/server/group-bricks.server"
 // database Bricks each is, what a new one is called and made with, what
 // each change to them takes of whoever makes it, and the variables its App
 // gets for reaching each, filled from the database as it is now.
+
+export function databaseFields(
+  connect: KilnFile["connect"],
+  bound: Record<string, string>
+) {
+  const fields = new Map<string, Set<string>>()
+  for (const [key, entries] of Object.entries(connect)) {
+    const id = bound[key]
+    if (!id) continue
+    const names = fields.get(id) ?? new Set<string>()
+    for (const template of Object.values(entries))
+      for (const name of brickTemplateReferences(template)) names.add(name)
+    fields.set(id, names)
+  }
+  return Object.fromEntries([...fields].map(([id, keys]) => [id, [...keys]]))
+}
 
 /** A database the file names, resolved to Kiln's own Brick for it. */
 export interface KilnDatabaseBrick {
@@ -106,7 +123,13 @@ export const kilnDatabaseNameEffect = Effect.fn("KilnFile.databases.name")(
 /** What making a database the file names asks of `createDatabase`. */
 export const kilnDatabaseCreateInput = (
   database: KilnDatabase,
-  made: { brick: string; id: string; name: string; relayId: string }
+  made: {
+    alias: string
+    brick: string
+    id: string
+    name: string
+    relayId: string
+  }
 ): CreateDatabaseInput => ({
   ...made,
   ...(database.databaseName === undefined

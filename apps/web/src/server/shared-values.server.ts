@@ -1,9 +1,16 @@
 import {
   appEnvironmentVariables,
+  referenceField,
+  sourceReference,
   appVariableReference,
   type AppConfig,
   type GroupConnection,
 } from "@workspace/contracts"
+import {
+  contextValues,
+  requestedContext,
+  type DeploymentContext,
+} from "@/server/reference-context.server"
 import { Clock, Effect } from "effect"
 
 import type { z } from "zod"
@@ -37,7 +44,7 @@ export const valueLibrary = Effect.fn("SharedValues.library")(function* (
     LinkMetadata & { live: number; changed: number; deployed: number | null }
   >(
     "value_library",
-    `SELECT l.app_id,l.name,l.source_id,l.field,l.installed,
+    `SELECT l.app_id,l.name,l.source_id,l.reference_alias,l.field,l.installed,
  l.fixed_value IS NULL AS live,
  IF(l.fixed_value IS NULL, GREATEST(l.updated_at, COALESCE(v.updated_at,d.updated_at,0)), l.updated_at) AS changed,
  (SELECT MAX(started_at) FROM ${databaseTable("deployment")} dep WHERE dep.instance_kind='app' AND dep.instance_id=l.app_id AND dep.status='succeeded') AS deployed
@@ -59,6 +66,7 @@ export const valueLibrary = Effect.fn("SharedValues.library")(function* (
               appName,
               name: l.name,
               sourceId: l.source_id,
+              alias: l.reference_alias,
               field: l.field,
               installed: Boolean(l.installed),
               updateOnDeploy: Boolean(l.live),
@@ -137,22 +145,48 @@ export const changeLink = resourceOperation({
           )
           return
         }
-        yield* requireSource(catalog, source, relayId)
+        const candidate = yield* requireSource(catalog, source, relayId)
+        const alias = candidate.alias ? (input.alias ?? candidate.alias) : null
+        if (
+          alias &&
+          existing.some(
+            (l) => l.reference_alias === alias && l.source_id !== source.id
+          )
+        )
+          return yield* new StateConflictError({
+            message:
+              "Choose another reference name. " +
+              alias +
+              " already points to another instance.",
+          })
         const current = appEnvironmentVariables(app.config.environment).get(
           name
         )
         if (
           existing.length >= 1024 ||
           existing.some((l) => l.name === name) ||
-          (current !== undefined && appVariableReference(current) !== name)
+          (current !== undefined &&
+            appVariableReference(current) !== name &&
+            !(
+              alias &&
+              sourceReference(current)?.key === alias &&
+              sourceReference(current)?.field === referenceField(source.field)
+            ))
         )
           return yield* new StateConflictError({
             message: "Choose an unused environment name.",
           })
         yield* db.execute(
           "link",
-          `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at) VALUES(?,?,?,?,0,?)`,
-          [appId, name, source.id, source.field, yield* Clock.currentTimeMillis]
+          `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at,reference_alias) VALUES(?,?,?,?,0,?,?)`,
+          [
+            appId,
+            name,
+            source.id,
+            source.field,
+            yield* Clock.currentTimeMillis,
+            alias,
+          ]
         )
       })
     )
@@ -164,11 +198,15 @@ export const changeLink = resourceOperation({
 export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
   relayId: string,
   appId: string,
-  config: AppConfig
+  config: AppConfig,
+  deploy?: DeploymentContext
 ) {
   const links = yield* appValueLinks(appId)
   const values = new Map<string, string>()
-  if (links.length) {
+  const refs = new Map<string, string>()
+  const keys = requestedContext(config)
+  const duplicates = new Set<string>()
+  if (links.length || keys.size) {
     const { owner } = yield* Effect.promise(
       () => import("@/server/kiln-file-apply.server")
     )
@@ -181,9 +219,19 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
       appId,
       permission: "app.manage",
     })
-    const catalog = links.some((l) => !l.installed || l.fixed_value !== null)
-      ? yield* valueCatalog(person)
-      : null
+    const catalog =
+      keys.size || links.some((l) => !l.installed || l.fixed_value !== null)
+        ? yield* valueCatalog(person)
+        : null
+    if (keys.size && catalog)
+      for (const [key, value] of yield* contextValues(
+        catalog,
+        appId,
+        relayId,
+        keys,
+        deploy
+      ))
+        refs.set(key, value)
     const connections = new Map<string, GroupConnection>()
     for (const link of links) {
       const ref = { id: link.source_id, field: link.field }
@@ -200,10 +248,16 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
         )
       )
       values.set(link.name, value)
+      if (link.reference_alias) {
+        const key = link.reference_alias + "." + referenceField(link.field)
+        if (refs.has(key)) duplicates.add(key)
+        else refs.set(key, value)
+      }
     }
   }
+  for (const key of duplicates) refs.delete(key)
   return yield* Effect.try({
-    try: () => renderAppValues(config, values),
+    try: () => renderAppValues(config, values, refs),
     catch: (cause) => cause,
   })
 })

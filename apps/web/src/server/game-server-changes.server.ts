@@ -1,3 +1,4 @@
+import { initializeAlias } from "@/effect/instance-aliases"
 import { createHash } from "node:crypto"
 
 import {
@@ -167,6 +168,7 @@ async function createInstanceHandler(
     instanceId,
     limits,
     relayId: _,
+    alias,
     ...createInput
   } = data
   const input = relayCreateInstanceSchema.parse({
@@ -174,6 +176,10 @@ async function createInstanceHandler(
     ...relayResourceLimitsRequest(limits),
     recipeDefinition,
   })
+  await runAppEffect(
+    "server.alias",
+    initializeAlias(instanceId, data.name, alias ?? recipeDefinition.alias)
+  )
   return provisionServer({
     create: input,
     idempotencyKey,

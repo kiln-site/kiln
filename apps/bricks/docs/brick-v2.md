@@ -235,8 +235,8 @@ section, and a group member's `connect` can use `{{ name }}`:
 | ----------------------------------------------- | -------------------------------------- |
 | `{{ <input key> }}`                             | An answer                              |
 | `{{ brick.id }}`, `{{ brick.name }}`            | The Brick's own                        |
-| `{{ database.name }}`, `.username`, `.password` | A database Brick: the login Kiln makes |
-| `{{ database.host }}`, `{{ database.port }}`    | A database Brick: where it is reached  |
+| `{{ self.database }}`, `.username`, `.password` | A database Brick: the login Kiln makes |
+| `{{ self.host }}`, `{{ self.port }}`    | A database Brick: where it is reached  |
 | `{{ connection }}`, `host`, `port`, `name`, …   | In `connect`: the member connected to  |
 
 Templates are literal replacement: no expressions, escaping or shell. A
@@ -364,8 +364,8 @@ which publishes only its first port and gives it an SRV record. Without a
 | `import`     |          | A command that reads a dump from stdin.                     |
 
 A database's name, login, host and port are Kiln's to give, not answers:
-its templates take them as `database.name`, `database.username`,
-`database.password`, `database.host` and `database.port`, in `deploy.env`
+its templates take them as `self.database`, `self.username`,
+`self.password`, `self.host` and `self.port`, in `deploy.env`
 and in `connection`.
 
 A database listens on its first port, keeps its data in its first volume,
@@ -399,8 +399,8 @@ them back inside the container:
 | `mysql`    | `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` as a made secret |
 | `mariadb`  | `MARIADB_DATABASE`, `MARIADB_USER`, `MARIADB_PASSWORD`, and `MARIADB_ROOT_PASSWORD` likewise |
 
-The name, user and password are `{{ database.name }}`,
-`{{ database.username }}` and `{{ database.password }}`; a root password is
+The name, user and password are `{{ self.database }}`,
+`{{ self.username }}` and `{{ self.password }}`; a root password is
 a `secret` input with `generate: true` and no `default` or `suggest`, so
 that it is always one Kiln made.
 

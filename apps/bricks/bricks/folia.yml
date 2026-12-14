@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: game-server
 type: minecraft
+alias: folia
 metadata:
   id: folia
   name: Folia
-  revision: 1
+  revision: 2
   summary: Paper's regionized multithreaded server for concurrency-heavy worlds.
   author: Kiln
   icon: ../icons/folia.svg

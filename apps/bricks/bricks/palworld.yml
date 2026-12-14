@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: game-server
+alias: palworld
 metadata:
   id: palworld
   name: Palworld
-  revision: 1
+  revision: 2
   summary: Native Linux dedicated server installed and updated through SteamCMD.
   author: Kiln
   icon: ../icons/palworld.svg

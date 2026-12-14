@@ -5,28 +5,28 @@ const database = {
   name: "DB_PASS",
   field: "password",
   installed: true,
-  database: "main",
+  alias: "main",
 }
 const network = {
   name: "NETWORK_NAME",
   field: "value",
   installed: false,
-  database: null,
+  alias: null,
 }
 
 test("copying the editor includes references and excludes the original credentials", () => {
   const saved = '# config\r\nexport DB_PASS="test=secret"\r\nPORT=80\r\n'
   const doc = environmentDocument(saved, [database, network])
   expect(doc.text).toBe(
-    "# config\r\nexport DB_PASS={{ database.main.password }}\r\nPORT=80\r\nNETWORK_NAME={{ var.NETWORK_NAME }}\r\n"
+    "# config\r\nexport DB_PASS={{ main.password }}\r\nPORT=80\r\nNETWORK_NAME={{ var.NETWORK_NAME }}\r\n"
   )
   expect(doc.problem(doc.text)).toBeUndefined()
   expect(doc.restore(doc.text.replace("80", "81"))).toBe(
     saved.replace("80", "81")
   )
-  expect(
-    doc.restore(doc.text.replace("{{ database.main.password }}", "changed"))
-  ).toBe(saved.replace('"test=secret"', "changed"))
+  expect(doc.restore(doc.text.replace("{{ main.password }}", "changed"))).toBe(
+    saved.replace('"test=secret"', "changed")
+  )
   expect(doc.problem(doc.text.replace("main", "unknown"))).toBeDefined()
   expect(
     doc.problem(doc.text.replace("var.NETWORK_NAME", "var.MISSING"))
@@ -49,7 +49,7 @@ test("adding or removing a picker source keeps other edits and does not duplicat
 
 test("only an unchanged reference under its original name restores a recipe snapshot", () => {
   const doc = environmentDocument("KEY=old\nKEY=current", [
-    { ...database, name: "KEY", database: null },
+    { ...database, name: "KEY", alias: null },
   ])
   expect(doc.text).toBe("KEY={{ var.KEY }}\nKEY={{ var.KEY }}")
   expect(doc.restore(doc.text + "\nOTHER=1")).toBe(

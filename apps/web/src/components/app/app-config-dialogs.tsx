@@ -1,4 +1,11 @@
-import { ValuePicker } from "@/components/shared-values"
+import {
+  requestedFields,
+  sourceField,
+  type RequestedField,
+} from "@/lib/shared-values"
+import { ReferencePicker } from "@/components/reference-picker"
+import { library } from "@/components/value-source"
+import { ValuePicker, useChangeLink } from "@/components/shared-values"
 import * as React from "react"
 import {
   environmentDocument,
@@ -9,7 +16,10 @@ import {
   EnvironmentRows,
   EnvironmentView,
 } from "@/components/app/environment-rows"
-import { appEnvironmentUnreadLine } from "@workspace/contracts"
+import {
+  appEnvironmentUnreadLine,
+  appEnvironmentVariables,
+} from "@workspace/contracts"
 import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -346,10 +356,20 @@ export function AppCodeDialog({
   const setDraft = (next: string) =>
     setEdit({ draft: next, links: environmentLinks })
   const [standard, setStandard] = React.useState(true)
+  const [request, resolve] = React.useState<RequestedField>()
   const saveConfig = useAppConfigSave(app)
   const saveMounts = useAppMountsSave(app)
   const submit = async (next: SaveNext) => {
     if (environment) {
+      const missing = requestedFields(appEnvironmentVariables(draft)).find(
+        (r) =>
+          !environment.source("{{ " + r.alias + "." + r.field + " }}") &&
+          !environmentLinks?.some((link) => link.name === r.name)
+      )
+      if (missing) {
+        resolve(missing)
+        return
+      }
       const line = appEnvironmentUnreadLine(draft)
       const problem = line
         ? "Check line " + line + " in Developer."
@@ -386,6 +406,13 @@ export function AppCodeDialog({
           <DialogTitle>{document.path}</DialogTitle>
           <DialogDescription>{document.hint}</DialogDescription>
         </DialogHeader>
+        {request ? (
+          <ApproveReference
+            target={app}
+            request={request}
+            close={() => resolve(undefined)}
+          />
+        ) : null}
         <CodeDocumentPanel
           className="h-[min(84dvh,52rem)] min-h-0"
           footer={
@@ -713,5 +740,66 @@ function SourceField({
         </span>
       ) : null}
     </label>
+  )
+}
+
+function ApproveReference({
+  request,
+  target,
+  close,
+}: {
+  request: RequestedField
+  target: { id: string; relayId: string }
+  close: () => void
+}) {
+  const { data } = useQuery(library)
+  const [selected, select] = React.useState<string>()
+  const pinned = data?.links.find(
+    (l) => l.appId === target.id && l.alias === request.alias
+  )?.sourceId
+  const candidate = data?.sources.find((s) => s.id === selected)
+  const field = candidate && sourceField(candidate, request.field)
+  const grant = useChangeLink(target, close)
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close()
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Choose a source</DialogTitle>
+          <DialogDescription>
+            Adding this field makes it available to the App on every deploy.
+          </DialogDescription>
+        </DialogHeader>
+        <ReferencePicker
+          target={target}
+          request={request}
+          selected={selected}
+          pinned={pinned}
+          select={(s) => select(s.id)}
+        />
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            disabled={!candidate || !field || grant.isPending}
+            onClick={() => {
+              if (field && candidate)
+                grant.mutate({
+                  alias: request.alias,
+                  name: request.name,
+                  source: { id: candidate.id, field },
+                })
+            }}
+          >
+            Add variable
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

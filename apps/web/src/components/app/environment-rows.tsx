@@ -1,6 +1,8 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
+  isContext,
+  sourceReference,
   appEnvironmentAssignment,
   appEnvironmentUnreadLine,
 } from "@workspace/contracts"
@@ -230,12 +232,13 @@ function Literal({
   onChange: (text: string) => void
   remove: () => void
 }) {
+  const ref = sourceReference(value)
   const [shown, setShown] = React.useState(false)
   return (
     <div className="flex min-w-0 items-center gap-1">
       <Input
         {...notALoginField}
-        type={shown || reference ? "text" : "password"}
+        type={shown || reference || ref ? "text" : "password"}
         className={input}
         aria-label={"Value for " + name}
         value={value}
@@ -243,9 +246,9 @@ function Literal({
         readOnly={!canManage}
         onChange={(e) => onChange(e.target.value)}
       />
-      {reference ? (
+      {reference || ref ? (
         <span className="type-meta shrink-0 text-muted-foreground">
-          Needs source
+          {ref && isContext(ref.key) ? "On deploy" : "Needs source"}
         </span>
       ) : (
         <Button

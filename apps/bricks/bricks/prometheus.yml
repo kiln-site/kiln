@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: prometheus
 metadata:
   id: prometheus
   name: Prometheus
-  revision: 1
+  revision: 2
   summary: Accept OTLP metrics and keep a local time series database with age and size limits.
   author: Kiln
   icon: ../icons/prometheus.svg

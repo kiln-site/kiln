@@ -567,7 +567,7 @@ export interface ResolvedDatabaseBrick extends DatabaseBrick {
 /**
  * A database Brick resolved for one database: its answers, and the name,
  * login and address Kiln gives it, which its templates take as
- * `database.*`.
+ * `self.*`.
  */
 export function resolveDatabaseBrick(
   recipe: BrickRecipe,
@@ -585,11 +585,17 @@ export function resolveDatabaseBrick(
   // `databaseBrick` refused anything else.
   if (deploy?.type !== "image") throw new Error("Not an image Brick")
   const supplied: Readonly<Record<string, string>> = {
+    // Previously installed v2 recipes retain their original template text.
     "database.host": database.host,
     "database.name": database.name,
     "database.password": database.password,
     "database.port": String(brick.internalPort),
     "database.username": database.username,
+    "self.host": database.host,
+    "self.database": database.name,
+    "self.password": database.password,
+    "self.port": String(brick.internalPort),
+    "self.username": database.username,
   }
   const { interpolate, values } = brickAnswered(recipe, input, source, supplied)
   // An answer is part of the image's name, so it is checked once filled in.

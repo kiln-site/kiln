@@ -1,3 +1,4 @@
+import { EditAlias } from "@/components/instance-alias"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
@@ -114,6 +115,7 @@ const searchFields = [
       r.type,
       r.instance?.context,
       r.instance?.id,
+      r.instance?.alias,
       ...r.fields.map((f) => f.label),
       ...r.links.map((l) => l.appName + " " + l.name),
     ].join(" "),
@@ -384,6 +386,13 @@ function ViewVariables({
             {row.instance ? " · " + row.instance.id : ""}
           </DialogDescription>
         </DialogHeader>
+        {row.instance?.canRename && row.instance.alias ? (
+          <EditAlias
+            key={row.instance.alias}
+            id={row.instance.id}
+            initial={row.instance.alias}
+          />
+        ) : null}
         <div
           style={{ height: visibleRows * 4 + "rem" }}
           className="max-h-[55dvh] min-w-0 divide-y overflow-y-auto"

@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: database
 type: redis
+alias: redis
 metadata:
   id: redis
   name: Redis
-  revision: 2
+  revision: 3
   summary: An in-memory key-value store that keeps its data on disk.
   author: Kiln
   icon: ../icons/redis.svg
@@ -31,4 +32,4 @@ deploy:
   ready:
     command: redis-cli ping | grep -qE '^(PONG|NOAUTH)'
 database:
-  connection: "redis://{{ database.username }}:{{ database.password }}@{{ database.host }}:{{ database.port }}"
+  connection: "redis://{{ self.username }}:{{ self.password }}@{{ self.host }}:{{ self.port }}"

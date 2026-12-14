@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
+  instanceAliasSchema,
   appNameSchema,
   brickNamePattern,
   databaseIdSchema,
@@ -8,7 +9,7 @@ import {
   githubRepositoryNameSchema,
   relayIdSchema,
 } from "@workspace/contracts"
-import { variableName } from "@/lib/shared-values"
+import { variableName, sourceSelections } from "@/lib/shared-values"
 import { z } from "zod"
 
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -43,6 +44,8 @@ export const getRepositoryKilnFile = createServerFn({ method: "GET" })
  * default branch, unless each is named.
  */
 export const createKilnFileAppInputSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
+  references: sourceSelections.optional(),
   autoDeploy: z.boolean().optional(),
   variables: z
     .array(z.strictObject({ name: variableName, sourceId: z.uuid() }))

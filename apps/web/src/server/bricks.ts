@@ -1,3 +1,4 @@
+import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
   type Brick,
@@ -65,6 +66,7 @@ export const hearthCreateInstanceInputSchema = relayCreateInstanceSchema
     ...relayInputSchema.shape,
     idempotencyKey: z.uuid(),
     name: relayInstanceNameSchema,
+    alias: instanceAliasSchema.optional(),
   })
   .strict()
 const recipeInputSchema = relayInputSchema.extend({ source: brickSourceSchema })

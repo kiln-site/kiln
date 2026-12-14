@@ -93,8 +93,8 @@ databases:
   main: { brick: mysql }
 environment: |
   LOG_LEVEL=info
-  DB_HOST={{ database.main.host }}
-  DB_PASS={{ database.main.password }}
+  DB_HOST={{ main.host }}
+  DB_PASS={{ main.password }}
   NETWORK_NAME={{ var.NETWORK_NAME }}
 ```
 

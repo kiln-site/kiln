@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: database
 type: mysql
+alias: mysql
 metadata:
   id: mysql
   name: MySQL
-  revision: 2
+  revision: 3
   summary: A relational database, with Kiln's table viewer, dumps and restores.
   author: Kiln
   icon: ../icons/mysql.svg
@@ -27,9 +28,9 @@ deploy:
   type: image
   image: mysql:{{ version }}
   env:
-    MYSQL_DATABASE: "{{ database.name }}"
-    MYSQL_USER: "{{ database.username }}"
-    MYSQL_PASSWORD: "{{ database.password }}"
+    MYSQL_DATABASE: "{{ self.database }}"
+    MYSQL_USER: "{{ self.username }}"
+    MYSQL_PASSWORD: "{{ self.password }}"
     MYSQL_ROOT_PASSWORD: "{{ root_password }}"
   ports:
     - { name: mysql, port: 3306 }
@@ -37,4 +38,4 @@ deploy:
   ready:
     command: mysqladmin ping -h 127.0.0.1 --silent
 database:
-  connection: "mysql://{{ database.username }}:{{ database.password }}@{{ database.host }}:{{ database.port }}/{{ database.name }}"
+  connection: "mysql://{{ self.username }}:{{ self.password }}@{{ self.host }}:{{ self.port }}/{{ self.database }}"

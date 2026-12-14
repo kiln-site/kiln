@@ -1,3 +1,5 @@
+import { instanceAliasSchema } from "@workspace/contracts"
+import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
@@ -31,6 +33,7 @@ import { databaseBricksQueryOptions } from "@/lib/query-options"
 export interface NewDatabaseValues {
   /** The Brick it runs, by its source. */
   brick: string
+  alias?: string
   databaseName?: string
   /** Its Brick's type, for whatever shows the choice again. */
   engine: DatabaseEngine
@@ -121,9 +124,12 @@ export function NewDatabaseForm({
   pending?: boolean
   submitLabel: string
 }) {
+  const [alias, setAlias] = React.useState(initial?.alias ?? "")
   const [name, setName] = React.useState(initial?.name ?? "")
   // A database Brick's type is its engine.
-  const engine = (brick?.type ?? initial?.engine ?? "postgres") as DatabaseEngine
+  const engine = (brick?.type ??
+    initial?.engine ??
+    "postgres") as DatabaseEngine
   // Answers given for the Brick shown; another Brick starts from its own.
   const [given, setGiven] = React.useState<{
     brick: string
@@ -154,6 +160,7 @@ export function NewDatabaseForm({
     ? databaseUsernameIssue(engine, chosenUsername)
     : null
   const blocked =
+    (!!alias && !instanceAliasSchema.safeParse(alias).success) ||
     disabled ||
     pending ||
     brick === null ||
@@ -171,6 +178,7 @@ export function NewDatabaseForm({
         onSubmit({
           brick: brick.source,
           engine,
+          ...(alias && { alias }),
           name: name.trim(),
           variables,
           ...(chosenDatabaseName && { databaseName: chosenDatabaseName }),
@@ -191,6 +199,12 @@ export function NewDatabaseForm({
           onChange={(event) => setName(event.currentTarget.value)}
         />
       </label>
+      <AliasInput
+        value={alias}
+        onChange={setAlias}
+        disabled={pending}
+        name={brick?.alias || name || nameFallback || "database"}
+      />
       {brick
         ? answered(brick).map((input) => (
             <BrickVariableField

@@ -121,7 +121,11 @@ export async function installedAppBrick(
   reference: string,
   answers: Readonly<Record<string, BrickVariableValue>>,
   user: AuthenticatedUser
-): Promise<{ deploys: AppBrickDeploy; follows: AppBrickRecord | undefined }> {
+): Promise<{
+  alias: string | undefined
+  deploys: AppBrickDeploy
+  follows: AppBrickRecord | undefined
+}> {
   const { brick, own } = await requiredAppBrick(reference, user)
   const { iconSvg: _iconSvg, source, ...recipe } = brick
   const answered = brickInstallAnswers(recipe, answers, makeBrickSecret)
@@ -130,6 +134,7 @@ export async function installedAppBrick(
     throw new InvalidRequestError({ message: installed.problem })
   }
   return {
+    alias: recipe.alias,
     deploys: installed.deploy,
     // By its ID in Kiln's own catalog: another catalog's Brick by that ID
     // is someone's Brick, followed like any other.
@@ -137,6 +142,7 @@ export async function installedAppBrick(
       own && genericAppBrickIds.has(recipe.metadata.id)
         ? undefined
         : {
+            id: recipe.metadata.id,
             answers: answered,
             environment: Object.keys(installed.deploy.environment),
             name: recipe.metadata.name,

@@ -4,6 +4,8 @@ import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
 import {
   appEnvironmentVariables,
   appVariableReference,
+  instanceAliasSchema,
+  referenceField,
   fileRootOwner,
   type DatabaseConnectionMember,
 } from "@workspace/contracts"
@@ -253,6 +255,7 @@ function EditorValues({
           {choice ? (
             <SourceFields
               source={choice}
+              links={links}
               target={target}
               environment={environment}
               taken={taken}
@@ -323,18 +326,26 @@ function defaultName(s: ValueSource, field: Field) {
     : (s.kind === "database" ? "DB_" : "") + field.toUpperCase()
 }
 
-function useChangeLink(target: Target, done: () => void) {
+export function useChangeLink(target: Target, done: () => void) {
   const client = useQueryClient()
   return useMutation({
     mutationFn: ({
       name,
       source,
+      alias,
     }: {
+      alias?: string | undefined
       name: string
       source: ValueReference | null
     }) =>
       saveValueLink({
-        data: { name, source, appId: target.id, relayId: target.relayId },
+        data: {
+          name,
+          source,
+          alias,
+          appId: target.id,
+          relayId: target.relayId,
+        },
       }),
     onSuccess: (_, input) => {
       void client.invalidateQueries({ queryKey: sharedValuesKey })
@@ -356,6 +367,7 @@ function useChangeLink(target: Target, done: () => void) {
 
 function SourceFields({
   source,
+  links,
   mode,
   taken,
   environment,
@@ -366,6 +378,7 @@ function SourceFields({
   done,
 }: {
   source: ValueSource
+  links: Library["links"]
   taken: ReadonlySet<string>
   mode: "add" | "paste"
   environment: boolean
@@ -378,11 +391,22 @@ function SourceFields({
   const [field, setField] = React.useState<Field>(source.fields[0] ?? "value")
   const [alias, setAlias] = React.useState<string>()
   const name = alias ?? defaultName(source, field)
-  const issue = taken.has(name)
-    ? "That name is already in use."
-    : variableName.safeParse(name).success
-      ? undefined
-      : "Choose a valid environment name."
+  const [reference, setReference] = React.useState(
+    links.find((l) => l.sourceId === source.id && l.alias)?.alias ??
+      source.alias
+  )
+  const clash =
+    reference &&
+    links.some((l) => l.alias === reference && l.sourceId !== source.id)
+  const issue = clash
+    ? "Choose a different alias for this App."
+    : source.alias && !instanceAliasSchema.safeParse(reference).success
+      ? "Choose a valid alias."
+      : taken.has(name)
+        ? "That name is already in use."
+        : variableName.safeParse(name).success
+          ? undefined
+          : "Choose a valid environment name."
   const change = useChangeLink(target, done)
   const remote = source.kind === "database" && source.relayId !== target.relayId
   const member = environment
@@ -455,7 +479,11 @@ function SourceFields({
             e.preventDefault()
             e.stopPropagation()
             if (!disabled && !issue)
-              change.mutate({ name, source: { id: source.id, field } })
+              change.mutate({
+                name,
+                alias: reference,
+                source: { id: source.id, field },
+              })
           }}
         >
           <Input
@@ -466,6 +494,16 @@ function SourceFields({
             value={name}
             onChange={(e) => setAlias(e.target.value)}
           />
+          {source.alias ? (
+            <Input
+              {...notALoginField}
+              className="h-8 min-w-0 font-mono text-xs"
+              aria-label="Reference alias for this App"
+              maxLength={32}
+              value={reference ?? ""}
+              onChange={(e) => setReference(e.target.value)}
+            />
+          ) : null}
           <Button type="submit" size="sm" disabled={disabled || !!issue}>
             {change.isPending ? (
               <LoaderCircle className="animate-spin" />
@@ -476,7 +514,13 @@ function SourceFields({
           </Button>
         </form>
       ) : null}
-      {mode === "add" ? <PickerHint mode={mode} issue={issue} /> : null}
+      {mode === "add" && reference && !issue ? (
+        <p className="type-meta h-10 shrink-0 truncate border-t px-3 py-2 font-mono text-muted-foreground">
+          {name + "={{ " + reference + "." + referenceField(field) + " }}"}
+        </p>
+      ) : mode === "add" ? (
+        <PickerHint mode={mode} issue={issue} />
+      ) : null}
     </>
   )
 }

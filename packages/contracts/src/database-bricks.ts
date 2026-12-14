@@ -5,9 +5,9 @@ type DatabaseEngine = "mariadb" | "mysql" | "postgres" | "redis" | "valkey"
 // What a variable of the container's environment has to be: one of the
 // values Kiln supplies, or a secret Kiln makes.
 type SuppliedValue =
-  | "database.name"
-  | "database.password"
-  | "database.username"
+  | "self.database"
+  | "self.password"
+  | "self.username"
   | "generated"
 
 /**
@@ -39,9 +39,9 @@ export const databaseEngineRuntimes: Readonly<
     image: "mysql",
     port: 3306,
     env: {
-      MYSQL_DATABASE: "database.name",
-      MYSQL_USER: "database.username",
-      MYSQL_PASSWORD: "database.password",
+      MYSQL_DATABASE: "self.database",
+      MYSQL_USER: "self.username",
+      MYSQL_PASSWORD: "self.password",
       MYSQL_ROOT_PASSWORD: "generated",
     },
   },
@@ -49,9 +49,9 @@ export const databaseEngineRuntimes: Readonly<
     image: "mariadb",
     port: 3306,
     env: {
-      MARIADB_DATABASE: "database.name",
-      MARIADB_USER: "database.username",
-      MARIADB_PASSWORD: "database.password",
+      MARIADB_DATABASE: "self.database",
+      MARIADB_USER: "self.username",
+      MARIADB_PASSWORD: "self.password",
       MARIADB_ROOT_PASSWORD: "generated",
     },
   },
@@ -59,9 +59,9 @@ export const databaseEngineRuntimes: Readonly<
     image: "postgres",
     port: 5432,
     env: {
-      POSTGRES_DB: "database.name",
-      POSTGRES_USER: "database.username",
-      POSTGRES_PASSWORD: "database.password",
+      POSTGRES_DB: "self.database",
+      POSTGRES_USER: "self.username",
+      POSTGRES_PASSWORD: "self.password",
     },
   },
   redis: {
@@ -128,7 +128,11 @@ export function databaseBrickProblem(recipe: BrickRecipe): string | null {
     const set =
       supplied === "generated"
         ? value !== undefined && generated.has(value)
-        : value === supplied
+        : value === supplied ||
+          value ===
+            (supplied === "self.database"
+              ? "database.name"
+              : supplied.replace(/^self\./u, "database."))
     if (!set) {
       return supplied === "generated"
         ? `A ${engine} database sets ${name} to a secret Kiln generates, with no default`

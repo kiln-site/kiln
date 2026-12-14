@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: game-server
 type: minecraft
+alias: fabric
 metadata:
   id: fabric
   name: Fabric
-  revision: 1
+  revision: 2
   summary: Minimal Minecraft mod-loader runtime with automatic provisioning.
   author: Kiln
   icon: ../icons/fabric.svg
