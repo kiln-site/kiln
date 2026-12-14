@@ -1,5 +1,9 @@
 import { appValueLinks, recipeReleases } from "@/effect/value-links"
-import { appEnvironmentVariables, referenceField } from "@workspace/contracts"
+import {
+  appEnvironmentVariables,
+  appVariableReference,
+  referenceField,
+} from "@workspace/contracts"
 import { requestedFields, connectionLinks } from "@/lib/shared-values"
 import {
   databaseVersionChangeProblem,
@@ -122,7 +126,26 @@ const applyKilnFile = resourceOperation({
     // Check the grants that will still exist after replacing the recipe.
     // Direct database connections are checked separately below.
     const previous = appEnvironmentVariables(app.config.environment)
-    const next = new Map(Object.entries(input.file.environment))
+    let connected: Record<string, string> = kilnConnectedNames(input.file)
+    const next = new Map(
+      Object.entries({ ...input.file.environment, ...connected })
+    )
+    for (const link of grants) {
+      if (
+        link.app_variable &&
+        next.has(link.name) &&
+        appVariableReference(next.get(link.name)) !== link.name
+      )
+        throw new KilnFileError({
+          message:
+            path +
+            ": " +
+            link.name +
+            " is an App variable. Use {{ var." +
+            link.name +
+            " }} or remove it in Variables first.",
+        })
+    }
     const retained = grants.filter(
       (link) =>
         !(
@@ -185,7 +208,6 @@ const applyKilnFile = resourceOperation({
         })
       }
     }
-    let connected: Record<string, string> = kilnConnectedNames(input.file)
     const configured = (held: AppKilnFile, config: typeof app.config) =>
       kilnConfiguration({
         app: { id: app.appId, name: app.name },

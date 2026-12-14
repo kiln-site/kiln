@@ -13,7 +13,8 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 // An instance group keeps instances together: a name, and members of any
 // kind on any Relay. It is its own record, not a feature of one kind. An
-// instance is in one group at most, and a group with no members or variables left is gone.
+// instance is in one group at most. A group with no members or variables
+// left is gone.
 
 /** The kinds of instance a group keeps, as the rest of Hearth names them. */
 export type InstanceGroupMemberKind = ResourceKind

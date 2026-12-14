@@ -15,7 +15,7 @@ import { InvalidRequestError } from "@/effect/errors"
 export function renderAppValues(
   config: AppConfig,
   values: ReadonlyMap<string, string>,
-  references: ReadonlyMap<string, string> = new Map()
+  references: ReadonlyMap<string, string | null> = new Map()
 ) {
   for (const [name, value] of values)
     if (!appEnvironmentHolds(value))
@@ -31,6 +31,10 @@ export function renderAppValues(
       : key
         ? references.get(key)
         : undefined
+    if (value === null)
+      throw new InvalidRequestError({
+        message: `Copies of ${key} have different values. Use {{ var.NAME }} with the environment name you want.`,
+      })
     if (value === undefined)
       throw new InvalidRequestError({
         message:

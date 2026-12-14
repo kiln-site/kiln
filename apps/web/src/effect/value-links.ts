@@ -25,6 +25,7 @@ export interface LinkMetadata extends RowDataPacket {
 }
 
 export interface LinkRow extends LinkMetadata {
+  app_variable: number
   updated_at: number
   fixed_value: string | null
 }
@@ -49,26 +50,31 @@ export const requireEmptyVariableScope = Effect.fn("SharedValues.checkScope")(
   }
 )
 
+// Use the same ownership information before apply and inside the save
+// transaction. An App variable outlives every recipe that references it.
+const linkRows =
+  () => `SELECT l.app_id,l.name,l.reference_alias,l.source_id,l.field,
+    l.installed,l.updated_at,l.fixed_value,
+    EXISTS (SELECT 1 FROM ${databaseTable("shared_variable")} v
+             WHERE v.id=l.source_id AND v.scope_kind='app' AND v.scope_id=l.app_id) AS app_variable
+  FROM ${databaseTable("value_link")} l WHERE l.app_id=?`
+
 export const appValueLinks = Effect.fn("SharedValues.links")(function* (
   appId: string
 ) {
   const db = yield* Database
-  return yield* db.queryRows<LinkRow>(
-    "value_links",
-    `SELECT app_id,name,reference_alias,source_id,field,installed,updated_at,fixed_value FROM ${databaseTable("value_link")} WHERE app_id=?`,
-    [appId]
-  )
+  return yield* db.queryRows<LinkRow>("value_links", linkRows(), [appId])
 })
 
 // A source approved for a recipe line follows that line. Other manual
 // grants (including inputs used by multiple lines) belong to the App.
 export function recipeReleases(
-  link: LinkMetadata,
+  link: LinkRow,
   held: ReadonlyArray<string>,
   before: ReadonlyMap<string, string>,
   after: ReadonlyMap<string, string>
 ) {
-  if (!held.includes(link.name)) return false
+  if (link.app_variable || !held.includes(link.name)) return false
   const matches = (text: string | undefined) => {
     if (appVariableReference(text) === link.name) return true
     const ref = sourceReference(text)
@@ -95,23 +101,16 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   const table = databaseTable("value_link")
   const old = appEnvironmentVariables(before)
   const next = appEnvironmentVariables(after)
-  const current = yield* tx.queryRows<LinkRow>(
-    `SELECT name,installed,field,reference_alias,source_id,updated_at FROM ${table} WHERE app_id=? FOR UPDATE`,
-    [appId]
-  )
+  const current = yield* tx.queryRows<LinkRow>(`${linkRows()} FOR UPDATE`, [
+    appId,
+  ])
 
-  const release = (link: LinkMetadata) =>
+  const release = (link: LinkRow) =>
     Effect.gen(function* () {
-      if (link.field === "value") {
-        const scoped = yield* tx.queryRows<RowDataPacket>(
-          `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE id=? AND scope_kind='app'`,
-          [link.source_id]
-        )
-        if (scoped.length)
-          return yield* new StateConflictError({
-            message: "Edit this App variable in Variables.",
-          })
-      }
+      if (link.app_variable)
+        return yield* new StateConflictError({
+          message: "Edit this App variable in Variables.",
+        })
       yield* tx.execute(`DELETE FROM ${table} WHERE app_id=? AND name=?`, [
         appId,
         link.name,

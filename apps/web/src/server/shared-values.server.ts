@@ -204,9 +204,8 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
 ) {
   const links = yield* appValueLinks(appId)
   const values = new Map<string, string>()
-  const refs = new Map<string, string>()
+  const refs = new Map<string, string | null>()
   const keys = requestedContext(config)
-  const duplicates = new Set<string>()
   if (links.length || keys.size) {
     const person = yield* deploymentOwner(relayId, appId)
     const catalog =
@@ -240,12 +239,12 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
       values.set(link.name, value)
       if (link.reference_alias) {
         const key = link.reference_alias + "." + referenceField(link.field)
-        if (refs.has(key) && refs.get(key) !== value) duplicates.add(key)
-        else refs.set(key, value)
+        // Named copies remain usable even when a frozen copy differs
+        // from the live source. A bare reference then has no single value.
+        refs.set(key, refs.has(key) && refs.get(key) !== value ? null : value)
       }
     }
   }
-  for (const key of duplicates) refs.delete(key)
   return yield* Effect.try({
     try: () => renderAppValues(config, values, refs),
     catch: (cause) => cause,

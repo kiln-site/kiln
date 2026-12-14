@@ -239,7 +239,7 @@ export const deleteInstanceGroup = operation<DeleteInstanceGroupInput>()({
         [loadInstanceGroupEffect(input.groupId), memberAccessEffect(person)],
         { concurrency: 2 }
       )
-      if (!group) {
+      if (!group || !group.members.length) {
         return yield* new InvalidRequestError({
           message: "This group no longer exists",
         })

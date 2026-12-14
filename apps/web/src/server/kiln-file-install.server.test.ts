@@ -672,6 +672,41 @@ const deployed = (appId: string, commit: string) =>
 describeMysql("Deploying a commit of a followed Kiln file", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "keeps an App variable when its recipe drops the line and rejects overwrites before provisioning",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+          const header = mainOnly.split("databases:")[0]!
+          kilnFile = header
+          const { created } = yield* create()
+          const appId = created!.id
+          yield* saveSource(appId)
+          yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "app", id: appId },
+              name: "NETWORK",
+              value: "pinewood",
+            },
+            { user: person("alice") }
+          )
+          kilnFile = header + "environment: |\n  NETWORK={{ var.NETWORK }}\n"
+          assert.isNull(yield* deployed(appId, "a"))
+          kilnFile = mainOnly + "environment: |\n  NETWORK=oakcraft\n"
+          assert.include(yield* deployed(appId, "b"), "NETWORK")
+          assert.isEmpty(yield* databases)
+          kilnFile = header
+          assert.isNull(yield* deployed(appId, "c"))
+          const app = yield* loadAppConfigEffect(relayId, appId)
+          const sent = yield* deploymentValues(relayId, appId, app!.config)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("NETWORK"),
+            "pinewood"
+          )
+        })
+    )
+    it.effect(
       "releases approved instance fields when a followed recipe replaces or removes their lines",
       () =>
         Effect.gen(function* () {

@@ -586,6 +586,16 @@ describeMysql("Shared values", () => {
               appEnvironmentVariables(c.environment).get("DB_PASS")
             )
           )
+          yield* runOperation(
+            changeLink,
+            { ...recipe, name: "LIVE_PASS", alias: "main" },
+            { user: alice }
+          )
+          const copied = deploymentValues(relayId, recipeId, {
+            ...config,
+            environment: "COPY={{ main.password }}",
+          })
+          assert.isTrue(yield* Effect.isFailure(copied))
           assert.equal(yield* recipePassword, "original")
           yield* runOperation(
             changeLink,
@@ -593,6 +603,10 @@ describeMysql("Shared values", () => {
             { user: alice }
           )
           assert.equal(yield* recipePassword, 'new:#"pass')
+          assert.equal(
+            appEnvironmentVariables((yield* copied).environment).get("COPY"),
+            'new:#"pass'
+          )
           yield* deleteAppRecordEffect(relayId, recipeId)
           const block = yield* runOperation(
             revealValue,
