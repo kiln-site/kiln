@@ -1,6 +1,6 @@
 import * as React from "react"
 import { isNull, useLiveQuery } from "@tanstack/react-db"
-import { hashKey, useQueryClient } from "@tanstack/react-query"
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import { Link, useRouter } from "@tanstack/react-router"
 import { Bell, Settings2 } from "lucide-react"
@@ -30,7 +30,8 @@ import {
 import {
   NotificationGroupLabel,
   NotificationRow,
-  notificationListItems,
+  useNotificationList,
+  UpdateGroupRow,
   useNotificationClearing,
 } from "@/components/notification-list"
 import { notificationCommands } from "@/components/notification-commands"
@@ -43,6 +44,13 @@ import {
   notificationsPopoverLimit,
   notificationsQueryOptions,
 } from "@/lib/collections/notifications"
+import { createUpdateToasts } from "@/lib/update-toasts"
+import {
+  isUpdate,
+  notificationGroups,
+  updateReviewHref,
+  updateSummary,
+} from "@/lib/notification-groups"
 import { notificationDestination } from "@/lib/notification-links"
 import { notificationDetail, notificationTitle } from "@/lib/notification-text"
 import type { KilnNotification, NotificationContent } from "@/lib/notifications"
@@ -131,18 +139,18 @@ export const NotificationsProvider = React.memo(function NotificationsProvider({
   )
 })
 
-function useUnreadNotificationIds(): ReadonlyArray<{ id: string }> {
+function useUnreadNotifications() {
   const { data } = useLiveQuery((query) =>
     query
       .from({ notification: notificationsCollectionOptions })
       .where(({ notification }) => isNull(notification.readAt))
-      .select(({ notification }) => ({ id: notification.id }))
   )
   return data
 }
 
 function useUnreadNotificationCount(): number {
-  return useUnreadNotificationIds().length
+  const unread = useUnreadNotifications()
+  return React.useMemo(() => notificationGroups(unread).length, [unread])
 }
 
 function unreadLabel(count: number) {
@@ -272,6 +280,9 @@ const notificationTagPattern =
  */
 function useArrivingNotificationToasts(queryClient: QueryClient) {
   const router = useRouter()
+  // A closed mobile sidebar has no bell observing the collection. Keep
+  // realtime invalidations fetching the inbox without rendering the frame.
+  useQuery({ ...notificationsQueryOptions(), notifyOnChangeProps: [] })
   React.useEffect(() => {
     startUserActivityTracking()
     const { queryKey } = notificationsQueryOptions()
@@ -280,6 +291,36 @@ function useArrivingNotificationToasts(queryClient: QueryClient) {
     // Notification toasts on screen, until they close, and the toast each
     // one shows in.
     const showing = new Map<string, string>()
+    const updates = createUpdateToasts((kind, id, rows, closed, added) => {
+      const first = rows[0]
+      if (!first) return
+      const summary = rows.length > 1 ? updateSummary(rows) : null
+      const action = summary
+        ? {
+            label: "Review",
+            onClick: () =>
+              void router.navigate({ href: updateReviewHref(kind) }),
+          }
+        : notificationToastButtons(queryClient, router, first).action
+      showToast({
+        id,
+        type: "info",
+        duration: notificationToastDurationMs,
+        message: summary?.title ?? notificationTitle(first.content),
+        description:
+          summary?.detail ?? notificationDetail(first.content) ?? undefined,
+        action: {
+          label: action.label,
+          onClick: () => {
+            closed()
+            action.onClick()
+          },
+        },
+        onAutoClose: closed,
+        onDismiss: closed,
+      })
+      if (added.length) acknowledgeIfActive(queryClient, added)
+    }, dismissToast)
     let reconciledAt = 0
     let reload: ReturnType<typeof setTimeout> | undefined
     // Loads the inbox again once the margin has passed, so a notification
@@ -312,14 +353,19 @@ function useArrivingNotificationToasts(queryClient: QueryClient) {
         seen = new Set(inbox.map((notification) => notification.id))
         return
       }
-      const unread = new Set<string>()
+      const unread = new Map<string, KilnNotification>()
       const arrived: Array<KilnNotification> = []
+      const offers: KilnNotification[] = []
       for (const notification of inbox) {
-        if (notification.readAt === null) unread.add(notification.id)
+        if (notification.readAt === null)
+          unread.set(notification.id, notification)
         if (seen.has(notification.id)) continue
         seen.add(notification.id)
-        if (notification.readAt === null) arrived.push(notification)
+        if (notification.readAt !== null) continue
+        if (isUpdate(notification.content)) offers.push(notification)
+        else arrived.push(notification)
       }
+      updates.refresh(offers, unread)
       const replacing = new Set(
         arrived.map(({ content, id }) => notificationToastId(content, id))
       )
@@ -366,6 +412,7 @@ function useArrivingNotificationToasts(queryClient: QueryClient) {
     document.addEventListener("visibilitychange", onVisible)
     return () => {
       unsubscribe()
+      updates.dispose()
       clearTimeout(reload)
       document.removeEventListener("visibilitychange", onVisible)
     }
@@ -586,16 +633,24 @@ function NotificationsPopoverPanel({ onNavigate }: { onNavigate: () => void }) {
       .from({ notification: notificationsCollectionOptions })
       .orderBy(({ notification }) => notification.createdAt, "desc")
       .orderBy(({ notification }) => notification.id, "desc")
-      .limit(notificationsPopoverLimit)
   )
-  const unread = useUnreadNotificationIds()
+  const { items, toggle } = useNotificationList(notifications, {
+    limit: notificationsPopoverLimit,
+  })
   const { clearThrough, dismiss } = useNotificationClearing()
   const drawer = useDrawerPopoverIsDrawer()
   const newest = notifications[0]
   // What was new when it opened, plus anything still unread: newer arrivals
   // and older rows below the ones shown.
-  const newCount =
-    highlighted.size + unread.filter(({ id }) => !highlighted.has(id)).length
+  const newCount = React.useMemo(
+    () =>
+      notificationGroups(
+        notifications.filter(
+          (row) => row.readAt === null || highlighted.has(row.id)
+        )
+      ).length,
+    [notifications, highlighted]
+  )
 
   return (
     <>
@@ -649,26 +704,45 @@ function NotificationsPopoverPanel({ onNavigate }: { onNavigate: () => void }) {
             Loading notifications…
           </p>
         ) : notifications.length ? (
-          notificationListItems(notifications).map((item) =>
+          items.map((item) =>
             item.kind === "group" ? (
               <NotificationGroupLabel
                 key={item.key}
                 className="sticky top-0 z-10"
                 label={item.label}
               />
-            ) : (
-              <NotificationRow
+            ) : item.kind === "updates" ? (
+              <UpdateGroupRow
                 key={item.key}
-                variant="popover"
-                className="border-b border-border/60 last:border-b-0"
-                highlighted={
-                  highlighted.has(item.notification.id) ||
-                  item.notification.readAt === null
-                }
-                notification={item.notification}
-                onDismiss={dismiss}
-                onNavigate={onNavigate}
+                item={item}
+                highlighted={highlighted}
+                toggle={toggle}
               />
+            ) : (
+              <React.Fragment key={item.key}>
+                <NotificationRow
+                  nested={item.nested}
+                  variant="popover"
+                  className="border-b border-border/60 last:border-b-0"
+                  highlighted={
+                    highlighted.has(item.notification.id) ||
+                    item.notification.readAt === null
+                  }
+                  notification={item.notification}
+                  onDismiss={dismiss}
+                  onNavigate={onNavigate}
+                />
+                {item.showAll ? (
+                  <Link
+                    to="/notifications"
+                    search={{ focus: item.showAll.focus }}
+                    onClick={onNavigate}
+                    className="block border-b px-4 py-2 text-center text-sm font-medium text-primary-ink hover:bg-accent/50"
+                  >
+                    Show all {item.showAll.count} in inbox
+                  </Link>
+                ) : null}
+              </React.Fragment>
             )
           )
         ) : (

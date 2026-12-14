@@ -396,7 +396,7 @@ const deploysAgain = (definition: {
 const claimUpdateEffect = (instanceId: string, claim: string) =>
   claimImageUpdateEffect(instanceId, claim, crypto.randomUUID())
 
-const revisionClaim = (source: string, revision: number) =>
+export const revisionClaim = (source: string, revision: number) =>
   `revision:${createHash("sha256")
     .update(brickSourceLineage(source))
     .digest("hex")
