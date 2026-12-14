@@ -707,6 +707,42 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
         })
     )
     it.effect(
+      "checks a manually granted instance field before a followed recipe creates a database",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.read",
+            "database.credentials.read",
+            "database.create",
+          ])
+          kilnFile = mainOnly.split("databases:")[0]!
+          const { created } = yield* create()
+          const appId = created!.id
+          yield* saveSource(appId)
+          const id = "bbbbbbbbbbbb"
+          yield* seedDatabase(id, "mysql")
+          yield* runOperation(
+            changeLink,
+            {
+              relayId,
+              appId,
+              name: "DB_URL",
+              alias: "oak",
+              source: { id, field: "connection" },
+            },
+            { user: person("alice") }
+          )
+          kilnFile = mainOnly + "environment: |\n  DB_URL=literal\n"
+          assert.include(yield* deployed(appId, "a"), "DB_URL")
+          assert.deepEqual(
+            (yield* databases).map((row) => row.database_id),
+            [id]
+          )
+        })
+    )
+    it.effect(
       "releases approved instance fields when a followed recipe replaces or removes their lines",
       () =>
         Effect.gen(function* () {

@@ -1,9 +1,5 @@
-import { appValueLinks, recipeReleases } from "@/effect/value-links"
-import {
-  appEnvironmentVariables,
-  appVariableReference,
-  referenceField,
-} from "@workspace/contracts"
+import { appValueLinks, planLinks } from "@/effect/value-links"
+import { appEnvironmentVariables, referenceField } from "@workspace/contracts"
 import { requestedFields, connectionLinks } from "@/lib/shared-values"
 import {
   databaseVersionChangeProblem,
@@ -127,35 +123,29 @@ const applyKilnFile = resourceOperation({
     // Direct database connections are checked separately below.
     const previous = appEnvironmentVariables(app.config.environment)
     let connected: Record<string, string> = kilnConnectedNames(input.file)
-    const next = new Map(
-      Object.entries({ ...input.file.environment, ...connected })
+    const configured = (held: AppKilnFile, config: typeof app.config) =>
+      kilnConfiguration({
+        app: { id: app.appId, name: app.name },
+        config,
+        connected,
+        file: input.file,
+        files: input.files,
+        held,
+      })
+    let planned = configured(follows, app.config)
+    const installedLinks = connectionLinks(input.file.connect, databases.bound)
+    const plan = planLinks(
+      grants,
+      previous,
+      appEnvironmentVariables(planned.config.environment),
+      installedLinks,
+      follows.environment
     )
-    for (const link of grants) {
-      if (
-        link.app_variable &&
-        next.has(link.name) &&
-        appVariableReference(next.get(link.name)) !== link.name
-      )
-        throw new KilnFileError({
-          message:
-            path +
-            ": " +
-            link.name +
-            " is an App variable. Use {{ var." +
-            link.name +
-            " }} or remove it in Variables first.",
-        })
-    }
-    const retained = grants.filter(
-      (link) =>
-        !(
-          follows.environment.includes(link.name) &&
-          (link.installed ||
-            recipeReleases(link, follows.environment, previous, next))
-        )
-    )
+    if (plan.problem !== undefined)
+      throw new KilnFileError({ message: path + ": " + plan.problem })
+    const retained = [...plan.keep.values()]
     for (const name of requiredVariables(input.file)) {
-      if (!retained.some((link) => link.name === name))
+      if (!plan.keep.has(name))
         throw new KilnFileError({
           message:
             path +
@@ -208,16 +198,6 @@ const applyKilnFile = resourceOperation({
         })
       }
     }
-    const configured = (held: AppKilnFile, config: typeof app.config) =>
-      kilnConfiguration({
-        app: { id: app.appId, name: app.name },
-        config,
-        connected,
-        file: input.file,
-        files: input.files,
-        held,
-      })
-    let planned = configured(follows, app.config)
     // Before anything is made or saved: a configuration that couldn't be
     // read back is never saved, and the App stays as it was.
     const unsavable = kilnConfigurationProblem(planned)
@@ -358,10 +338,7 @@ const applyKilnFile = resourceOperation({
             ? Effect.succeed({
                 brick,
                 config: next.config,
-                installedLinks: connectionLinks(
-                  input.file.connect,
-                  databases.bound
-                ),
+                installedLinks,
                 kilnFile: {
                   ...next.held,
                   databaseFields: {

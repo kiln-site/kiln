@@ -66,25 +66,83 @@ export const appValueLinks = Effect.fn("SharedValues.links")(function* (
   return yield* db.queryRows<LinkRow>("value_links", linkRows(), [appId])
 })
 
-// A source approved for a recipe line follows that line. Other manual
-// grants (including inputs used by multiple lines) belong to the App.
-export function recipeReleases(
-  link: LinkRow,
-  held: ReadonlyArray<string>,
-  before: ReadonlyMap<string, string>,
-  after: ReadonlyMap<string, string>
+function pin(pinned: Map<string, string>, alias: string, sourceId: string) {
+  const id = pinned.get(alias)
+  if (id && id !== sourceId)
+    return alias + " already points to another instance in this App."
+  pinned.set(alias, sourceId)
+}
+
+// Decide which grants survive before provisioning any resources, then make
+// the same decision on the rows locked by the save transaction.
+export function planLinks(
+  links: readonly LinkRow[],
+  old: ReadonlyMap<string, string>,
+  next: ReadonlyMap<string, string>,
+  installed: readonly InstalledLink[],
+  replace: readonly string[]
 ) {
-  if (link.app_variable || !held.includes(link.name)) return false
-  const matches = (text: string | undefined) => {
-    if (appVariableReference(text) === link.name) return true
-    const ref = sourceReference(text)
-    return (
-      ref &&
-      ref.key === link.reference_alias &&
-      ref.field === referenceField(link.field)
-    )
+  const keep = new Map<string, LinkRow>()
+  const remove: LinkRow[] = []
+  const adopt: string[] = []
+  const incoming = new Map(installed.map((item) => [item.name, item]))
+  const held = new Set(replace)
+  for (const link of links) {
+    const { name } = link
+    const item = incoming.get(name)
+    const same =
+      item &&
+      item.sourceId === link.source_id &&
+      item.field === link.field &&
+      (!item.alias || item.alias === link.reference_alias)
+    if (link.installed) {
+      if (
+        !same &&
+        (held.has(name) || old.get(name) !== next.get(name) || item)
+      ) {
+        remove.push(link)
+        continue
+      }
+    } else if (same && !item.manual && item.field !== "value") {
+      // Take over exactly the approved field, preserving any frozen copy.
+      adopt.push(name)
+    } else {
+      const matches = (text: string | undefined) => {
+        if (appVariableReference(text) === name) return true
+        const ref = sourceReference(text)
+        return (
+          ref &&
+          ref.key === link.reference_alias &&
+          ref.field === referenceField(link.field)
+        )
+      }
+      // A recipe can release its own grants, never an App variable or
+      // an independent manual grant that happens to share the name.
+      if (!matches(next.get(name))) {
+        if (!link.app_variable && held.has(name) && matches(old.get(name))) {
+          remove.push(link)
+          continue
+        }
+        if (next.has(name))
+          return {
+            problem: `Remove ${name} from Variables before setting it directly.`,
+          }
+      }
+    }
+    keep.set(name, link)
   }
-  return matches(before.get(link.name)) && !matches(after.get(link.name))
+  const add = installed.filter(
+    (l) => !keep.has(l.name) && (l.field === "value" || next.has(l.name))
+  )
+  const pinned = new Map<string, string>()
+  for (const link of keep.values())
+    if (link.reference_alias) pinned.set(link.reference_alias, link.source_id)
+  for (const item of add) {
+    if (!item.alias) continue
+    const problem = pin(pinned, item.alias, item.sourceId)
+    if (problem) return { problem }
+  }
+  return { keep, remove, adopt, add, pinned }
 }
 
 // Installed links accompany a recipe's saved environment. An edit to that
@@ -157,65 +215,17 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
       reserved.add(grant.name)
     }
   }
-  const keep = new Set<string>()
-  for (const link of links) {
-    const same = installed.find(
-      (item) =>
-        item.name === link.name &&
-        item.sourceId === link.source_id &&
-        item.field === link.field &&
-        (!item.alias || item.alias === link.reference_alias)
+  const plan = planLinks(links, old, next, installed, replace)
+  if (plan.problem !== undefined)
+    return yield* new StateConflictError({ message: plan.problem })
+  for (const link of plan.remove) yield* release(link)
+  for (const name of plan.adopt)
+    yield* tx.execute(
+      `UPDATE ${table} SET installed=1 WHERE app_id=? AND name=?`,
+      [appId, name]
     )
-    if (!link.installed) {
-      // A followed file can take over the exact field the owner just
-      // approved. Keep a frozen copy and never swap a source by name.
-      if (same && !same.manual && same.field !== "value") {
-        yield* tx.execute(
-          "UPDATE " + table + " SET installed=1 WHERE app_id=? AND name=?",
-          [appId, link.name]
-        )
-        keep.add(link.name)
-        continue
-      }
-      if (recipeReleases(link, replace, old, next)) {
-        yield* release(link)
-        continue
-      }
-      keep.add(link.name)
-      if (
-        next.has(link.name) &&
-        appVariableReference(next.get(link.name)) !== link.name &&
-        !(
-          link.reference_alias &&
-          sourceReference(next.get(link.name))?.key === link.reference_alias &&
-          sourceReference(next.get(link.name))?.field ===
-            referenceField(link.field)
-        )
-      )
-        return yield* new StateConflictError({
-          message: `Remove ${link.name} from Variables before setting it directly.`,
-        })
-      continue
-    }
-    if (same) {
-      keep.add(link.name)
-      continue
-    }
-    if (
-      replace.includes(link.name) ||
-      old.get(link.name) !== next.get(link.name) ||
-      installed.some((item) => item.name === link.name)
-    )
-      yield* tx.execute(`DELETE FROM ${table} WHERE app_id=? AND name=?`, [
-        appId,
-        link.name,
-      ])
-    else keep.add(link.name)
-  }
   const now = yield* Clock.currentTimeMillis
-  const add = installed.filter(
-    (l) => !keep.has(l.name) && (l.field === "value" || next.has(l.name))
-  )
+  const { add, pinned } = plan
   for (const grant of edits?.approve ?? [])
     add.push({
       name: grant.name,
@@ -244,21 +254,12 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
     )
     for (const row of rows) defaults.set(row.instance_id, row.alias)
   }
-  const pinned = new Map<string, string>()
-  for (const link of links) {
-    if (link.reference_alias && keep.has(link.name))
-      pinned.set(link.reference_alias, link.source_id)
-  }
   const parameters = []
   for (const item of add) {
     const alias = item.alias ?? defaults.get(item.sourceId) ?? null
     if (alias) {
-      const id = pinned.get(alias)
-      if (id && id !== item.sourceId)
-        return yield* new StateConflictError({
-          message: alias + " already points to another instance in this App.",
-        })
-      pinned.set(alias, item.sourceId)
+      const problem = pin(pinned, alias, item.sourceId)
+      if (problem) return yield* new StateConflictError({ message: problem })
     }
     parameters.push(
       appId,

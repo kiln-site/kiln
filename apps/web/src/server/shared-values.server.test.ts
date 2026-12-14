@@ -591,6 +591,7 @@ describeMysql("Shared values", () => {
             { ...recipe, name: "LIVE_PASS", alias: "main" },
             { user: alice }
           )
+          // Run this again after the two copies agree.
           const copied = deploymentValues(relayId, recipeId, {
             ...config,
             environment: "COPY={{ main.password }}",
