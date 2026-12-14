@@ -1,5 +1,8 @@
 # Addresses and ports
 
+For Cloudflare token setup and Tailscale membership see the
+[Hearth guide](hearth.md) or run `kiln skill show hearth`.
+
 `kiln domains list <id>` shows names, purpose, routes, primary address,
 DNS, proxy state, certificate and errors. An `unrouted` generated name
 is not a working web address. Verify the target service and listening port.

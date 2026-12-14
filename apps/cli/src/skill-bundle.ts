@@ -7,6 +7,7 @@ import backups from "../../../.agents/skills/kiln-cli/references/backups.md" wit
 import bricks from "../../../.agents/skills/kiln-cli/references/bricks.md" with { type: "text" }
 import databases from "../../../.agents/skills/kiln-cli/references/databases.md" with { type: "text" }
 import files from "../../../.agents/skills/kiln-cli/references/files.md" with { type: "text" }
+import hearth from "../../../.agents/skills/kiln-cli/references/hearth.md" with { type: "text" }
 import instances from "../../../.agents/skills/kiln-cli/references/instances.md" with { type: "text" }
 import logs from "../../../.agents/skills/kiln-cli/references/logs.md" with { type: "text" }
 import moves from "../../../.agents/skills/kiln-cli/references/moves.md" with { type: "text" }
@@ -27,6 +28,7 @@ export const guides = {
   bricks,
   databases,
   files,
+  hearth,
   instances,
   logs,
   moves,

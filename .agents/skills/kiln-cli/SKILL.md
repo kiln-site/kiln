@@ -1,6 +1,6 @@
 ---
 name: kiln-cli
-description: Deploy GitHub repositories and Docker apps with Kiln, the self-hosted panel. Use for kiln.yaml, game servers, databases, Relays, domains, backups, networking and troubleshooting in the Kiln CLI or Hearth.
+description: Deploy GitHub repositories and Docker apps with Kiln, the self-hosted panel. Use for kiln.yaml, game servers, databases, Relays, Cloudflare DNS, Tailscale tunnels, backups and troubleshooting in the Kiln CLI or Hearth.
 ---
 
 # Kiln
@@ -8,7 +8,9 @@ description: Deploy GitHub repositories and Docker apps with Kiln, the self-host
 Hearth is the panel. A Relay runs workloads on a host. A Brick is a recipe.
 Use the CLI for supported operations and explain where to finish in Hearth.
 For a rehearsal, use local files and offline help. Do not sign in, install
-software or contact the user's infrastructure for a dry run.
+software or contact the user's infrastructure for a dry run. If network
+access is off limits, read these files first. Even a version check through
+a fresh npm bootstrap can download the executable.
 
 1. Check `kiln --version` and `kiln about`. Confirm syntax with
    `kiln apps create --help` or the relevant command's help. If the CLI
@@ -29,6 +31,7 @@ Read only the relevant guide. Offline, use `kiln skill show <topic>`
 with the filename minus `.md`. Prefer the installed CLI's bundled version
 when this copy differs.
 
+- [hearth](references/hearth.md) — panel features, Cloudflare tokens, Tailscale, GitHub access, automation and admin tasks
 - [apps](references/apps.md) — GitHub, Dockerfile, Compose, images, Kiln files, environment and deploys
 - [bricks](references/bricks.md) — recipe inputs and GitHub source access
 - [servers](references/servers.md) — game servers, versions and startup
