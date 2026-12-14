@@ -67,6 +67,7 @@ export type NotificationListItem =
       key: string
       kind: "notification"
       notification: KilnNotification
+      showAll?: { count: number; focus: string }
       nested: boolean
     }
 
@@ -84,8 +85,11 @@ export function useNotificationList(
 ) {
   // Keep expansion above the virtualized rows so it survives scrolling.
   const [expanded, setExpanded] = React.useState(new Map<string, boolean>())
-  const toggle = (key: string, open: boolean) =>
-    setExpanded((previous) => new Map(previous).set(key, !open))
+  const toggle = React.useCallback(
+    (key: string, open: boolean) =>
+      setExpanded((previous) => new Map(previous).set(key, !open)),
+    []
+  )
   const items = React.useMemo(() => {
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -116,20 +120,29 @@ export function useNotificationList(
         items.push({ kind: "updates", key, rows, open })
         if (!open) continue
       }
-      for (const row of rows)
+      // The page virtualizes members. The popover mounts just the first
+      // few and links to the full group in the page.
+      for (const [index, row] of rows.entries()) {
+        const showAll =
+          limit && index + 1 === limit && rows.length > limit
+            ? { count: rows.length, focus: notification.id }
+            : undefined
         items.push({
+          showAll,
           key: row.id,
           kind: "notification",
           notification: row,
           nested,
         })
+        if (showAll) break
+      }
     }
     return items
   }, [notifications, limit, focusId, review, expanded])
   return { items, toggle }
 }
 
-export function UpdateGroupRow({
+export const UpdateGroupRow = React.memo(function UpdateGroupRow({
   item,
   highlighted,
   toggle,
@@ -174,7 +187,7 @@ export function UpdateGroupRow({
       />
     </button>
   )
-}
+})
 
 export const NotificationGroupLabel = React.memo(
   function NotificationGroupLabel({

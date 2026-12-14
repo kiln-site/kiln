@@ -149,7 +149,8 @@ function useUnreadNotifications() {
 }
 
 function useUnreadNotificationCount(): number {
-  return notificationGroups(useUnreadNotifications()).length
+  const unread = useUnreadNotifications()
+  return React.useMemo(() => notificationGroups(unread).length, [unread])
 }
 
 function unreadLabel(count: number) {
@@ -641,11 +642,15 @@ function NotificationsPopoverPanel({ onNavigate }: { onNavigate: () => void }) {
   const newest = notifications[0]
   // What was new when it opened, plus anything still unread: newer arrivals
   // and older rows below the ones shown.
-  const newCount = notificationGroups(
-    notifications.filter(
-      (row) => row.readAt === null || highlighted.has(row.id)
-    )
-  ).length
+  const newCount = React.useMemo(
+    () =>
+      notificationGroups(
+        notifications.filter(
+          (row) => row.readAt === null || highlighted.has(row.id)
+        )
+      ).length,
+    [notifications, highlighted]
+  )
 
   return (
     <>
@@ -714,19 +719,30 @@ function NotificationsPopoverPanel({ onNavigate }: { onNavigate: () => void }) {
                 toggle={toggle}
               />
             ) : (
-              <NotificationRow
-                nested={item.nested}
-                key={item.key}
-                variant="popover"
-                className="border-b border-border/60 last:border-b-0"
-                highlighted={
-                  highlighted.has(item.notification.id) ||
-                  item.notification.readAt === null
-                }
-                notification={item.notification}
-                onDismiss={dismiss}
-                onNavigate={onNavigate}
-              />
+              <React.Fragment key={item.key}>
+                <NotificationRow
+                  nested={item.nested}
+                  variant="popover"
+                  className="border-b border-border/60 last:border-b-0"
+                  highlighted={
+                    highlighted.has(item.notification.id) ||
+                    item.notification.readAt === null
+                  }
+                  notification={item.notification}
+                  onDismiss={dismiss}
+                  onNavigate={onNavigate}
+                />
+                {item.showAll ? (
+                  <Link
+                    to="/notifications"
+                    search={{ focus: item.showAll.focus }}
+                    onClick={onNavigate}
+                    className="block border-b px-4 py-2 text-center text-sm font-medium text-primary-ink hover:bg-accent/50"
+                  >
+                    Show all {item.showAll.count} in inbox
+                  </Link>
+                ) : null}
+              </React.Fragment>
             )
           )
         ) : (
