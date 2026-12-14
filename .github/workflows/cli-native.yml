@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - apps/cli/**
+      - .agents/skills/kiln-cli/**
       - packages/contracts/**
       - .github/workflows/cli-native.yml
       - .github/workflows/build-cli.yml

@@ -354,6 +354,7 @@ export const resolveSessionEffect = Effect.fn("cli.config.resolveSession")(
         code: "authentication_required",
         exitCode: 3,
         message: "Run `kiln login` or provide KILN_TOKEN.",
+        hint: "For offline help, run `kiln about` or `kiln skill show`.",
       })
     }
     return { profile, token, url } satisfies KilnSession

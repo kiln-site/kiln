@@ -102,6 +102,23 @@ a version hint in `error.hint` when the request or response looks incompatible.
 The original error and exit code still apply. Check what took effect before
 retrying a change.
 
+## Offline guides
+
+Run `kiln about` to find this build's CLI reference, Kiln file format and
+source repository. Release builds link to their tag in the distribution's
+repository. `kiln about --json` includes the skill version, SHA-256 digest
+and available topics.
+
+```sh
+kiln skill show
+kiln skill show apps
+kiln skill show files --json
+```
+
+These commands read the guide built into the executable without signing
+in or contacting Hearth. Omit the topic for the overview. With `--json`,
+the selected guide has `topic`, `version` and Markdown `content`.
+
 ## Install the agent skill
 
 Install the Kiln skill globally so supported coding agents can discover and use

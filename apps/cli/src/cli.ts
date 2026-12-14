@@ -17,6 +17,7 @@ import {
 } from "./commands/databases.js"
 import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
+import { about, skill } from "./commands/guides.js"
 import { group, groups } from "./commands/groups.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
@@ -104,9 +105,10 @@ const settings = { version: cliVersion }
 
 export const kiln = Command.make("kiln").pipe(
   Command.withDescription(
-    "Manage your Kiln: its game servers, Apps, databases and tunnels, and the Relays that run them. `kiln list` lists all but Relays, and `kiln info <id>` shows any one of them by its ID. Plural commands list and create (`kiln relays list`); singular ones act on one by its ID (`kiln relay info <relay-id>`)."
+    "Manage game servers, Apps, databases, tunnels and Relays. Run `kiln about` for docs and source or `kiln skill show apps` for the offline deployment guide. Use plural commands to list and create (`kiln apps list`) and singular commands with an ID (`kiln app info <id>`)."
   ),
   Command.withSubcommands([
+    { group: "Guides", commands: [about, skill] },
     { group: "Account", commands: [...accountCommands, profile] },
     {
       group: "Instances",
