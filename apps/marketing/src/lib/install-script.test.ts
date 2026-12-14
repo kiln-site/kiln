@@ -65,7 +65,13 @@ describe("GET /install", () => {
       vi.stubEnv("KILN_SITE_URL", site)
       const script = await served()
       expect(destination(script)).toBe("")
-      expect(spawnSync("sh", ["-n"], { input: script }).status).toBe(0)
+      // Some shells print the whole syntax tree with -n, exceeding Node's
+      // output buffer for this script. Only the exit status matters.
+      const check = spawnSync("sh", ["-n"], {
+        input: script,
+        stdio: ["pipe", "ignore", "pipe"],
+      })
+      expect(check.status).toBe(0)
     }
   )
 

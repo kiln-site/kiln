@@ -177,10 +177,7 @@ function PlanColumn({
             className="h-11 w-full text-[0.9375rem]"
           >
             {free ? (
-              <a
-                href={new URL("/self-hosting", docsUrl).toString()}
-                {...newTab}
-              >
+              <a href={docsUrl} {...newTab}>
                 Read the install guide
               </a>
             ) : (

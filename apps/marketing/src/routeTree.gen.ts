@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CompareRouteImport } from './routes/compare'
 import { Route as DiscordRouteImport } from './routes/discord'
+import { Route as DocsRouteImport } from './routes/docs'
 import { Route as DonateRouteImport } from './routes/donate'
 import { Route as ForksLegalRouteImport } from './routes/forks-legal'
 import { Route as GithubRouteImport } from './routes/github'
@@ -37,6 +38,11 @@ const CompareRoute = CompareRouteImport.update({
 const DiscordRoute = DiscordRouteImport.update({
   id: '/discord',
   path: '/discord',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DonateRoute = DonateRouteImport.update({
@@ -99,6 +105,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/compare': typeof CompareRoute
   '/discord': typeof DiscordRoute
+  '/docs': typeof DocsRoute
   '/donate': typeof DonateRoute
   '/forks-legal': typeof ForksLegalRoute
   '/github': typeof GithubRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/compare': typeof CompareRoute
   '/discord': typeof DiscordRoute
+  '/docs': typeof DocsRoute
   '/donate': typeof DonateRoute
   '/forks-legal': typeof ForksLegalRoute
   '/github': typeof GithubRoute
@@ -132,6 +140,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/compare': typeof CompareRoute
   '/discord': typeof DiscordRoute
+  '/docs': typeof DocsRoute
   '/donate': typeof DonateRoute
   '/forks-legal': typeof ForksLegalRoute
   '/github': typeof GithubRoute
@@ -150,6 +159,7 @@ export interface FileRouteTypes {
     | '/'
     | '/compare'
     | '/discord'
+    | '/docs'
     | '/donate'
     | '/forks-legal'
     | '/github'
@@ -166,6 +176,7 @@ export interface FileRouteTypes {
     | '/'
     | '/compare'
     | '/discord'
+    | '/docs'
     | '/donate'
     | '/forks-legal'
     | '/github'
@@ -182,6 +193,7 @@ export interface FileRouteTypes {
     | '/'
     | '/compare'
     | '/discord'
+    | '/docs'
     | '/donate'
     | '/forks-legal'
     | '/github'
@@ -199,6 +211,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CompareRoute: typeof CompareRoute
   DiscordRoute: typeof DiscordRoute
+  DocsRoute: typeof DocsRoute
   DonateRoute: typeof DonateRoute
   ForksLegalRoute: typeof ForksLegalRoute
   GithubRoute: typeof GithubRoute
@@ -233,6 +246,13 @@ declare module '@tanstack/react-router' {
       path: '/discord'
       fullPath: '/discord'
       preLoaderRoute: typeof DiscordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/donate': {
@@ -319,6 +339,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CompareRoute: CompareRoute,
   DiscordRoute: DiscordRoute,
+  DocsRoute: DocsRoute,
   DonateRoute: DonateRoute,
   ForksLegalRoute: ForksLegalRoute,
   GithubRoute: GithubRoute,

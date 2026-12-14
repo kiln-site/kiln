@@ -18,7 +18,7 @@ export interface SiteConfig {
 export const getSiteConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<SiteConfig> => ({
     analytics: analyticsConfig(),
-    docsUrl: baseUrl(process.env.KILN_DOCS_URL, "https://docs.kiln.site"),
+    docsUrl: baseUrl(process.env.KILN_DOCS_URL, "/docs"),
     hearthUrl: baseUrl(process.env.KILN_HEARTH_URL, "https://panel.kiln.site"),
     installSiteUrl: await installSiteUrl(),
     siteUrl: siteUrl(),
