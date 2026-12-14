@@ -1,6 +1,18 @@
 import { contextFields, referenceField } from "@workspace/contracts"
 import { sourcePriority, type ValueSource } from "./shared-values"
 
+export type ContextKey = keyof typeof contextFields
+export const contextLabels = {
+  self: "This App",
+  relay: "This Relay",
+  group: "Instance group",
+  account: "Owner",
+  git: "Git source",
+  deploy: "Deployment",
+  kiln: "Kiln",
+  brick: "App Brick",
+} satisfies Record<ContextKey, string>
+
 export type EnvironmentSuggestion = {
   key: string
   detail: string
@@ -60,19 +72,9 @@ export function environmentSuggestions(
     const s = byId.get(id)
     if (s) instance(alias, s, true)
   }
-  const builtins = {
-    self: "This App",
-    relay: "This Relay",
-    group: "Instance group",
-    account: "Owner",
-    git: "Git source",
-    deploy: "Deployment",
-    kiln: "Kiln",
-    brick: "App Brick",
-  } satisfies Record<keyof typeof contextFields, string>
   for (const [key, fields] of Object.entries(contextFields))
     for (const field of fields)
-      add(key + "." + field, builtins[key as keyof typeof contextFields], 4)
+      add(key + "." + field, contextLabels[key as ContextKey], 4)
   for (const s of sources) {
     if (availableVariable(s, target.id)) add("var." + s.label, s.context, 1)
     else if (s.alias && !pinned.has(s.alias)) instance(s.alias, s)

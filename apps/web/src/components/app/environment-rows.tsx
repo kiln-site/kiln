@@ -193,7 +193,8 @@ export function EnvironmentRows({
             reference={key}
             link={link}
             loading={isPending}
-            source={link ? sources.get(link.sourceId) : undefined}
+            sources={sources}
+            parsedValue={entry?.value}
             scopes={data?.scopes}
             replace={replace}
           />
@@ -286,7 +287,8 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
   reference,
   link,
   loading,
-  source,
+  sources,
+  parsedValue,
   scopes,
   replace,
 }: {
@@ -301,7 +303,8 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
   reference: string | undefined
   link: Library["links"][number] | undefined
   loading: boolean
-  source: Library["sources"][number] | undefined
+  sources: ReadonlyMap<string, Library["sources"][number]>
+  parsedValue: string | undefined
   scopes: Library["scopes"] | undefined
   replace: (index: number, text?: string) => void
 }) {
@@ -311,10 +314,19 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
   const focused = React.useRef(false)
   const field = React.useRef<HTMLInputElement>(null)
   const split = raw.indexOf("=")
+  const ref = sourceReference(parsedValue)
+  const context =
+    ref && isContext(ref.key) ? { key: ref.key, field: ref.field } : undefined
+  const sourceId =
+    context?.key === "self"
+      ? app.id
+      : context?.key === "relay"
+        ? app.relayId
+        : link?.sourceId
+  const source = sourceId ? sources.get(sourceId) : undefined
   const bound = !!link && link.name === name
   const scoped = bound && source?.scope?.kind === "app"
-  const showSource = !!reference && (!!link || loading) && !editing
-  const ref = sourceReference(value)
+  const showSource = !editing && (context || (reference && (link || loading)))
   const expression = !!reference || !!ref
   function edit() {
     if (scoped) {
@@ -322,7 +334,7 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
       return
     }
     if (field.current) {
-      field.current.focus()
+      field.current.focus({ preventScroll: true })
       field.current.select()
       return
     }
@@ -332,7 +344,7 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
   React.useLayoutEffect(() => {
     if (editing && focused.current) {
       focused.current = false
-      field.current?.focus()
+      field.current?.focus({ preventScroll: true })
       field.current?.select()
     }
   }, [editing])
@@ -372,6 +384,7 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
             name={name}
             link={link}
             source={source}
+            context={context}
             loading={loading}
             canManage={canManage}
             edit={edit}
@@ -392,7 +405,7 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
         )}
         {!showSource && expression && !editing ? (
           <span className="type-meta hidden shrink-0 text-muted-foreground md:inline">
-            {ref && isContext(ref.key) ? "On deploy" : "Choose on save"}
+            Choose on save
           </span>
         ) : null}
         <RowActions
