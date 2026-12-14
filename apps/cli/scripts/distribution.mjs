@@ -38,7 +38,20 @@ export function publishedManifest() {
     name: packageName,
     version,
     description:
-      "Command-line access to Kiln and self-hosted Hearth instances.",
+      "CLI for deploying apps from GitHub and managing Docker containers and game servers with Kiln, a self-hosted platform with AI agent skills.",
+    keywords: [
+      "kiln",
+      "self-hosted",
+      "paas",
+      "deployment",
+      "docker",
+      "game-server",
+      "github",
+      "cli",
+      "ai-agents",
+      "agent-skills",
+      "devops",
+      ],
     repository: {
       type: "git",
       url: `git+${gitRepository}.git`,
