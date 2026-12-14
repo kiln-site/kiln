@@ -208,7 +208,7 @@ const editorFeatures: Array<{
 
 function Editor() {
   return (
-    <section className="border-t border-border">
+    <section id="editor" className="scroll-mt-16 border-t border-border">
       <div className="site-container py-20 sm:py-28">
         <SectionHeading title="A file editor in your browser">
           Browse, edit, and share every file on your servers.
@@ -381,7 +381,8 @@ function Features() {
 function SelfHost() {
   const { docsUrl } = useSiteConfig()
   const installCommand = useInstallCommand()
-  const cliCommand = useInstallCommand({ cli: true })
+  const cliCommand = useInstallCommand("--cli")
+  const skillCommand = useInstallCommand("--skill")
   return (
     <section className="border-t border-border">
       <div className="site-container grid gap-12 py-20 sm:py-28 lg:grid-cols-12 lg:items-center lg:gap-16">
@@ -422,8 +423,16 @@ function SelfHost() {
           >
             On Linux or macOS, sign in with{" "}
             <code className="font-mono">kiln login</code> and your Kiln’s
-            address. Run <code className="font-mono">kiln skill install</code>{" "}
-            in your project to give coding agents the CLI guide.
+            address. Run <code className="font-mono">kiln about</code> for the
+            guides bundled with your version.
+          </InstallStep>
+          <InstallStep
+            title="In your project, for coding agents"
+            command={skillCommand}
+          >
+            Install the Kiln skill on Linux or macOS. Add{" "}
+            <code className="font-mono">--global</code> for all your projects or{" "}
+            <code className="font-mono">--cli</code> to keep the CLI too.
           </InstallStep>
         </div>
       </div>
