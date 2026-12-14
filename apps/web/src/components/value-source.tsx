@@ -1,5 +1,6 @@
 import { Variable, UserRound } from "lucide-react"
 import { showToast } from "@workspace/ui/components/sonner"
+import { IdentityName } from "@/components/identity-name"
 import { InstanceCard } from "@/components/instance-card"
 import { PickerCard } from "@/components/instance-picker-field"
 import {
@@ -58,6 +59,37 @@ function sourceMeta(source: ValueSource) {
           ? source.alias + " · "
           : "") +
         source.context
+}
+
+// The environment shows the field alongside its owner. Leave the full
+// ID, status and other metadata in the source picker.
+export function InlineSource({ source }: { source: ValueSource }) {
+  const identity = sourceIdentity(source)
+  const appearance = {
+    className: "gap-2 text-left",
+    iconClassName: "size-4 border-0 bg-transparent",
+    nameClassName: "type-control-sm font-medium",
+  }
+  if (identity.kind === "variable")
+    return (
+      <IdentityName
+        {...appearance}
+        name={source.context}
+        icon={<Variable className="size-4" />}
+      />
+    )
+  if ("relayId" in identity && identity.kind !== "volume")
+    return (
+      <InstanceCard
+        {...appearance}
+        instance={identity}
+        name={source.label}
+        meta={null}
+        showFavorite={false}
+        showStatus={false}
+      />
+    )
+  return null
 }
 
 export function SourceCard({ source }: { source: ValueSource }) {

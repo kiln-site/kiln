@@ -12,6 +12,7 @@ import {
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronRight,
   Check,
   ClipboardPaste,
   KeyRound,
@@ -44,6 +45,7 @@ import {
   none,
   sharedValuesKey,
   SourceCard,
+  InlineSource,
   sourceItem,
   type Library,
 } from "@/components/value-source"
@@ -555,43 +557,45 @@ export const DeploymentSource = React.memo(function DeploymentSource({
 }) {
   const [open, setOpen] = React.useState(false)
   const editing = React.useRef(false)
+  const field = source?.scope
+    ? source.label === name
+      ? null
+      : source.label
+    : link && fieldLabels[link.field]
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
       <DrawerPopoverTrigger asChild>
         <Button
           type="button"
           variant="ghost"
-          className="h-12 min-w-0 flex-1 justify-start gap-2 px-2 text-left"
+          className="h-8 min-w-0 flex-1 justify-start gap-1.5 px-2 text-left"
           disabled={!link}
           aria-label={"Source for " + name}
         >
           {source ? (
-            <SourceCard source={source} />
+            <>
+              <InlineSource source={source} />
+              {field ? (
+                <>
+                  <ChevronRight className="size-3 text-muted-foreground/70" />
+                  <span className="type-control-sm max-w-[48%] truncate font-normal text-muted-foreground">
+                    {field}
+                  </span>
+                </>
+              ) : null}
+            </>
           ) : (
-            <span className="type-control-sm min-w-0 flex-1 truncate text-muted-foreground">
-              {loading
-                ? "Loading…"
-                : link
-                  ? "Unavailable"
-                  : "Choose " + name + " in Variables"}
+            <span className="type-control-sm truncate text-muted-foreground">
+              {loading ? "Loading…" : "Source unavailable"}
             </span>
           )}
-          {link && !source?.scope ? (
-            <span className="type-control-sm shrink-0 text-muted-foreground sm:w-28">
-              {fieldLabels[link.field]}
+          {link && !link.updateOnDeploy ? (
+            <span className="type-meta flex shrink-0 items-center gap-1 text-muted-foreground">
+              <Pin className="size-3.5" />
+              <span className="max-sm:sr-only">Fixed</span>
             </span>
           ) : null}
-          {link ? (
-            <span className="type-meta hidden w-32 items-center gap-1.5 text-muted-foreground md:flex">
-              {link.updateOnDeploy ? (
-                <RefreshCw className="size-3.5" />
-              ) : (
-                <Pin className="size-3.5" />
-              )}
-              {link.updateOnDeploy ? "Every deploy" : "Fixed"}
-            </span>
-          ) : null}
-          <ChevronDown className="size-4 text-muted-foreground" />
+          <ChevronDown className="size-3.5 text-muted-foreground" />
         </Button>
       </DrawerPopoverTrigger>
       <DrawerPopoverContent

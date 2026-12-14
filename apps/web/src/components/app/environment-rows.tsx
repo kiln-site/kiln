@@ -83,6 +83,9 @@ export function EnvironmentView({
 
 const row =
   "grid min-w-0 items-center gap-x-3 px-3 sm:grid-cols-[minmax(10rem,29%)_minmax(0,1fr)] sm:px-4"
+// Reserve the controls' space so hovering and keyboard focus never resize a cell.
+const actions =
+  "flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
 const input =
   "h-8 min-w-0 border-transparent bg-transparent px-2 font-mono shadow-none hover:border-input focus-visible:border-input"
 
@@ -153,7 +156,7 @@ export function EnvironmentRows({
         }
       >
         <span className="px-2">Name</span>
-        <span className="px-2">Value or source</span>
+        <span className="px-2">Value</span>
       </div>
       {lines.map((line, index) => {
         const split = line.indexOf("=")
@@ -337,13 +340,17 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
   return (
     <div
       className={
-        row + " min-h-16 border-b border-border/70 py-2 hover:bg-muted/15"
+        row +
+        " group/row min-h-12 border-b border-border/70 py-2 focus-within:bg-muted/15 hover:bg-muted/15 max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-x-0.5"
       }
     >
       <div className="flex min-w-0 items-center gap-1 sm:border-r sm:pr-2">
         <Input
           {...notALoginField}
-          className={input}
+          className={
+            input +
+            " read-only:hover:border-transparent read-only:hover:bg-transparent"
+          }
           value={name}
           data-line={index}
           readOnly={!canManage || bound}
@@ -354,9 +361,11 @@ const EnvironmentRow = React.memo(function EnvironmentRow({
             replace(index, e.target.value.replace(/[=\s]/gu, "") + "=" + value)
           }
         />
-        <CopyAction text={name} label="Copy name" />
+        <span className={actions}>
+          <CopyAction text={name} label="Copy name" />
+        </span>
       </div>
-      <div className="flex h-12 min-w-0 items-center gap-0.5">
+      <div className="contents sm:flex sm:h-8 sm:min-w-0 sm:items-center sm:gap-0.5">
         {showSource ? (
           <DeploymentSource
             target={app}
@@ -437,35 +446,47 @@ function RowActions({
 }) {
   return (
     <>
-      {expression ? (
-        canManage ? (
-          <IconAction label={"Edit " + name} onClick={edit}>
-            <Pencil />
+      <div
+        className={
+          actions + " max-sm:col-start-2 max-sm:row-start-2 max-sm:justify-end"
+        }
+      >
+        {expression ? (
+          canManage ? (
+            <IconAction label={"Edit " + name} onClick={edit}>
+              <Pencil />
+            </IconAction>
+          ) : null
+        ) : (
+          <IconAction
+            label={(show ? "Hide " : "Reveal ") + name}
+            onClick={toggle}
+          >
+            {show ? <EyeOff /> : <Eye />}
           </IconAction>
-        ) : null
-      ) : (
-        <IconAction
-          label={(show ? "Hide " : "Reveal ") + name}
-          onClick={toggle}
-        >
-          {show ? <EyeOff /> : <Eye />}
-        </IconAction>
-      )}
-      <CopyAction
-        label={expression ? "Copy reference" : "Copy value"}
-        text={value}
-      />
-      <CopyAction label="Copy .env line" text={raw} line />
-      {canManage ? (
-        <IconAction
-          label={"Remove " + name}
-          destructive
-          disabled={scoped}
-          onClick={remove}
-        >
-          <Trash2 />
-        </IconAction>
-      ) : null}
+        )}
+        <CopyAction
+          label={expression ? "Copy reference" : "Copy value"}
+          text={value}
+        />
+      </div>
+      <div
+        className={
+          actions + " max-sm:col-start-2 max-sm:row-start-1 max-sm:justify-end"
+        }
+      >
+        <CopyAction label="Copy .env line" text={raw} line />
+        {canManage ? (
+          <IconAction
+            label={"Remove " + name}
+            destructive
+            disabled={scoped}
+            onClick={remove}
+          >
+            <Trash2 />
+          </IconAction>
+        ) : null}
+      </div>
     </>
   )
 }
