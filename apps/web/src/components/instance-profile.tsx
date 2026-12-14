@@ -63,14 +63,14 @@ export function InstanceProfile({
           </div>
           {/* The divider sits in the gap, so each half lines up with the
               facts under it. */}
-          <div className="flex min-w-0 flex-col justify-center border-t border-border/60 py-4 @lg:-ml-4 @lg:border-t-0 @lg:border-l @lg:pl-4">
-            <div className="flex min-w-0 items-center gap-4">
-              <div className="min-w-0 flex-1">{brick}</div>
-              {brickAction}
+          <div className="flex min-w-0 items-center gap-4 border-t border-border/60 py-4 @lg:-ml-4 @lg:border-t-0 @lg:border-l @lg:pl-4">
+            <div className="min-w-0 flex-1">
+              {brick}
+              {alias ? (
+                <ProfileAlias id={id} name={name} inline={alias === "inline"} />
+              ) : null}
             </div>
-            {alias ? (
-              <ProfileAlias id={id} name={name} inline={alias === "inline"} />
-            ) : null}
+            {brickAction}
           </div>
         </div>
       </div>

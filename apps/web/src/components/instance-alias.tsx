@@ -155,8 +155,8 @@ export function ProfileAlias({
   const [editing, setEditing] = React.useState(false)
   const { alias, canRename, isError } = useInstanceAlias(id, name)
   return (
-    <div className="type-meta flex h-6 min-w-0 items-center gap-1.5 text-muted-foreground">
-      <span className="shrink-0">Alias</span>
+    <div className="type-meta @container flex h-6 min-w-0 items-center gap-1.5 text-muted-foreground">
+      <span className="shrink-0 @max-[10rem]:sr-only">Alias</span>
       {alias !== undefined ? (
         <>
           <InfoCopyValue
