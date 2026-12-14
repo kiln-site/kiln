@@ -461,7 +461,7 @@ describeMysql("Shared values", () => {
               },
               { user }
             )
-          const { id } = yield* save(alice, "First line\nSecond line")
+          const { id } = yield* save(alice, "Telemetry 📈\nメトリクス")
           yield* save(bob, "Private to Bob")
           const listed = yield* list
           assert.equal(listed.status, 200)
@@ -472,7 +472,7 @@ describeMysql("Shared values", () => {
                 name: "ENDPOINT",
                 scope: { kind: "personal", id: alice.id, label: "Personal" },
                 reference: "{{ var.ENDPOINT }}",
-                notes: "First line\nSecond line",
+                notes: "Telemetry 📈\nメトリクス",
               },
             ],
           })

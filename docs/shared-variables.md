@@ -158,7 +158,9 @@ see the login. After rotating a password, update pasted copies yourself.
   it no access. Anyone who controls the App's code can use the values
   you grant it, including people who can manage and deploy Apps on the
   Relay. Remove Personal grants, including fixed copies, before transferring
-  ownership. Redeploy to remove those values from the running container.
+  ownership. For a managed input, stop following the Kiln file or detach
+  the Brick first. Remove the reference in Environment and redeploy to
+  clear the value from the running container.
 - App variables are available to people who can manage that App. They
   belong to that App alone and are deleted with it.
 - Relay variables are available to people who can configure that Relay.

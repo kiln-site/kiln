@@ -118,9 +118,9 @@ import { configurationHistory } from "./0116_configuration_history"
 import { appSourceBaseline } from "./0117_app_source_baseline"
 import { sharedVariables } from "./0118_shared_variables"
 import { appVariables } from "./0119_app_variables"
+import { fixedAppValues } from "./0120_fixed_app_values"
 import { instanceAliases } from "./0121_instance_aliases"
 import { variableNotes } from "./0122_variable_notes"
-import { fixedAppValues } from "./0120_fixed_app_values"
 
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [

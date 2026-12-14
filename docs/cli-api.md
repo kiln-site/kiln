@@ -823,6 +823,15 @@ its Relay doesn't know yet which volumes its Apps use or a volume it mounts
 is missing, so its backup never leaves data out without saying; the answer
 lists every backup it started.
 
+## Saved variables
+
+`GET /variables` lists the saved variables in the authenticated user's
+`valueCatalog`, including on read-only links. It returns only the name,
+ID, scope, notes and `{{ var.NAME }}` reference. It never reads the encrypted
+value. The reference asks for an input. Pass the selected ID with
+`--shared-variable NAME=ID` at App creation to approve it. App-scoped
+variables stay with their own App.
+
 ## Groups
 
 Groups (`/groups`) are listed as New Backup lists them

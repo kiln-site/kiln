@@ -359,7 +359,8 @@ export function transferResourceOwnershipEffect(
                 new Error(
                   "Remove Personal grants for " +
                     personal.map((row) => row.name).join(", ") +
-                    " in Environment and redeploy before transferring ownership."
+                    " in Environment, then redeploy to clear them from the running container. " +
+                    "For managed inputs, stop following the Kiln file or detach the Brick first."
                 )
               )
           }

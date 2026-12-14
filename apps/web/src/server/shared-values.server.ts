@@ -122,7 +122,9 @@ export const changeLink = resourceOperation({
             app.brick?.environment.includes(name)
           )
             return yield* new StateConflictError({
-              message: "The App’s recipe manages this variable.",
+              message: app.kilnFile?.environment.includes(name)
+                ? "Stop following the Kiln file before removing this variable."
+                : "Detach the Brick before removing this variable.",
             })
           yield* db.execute(
             "unlink",
