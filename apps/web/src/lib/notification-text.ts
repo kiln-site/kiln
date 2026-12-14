@@ -52,9 +52,9 @@ function withArticle(label: string) {
 export function notificationTitle(content: NotificationContent): string {
   switch (content.kind) {
     case "kiln.release":
-      return "Your Kiln has an update available"
+      return "Kiln update available"
     case "kiln.updated":
-      return "Kiln has been updated"
+      return "Kiln updated"
     case "kiln.backup-overdue":
       return "Kiln isn't backed up off its machine"
     case "access.invited": {
@@ -82,15 +82,13 @@ export function notificationTitle(content: NotificationContent): string {
         : `Your ${type} is over its disk limit`
     }
     case "instance.image-update":
-      return `Your ${resourceTypeLabels[content.resource.type]} has an update available`
+      return "Image update available"
     case "instance.brick-update":
-      return `Your ${resourceTypeLabels[content.resource.type]}'s Brick has an update`
+      return `${content.brickName} Brick update`
     case "app.deployed": {
-      if (content.status === "failed") return "Your App failed to deploy"
+      if (content.status === "failed") return "Deployment failed"
       const times = (content.count ?? 1) > 1 ? ` ${content.count} times` : ""
-      return content.update
-        ? `Your App has been updated${times}`
-        : `Your App has been deployed${times}`
+      return content.update ? `App updated${times}` : `App deployed${times}`
     }
     case "security.report":
       return content.count === 1
@@ -136,14 +134,12 @@ export function notificationDetail(
     case "instance.image-update":
       return `${content.resource.name} - ${content.image}`
     case "instance.brick-update":
-      return `${content.resource.name} - ${content.brickName}, revision ${content.revision}`
+      return `${content.resource.name} · Revision ${content.revision}`
     case "app.deployed": {
-      const { count = 1, failures, resource, status } = content
+      const { count = 1, failures, resource } = content
       if (failures && count > 1)
         return `${resource.name} - ${failures} of ${count} failed`
-      return status === "failed"
-        ? `${resource.name} couldn't deploy`
-        : `${resource.name} has deployed successfully`
+      return resource.name
     }
     case "security.report": {
       // "Up to critical in Survival and 2 more, 1 exploited".
