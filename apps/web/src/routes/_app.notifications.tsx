@@ -22,10 +22,18 @@ export const Route = createFileRoute("/_app/notifications")({
     const options = notificationsQueryOptions()
     // A grouped alert opens the offers still available, even if its
     // original first member has since been installed or skipped.
+    // Join the live inbox refresh. An imperative fetch can be cancelled
+    // by a simultaneous realtime invalidation while the route is loading.
+    if (deps.review && !preload) {
+      await context.queryClient.invalidateQueries(
+        { queryKey: options.queryKey, exact: true, refetchType: "all" },
+        { cancelRefetch: false }
+      )
+    }
     const ids = deps.focus
       ? [deps.focus]
       : deps.review && !preload
-        ? (await context.queryClient.fetchQuery(options))
+        ? (await context.queryClient.ensureQueryData(options))
             .filter(
               (row) => row.content.kind === deps.review && row.readAt === null
             )

@@ -1,6 +1,6 @@
 import * as React from "react"
 import { isNull, useLiveQuery } from "@tanstack/react-db"
-import { hashKey, useQueryClient } from "@tanstack/react-query"
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { QueryClient } from "@tanstack/react-query"
 import { Link, useRouter } from "@tanstack/react-router"
 import { Bell, Settings2 } from "lucide-react"
@@ -279,6 +279,9 @@ const notificationTagPattern =
  */
 function useArrivingNotificationToasts(queryClient: QueryClient) {
   const router = useRouter()
+  // A closed mobile sidebar has no bell observing the collection. Keep
+  // realtime invalidations fetching the inbox without rendering the frame.
+  useQuery({ ...notificationsQueryOptions(), notifyOnChangeProps: [] })
   React.useEffect(() => {
     startUserActivityTracking()
     const { queryKey } = notificationsQueryOptions()
