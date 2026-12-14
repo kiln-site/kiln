@@ -359,7 +359,6 @@ function NewGroupForm({
     [installed]
   )
   const blocked =
-    (!!alias && !instanceAliasSchema.safeParse(alias).success) ||
     pending ||
     !name.trim() ||
     !relayId ||

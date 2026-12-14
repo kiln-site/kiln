@@ -88,11 +88,14 @@ literal secrets out of the repository.
 
 ```yaml
 format: kiln.file/v1
+alias: stats
 build: { type: dockerfile, path: Dockerfile }
 databases:
-  main: { brick: mysql }
+  main: { brick: mysql, alias: pinewood-mysql }
 environment: |
   LOG_LEVEL=info
+  INSTANCE={{ self.id }}
+  PROXY={{ velocity.host }}
   DB_HOST={{ main.host }}
   DB_PASS={{ main.password }}
   NETWORK_NAME={{ var.NETWORK_NAME }}
@@ -101,7 +104,16 @@ environment: |
 Here `main` is a key under `databases`. During setup, choose an existing
 database for that key or let Kiln create one. The App keeps that choice by
 instance ID. A database placeholder is equivalent to a whole field in
-`connect`. Use one form per variable. Unknown keys and fields are rejected.
+`connect`. Use one form per variable. The new database is discoverable
+as `pinewood-mysql` while this file continues to use `main`. If omitted,
+the new database's alias defaults to its key. Choosing an existing database
+keeps its current alias. The App itself defaults to `stats` in this example.
+
+`velocity.host` asks for an existing instance. Choose it in Hearth during
+initialization or setup. Following the repository keeps that ID and checks
+the App owner's access at deploy time. A new field on an existing source
+needs approval before deployment, even when the alias has a single match.
+See [Shared variables](shared-variables.md) for the available fields.
 
 `var.NETWORK_NAME` requests an input you assign to the App. Choose its
 source in **Environment variables** during setup. A later commit can use

@@ -10,6 +10,31 @@ an App as the scope to give it that environment variable on every deploy.
 For example, add `API_KEY` to **Stats** and deploy Stats. You can change
 or delete it by choosing **View** on the Stats row.
 
+## Instance aliases
+
+Open **View** on an instance to see its alias. An alias such as `velocity`
+can come from a Brick, a Kiln file or the creation form. You can change it
+later. Aliases start with a lowercase letter and can include lowercase
+letters, numbers and dashes, up to 32 characters.
+
+If Pinewood and Oakcraft each have a `mysql`, Pinewood Survival can use both.
+
+```dotenv
+DB_HOST={{ mysql.host }}
+STATS_HOST={{ oak-stats.host }}
+```
+
+Choose Pinewood MySQL for `mysql` and Oakcraft MySQL for `oak-stats`.
+The second name belongs to this App. Oakcraft can still call its own
+database `mysql`. The picker suggests matches in the App's group, then
+its Relay, then the other instances you can access. You confirm each
+source. Databases must be on the same Relay as the App.
+
+Hearth saves the instance ID and the approved field. Renaming an instance
+or changing its group leaves existing references intact. If the instance
+disappears, deployment stops. Choosing a source again when installing the
+same file in another environment lets it use different instances.
+
 ## Give an App a value from another source
 
 In **Environment → Variables**, choose how the App should get the value.
@@ -40,10 +65,9 @@ PLUGIN_NETWORK={{ var.NETWORK_NAME }}
 
 `main` identifies the database selected for that key when the App was
 created. Standard shows its actual name. `var.NETWORK_NAME` uses the
-source chosen for this App's `NETWORK_NAME`. For a standalone recipe with
-one bound database, Developer uses `main` as the export key. Declare that
-key under `databases` in the destination file. Other inputs use `var`. Copying keeps
-references intact. **Literal values are copied as plain text**, including
+source chosen for this App's `NETWORK_NAME`. For a standalone App the
+picker suggests the selected instance's alias. You can edit that name for
+this App when adding the field. Copying keeps references intact. **Literal values are copied as plain text**, including
 anything entered with **Paste once**. Check those before committing.
 
 Check the private network in the picker too. Choosing a database field
@@ -105,3 +129,30 @@ Hearth encrypts saved variables with its keyring. Browsing returns names
 and field descriptions. Reveal, copy and paste read the requested value through
 an audited operation. Pasting or deploying moves the value beyond Hearth's
 encrypted store.
+
+## Built-in references
+
+These names are reserved. Use a whole reference such as `{{ self.id }}`
+for an App environment value. In files marked as templates you can put
+references inside text. Missing metadata stops deployment, for example
+when an image deployment asks for a Git commit.
+
+| Name | Fields |
+| --- | --- |
+| `self` | `id`, `name`, `alias`, `host`, `address`, `url` |
+| `relay` | `id`, `name`, `hostname`, `address` |
+| `group` | `id`, `name` |
+| `account` | `id` of the App owner |
+| `domain` | `primary` hostname, `url` with path |
+| `git` | `repository`, `branch`, `commit` |
+| `deploy` | `id`, `timestamp` |
+| `brick` | `id`, `name`, `version` of a followed Brick |
+| `kiln` | `version`, `environment` (Hearth's `dev` or `prod`), `installation-id` (admin owner only) |
+| `var` | An input granted to this App, such as `var.NETWORK_NAME` |
+| `env` | An environment variable in a template file, such as `env.DB_HOST` |
+
+An instance alias can provide `id`, `name` or `alias`. Databases also
+provide `host`, `port`, `username`, `password`, `database` and `url`.
+Use `mysql.name` for the instance's display name and `mysql.database` for
+its database name. Game servers can provide `address`, `host` and `port`.
+Apps can provide `host`, `url` and `address` where configured.

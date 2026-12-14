@@ -226,6 +226,26 @@ asked for it, in Hearth before the form is sent and again by the Relay. It
 is never swapped for the default: a Minecraft release that needs a Java this
 Brick doesn't offer fails at install, not after it starts.
 
+## Instance aliases
+
+Give a Brick a default alias alongside its kind.
+
+```yaml
+kind: game-server
+alias: velocity
+```
+
+An App Brick can request a field in `deploy.env`, for example
+`PROXY_HOST: "{{ velocity.host }}"`. Choose the game server when installing
+the App. A person installing another copy can override its alias in Hearth
+or with `--alias` in the CLI. Aliases can repeat.
+
+For a group, use a member's key inside the recipe. With
+`store: { brick: mysql, alias: stats-db }`, an App member can use
+`DB_HOST: "{{ store.host }}"`. Changing the database's alias outside the
+group leaves the recipe intact. The existing `connect` format also works
+for composed strings. See [Shared variables](../../../docs/shared-variables.md).
+
 ## Templates
 
 A deployment's `image`, `runtime`, `env` and `memory`, the `database`
