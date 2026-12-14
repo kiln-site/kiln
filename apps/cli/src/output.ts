@@ -7,7 +7,7 @@ import {
   toCommandError,
 } from "./errors.js"
 import { Json } from "./globals.js"
-import { withVersionHint } from "./hearth-version.js"
+import { OnStreamResponse, takeVersionHint } from "./hearth-version.js"
 
 // Every command answers through here: it returns what Hearth answered and
 // how to show it to a person, and this prints one or the other. With
@@ -56,6 +56,16 @@ const write = (text: string, to: "stdout" | "stderr") =>
 export const writeOut = (text: string) => write(text, "stdout")
 export const writeErr = (text: string) => write(text, "stderr")
 
+// A closed stderr must not change the outcome of an otherwise successful
+// command, including a streamed response whose body we haven't read yet.
+const showVersionHint = Effect.fnUntraced(function* (stdio: Stdio.Stdio) {
+  const hint = yield* takeVersionHint(false)
+  if (!hint) return
+  yield* Stream.run(Stream.make(`Hint: ${hint}\n`), stdio.stderr()).pipe(
+    Effect.ignore
+  )
+})
+
 const show = (json: boolean, { data, failure, human, warning }: Answer) =>
   writeOut(json ? `${JSON.stringify(data)}\n` : human(data)).pipe(
     Effect.andThen(json || !warning ? Effect.void : writeErr(warning(data))),
@@ -70,6 +80,7 @@ export const answering =
       const json = yield* Json
       yield* run(input).pipe(
         Effect.flatMap((answered) => show(json, answered)),
+        Effect.andThen(json ? Effect.void : Stdio.Stdio.use(showVersionHint)),
         Effect.catchCause((cause) => report(cause, json))
       )
     })
@@ -82,6 +93,10 @@ export const streaming =
       const json = yield* Json
       yield* run(input).pipe(
         Stream.runForEach((answered) => show(json, answered)),
+        Effect.provideService(
+          OnStreamResponse,
+          json ? Effect.void : showVersionHint(yield* Stdio.Stdio)
+        ),
         Effect.catchCause((cause) => report(cause, json))
       )
     })
@@ -96,9 +111,9 @@ const report = (cause: Cause.Cause<unknown>, json: boolean) =>
 
 /** Shows an error on stderr and says how the CLI exits on it. */
 export const reportError = (error: CliCommandError, json: boolean) =>
-  withVersionHint(error).pipe(
-    Effect.flatMap((shown) =>
-      writeErr(json ? renderJson(shown) : renderHuman(shown))
+  takeVersionHint(json, error.code).pipe(
+    Effect.flatMap((hint) =>
+      writeErr(json ? renderJson(error, hint) : renderHuman(error, hint))
     ),
     Effect.as(error.exitCode)
   )
@@ -114,8 +129,12 @@ function details(error: CliCommandError): Array<string> {
   ].filter((detail) => detail !== error.message)
 }
 
-function renderJson(error: CliCommandError): string {
+function renderJson(
+  error: CliCommandError,
+  versionHint: string | null
+): string {
   const detail = details(error).join("; ")
+  const hint = [versionHint, error.hint].filter(Boolean).join(" ")
   return `${JSON.stringify({
     error: {
       code: error.code,
@@ -123,12 +142,15 @@ function renderJson(error: CliCommandError): string {
       retryable: error.retryable,
       ...(error.requestId ? { requestId: error.requestId } : {}),
       ...(detail ? { detail } : {}),
-      ...(error.hint ? { hint: error.hint } : {}),
+      ...(hint ? { hint } : {}),
     },
   })}\n`
 }
 
-function renderHuman(error: CliCommandError): string {
+function renderHuman(
+  error: CliCommandError,
+  versionHint: string | null
+): string {
   const lines = [`Error: ${error.message}`, `Code: ${error.code}`]
   if (error.requestId) lines.push(`Request: ${error.requestId}`)
   details(error).forEach((detail, index) => {
@@ -145,6 +167,7 @@ function renderHuman(error: CliCommandError): string {
   ) {
     lines.push("Hint: Run `kiln help` or add --help to a command for usage.")
   }
+  if (versionHint) lines.push(`Hint: ${versionHint}`)
   return `${lines.join("\n")}\n`
 }
 

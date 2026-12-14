@@ -292,6 +292,67 @@ describe("kiln", () => {
   )
 
   it.effect(
+    "a newer Hearth leaves file contents and machine-readable output intact",
+    () =>
+      Effect.gen(function* () {
+        const args = ["files", "read", ID, "notes.txt", ...auth]
+        const file = {
+          path: "notes.txt",
+          content: "no newline",
+          size: 10,
+          encoding: "utf8",
+          modifiedAt: "2026-12-08T10:00:00.000Z",
+          readOnly: false,
+        }
+        const reply = (version: string) => ({
+          status: 200,
+          body: file,
+          headers: {
+            "content-type": "application/json",
+            "kiln-version": version,
+          },
+        })
+        const text = yield* kiln(args, reply("99.0.0"))
+        assert.strictEqual(text.exitCode, 0, text.stderr)
+        assert.strictEqual(text.stdout, file.content)
+        assert.include(text.stderr, "99.0.0")
+        assert.include(text.stderr, "kiln update")
+        const json = yield* kiln([...args, "--json"], reply("99.0.0"))
+        assert.strictEqual(json.exitCode, 0, json.stderr)
+        assert.deepStrictEqual(JSON.parse(json.stdout), file)
+        assert.strictEqual(json.stderr, "")
+        for (const version of [cliVersion, "0.0.1", "99.0.0; unsafe text"]) {
+          const result = yield* kiln(args, reply(version))
+          assert.strictEqual(result.stderr, "")
+        }
+      })
+  )
+
+  it.effect(
+    "a cross-channel notice preserves a refusal without suggesting the wrong update",
+    () =>
+      Effect.gen(function* () {
+        const args = ["whoami", ...auth]
+        const version = "99.0.0-nightly.1"
+        const reply = {
+          ...refusal("CliForbidden", 403),
+          headers: {
+            "content-type": "application/json",
+            "kiln-version": version,
+          },
+        }
+        const text = yield* kiln(args, reply)
+        assert.strictEqual(text.exitCode, 4)
+        assert.include(text.stderr, "forbidden")
+        assert.include(text.stderr, version)
+        assert.notInclude(text.stderr, "kiln update")
+        const json = yield* kiln([...args, "--json"], reply)
+        assert.strictEqual(json.exitCode, 4)
+        assert.strictEqual(JSON.parse(json.stderr).error.hint, undefined)
+      })
+  )
+
+  it.effect(
     "says to update when a newer Hearth answers what it can't read",
     () =>
       Effect.gen(function* () {

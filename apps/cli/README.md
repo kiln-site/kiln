@@ -91,6 +91,17 @@ bootstrap version; `kiln --version` reports the executable's actual version.
 On Windows, the running executable is moved to a `.old` file until a later update
 can remove it. An interrupted download leaves the current executable in place.
 
+A version difference never blocks a command. When a release build of Hearth
+reports a newer version, the CLI prints one hint on stderr for that command.
+Run `kiln update` if the channels match. If one is stable and the other
+nightly, install the CLI matching Hearth's release. Local commands have
+no Hearth response to check.
+
+Successful `--json` output stays clean, including streams. Errors can carry
+a version hint in `error.hint` when the request or response looks incompatible.
+The original error and exit code still apply. Check what took effect before
+retrying a change.
+
 ## Install the agent skill
 
 Install the Kiln skill globally so supported coding agents can discover and use
