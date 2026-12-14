@@ -2,6 +2,8 @@ import {
   autocompletion,
   acceptCompletion,
   startCompletion,
+  selectedCompletionIndex,
+  setSelectedCompletion,
   completionStatus,
   closeCompletion,
 } from "@codemirror/autocomplete"
@@ -609,28 +611,40 @@ function placeholderFor(text: string): Extension {
 function referenceAtCursor(state: EditorState) {
   const { from, to, head } = state.selection.main
   const line = state.doc.lineAt(head)
-  const assignment = /^\s*(?:export\s+)?([A-Za-z_]\w*)=\s*(\{\{.*)$/u.exec(
-    line.text
-  )
-  if (
-    !assignment?.[2] ||
-    referenceQuery(assignment[2]) === undefined ||
-    from < line.from ||
-    to > line.to
-  )
+  const assignment = /^\s*(?:export\s+)?([A-Za-z_]\w*)=/u.exec(line.text)
+  if (!assignment || state.readOnly || state.selection.ranges.length !== 1)
     return
-  const start = line.to - assignment[2].length
-  if (to < start) return
-  return { name: assignment[1], value: assignment[2], start, end: line.to }
+  const start = line.from + assignment[0].length
+  if (from < line.from || to < start || to > line.to) return
+  return {
+    name: assignment[1],
+    value: line.text.slice(assignment[0].length),
+    start,
+    end: line.to,
+  }
 }
 
 function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
+  function accept(view: EditorView) {
+    // Preserve the shortcut for explicit {{ queries. Plain values require
+    // selecting a suggestion before Enter or Tab can replace the line's value.
+    if (
+      completionStatus(view.state) === "active" &&
+      selectedCompletionIndex(view.state) === null
+    ) {
+      const token = referenceAtCursor(view.state)
+      if (!token || referenceQuery(token.value) === undefined) return false
+      view.dispatch({ effects: setSelectedCompletion(0) })
+    }
+    return acceptCompletion(view)
+  }
   return [
     EditorView.updateListener.of(
-      ({ view, selectionSet, docChanged, state }) => {
+      ({ view, selectionSet, docChanged, state, transactions }) => {
         if (
-          docChanged ||
-          !selectionSet ||
+          (docChanged
+            ? !transactions.some((t) => t.isUserEvent("delete"))
+            : !selectionSet) ||
           !view.hasFocus ||
           !referenceAtCursor(state)
         )
@@ -655,6 +669,7 @@ function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
     }),
     autocompletion({
       icons: false,
+      selectOnOpen: false,
       activateOnTypingDelay: 50,
       interactionDelay: 0,
       override: [
@@ -692,7 +707,8 @@ function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
     }),
     Prec.highest(
       keymap.of([
-        { key: "Tab", run: acceptCompletion },
+        { key: "Tab", run: accept },
+        { key: "Enter", run: accept },
         { key: "Escape", run: closeCompletion, stopPropagation: true },
       ])
     ),

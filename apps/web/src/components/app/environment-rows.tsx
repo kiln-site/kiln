@@ -514,16 +514,22 @@ function EnvironmentValueInput({
 }) {
   const list = React.useId()
   const [typing, setTyping] = React.useState(false)
-  const [index, select] = React.useState(0)
-  const matches = typing
-    ? matchingReferences(suggestions, value, name).slice(0, 60)
-    : []
-  const active = matches[index] ? index : 0
+  const [index, select] = React.useState(-1)
+  const [fresh, setFresh] = React.useState(false)
+  const reference = referenceQuery(value) !== undefined
+  // Never use an existing concealed value to filter the visible choices.
+  const query = visible || reference || fresh ? value : ""
+  const matches =
+    typing && canManage
+      ? matchingReferences(suggestions, query, name).slice(0, 60)
+      : []
+  // Tab and Enter must not replace a literal just because the list is open.
+  const active = matches[index] ? index : reference ? 0 : -1
   const open = matches.length > 0
   React.useLayoutEffect(() => {
     if (open)
       document
-        .getElementById(list + "-" + active)
+        .getElementById(list + "-" + Math.max(0, active))
         ?.scrollIntoView({ block: "nearest" })
   }, [list, active, open])
   function choose(key: string) {
@@ -540,12 +546,12 @@ function EnvironmentValueInput({
           ref={field}
           onFocus={() => {
             onFocus()
+            setFresh(!value)
+            select(-1)
             setTyping(true)
           }}
           onClick={() => setTyping(true)}
-          type={
-            visible || referenceQuery(value) !== undefined ? "text" : "password"
-          }
+          type={visible || reference ? "text" : "password"}
           className={input}
           aria-label={"Value for " + name}
           value={value}
@@ -554,26 +560,29 @@ function EnvironmentValueInput({
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={open ? list : undefined}
-          aria-activedescendant={open ? list + "-" + active : undefined}
+          aria-activedescendant={
+            open && active >= 0 ? list + "-" + active : undefined
+          }
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             if (!open) {
-              if (
-                e.key === "ArrowDown" &&
-                referenceQuery(value) !== undefined
-              ) {
+              if (canManage && e.key === "ArrowDown") {
                 e.preventDefault()
+                select(0)
                 setTyping(true)
               }
               return
             }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault()
-              select(
-                (active + (e.key === "ArrowUp" ? -1 : 1) + matches.length) %
-                  matches.length
-              )
-            } else if (!e.shiftKey && (e.key === "Tab" || e.key === "Enter")) {
+              const next =
+                e.key === "ArrowUp" ? Math.max(active, 0) - 1 : active + 1
+              select((next + matches.length) % matches.length)
+            } else if (
+              active >= 0 &&
+              !e.shiftKey &&
+              (e.key === "Tab" || e.key === "Enter")
+            ) {
               e.preventDefault()
               choose(matches[active]!.key)
             } else if (e.key === "Escape") {
@@ -587,8 +596,14 @@ function EnvironmentValueInput({
             onBlur()
           }}
           readOnly={!canManage}
+          onBeforeInput={(e) => {
+            const { selectionStart, selectionEnd } = e.currentTarget
+            if (selectionStart === 0 && selectionEnd === value.length)
+              setFresh(true)
+          }}
           onChange={(e) => {
-            select(0)
+            select(-1)
+            if (!e.target.value || reference) setFresh(true)
             setTyping(true)
             onChange(e.target.value)
           }}

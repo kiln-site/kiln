@@ -41,7 +41,10 @@ test("completing an approved source keeps the same instance even after a rename 
     matches.map((m) => sourceReference(completionValue(m.key))?.field)
   ).toEqual(["database", "url", "password"])
   expect(matchingReferences(options, "{{ other.")).toHaveLength(0)
-  expect(matchingReferences(options, "secret{{")).toHaveLength(0)
+  // A literal containing braces must not be treated as a partial reference.
+  expect(matchingReferences(options, "secret{{")).toEqual(
+    matchingReferences(options, "")
+  )
 })
 
 test("environment completion excludes paste-only values and other Apps' variables", () => {
@@ -81,6 +84,13 @@ test("editing a filled reference keeps its current choice and offers other field
     ],
     []
   )
+  const initial = matchingReferences(options, "", "DB_PASS")
+  expect(initial[0]?.key).toBe("mysql.password")
+  expect(
+    matchingReferences(options, "mysql.h", "DB_PASS").map((m) => m.key)
+  ).toEqual(["mysql.host"])
+  expect(matchingReferences(options, "plain-text", "DB_PASS")).toEqual(initial)
+  expect(matchingReferences(options, "{", "DB_PASS")).toEqual(initial)
   expect(matchingReferences(options, "{{", "DB_PASS")[0]?.key).toBe(
     "mysql.password"
   )

@@ -106,9 +106,13 @@ export function matchingReferences(
   value: string,
   name = ""
 ) {
-  const query = referenceQuery(value)
-  if (query === undefined) return []
+  // A plain value is still editable as a literal. Offer name-based defaults
+  // when the text isn't a search term or doesn't match a source.
+  const reference = referenceQuery(value)
+  const query =
+    reference ?? (/^[\w. -]+$/u.test(value) ? value.trim().toLowerCase() : "")
   const exact =
+    reference !== undefined &&
     value.trimEnd().endsWith("}}") &&
     options.some((o) => o.key.toLowerCase() === query)
   const words = query.split(/\s+/u)
@@ -146,6 +150,8 @@ export function matchingReferences(
             : 3
     matches.push({ item, rank: filter * 100 + relevance * 10 + item.priority })
   }
+  if (!matches.length && reference === undefined && query)
+    return matchingReferences(options, "", name)
   return matches.sort((a, b) => a.rank - b.rank).map((m) => m.item)
 }
 export function completionValue(key: string) {
