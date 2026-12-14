@@ -5,6 +5,7 @@
 #   curl -fsSL https://kiln.site/install | sh -s -- --node
 #   curl -fsSL https://kiln.site/install | sh -s -- --node --join '<link>'
 #   curl -fsSL https://kiln.site/install | sh -s -- --cli
+#   curl -fsSL https://kiln.site/install | sh -s -- --skill
 #
 # kiln.site serves this file at /install (apps/marketing/src/routes/install.ts),
 # so it's live once the marketing site deploys from main.
@@ -76,6 +77,9 @@ assume_yes=0
 install_docker_allowed=1
 asked=0
 cli=0
+skill=0
+skill_global=0
+cli_work=""
 stored=""
 proxy=""
 # "check" has Kiln look for a public route once the Relay is added.
@@ -159,7 +163,10 @@ Usage: curl -fsSL https://kiln.site/install | sh -s -- [options]
                      alone takes the value from this script's environment,
                      which keeps a secret out of the process list. Repeat
                      for each. With --restore, it wins over the backup's
-  --cli              Install only the kiln command-line tool, to manage
+  --skill            Install the coding agent skill in the current project
+                     (Linux or macOS). Add --cli to keep the CLI too
+  --global           With --skill, install for your user instead of this project
+  --cli              Install the kiln command-line tool, to manage
                      Kiln from this computer (Linux or macOS). With
                      --nightly, the newest nightly; with --url, it shows
                      how to sign in to that Kiln
@@ -274,6 +281,8 @@ while [ "$#" -gt 0 ]; do
     --data-volume) data_volume="${2:?--data-volume needs a value}"; shift 2 ;;
     --env) add_flag_setting "${2:?--env needs a value}"; shift 2 ;;
     --cli) cli=1; shift ;;
+    --skill) skill=1; shift ;;
+    --global) skill_global=1; shift ;;
     --no-host-files) host_files=""; shift ;;
     --skip-docker-install) install_docker_allowed=0; shift ;;
     --no-telemetry) telemetry=0; shift ;;
@@ -283,12 +292,16 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-if [ "$cli" -eq 1 ]; then
-  [ "$mode" = "platform" ] || {
-    printf 'kiln: --cli installs only the CLI. Add a Relay without it.\n' >&2
+if [ "$skill_global" -eq 1 ] && [ "$skill" -eq 0 ]; then
+  printf 'kiln: --global requires --skill.\n' >&2
+  exit 1
+fi
+if [ "$cli" -eq 1 ] || [ "$skill" -eq 1 ]; then
+  if [ "$mode" = "node" ] || [ -n "$restore" ]; then
+    printf 'kiln: install the CLI or skill separately from --node, --join or --restore.\n' >&2
     exit 1
-  }
-  mode="cli"
+  fi
+  if [ "$cli" -eq 1 ]; then mode="cli"; else mode="skill"; fi
 fi
 
 if [ -n "$restore" ]; then
@@ -523,6 +536,7 @@ telemetry_step_for() {
 # The options chosen, and what the install had to do, as a JSON list.
 telemetry_options() {
   telemetry_list=""
+  [ "$skill" -eq 0 ] || telemetry_list="$telemetry_list skill"
   [ -z "$join" ] || telemetry_list="$telemetry_list join"
   [ -z "$restore" ] || telemetry_list="$telemetry_list restore"
   [ "$rerun" -eq 0 ] || telemetry_list="$telemetry_list rerun"
@@ -2060,6 +2074,16 @@ installed_cli() {
     grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-nightly\.[0-9]+(\.[0-9]+)?)?$' || true
 }
 
+# Use the selected binary even when another kiln comes first on PATH.
+install_skill() {
+  telemetry_step="skill-install"
+  if [ "$skill_global" -eq 1 ]; then
+    "$1" skill install --global </dev/null
+  else
+    "$1" skill install </dev/null
+  fi
+}
+
 install_cli() {
   cli_platform=$(cli_platform)
   [ -n "$cli_platform" ] ||
@@ -2072,21 +2096,34 @@ install_cli() {
       ;;
   esac
   command -v curl >/dev/null 2>&1 || fail "Installing the CLI needs curl."
-  cli_dir=$(cli_directory)
-  log "cli: $cli_platform into $cli_dir"
-  mkdir -p "$cli_dir" 2>/dev/null && [ -w "$cli_dir" ] ||
-    fail "Can't write to $cli_dir. Run this again as root, or as its owner."
-  if [ -d "$cli_dir/kiln" ] && [ ! -L "$cli_dir/kiln" ]; then
-    fail "$cli_dir/kiln is a directory. Move it, then run this again."
+  if [ "$mode" = "skill" ]; then
+    cli_work=$(mktemp -d "${TMPDIR:-/tmp}/kiln-skill.XXXXXX") ||
+      fail "Could not create a temporary directory for the CLI."
+  else
+    cli_dir=$(cli_directory)
+    log "cli: $cli_platform into $cli_dir"
+    mkdir -p "$cli_dir" 2>/dev/null && [ -w "$cli_dir" ] ||
+      fail "Can't write to $cli_dir. Run this again as root, or as its owner."
+    if [ -d "$cli_dir/kiln" ] && [ ! -L "$cli_dir/kiln" ]; then
+      fail "$cli_dir/kiln is a directory. Move it, then run this again."
+    fi
+    # Beside where it goes, so moving it there can't be a copy across disks.
+    cli_work=$(mktemp -d "$cli_dir/.kiln-install.XXXXXX") ||
+      fail "Can't write to $cli_dir."
   fi
-  # Beside where it goes, so moving it there can't be a copy across disks.
-  cli_work=$(mktemp -d "$cli_dir/.kiln-install.XXXXXX") ||
-    fail "Can't write to $cli_dir."
 
   step "Finding the newest CLI" find_cli
   # shellcheck disable=SC2046 # the release's fields
   set -- $(cat "$cli_work/release")
   cli_version=${1#v} cli_size=$3 cli_digest=$4 cli_url=$5
+
+  # Skill-only installs use the verified release without touching the user's CLI.
+  if [ "$mode" = "skill" ]; then
+    step_progress=cli_progress
+    step "Downloading the CLI" download_cli
+    install_skill "$cli_work/kiln"
+    return
+  fi
 
   # A newer CLI stays, such as a nightly when this found a stable release.
   installed=$(installed_cli)
@@ -2151,15 +2188,19 @@ install_cli() {
     say "  $arrow ${bold}kiln login https://kiln.example.com$reset"
   fi
   say ""
-  say "  Run kiln about for help or kiln skill install in your project for coding agents."
+  if [ "$skill" -eq 1 ]; then
+    install_skill "$cli_dir/kiln"
+  else
+    say "  Run kiln about for help or kiln skill install in your project for coding agents."
+  fi
   say "  ${dim}Update it later with kiln update. Install log: $log_file$reset"
   say ""
 }
 
 # ------------------------------------------------------------------- main
 
-if [ "$mode" = "cli" ]; then
-  logo "Install the CLI"
+if [ "$mode" = "cli" ] || [ "$mode" = "skill" ]; then
+  if [ "$mode" = "skill" ]; then logo "Install the agent skill"; else logo "Install the CLI"; fi
   telemetry_begin
   install_cli
   exit 0

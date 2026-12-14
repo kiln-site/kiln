@@ -35,12 +35,14 @@ const InstallStep = Schema.Literals([
   "cli-find",
   "cli-download",
   "cli-install",
+  "skill-install",
   "other",
 ])
 
 // What the person running it chose, and what the installer had to do.
 const InstallOption = Schema.Literals([
   "join",
+  "skill",
   "restore",
   "rerun",
   "nightly",
@@ -67,7 +69,7 @@ const InstallEvent = Schema.Struct({
   installationId: Schema.optionalKey(Schema.String.check(Schema.isUUID(4))),
   // The commit kiln.site served the script from, or `dev`.
   version: Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{12}|dev)$/u)),
-  mode: Schema.Literals(["platform", "node", "cli"]),
+  mode: Schema.Literals(["platform", "node", "cli", "skill"]),
   os: Schema.Literals(["linux", "darwin", "other"]),
   arch: Schema.Literals(["x64", "arm64", "arm", "other"]),
   options: Schema.Array(InstallOption).check(

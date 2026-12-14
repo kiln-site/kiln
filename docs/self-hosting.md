@@ -320,6 +320,21 @@ kiln login https://kiln.example.com
 It needs no Docker. See [the CLI's README](../apps/cli/README.md#install) for
 where it goes, `--nightly`, and other ways to install it.
 
+### Coding agents
+
+From a project directory on Linux or macOS, install the [Kiln skill](../.agents/skills/kiln-cli/SKILL.md)
+without installing Docker or keeping a CLI binary:
+
+```sh
+curl -fsSL https://kiln.site/install | sh -s -- --skill
+```
+
+This downloads and verifies the CLI, runs `kiln skill install`, then removes
+the temporary download. Add `--cli` to install both, or `--global` to put the
+skill in your home directory. If you already have Kiln's CLI, run
+`kiln skill install` directly to use its bundled version offline.
+See [skill locations and updates](../apps/cli/README.md#install-the-agent-skill).
+
 ## Platform mode
 
 `KILN_RELAY_MODE` is `node` (the default) or `platform`. Platform mode adds

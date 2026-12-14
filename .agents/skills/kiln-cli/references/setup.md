@@ -5,8 +5,9 @@
 Install only when requested. With Node.js 20+ use `npm install --global kiln-cli`.
 The npm bootstrap fetches a native binary on first use, so check the actual
 version with `kiln --version`. On Linux and macOS the standalone installer is
-`curl -fsSL https://kiln.site/install | sh -s -- --cli`. Omitting `--cli`
-starts a platform install. See [releases](https://github.com/kiln-site/kiln/releases)
+`curl -fsSL https://kiln.site/install | sh -s -- --cli`. Use `--skill` instead for just the
+project skill, or `--cli --skill` for both. Add `--global` for a user-wide
+skill. With neither `--cli` nor `--skill`, the default is a platform install. See [releases](https://github.com/kiln-site/kiln/releases)
 for standalone downloads including Windows.
 
 `kiln update` updates only the CLI, keeping its release channel. A newer Hearth
