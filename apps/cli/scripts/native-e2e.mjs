@@ -42,7 +42,16 @@ try {
   const status = run(join(dist, binaryName), ["skill", "status", "--json"], {
     cwd: directory,
   })
-  assert.equal(JSON.parse(status).state, "current")
+  const { state, links } = JSON.parse(status)
+  assert.equal(state, "current")
+  assert.ok(links.length > 0)
+  for (const link of links) {
+    assert.equal(link.state, "linked", link.path)
+    assert.equal(
+      await readFile(join(link.path, "SKILL.md"), "utf8"),
+      await readFile(join(skill, "SKILL.md"), "utf8")
+    )
+  }
   for (const file of await readdir(join(skill, "references"))) {
     const topic = file.slice(0, -".md".length)
     const text = run(join(dist, binaryName), ["skill", "show", topic], {

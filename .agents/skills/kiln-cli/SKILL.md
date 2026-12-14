@@ -22,6 +22,9 @@ writes. Never overwrite local edits or unmanaged copies.
 
 ## Task guides
 
+Read any guide offline with `kiln skill show <topic>`. Use the filename
+without `.md` as the topic, for example `kiln skill show networking`.
+
 - [Preflight, Account and resource permissions, Update the CLI](references/setup.md)
 - [Resolve an instance, Inspect an instance, Change any instance, Wait for or watch an instance, Groups](references/instances.md)
 - [Relays and activity](references/relays.md)
