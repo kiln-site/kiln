@@ -49,6 +49,7 @@ import {
   isUpdate,
   notificationGroups,
   updateReviewHref,
+  updateKinds,
   updateSummary,
 } from "@/lib/notification-groups"
 import { notificationDestination } from "@/lib/notification-links"
@@ -457,7 +458,13 @@ function closeSettledDeviceNotifications(
     )
     let unsettled = false
     for (const shown of await registration.getNotifications()) {
-      if (!notificationTagPattern.test(shown.tag)) continue
+      const kind = updateKinds.find((kind) => shown.tag.startsWith(kind + ":"))
+      if (kind) {
+        if (
+          inbox.some((row) => row.content.kind === kind && row.readAt === null)
+        )
+          continue
+      } else if (!notificationTagPattern.test(shown.tag)) continue
       const current = byId.get(shown.tag)
       if (current) {
         if (current.readAt !== null) shown.close()

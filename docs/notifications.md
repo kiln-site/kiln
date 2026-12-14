@@ -107,3 +107,13 @@ While the toast stays open, its counts follow new and settled offers. A later
 check joining a still-unread release updates the inbox quietly. Review
 opens the inbox with that kind expanded and reads its current offers. Other
 notifications stay unread. A single offer keeps its individual destination.
+
+Hearth gives due image and Brick pushes an extra 1.5 seconds to collect
+other offers. It sends one summary per recipient and kind in each delivery
+batch, after excluding read, cleared and acknowledged rows. Offers that join
+a release with an unread, previously pushed or acknowledged member stay in
+the inbox without another push. A summary opens
+the same review view as a toast. Its device tag is scoped to the account and
+kind, so a subsequent summary replaces it. Individual pushes still open
+their own notification. The next push can close a summary once all recent
+pushed offers of its kind have settled.
