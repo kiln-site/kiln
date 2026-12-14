@@ -82,6 +82,7 @@ import {
   CliGroupSplit,
   CliGroupSplitRequest,
   CliGroups,
+  CliSavedVariables,
   CliInstanceChange,
   CliInstanceInfo,
   CliInstanceStatus,
@@ -705,6 +706,10 @@ export class CliGroupsApi extends HttpApiGroup.make("groups").add(
   }).middleware(CliChanges)
 ) {}
 
+export class CliVariablesApi extends HttpApiGroup.make("variables").add(
+  HttpApiEndpoint.get("list", "/variables", { success: CliSavedVariables })
+) {}
+
 export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliAccountApi)
   .add(CliRelaysApi)
@@ -724,6 +729,7 @@ export class CliApi extends HttpApi.make("kiln-cli")
   .add(CliVolumesApi)
   .add(CliMountsApi)
   .add(CliGroupsApi)
+  .add(CliVariablesApi)
   .middleware(CliAuthentication)
   .middleware(CliRequests)
   .prefix("/api/cli/v2") {}

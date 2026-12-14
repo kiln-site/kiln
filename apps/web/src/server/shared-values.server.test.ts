@@ -38,6 +38,7 @@ import {
   changeVariable,
   revealValue,
 } from "@/server/value-catalog.server"
+import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -47,7 +48,7 @@ import {
   selectRows,
 } from "@/test/seed"
 
-vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 afterAll(() => disposeAppRuntime())
 const alice: AuthenticatedUser = {
   id: "alice",
@@ -440,6 +441,71 @@ describeMysql("Shared values", () => {
         })
     )
     it.effect(
+      "lists authorized metadata over a read-only CLI link and edits notes without rotating the value",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { token } = yield* insertCliCredential(alice.id, {
+            mode: "read_only",
+          })
+          const list = askCliApi("/variables", { token })
+          const save = (user: AuthenticatedUser, notes: string) =>
+            runOperation(
+              changeVariable,
+              {
+                action: "create",
+                name: "ENDPOINT",
+                scope: { kind: "personal", id: user.id },
+                value: "secret-endpoint",
+                notes,
+              },
+              { user }
+            )
+          const { id } = yield* save(alice, "First line\nSecond line")
+          yield* save(bob, "Private to Bob")
+          const listed = yield* list
+          assert.equal(listed.status, 200)
+          assert.deepStrictEqual(listed.body, {
+            variables: [
+              {
+                id,
+                name: "ENDPOINT",
+                scope: { kind: "personal", id: alice.id, label: "Personal" },
+                reference: "{{ var.ENDPOINT }}",
+                notes: "First line\nSecond line",
+              },
+            ],
+          })
+          const edit = { action: "notes" as const, id, notes: "Updated" }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(changeVariable, edit, { user: bob })
+            )
+          )
+          yield* runOperation(changeVariable, edit, { user: alice })
+          assert.include((yield* list).text, "Updated")
+          const reveal = runOperation(
+            revealValue,
+            { id, field: "value" },
+            { user: alice }
+          )
+          assert.equal(yield* reveal, "secret-endpoint")
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "rotated" },
+            { user: alice }
+          )
+          assert.include((yield* list).text, "Updated")
+          yield* runOperation(
+            changeVariable,
+            { ...edit, notes: "" },
+            { user: alice }
+          )
+          assert.notInclude((yield* list).text, "Updated")
+          assert.equal(yield* reveal, "rotated")
+        })
+    )
+    it.effect(
       "requires an explicit Personal grant per App and rechecks ownership on deploy",
       () =>
         Effect.gen(function* () {
@@ -523,19 +589,21 @@ describeMysql("Shared values", () => {
               )
             )
           )
-          yield* transferResourceOwnershipEffect(alice, {
+          const transfer = transferResourceOwnershipEffect(alice, {
             resourceType: "app",
             resourceId: appId,
             relayId,
             userId: bob.id,
           })
-          assert.notInclude((yield* valueLibrary(alice)).personalAppIds, appId)
-          assert.isTrue(yield* Effect.isFailure(deploy(appId)))
+          assert.include((yield* Effect.flip(transfer)).message, "TOKEN")
+          assert.equal(yield* deploy(appId), "rotated")
           yield* runOperation(
             changeLink,
             { appId, relayId, name: "TOKEN", source: null },
-            { user: bob }
+            { user: alice }
           )
+          yield* transfer
+          assert.notInclude((yield* valueLibrary(alice)).personalAppIds, appId)
           assert.isUndefined(yield* deploy(appId))
           assert.isTrue(
             yield* Effect.isFailure(
@@ -561,6 +629,11 @@ describeMysql("Shared values", () => {
             )
           )
           assert.isEmpty(yield* appValueLinks(appId))
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id },
+            { user: alice }
+          )
         })
     )
     it.effect(

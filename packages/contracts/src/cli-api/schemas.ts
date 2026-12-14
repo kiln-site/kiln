@@ -1281,6 +1281,23 @@ export const CliSources = Schema.Struct({ sources: Schema.Array(CliSource) })
 
 export const CliSourceId = Schema.String.check(Schema.isUUID())
 
+// A saved variable's identity and instructions only. Values stay in Hearth.
+export const CliSavedVariables = Schema.Struct({
+  variables: Schema.Array(
+    Schema.Struct({
+      id: CliSourceId,
+      name: Schema.String,
+      scope: Schema.Struct({
+        kind: Schema.Literals(["personal", "group", "relay", "app"]),
+        id: Schema.String,
+        label: Schema.String,
+      }),
+      reference: Schema.String,
+      notes: Schema.NullOr(Schema.String),
+    })
+  ),
+})
+
 /** A GitHub repository, owner/name, as the App page takes it. */
 export const CliGitHubRepository = Schema.String.check(
   Schema.isPattern(GITHUB_REPOSITORY_NAME_PATTERN)

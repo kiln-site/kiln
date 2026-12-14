@@ -31,17 +31,26 @@ export const scopeSchema = z.strictObject({
   kind: z.enum(["personal", "group", "relay", "app"]),
   id: z.string().min(1).max(64),
 })
+export const variableNotesLimit = 1000
+const variableNotes = z.string().max(variableNotesLimit).trim()
 export const variableChange = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("create"),
     scope: scopeSchema,
     name: variableName,
     value: z.string().min(1).max(8192),
+    notes: variableNotes.optional(),
   }),
   z.strictObject({
     action: z.literal("replace"),
     id: z.uuid(),
     value: z.string().min(1).max(8192),
+    notes: variableNotes.optional(),
+  }),
+  z.strictObject({
+    action: z.literal("notes"),
+    id: z.uuid(),
+    notes: variableNotes,
   }),
   z.strictObject({ action: z.literal("delete"), id: z.uuid() }),
 ])
@@ -112,6 +121,7 @@ export interface ValueSource {
   kind: ValueScope["kind"] | "database" | "server" | "node"
   label: string
   scope?: ValueScope
+  notes?: string
   context: string
   relayId?: string
   fields: Array<ValueReference["field"]>

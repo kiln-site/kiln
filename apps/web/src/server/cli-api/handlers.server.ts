@@ -1,4 +1,4 @@
-import { aliasNotice } from "@/server/value-catalog.server"
+import { aliasNotice, valueCatalog } from "@/server/value-catalog.server"
 import { createHash, randomUUID } from "node:crypto"
 
 import {
@@ -3633,6 +3633,30 @@ const groups = HttpApiBuilder.group(CliApi, "groups", (handlers) =>
     )
 )
 
+const variables = HttpApiBuilder.group(CliApi, "variables", (handlers) =>
+  handlers.handle("list", () =>
+    person.pipe(
+      Effect.flatMap(valueCatalog),
+      Effect.map(({ sources }) => ({
+        variables: sources.flatMap((source) =>
+          source.scope
+            ? [
+                {
+                  id: source.id,
+                  name: source.label,
+                  scope: { ...source.scope, label: source.context },
+                  reference: "{{ var." + source.label + " }}",
+                  notes: source.notes ?? null,
+                },
+              ]
+            : []
+        ),
+      })),
+      refusals
+    )
+  )
+)
+
 /** Every endpoint's handler. */
 export const CliApiHandlersLive = Layer.mergeAll(
   account,
@@ -3652,5 +3676,6 @@ export const CliApiHandlersLive = Layer.mergeAll(
   ports,
   volumes,
   mounts,
+  variables,
   groups
 )

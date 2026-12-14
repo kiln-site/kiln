@@ -10,6 +10,15 @@ import {
   type ValueSource,
 } from "@/lib/shared-values"
 
+function sourcePrompt(matches: ValueSource[], offered: ValueSource[]) {
+  if (matches.length > 1) return "Multiple matches · Choose a source"
+  const first = matches[0]
+  if (!first || !offered.includes(first)) return "Choose a source"
+  return first.kind === "personal"
+    ? "Choose Personal variable"
+    : "Select " + first.label
+}
+
 // Matching an alias suggests a source. Selecting the identity is the grant.
 export function ReferencePicker({
   target,
@@ -60,11 +69,7 @@ export function ReferencePicker({
           <SourceCard source={current} />
         ) : (
           <span className="truncate text-muted-foreground">
-            {matches.length > 1
-              ? "Multiple matches · Choose a source"
-              : matches.length === 1 && offered.includes(matches[0]!)
-                ? "Select " + matches[0]!.label
-                : "Choose a source"}
+            {sourcePrompt(matches, offered)}
           </span>
         )
       }

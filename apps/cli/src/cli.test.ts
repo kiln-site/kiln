@@ -614,6 +614,31 @@ describe("kiln", () => {
         }
       })
   )
+  it.effect(
+    "lists variable references without printing unexpected value fields or terminal controls",
+    () =>
+      Effect.gen(function* () {
+        const item = {
+          name: "OTEL_ENDPOINT",
+          id: "12345678-1234-4123-8123-123456789abc",
+          scope: { kind: "relay", id: ID, label: "Relay · Web" },
+          reference: "{{ var.OTEL_ENDPOINT }}",
+          notes: "Telemetry\n\u001b[31mcollector",
+        }
+        const response = {
+          status: 200,
+          body: { variables: [{ ...item, value: "private-value" }] },
+        }
+        const args = ["variables", "list", ...auth]
+        const shown = yield* kiln(args, response)
+        assert.include(shown.stdout, item.reference)
+        assert.include(shown.stdout, item.id)
+        assert.notInclude(shown.stdout, "private-value")
+        assert.notInclude(shown.stdout, "\u001b")
+        const json = yield* kiln([...args, "--json"], response)
+        assert.deepStrictEqual(JSON.parse(json.stdout), { variables: [item] })
+      })
+  )
   it.effect("sends a final backup's destination with a deletion", () =>
     Effect.gen(function* () {
       const result = yield* kiln(

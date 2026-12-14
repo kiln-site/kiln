@@ -9,6 +9,18 @@ an App as the scope to give it that environment variable on every deploy.
 For example, add `API_KEY` to **Stats** and deploy Stats. You can change
 or delete it from the menu on the `API_KEY` row.
 
+Use **Notes** to explain what a variable is for or when to rotate it.
+Hover over the note icon to read it or select it to edit. Leave **Value**
+blank to update just the notes. Notes are searchable, stored as plain text
+and visible to anyone who can list that variable, including read-only CLI
+clients. Keep credentials in **Value**. Notes never go into an App.
+
+Run `kiln variables list --json` to see each saved variable's name, ID,
+scope, notes and reference. When two scopes have the same name, use the
+scope and ID to choose the right source. For a Kiln file input, pass
+`--shared-variable NAME=variable-id` to `kiln apps create`. App-scoped
+variables can only be used by their own App.
+
 To reuse one value across Apps you own, save it once under **Personal**.
 In each App, open **Environment → Variables**. In Developer view, select
 **Every deploy**. Choose the Personal variable and select **Add**.
@@ -144,9 +156,9 @@ see the login. After rotating a password, update pasted copies yourself.
 - Only you can browse, reveal or grant your Personal variables. Each App
   you own needs a separate grant. A matching name in a repository gives
   it no access. Anyone who controls the App's code can use the values
-  you grant it. Remove Personal grants before transferring ownership.
-  A new owner must remove or replace any remaining grants before the App
-  can deploy again, even if the previous owner selected a fixed copy.
+  you grant it, including people who can manage and deploy Apps on the
+  Relay. Remove Personal grants, including fixed copies, before transferring
+  ownership. Redeploy to remove those values from the running container.
 - App variables are available to people who can manage that App. They
   belong to that App alone and are deleted with it.
 - Relay variables are available to people who can configure that Relay.

@@ -32,8 +32,7 @@ export function AppTransferOwnershipDialog({
   const queryClient = useQueryClient()
   const [email, setEmail] = React.useState("")
   const transfer = useMutation({
-    mutationFn: () =>
-      transferAppOwnership({ data: { appId, email, relayId } }),
+    mutationFn: () => transferAppOwnership({ data: { appId, email, relayId } }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
         queryKey: ["app-owner", relayId, appId],
@@ -63,7 +62,8 @@ export function AppTransferOwnershipDialog({
             <DialogDescription>
               They become the app's owner, who can see it and its logs, delete
               it, and hand it on. They need access to its Relay. Your remaining
-              access follows your Relay permissions.
+              access follows your Relay permissions. Remove Personal variable
+              grants and redeploy before transferring this App.
             </DialogDescription>
           </DialogHeader>
           <Input

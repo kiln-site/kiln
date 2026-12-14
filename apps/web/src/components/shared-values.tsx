@@ -288,9 +288,11 @@ function EditorValues({
 function PickerHint({
   mode,
   issue,
+  personal,
 }: {
   mode: "add" | "paste"
   issue?: string
+  personal?: boolean
 }) {
   return (
     <p
@@ -302,7 +304,9 @@ function PickerHint({
     >
       {issue ??
         (mode === "add"
-          ? "Uses the latest value on each deploy."
+          ? personal
+            ? "App managers can use this value."
+            : "Uses the latest value on each deploy."
           : "Anyone with file access can read this value.")}
     </p>
   )
@@ -538,7 +542,11 @@ function SourceFields({
           {name + "={{ " + reference + "." + referenceField(field) + " }}"}
         </p>
       ) : mode === "add" ? (
-        <PickerHint mode={mode} issue={issue} />
+        <PickerHint
+          mode={mode}
+          issue={issue}
+          personal={source.kind === "personal"}
+        />
       ) : null}
     </>
   )
@@ -1015,7 +1023,13 @@ function InitialPicker({
             Add variable
           </Button>
           <p className="type-meta p-3 text-muted-foreground">
-            Template reference <code>{"{{ env." + name + " }}"}</code>
+            {source.kind === "personal" ? (
+              "App managers can use this value."
+            ) : (
+              <>
+                Template reference <code>{"{{ env." + name + " }}"}</code>
+              </>
+            )}
           </p>
         </>
       ) : (
