@@ -63,6 +63,7 @@ function fakePushService() {
     endpoint: string
     title: string
     tag: string
+    renotify?: boolean
     url: string
     body: string | undefined
   }> = []
@@ -76,6 +77,7 @@ function fakePushService() {
             endpoint: target.endpoint,
             title: message.title,
             tag: message.tag,
+            renotify: message.renotify,
             url: message.url,
             body: message.body,
           })
@@ -190,6 +192,7 @@ describeMysql("push notifications", () => {
           )
           assert.isDefined(summary)
           assert.isDefined(single)
+          assert.isTrue(summary.renotify)
           assert.include(summary.url, "review=instance.image-update")
           assert.include(summary.body ?? "", "2 databases")
           assert.notInclude(single.body ?? "", "private")

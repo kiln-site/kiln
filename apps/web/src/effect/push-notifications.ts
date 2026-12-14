@@ -51,6 +51,7 @@ export interface PushMessage {
   close?: Array<string>
   icon: string
   tag: string
+  renotify?: boolean
   title: string
   url: string
 }
@@ -656,6 +657,9 @@ export const pushPendingNotificationsEffect = Effect.fn("notifications.push")(
           userId,
           message: pushMessage({
             body: detail,
+            // Repeats were filtered out before grouping. A fresh release
+            // should still alert when it replaces a summary on the device.
+            renotify: true,
             tag,
             title,
             url: updateReviewHref(content.kind),
