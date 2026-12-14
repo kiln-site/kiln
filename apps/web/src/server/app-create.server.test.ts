@@ -4,7 +4,13 @@ import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
-import { brickSchema, relayCatalogSchema } from "@workspace/contracts"
+import { instanceAliases } from "@/effect/instance-aliases"
+import { deploymentValues } from "@/server/shared-values.server"
+import {
+  appEnvironmentVariables,
+  brickSchema,
+  relayCatalogSchema,
+} from "@workspace/contracts"
 
 import {
   saveBrickCatalogEffect,
@@ -38,6 +44,7 @@ const relay = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/relay-connection", () => ({
+  relayConnectionSnapshot: () => undefined,
   relayRpc: async (
     _relay: unknown,
     operation: string,
@@ -122,7 +129,22 @@ vi.mock("@/server/brick-catalogs.server", async () => {
   })
   return {
     defaultBrickCatalog: async () => ({
-      bricks: [...bricks, mail, stack],
+      bricks: [
+        ...bricks,
+        mail,
+        stack,
+        brickSchema.parse({
+          ...mail,
+          alias: "mailer",
+          source: "https://bricks.test/bound.yml",
+          metadata: { ...mail.metadata, id: "bound" },
+          deploy: {
+            type: "image",
+            image: "ghcr.io/acme/mail:1",
+            env: { DB_PASS: "{{ store.password }}" },
+          },
+        }),
+      ],
     }),
   }
 })
@@ -275,14 +297,19 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
     yield* resetDatabase
     relay.jobs.length = 0
     yield* insertRelay(relayId, { enabled: 1 })
-    yield* insertUser("alice")
+    yield* insertUser("alice", { emailVerifiedAt: new Date(0) })
     yield* insertUser("bob")
     yield* allow("alice", permissions)
     yield* seedDatabase(database, relayId, "Shared")
   })
 
 const createApp = (
-  input: Partial<Pick<CreateAppInput, "brick" | "database" | "variables">> & {
+  input: Partial<
+    Pick<
+      CreateAppInput,
+      "alias" | "references" | "brick" | "database" | "variables"
+    >
+  > & {
     name?: string
   },
   user = person("alice")
@@ -304,6 +331,45 @@ const apps = selectRows<{ app_id: string }>("app")
 
 describeMysql("Creating an App with a database", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "requires selection and source access for an App Brick, including when its own alias is overridden",
+      () =>
+        Effect.gen(function* () {
+          const request = {
+            brick: "https://bricks.test/bound.yml",
+            alias: "local-mail",
+          }
+          const references = [
+            {
+              name: "DB_PASS",
+              alias: "store",
+              field: "password",
+              sourceId: database,
+            },
+          ]
+          yield* seed(["app.create", "app.manage", "database.read"])
+          assert.isTrue(
+            yield* Effect.isFailure(createApp({ ...request, references }))
+          )
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.read",
+            "database.credentials.read",
+          ])
+          assert.isTrue(yield* Effect.isFailure(createApp(request)))
+          assert.isEmpty(yield* apps)
+          const created = yield* createApp({ ...request, references })
+          const app = yield* loadAppConfigEffect(relayId, created.id)
+          assert.equal((yield* instanceAliases()).get(created.id), "local-mail")
+          assert.include(app?.config.environment ?? "", "{{ store.password }}")
+          const sent = yield* deploymentValues(relayId, created.id, app!.config)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("DB_PASS"),
+            "the-password"
+          )
+        })
+    )
     it.effect("won't copy credentials someone can't read", () =>
       Effect.gen(function* () {
         yield* seed(["app.create", "database.network.write"])

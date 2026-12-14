@@ -1472,6 +1472,27 @@ export const CliAppKilnFile = Schema.Struct({
   deployError: Schema.NullOr(Schema.String),
 })
 
+const CliAppSources = {
+  references: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        alias: Schema.String,
+        field: Schema.String,
+        sourceId: InstanceId,
+      })
+    )
+  ),
+  sharedVariables: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        sourceId: Schema.String.check(Schema.isUUID()),
+      })
+    )
+  ),
+}
+
 /**
  * An App, from an App Brick, with a database it starts connected to (a new
  * one, named after it unless named, or one on its Relay), and, for a Brick
@@ -1479,6 +1500,7 @@ export const CliAppKilnFile = Schema.Struct({
  * the caller's sources, or the file itself.
  */
 export const CliCreateAppRequest = Schema.Struct({
+  ...CliAppSources,
   alias: Schema.optionalKey(Schema.String),
   relayId: InstanceId,
   brick: CliBrick,
@@ -1532,6 +1554,7 @@ export const CliCreateAppRequest = Schema.Struct({
  * what the file says stays the App's (`follow`).
  */
 export const CliCreateKilnFileAppRequest = Schema.Struct({
+  ...CliAppSources,
   alias: Schema.optionalKey(Schema.String),
   relayId: InstanceId,
   name: CliInstanceName,

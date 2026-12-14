@@ -12,7 +12,13 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { usageError } from "../errors.js"
-import { kilnDatabaseFlag, readText, variableFlag } from "../inputs.js"
+import {
+  bindFlag,
+  sharedVariableFlag,
+  kilnDatabaseFlag,
+  readText,
+  variableFlag,
+} from "../inputs.js"
 import { answer, line, lines } from "../output.js"
 import { brickArgument, brickFlag, instanceName, relayId } from "../params.js"
 
@@ -104,6 +110,8 @@ export const createApp = Command.make(
       Flag.withDescription("Instance alias used by variable references"),
       Flag.optional
     ),
+    bind: bindFlag,
+    sharedVariable: sharedVariableFlag,
     variable: variableFlag,
     repo: Flag.String("repo").pipe(
       Flag.withDescription(
@@ -239,6 +247,10 @@ export const createApp = Command.make(
               payload: {
                 relayId: input.relayId,
                 name: input.name,
+                ...(input.bind.length ? { references: input.bind } : {}),
+                ...(input.sharedVariable.length
+                  ? { sharedVariables: input.sharedVariable }
+                  : {}),
                 ...(Option.isSome(input.alias)
                   ? { alias: input.alias.value }
                   : {}),
@@ -317,6 +329,10 @@ export const createApp = Command.make(
               relayId: input.relayId,
               brick: input.brick.value,
               name: input.name,
+              ...(input.bind.length ? { references: input.bind } : {}),
+              ...(input.sharedVariable.length
+                ? { sharedVariables: input.sharedVariable }
+                : {}),
               ...(Option.isSome(input.alias)
                 ? { alias: input.alias.value }
                 : {}),

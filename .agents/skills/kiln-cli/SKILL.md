@@ -11,6 +11,11 @@ available; do not stop at providing command examples.
 
 Use `--alias <name>` with `kiln servers create`, `kiln apps create` or `kiln databases create` to override the default alias. A duplicate alias produces a warning. Keep using the full ID for CLI commands.
 
+For `kiln apps create`, approve each requested instance field with
+`--bind DB_HOST=mysql.host@a1b2c3d4e5f6`. Use `--shared-variable NAME=variable-id`
+for a saved input. These flags take IDs, never credentials. They work
+with an App Brick or `--kiln-file`.
+
 Plural commands list and create (`kiln relays list`, `kiln apps create`);
 singular ones act on one by its ID (`kiln relay info <relay-id>`,
 `kiln app env list <id>`). `kiln info <id>` shows any game server, App,

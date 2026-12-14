@@ -1318,6 +1318,8 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
                     : { autoDeploy: payload.source.autoDeploy }),
                 }
         const input = yield* validated(createAppInputSchema, {
+          references: payload.references,
+          sharedVariables: payload.sharedVariables,
           alias: payload.alias,
           brick,
           ...(database ? { database } : {}),
@@ -1368,6 +1370,8 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
     .handle("createFromKilnFile", ({ payload }) =>
       Effect.gen(function* () {
         const input = yield* validated(createKilnFileAppInputSchema, {
+          references: payload.references,
+          variables: payload.sharedVariables,
           alias: payload.alias,
           ...(payload.autoDeploy === undefined
             ? {}

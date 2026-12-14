@@ -156,6 +156,7 @@ export function aliasCandidates(
     (s) =>
       !s.scope &&
       s.id !== target.id &&
+      (s.kind !== "database" || s.relayId === target.relayId) &&
       (sourceId ? s.id === sourceId : s.alias === key) &&
       s.fields.some((f) => referenceField(f) === field)
   )

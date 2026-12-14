@@ -114,6 +114,9 @@ initialization or setup. Following the repository keeps that ID and checks
 the App owner's access at deploy time. A new field on an existing source
 needs approval before deployment, even when the alias has a single match.
 See [Shared variables](shared-variables.md) for the available fields.
+With `kiln apps create`, use `--bind PROXY=velocity.host@a1b2c3d4e5f6`
+and `--shared-variable NETWORK_NAME=<variable-id>` to supply these choices.
+Repeat the flags for additional fields.
 
 `var.NETWORK_NAME` requests an input you assign to the App. Choose its
 source in **Environment variables** during setup. A later commit can use
