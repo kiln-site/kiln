@@ -226,6 +226,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
         "id",
         "title",
         "host",
+        "domain",
         "url",
         ...(address ? ["address" as const] : []),
       ],
@@ -385,7 +386,11 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
   ) {
     return yield* connectedField(catalog.user, source.relayId, ref, connections)
   }
-  if (source.kind === "app" && ref.field === "url" && source.relayId) {
+  if (
+    source.kind === "app" &&
+    (ref.field === "url" || ref.field === "domain") &&
+    source.relayId
+  ) {
     const { getWebRoutesHandler } = yield* Effect.promise(
       () => import("@/server/web-routes.server")
     )
@@ -401,6 +406,7 @@ export const readValue = Effect.fn("SharedValues.read")(function* (
       return yield* new InvalidRequestError({
         message: "This App has no web route.",
       })
+    if (ref.field === "domain") return route.hostname
     return `https://${route.hostname}${route.path ?? "/"}`
   }
   if (ref.field !== "value") {

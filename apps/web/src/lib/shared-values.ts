@@ -55,6 +55,7 @@ export const referenceSchema = z.strictObject({
     "alias",
     "id",
     "title",
+    "domain",
     "url",
   ]),
 })
@@ -128,6 +129,7 @@ export const fieldLabels: Record<ValueReference["field"], string> = {
   id: "Instance ID",
   title: "Name",
   alias: "Alias",
+  domain: "Primary domain",
   url: "URL",
 }
 

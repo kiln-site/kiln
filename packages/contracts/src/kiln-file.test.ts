@@ -46,12 +46,24 @@ describe("readKilnFile", () => {
       "account",
       "group",
       "relay",
-      "domain",
     ])
       assert.isNotNull(problem({ alias }))
     assert.isNotNull(
       problem({ environment: { HOST: "{{ database.main.host }}" } })
     )
+  })
+  it("distinguishes the App’s web route from a source named domain", () => {
+    const file = read({
+      alias: "domain",
+      environment: {
+        HOST: "{{ self.domain }}",
+        SITE_URL: "{{ self.url }}",
+        OTHER: "{{ domain.url }}",
+      },
+    })
+    assert.equal(file.alias, "domain")
+    assert.equal(file.environment.OTHER, "{{ domain.url }}")
+    assert.isNotNull(problem({ environment: { HOST: "{{ domain.primary }}" } }))
   })
   it("reads each setting as saving it by hand keeps it", () => {
     const file = read({

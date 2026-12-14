@@ -101,6 +101,10 @@ environment: |
   NETWORK_NAME={{ var.NETWORK_NAME }}
 ```
 
+For an App with a web route, use `SITE_URL={{ self.url }}` for the full
+HTTPS URL or `SITE_HOST={{ self.domain }}` for just the primary hostname.
+Kiln resolves both on each deployment.
+
 Here `main` is a key under `databases`. During setup, choose an existing
 database for that key or let Kiln create one. The App keeps that choice by
 instance ID. A database placeholder is equivalent to a whole field in
