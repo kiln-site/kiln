@@ -701,6 +701,7 @@ function ContextDetails({
         <WorkspaceCopyValueButton
           label="reference"
           value={completionValue(context.key + "." + context.field)}
+          tooltipClassName="z-[90]"
         />
         <span className="shrink-0">On deploy</span>
       </div>

@@ -115,10 +115,12 @@ export function WorkspaceIdCopyButton({
 export function WorkspaceCopyValueButton({
   label,
   value,
+  tooltipClassName,
 }: {
   // Lowercase noun, for example "server address".
   label: string
   value: string
+  tooltipClassName?: string
 }) {
   const { copied, copy } = useCopyFeedback(value)
 
@@ -139,7 +141,7 @@ export function WorkspaceCopyValueButton({
           )}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" sideOffset={6}>
+      <TooltipContent side="bottom" sideOffset={6} className={tooltipClassName}>
         {copied
           ? `${label.charAt(0).toUpperCase()}${label.slice(1)} copied`
           : `Copy ${label}`}
