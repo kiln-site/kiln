@@ -54,7 +54,24 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   )
   const keep = new Set<string>()
   for (const link of links) {
+    const same = installed.find(
+      (item) =>
+        item.name === link.name &&
+        item.sourceId === link.source_id &&
+        item.field === link.field &&
+        (!item.alias || item.alias === link.reference_alias)
+    )
     if (!link.installed) {
+      // A followed file can take over the exact field the owner just
+      // approved. Keep a frozen copy and never swap a source by name.
+      if (same && !same.manual && same.field !== "value") {
+        yield* tx.execute(
+          "UPDATE " + table + " SET installed=1 WHERE app_id=? AND name=?",
+          [appId, link.name]
+        )
+        keep.add(link.name)
+        continue
+      }
       if (
         next.has(link.name) &&
         appVariableReference(next.get(link.name)) !== link.name &&
@@ -70,13 +87,6 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
         })
       continue
     }
-    const same = installed.find(
-      (item) =>
-        item.name === link.name &&
-        item.sourceId === link.source_id &&
-        item.field === link.field &&
-        (!item.alias || item.alias === link.reference_alias)
-    )
     if (same) {
       keep.add(link.name)
       continue
@@ -95,18 +105,57 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   const add = installed.filter(
     (l) => !keep.has(l.name) && (l.field === "value" || next.has(l.name))
   )
-  if (add.length)
-    yield* tx.execute(
-      `INSERT INTO ${table} (app_id,name,source_id,field,installed,updated_at,reference_alias) VALUES ${add.map(() => "(?,?,?,?,?,?,COALESCE(?,(SELECT alias FROM " + databaseTable("instance_alias") + " WHERE instance_id=?)))").join(",")}`,
-      add.flatMap((l) => [
-        appId,
-        l.name,
-        l.sourceId,
-        l.field,
-        l.manual || l.field === "value" ? 0 : 1,
-        now,
-        l.alias ?? null,
-        l.sourceId,
-      ])
+  if (!add.length) return
+  const missing = [
+    ...new Set(
+      add.filter((l) => !l.alias && l.field !== "value").map((l) => l.sourceId)
+    ),
+  ]
+  const defaults = new Map<string, string>()
+  if (missing.length) {
+    const rows = yield* tx.queryRows<
+      RowDataPacket & { instance_id: string; alias: string }
+    >(
+      "SELECT instance_id,alias FROM " +
+        databaseTable("instance_alias") +
+        " WHERE instance_id IN (" +
+        missing.map(() => "?").join(",") +
+        ")",
+      missing
     )
+    for (const row of rows) defaults.set(row.instance_id, row.alias)
+  }
+  const pinned = new Map<string, string>()
+  for (const link of links) {
+    if (link.reference_alias && (!link.installed || keep.has(link.name)))
+      pinned.set(link.reference_alias, link.source_id)
+  }
+  const parameters = []
+  for (const item of add) {
+    const alias = item.alias ?? defaults.get(item.sourceId) ?? null
+    if (alias) {
+      const id = pinned.get(alias)
+      if (id && id !== item.sourceId)
+        return yield* new StateConflictError({
+          message: alias + " already points to another instance in this App.",
+        })
+      pinned.set(alias, item.sourceId)
+    }
+    parameters.push(
+      appId,
+      item.name,
+      item.sourceId,
+      item.field,
+      item.manual || item.field === "value" ? 0 : 1,
+      now,
+      alias
+    )
+  }
+  yield* tx.execute(
+    "INSERT INTO " +
+      table +
+      " (app_id,name,source_id,field,installed,updated_at,reference_alias) VALUES " +
+      add.map(() => "(?,?,?,?,?,?,?)").join(","),
+    parameters
+  )
 })

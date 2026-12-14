@@ -9,7 +9,7 @@ import { afterAll, beforeAll, vi } from "vite-plus/test"
 import { instanceAliases } from "@/effect/instance-aliases"
 import { runOperation } from "@/operations/operation"
 import { changeVariable } from "@/server/value-catalog.server"
-import { deploymentValues } from "@/server/shared-values.server"
+import { changeLink, deploymentValues } from "@/server/shared-values.server"
 import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
@@ -671,7 +671,13 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
       "blocks a commit adding a credential to an existing database or picking another instance",
       () =>
         Effect.gen(function* () {
-          yield* seed(["app.create", "app.manage", "database.create"])
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "database.read",
+            "database.credentials.read",
+          ])
           kilnFile =
             mainOnly.split("connect:")[0] +
             "environment: |\n  HOST={{ main.host }}\n"
@@ -693,6 +699,26 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
               )
             )
           }
+          const [db] = yield* databases
+          yield* runOperation(
+            changeLink,
+            {
+              relayId,
+              appId,
+              name: "PASS",
+              alias: "main",
+              source: { id: db!.database_id, field: "password" },
+            },
+            { user: person("alice") }
+          )
+          kilnFile = approved + "  PASS={{ main.password }}\n"
+          assert.isNull(yield* deployed(appId, "b"))
+          const saved = yield* loadAppConfigEffect(relayId, appId)
+          const sent = yield* deploymentValues(relayId, appId, saved!.config)
+          assert.isAbove(
+            appEnvironmentVariables(sent.environment).get("PASS")?.length ?? 0,
+            20
+          )
         })
     )
     it.effect(

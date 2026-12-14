@@ -13,6 +13,8 @@ import {
 } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { aliasCandidates, type ValueSource } from "@/lib/shared-values"
+import { it as test } from "vite-plus/test"
 import { runOperation } from "@/operations/operation"
 import {
   changeLink,
@@ -457,4 +459,36 @@ describeMysql("Shared values", () => {
         })
     )
   })
+})
+
+test("ranks visible matches by membership, then Relay, without breaking ties or overriding a pin", () => {
+  const source = (id: string, groupId: string, node: string): ValueSource => ({
+    kind: "server",
+    id,
+    label: id,
+    context: "Game server",
+    fields: ["host"],
+    groupId,
+    relayId: node,
+    alias: "velocity",
+  })
+  const own = source("owner", "mine", "local")
+  const one = source("one", "mine", "remote")
+  const two = source("two", "mine", "local")
+  const other = source("three", "else", "local")
+  const remote = source("four", "else", "remote")
+  const all = [own, one, two, other, remote]
+  const choose = (sources: ValueSource[], pin?: string) =>
+    aliasCandidates(
+      sources,
+      { id: own.id, relayId: "local" },
+      "velocity",
+      "host",
+      pin
+    )
+  assert.deepEqual(choose(all), [one, two])
+  assert.deepEqual(choose([own, other, remote]), [other])
+  assert.deepEqual(choose([own, remote]), [remote])
+  assert.deepEqual(choose(all, remote.id), [remote])
+  assert.deepEqual(choose(all, "deleted"), [])
 })
