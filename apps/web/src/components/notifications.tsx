@@ -33,10 +33,7 @@ import {
   notificationListItems,
   useNotificationClearing,
 } from "@/components/notification-list"
-import {
-  notificationCommands,
-  type NotificationCommand,
-} from "@/components/notification-commands"
+import { notificationCommands } from "@/components/notification-commands"
 import { forkPromise } from "@/effect/promise"
 import {
   markCachedNotificationRead,
@@ -212,7 +209,7 @@ function notificationToastId(content: NotificationContent, id: string) {
   }
 }
 
-// The toast's buttons, the same a row offers. Using one reads that
+// One action fits beside the text. Using it reads that
 // notification alone; the rest stay unread. The toaster sits outside the app,
 // so these can't be components that read it.
 function notificationToastButtons(
@@ -229,33 +226,35 @@ function notificationToastButtons(
     notification
   )
   const destination = notificationDestination(notification, platformAdmin)
-  const primary = commands.find((command) => command.primary) ??
-    commands[0] ?? {
-      key: "open",
-      label: "Open",
-      run: () => navigate(destination),
-    }
-  const secondary = commands.find(
-    (command) => command !== primary && !command.link
-  )
-  const button = ({ label, run }: NotificationCommand) => ({
-    label,
-    onClick: () => {
-      markCachedNotificationRead(queryClient, notification.id)
-      forkPromise(
-        async () => run(),
-        (error) =>
-          showToast({
-            message:
-              error instanceof Error ? error.message : "Could not do that",
-            type: "error",
+  // Keep decisions like deploying or accepting an invite in the inbox,
+  // where both choices and the full resource name are visible.
+  const { content, id } = notification
+  const primary =
+    content.kind === "app.deployed" && content.status === "failed"
+      ? { label: "View logs", run: () => navigate(destination) }
+      : commands.length > 1 && commands.some((command) => !command.link)
+        ? { label: "Review", run: () => navigate(`/notifications?focus=${id}`) }
+        : (commands.find((command) => command.primary) ??
+          commands[0] ?? {
+            label: "Open",
+            run: () => navigate(destination),
           })
-      )
-    },
-  })
   return {
-    action: button(primary),
-    ...(secondary && { cancel: button(secondary) }),
+    action: {
+      label: primary.label,
+      onClick: () => {
+        markCachedNotificationRead(queryClient, notification.id)
+        forkPromise(
+          async () => primary.run(),
+          (error) =>
+            showToast({
+              message:
+                error instanceof Error ? error.message : "Could not do that",
+              type: "error",
+            })
+        )
+      },
+    },
   }
 }
 

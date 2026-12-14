@@ -14,6 +14,11 @@ import {
   XIcon,
 } from "lucide-react"
 
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@workspace/ui/components/popover"
 import { cn } from "@workspace/ui/lib/utils"
 
 export type AppToastType =
@@ -74,11 +79,64 @@ const Toaster = React.memo(function Toaster({
 
 export { Toaster }
 
+// Plain messages share two lines. Leave custom content such as upload
+// progress alone. Truncated text can be opened even on a touch screen.
+function ToastText({ text, single }: { text: string; single: boolean }) {
+  const ref = React.useRef<HTMLSpanElement>(null)
+  const [clipped, setClipped] = React.useState(false)
+  React.useLayoutEffect(() => {
+    const node = ref.current
+    if (!node) return
+    const measure = () =>
+      setClipped(
+        node.scrollWidth > node.clientWidth ||
+          node.scrollHeight > node.clientHeight
+      )
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [text, single])
+  return (
+    <Popover>
+      <PopoverTrigger
+        disabled={!clipped}
+        className="block w-full text-left enabled:cursor-zoom-in disabled:pointer-events-none"
+      >
+        <span ref={ref} className={single ? "block truncate" : "line-clamp-2"}>
+          {text}
+        </span>
+      </PopoverTrigger>
+      {clipped ? (
+        <PopoverContent className="max-h-64 max-w-[calc(100vw-2rem)] overflow-auto text-sm wrap-anywhere whitespace-pre-wrap">
+          {text}
+        </PopoverContent>
+      ) : null}
+    </Popover>
+  )
+}
+
 export function showToast({
-  message,
+  message: title,
+  description,
   type = "default",
-  ...options
+  ...rest
 }: ShowToastOptions): number | string {
+  const message =
+    typeof title === "string" ? (
+      <ToastText text={title} single={!!description} />
+    ) : (
+      title
+    )
+  const options = {
+    ...rest,
+    description:
+      typeof description === "string" && description ? (
+        <ToastText text={description} single />
+      ) : (
+        description
+      ),
+  }
   switch (type) {
     case "error":
       return sonnerToast.error(message, options)
