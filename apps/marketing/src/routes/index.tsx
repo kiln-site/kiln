@@ -43,7 +43,11 @@ const OverviewDemo = React.lazy(
 
 export const Route = createFileRoute("/")({
   head: ({ matches }) => ({
-    ...pageHead({ matches, path: "/", title: siteName }),
+    ...pageHead({
+      matches,
+      path: "/",
+      title: `${siteName} — Self-Hosted App Deployment & Game Server Management`,
+    }),
     scripts: [
       {
         type: "application/ld+json",
