@@ -1,4 +1,4 @@
-import { Pencil, Variable } from "lucide-react"
+import { Pencil } from "lucide-react"
 import {
   Dialog,
   DialogTrigger,
@@ -14,14 +14,9 @@ import {
 } from "@workspace/ui/components/tooltip"
 import { showToast } from "@workspace/ui/components/sonner"
 import { InfoCopyValue } from "@/components/info-page"
-import { VariableValue } from "@/components/variable-value"
 import * as React from "react"
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query"
-import {
-  instanceAliasSchema,
-  suggestedAlias,
-  referenceField,
-} from "@workspace/contracts"
+import { instanceAliasSchema, suggestedAlias } from "@workspace/contracts"
 import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"
 import { notALoginField } from "@/lib/not-a-login-field"
@@ -133,12 +128,12 @@ export function ProfileAlias({ id, name }: { id: string; name: string }) {
   })
   const alias = data?.alias ?? suggestedAlias(name)
   return (
-    <div className="type-meta flex h-7 min-w-0 items-center gap-1.5 text-muted-foreground">
+    <div className="type-meta flex h-6 min-w-0 items-center gap-1.5 text-muted-foreground">
       <span className="shrink-0">Alias</span>
       {data ? (
         <>
           <InfoCopyValue
-            className="text-muted-foreground"
+            className="text-foreground"
             label="instance alias"
             value={alias}
           />
@@ -175,61 +170,11 @@ export function ProfileAlias({ id, name }: { id: string; name: string }) {
               </DialogContent>
             </Dialog>
           ) : null}
-          <Dialog>
-            <DialogTrigger render={<Button variant="ghost" size="xs" />}>
-              <Variable />
-              Variables
-            </DialogTrigger>
-            <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-lg">
-              <DialogHeader className="border-b px-5 py-4 pr-10">
-                <DialogTitle>Instance variables</DialogTitle>
-                <DialogDescription className="truncate">
-                  {name} · {id}
-                </DialogDescription>
-              </DialogHeader>
-              <InstanceFields id={id} alias={alias} />
-            </DialogContent>
-          </Dialog>
         </>
       ) : isError ? (
         "Unavailable"
       ) : (
         "…"
-      )}
-    </div>
-  )
-}
-
-function InstanceFields({ id, alias }: { id: string; alias: string }) {
-  const { data, isPending } = useQuery(library)
-  const source = data?.sources.find((s) => s.id === id && !s.scope)
-  return (
-    <div className="h-80 max-h-[55dvh] min-w-0 divide-y overflow-y-auto">
-      {source ? (
-        source.fields.map((field) => (
-          <div
-            className="flex h-16 min-w-0 items-center gap-1 px-4"
-            key={field}
-          >
-            <VariableValue
-              reference={{ id, field }}
-              label={"{{ " + alias + "." + referenceField(field) + " }}"}
-              metadata={
-                field === "id"
-                  ? id
-                  : field === "title"
-                    ? source.label
-                    : field === "alias"
-                      ? alias
-                      : undefined
-              }
-            />
-          </div>
-        ))
-      ) : (
-        <p className="type-support p-5 text-muted-foreground">
-          {isPending ? "Loading variables…" : "No variables available."}
-        </p>
       )}
     </div>
   )

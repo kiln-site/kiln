@@ -50,28 +50,30 @@ export function InstanceProfile({
                 </h3>
                 {rename}
               </div>
-              <div className="type-meta mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground">
+              <div className="type-meta mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground">
                 <span className="shrink-0">Kiln ID</span>
                 <InfoCopyValue
-                  className="text-muted-foreground"
+                  className="text-foreground"
                   label={idLabel}
                   value={id}
                 />
               </div>
-              {alias ? <ProfileAlias id={id} name={name} /> : null}
             </div>
             {favorite}
           </div>
           {/* The divider sits in the gap, so each half lines up with the
               facts under it. */}
-          <div className="flex min-w-0 items-center gap-4 border-t border-border/60 py-4 @lg:-ml-4 @lg:border-t-0 @lg:border-l @lg:pl-4">
-            <div className="min-w-0 flex-1">
-              <p className="type-technical-label text-muted-foreground/80 light:text-muted-foreground/90">
-                Brick
-              </p>
-              {brick}
+          <div className="flex min-w-0 flex-col justify-center border-t border-border/60 py-4 @lg:-ml-4 @lg:border-t-0 @lg:border-l @lg:pl-4">
+            <div className="flex min-w-0 items-center gap-4">
+              <div className="min-w-0 flex-1">
+                <p className="type-technical-label text-muted-foreground/80 light:text-muted-foreground/90">
+                  Brick
+                </p>
+                {brick}
+              </div>
+              {brickAction}
             </div>
-            {brickAction}
+            {alias ? <ProfileAlias id={id} name={name} /> : null}
           </div>
         </div>
       </div>
