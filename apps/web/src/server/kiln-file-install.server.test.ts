@@ -381,13 +381,17 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
     )
   })
 
-const create = (databases?: Record<string, string>) =>
+const create = (
+  databases?: Record<string, string>,
+  references?: Parameters<typeof createAppFromKilnFile>[1]["references"]
+) =>
   Effect.promise(() =>
     createAppFromKilnFile(
       { user: person("alice") },
       {
         connectionId,
         ...(databases ? { databases } : {}),
+        ...(references && { references }),
         idempotencyKey: randomUUID(),
         mode: "follow",
         name: "Shop",
@@ -668,6 +672,46 @@ const deployed = (appId: string, commit: string) =>
 describeMysql("Deploying a commit of a followed Kiln file", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "releases approved instance fields when a followed recipe replaces or removes their lines",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.read",
+            "database.credentials.read",
+          ])
+          const sourceId = "bbbbbbbbbbbb"
+          yield* seedDatabase(sourceId, "mysql")
+          const header = mainOnly.split("databases:")[0] + "environment: |\n"
+          kilnFile =
+            header + "  PASS={{ oak.password }}\n  LOGIN={{ oak.username }}\n"
+          const { created, refused } = yield* create(undefined, [
+            { name: "PASS", alias: "oak", field: "password", sourceId },
+            { name: "LOGIN", alias: "oak", field: "username", sourceId },
+          ])
+          assert.isNull(refused)
+          const appId = created!.id
+          yield* saveSource(appId)
+          const env = Effect.gen(function* () {
+            const saved = yield* loadAppConfigEffect(relayId, appId)
+            const sent = yield* deploymentValues(relayId, appId, saved!.config)
+            return appEnvironmentVariables(sent.environment)
+          })
+          assert.isNull(yield* deployed(appId, "a"))
+          assert.equal((yield* env).get("PASS"), "bobs-password")
+          kilnFile = header + "  PASS=local\n  OTHER={{ oak.username }}\n"
+          assert.include(yield* deployed(appId, "b"), "Environment")
+          kilnFile = header + "  PASS=local\n"
+          assert.isNull(yield* deployed(appId, "c"))
+          const after = yield* env
+          assert.equal(after.get("PASS"), "local")
+          assert.isFalse(after.has("LOGIN"))
+          kilnFile = header + "  PASS={{ oak.password }}\n"
+          assert.include(yield* deployed(appId, "d"), "Environment")
+        })
+    )
+    it.effect(
       "blocks a commit adding a credential to an existing database or picking another instance",
       () =>
         Effect.gen(function* () {
@@ -688,6 +732,7 @@ describeMysql("Deploying a commit of a followed Kiln file", () => {
           for (const line of [
             "  PASS={{ main.password }}",
             "  PASS={{ oakcraft.password }}",
+            "  PASS={{ var.NEW_INPUT }}",
             'connect:\n  main:\n    PASS: "secret={{ password }}"',
           ]) {
             kilnFile = approved + line + "\n"

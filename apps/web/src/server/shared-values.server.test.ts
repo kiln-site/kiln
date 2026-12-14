@@ -1,5 +1,12 @@
 import { changeAppConfig } from "@/server/app-access"
-import { appValueLinks } from "@/effect/value-links"
+import {
+  createInstanceGroupEffect,
+  addInstanceGroupMemberEffect,
+  removeInstanceGroupMemberEffect,
+  loadInstanceGroupEffect,
+} from "@/effect/instance-groups"
+import { deletePersistedRelay } from "@/lib/relay-registry"
+import { appValueLinks, requireEmptyVariableScope } from "@/effect/value-links"
 import { assert, layer } from "@effect/vitest"
 import { appEnvironmentVariables, defaultAppConfig } from "@workspace/contracts"
 import { Effect } from "effect"
@@ -26,11 +33,18 @@ import {
 import {
   changeAlias,
   readAlias,
+  visibleAliases,
   changeVariable,
   revealValue,
 } from "@/server/value-catalog.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
-import { insertUser, insertRelay, selectRows } from "@/test/seed"
+import {
+  insertGrant,
+  insertRows,
+  insertUser,
+  insertRelay,
+  selectRows,
+} from "@/test/seed"
 
 vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
 afterAll(() => disposeAppRuntime())
@@ -63,6 +77,141 @@ const seed = Effect.gen(function* () {
 
 describeMysql("Shared values", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps scoped variables accessible when the last member leaves and blocks Relay retirement before it begins",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const id = "aaaaaaaaaaaa"
+          yield* createInstanceGroupEffect({
+            id,
+            name: "Pinewood",
+            createdBy: alice.id,
+          })
+          yield* addInstanceGroupMemberEffect(id, {
+            instanceId: appId,
+            kind: "app",
+            relayId,
+          })
+          const variable = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "group", id },
+              name: "GROUP_KEY",
+              value: "secret",
+            },
+            { user: alice }
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(requireEmptyVariableScope("group", id))
+          )
+          yield* removeInstanceGroupMemberEffect(appId)
+          assert.equal(
+            yield* runOperation(
+              revealValue,
+              { id: variable.id, field: "value" },
+              { user: alice }
+            ),
+            "secret"
+          )
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id: variable.id },
+            { user: alice }
+          )
+          assert.isNull(yield* loadInstanceGroupEffect(id))
+          yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "RELAY_KEY",
+              value: "secret",
+            },
+            { user: alice }
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              Effect.tryPromise(() => deletePersistedRelay(relayId))
+            )
+          )
+          assert.equal(
+            (yield* selectRows<{ enabled: number }>("relay"))[0]?.enabled,
+            1
+          )
+        })
+    )
+    it.effect(
+      "refuses both ways of granting a source the App owner cannot use",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const other = "bbbbbbbbbbbb"
+          yield* createAppRecordEffect({
+            appId: other,
+            relayId,
+            createdBy: bob.id,
+            name: "Bob's App",
+          })
+          const accessId = crypto.randomUUID()
+          yield* insertGrant({
+            id: accessId,
+            userId: bob.id,
+            resourceType: "relay",
+            resourceId: relayId,
+            relayId,
+          })
+          yield* insertRows("access_selection", {
+            access_id: accessId,
+            selection_kind: "permission",
+            selection_key: "app.manage",
+          })
+          assert.isTrue(
+            (yield* valueLibrary(bob)).scopes.some(
+              (s) => s.kind === "app" && s.id === other
+            )
+          )
+          const saved = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "NETWORK",
+              value: "secret",
+            },
+            { user: alice }
+          )
+          const grant = {
+            name: "NETWORK",
+            source: { id: saved.id, field: "value" as const },
+          }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { appId: other, relayId, ...grant },
+                { user: alice }
+              )
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAppConfig,
+                {
+                  appId: other,
+                  relayId,
+                  config: { environment: "NETWORK={{ var.NETWORK }}" },
+                  environmentEdits: { release: [], approve: [grant] },
+                },
+                { user: alice }
+              )
+            )
+          )
+          assert.isEmpty(yield* appValueLinks(other))
+        })
+    )
     it.effect(
       "saves an edited environment and its grants together and refuses stale or unauthorized replacements",
       () =>
@@ -158,6 +307,13 @@ describeMysql("Shared values", () => {
             )
           }
           assert.isTrue(yield* Effect.isFailure(readAlias(bob, first)))
+          assert.isEmpty(yield* visibleAliases(bob))
+          assert.lengthOf(
+            (yield* visibleAliases(alice)).filter(
+              (s) => s.alias === "velocity"
+            ),
+            2
+          )
           assert.isTrue(
             yield* Effect.isFailure(
               runOperation(
@@ -184,6 +340,7 @@ describeMysql("Shared values", () => {
               { user: alice }
             )
           yield* grant(first, "PROXY")
+          yield* grant(first, "ALSO_PROXY")
           assert.isTrue(yield* Effect.isFailure(grant(second, "OTHER")))
           assert.isTrue(yield* Effect.isFailure(deploy("name")))
           yield* runOperation(
@@ -364,9 +521,40 @@ describeMysql("Shared values", () => {
             createdBy: alice.id,
             environment: "DB_PASS=old-install-snapshot",
             installedLinks: [
-              { name: "DB_PASS", sourceId: databaseId, field: "password" },
+              {
+                name: "DB_PASS",
+                sourceId: databaseId,
+                field: "password",
+                alias: "main",
+              },
             ],
           })
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAppConfig,
+                {
+                  appId: recipeId,
+                  relayId,
+                  config: {
+                    environment:
+                      "DB_PASS=old-install-snapshot\nCOPY={{ var.COPY }}",
+                  },
+                  environmentEdits: {
+                    release: [],
+                    approve: [
+                      {
+                        name: "COPY",
+                        source: { id: appId, field: "id" },
+                        alias: "main",
+                      },
+                    ],
+                  },
+                },
+                { user: alice }
+              )
+            )
+          )
           const recipe = {
             appId: recipeId,
             relayId,

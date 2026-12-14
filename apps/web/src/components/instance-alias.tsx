@@ -20,8 +20,12 @@ import { instanceAliasSchema, suggestedAlias } from "@workspace/contracts"
 import { Input } from "@workspace/ui/components/input"
 import { Button } from "@workspace/ui/components/button"
 import { notALoginField } from "@/lib/not-a-login-field"
-import { library, sharedValuesKey, fail } from "@/components/value-source"
-import { saveInstanceAlias, getInstanceAlias } from "@/server/shared-values"
+import { sharedValuesKey, fail } from "@/components/value-source"
+import {
+  saveInstanceAlias,
+  getInstanceAlias,
+  getVisibleAliases,
+} from "@/server/shared-values"
 
 export function AliasInput({
   value,
@@ -38,9 +42,12 @@ export function AliasInput({
   labelClassName?: string
   disabled?: boolean
 }) {
-  const { data } = useQuery(library)
+  const { data } = useQuery({
+    queryKey: [...sharedValuesKey, "aliases"],
+    queryFn: ({ signal }) => getVisibleAliases({ signal }),
+  })
   const proposed = instanceId ? value : value || suggestedAlias(name)
-  const conflict = data?.sources.some(
+  const conflict = data?.some(
     (s) => s.alias === proposed && s.id !== instanceId
   )
   const result = instanceAliasSchema.safeParse(proposed)

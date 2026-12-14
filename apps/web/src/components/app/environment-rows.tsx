@@ -103,7 +103,7 @@ export function EnvironmentRows({
   data: Library | undefined
   isPending: boolean
   draft: string
-  source: (value: string) => string | undefined
+  source: (value: string, name: string) => string | undefined
   change: React.Dispatch<React.SetStateAction<string>>
   canManage: boolean
   suggestions: readonly EnvironmentSuggestion[]
@@ -177,7 +177,7 @@ export function EnvironmentRows({
           .replace(/^export\s+/u, "")
         const value = raw.slice(split + 1)
         const entry = appEnvironmentAssignment(line)
-        const key = entry && source(entry.value)
+        const key = entry && source(entry.value, entry.name)
         const link = key ? links.get(key) : undefined
         return (
           <EnvironmentRow

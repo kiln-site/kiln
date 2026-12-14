@@ -32,6 +32,7 @@ import type {
 
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { loadedKilnInstallationId } from "@/effect/installation"
+import { requireEmptyVariableScope } from "@/effect/value-links"
 import { removeRelayFromInstanceGroups } from "@/effect/instance-groups"
 import {
   mapPairingHttpResponse,
@@ -1287,6 +1288,10 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
 )
 
 export async function deletePersistedRelay(id: string): Promise<void> {
+  await runAppEffect(
+    "relay.checkVariables",
+    requireEmptyVariableScope("relay", id)
+  )
   const { relayBrowserAuthorizationConnected } =
     await import("@/lib/relay-connection")
   const supportsRevisionDelivery = relayBrowserAuthorizationConnected(id)

@@ -125,6 +125,18 @@ in **Environment → Variables** before deployment. A missing input stops
 deployment. A reference takes the entire value and is expanded once.
 The mapping form accepts the same placeholders in quoted strings.
 
+### Upgrading existing followed Apps
+
+Older installs may lack the approved database fields in Hearth. Changing
+the repository alone cannot grant them. Before deploying, back up the
+App record and check its `kiln_file` JSON. In `databaseFields`, map each
+existing database ID from `databases` to the fields the owner approved
+in the previous recipe. For example, a recipe that used only the host
+and password would have `"databaseFields":{"a1b2c3d4e5f6":["host","password"]}`.
+Use the connection field names (`name` for the database name and
+`connection` for the URL). Keep the other settings intact. Review any
+new fields separately. The next successful apply saves the current grants.
+
 ### Ports
 
 Each is a published port as Hearth's Network page adds one:

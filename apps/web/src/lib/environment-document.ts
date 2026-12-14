@@ -99,8 +99,16 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
   const existing = appEnvironmentVariables(saved)
   const generated = links.filter((l) => !l.installed && !existing.has(l.name))
   const text = syncBindings(lines.join("\n"), [], generated)
-  function source(value: string) {
+  function source(value: string, name?: string) {
     const field = sourceReference(value)
+    const own = name && byName.get(name)
+    if (
+      own &&
+      field &&
+      own.alias === field.key &&
+      referenceField(own.field) === field.field
+    )
+      return own.name
     return field
       ? fields.get(field.key + "." + field.field)
       : appVariableReference(value)
@@ -108,7 +116,8 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
   function releases(entries: Map<string, string>) {
     return links
       .filter(
-        (l) => !l.installed && source(entries.get(l.name) ?? "") !== l.name
+        (l) =>
+          !l.installed && source(entries.get(l.name) ?? "", l.name) !== l.name
       )
       .map(({ name, sourceId, revision }) => ({ name, sourceId, revision }))
   }
@@ -140,12 +149,12 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
       if (!/^\{\{\s*[\w-]+\./u.test(value)) continue
       const ref = sourceReference(value)
       if (ref && isContext(ref.key)) continue
-      const key = source(value)
+      const key = source(value, name)
       if (granted.has(ref ? name : (key ?? ""))) continue
       if (!key)
         return "Unknown source for " + name + ". Choose a source in Variables."
       const linked = byName.get(key)
-      if (!linked || source(entries.get(key) ?? "") !== key)
+      if (!linked || source(entries.get(key) ?? "", key) !== key)
         return "Choose a source for " + key + " in Variables."
     }
   }
@@ -163,7 +172,7 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
       const { name, value } = entry
       const offset = (used.get(name) ?? 0) + 1
       used.set(name, offset)
-      const key = source(value)
+      const key = source(value, name)
       const prefix = line.slice(0, line.indexOf("=") + 1)
       const original = originals.get(name)?.at(-offset)
       // The field grant owns the alias. Store its unique environment name

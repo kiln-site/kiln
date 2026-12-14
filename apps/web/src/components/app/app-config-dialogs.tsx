@@ -485,7 +485,7 @@ export function AppCodeDialog({
               <>
                 {environment ? (
                   <span className="type-meta mr-auto hidden items-center gap-1 text-muted-foreground sm:flex">
-                    Type <code>{"{{"}</code> for variables
+                    Select a value for suggestions
                   </span>
                 ) : null}
                 <Button

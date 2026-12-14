@@ -1,5 +1,9 @@
 import type { EnvironmentEdits } from "@/lib/shared-values"
-import { requireSource, valueCatalog } from "@/server/value-catalog.server"
+import {
+  requireOwnerAccess,
+  requireSource,
+  valueCatalog,
+} from "@/server/value-catalog.server"
 import { isDeepStrictEqual } from "node:util"
 import type { RowDataPacket } from "mysql2/promise"
 import {
@@ -403,6 +407,12 @@ export async function updateAppConfigHandler(
               message: "Choose a variable or another instance.",
             })
         }
+        yield* requireOwnerAccess(
+          catalog,
+          data.relayId,
+          data.appId,
+          environmentEdits.approve.map((grant) => grant.source)
+        )
       })
     )
   }

@@ -29,6 +29,26 @@ export interface LinkRow extends LinkMetadata {
   fixed_value: string | null
 }
 
+// Call under the scope's exclusive operation lane, before retiring a
+// Relay or queuing any of a group's members for deletion.
+export const requireEmptyVariableScope = Effect.fn("SharedValues.checkScope")(
+  function* (kind: "group" | "relay", id: string) {
+    const db = yield* Database
+    const rows = yield* db.queryRows<RowDataPacket>(
+      "variable_scope_in_use",
+      `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE scope_kind=? AND scope_id=? LIMIT 1`,
+      [kind, id]
+    )
+    if (rows.length)
+      return yield* new StateConflictError({
+        message:
+          "Delete the shared variables in this " +
+          (kind === "relay" ? "Relay" : "group") +
+          " first.",
+      })
+  }
+)
+
 export const appValueLinks = Effect.fn("SharedValues.links")(function* (
   appId: string
 ) {
@@ -39,6 +59,27 @@ export const appValueLinks = Effect.fn("SharedValues.links")(function* (
     [appId]
   )
 })
+
+// A source approved for a recipe line follows that line. Other manual
+// grants (including inputs used by multiple lines) belong to the App.
+export function recipeReleases(
+  link: LinkMetadata,
+  held: ReadonlyArray<string>,
+  before: ReadonlyMap<string, string>,
+  after: ReadonlyMap<string, string>
+) {
+  if (!held.includes(link.name)) return false
+  const matches = (text: string | undefined) => {
+    if (appVariableReference(text) === link.name) return true
+    const ref = sourceReference(text)
+    return (
+      ref &&
+      ref.key === link.reference_alias &&
+      ref.field === referenceField(link.field)
+    )
+  }
+  return matches(before.get(link.name)) && !matches(after.get(link.name))
+}
 
 // Installed links accompany a recipe's saved environment. An edit to that
 // line releases it. A manual link instead reserves an otherwise unused key.
@@ -59,6 +100,23 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
     [appId]
   )
 
+  const release = (link: LinkMetadata) =>
+    Effect.gen(function* () {
+      if (link.field === "value") {
+        const scoped = yield* tx.queryRows<RowDataPacket>(
+          `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE id=? AND scope_kind='app'`,
+          [link.source_id]
+        )
+        if (scoped.length)
+          return yield* new StateConflictError({
+            message: "Edit this App variable in Variables.",
+          })
+      }
+      yield* tx.execute(`DELETE FROM ${table} WHERE app_id=? AND name=?`, [
+        appId,
+        link.name,
+      ])
+    })
   const released = new Set(edits?.release.map((r) => r.name))
   const links = current.filter((link) => !released.has(link.name))
   if (edits) {
@@ -78,20 +136,7 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
         return yield* new StateConflictError({
           message: "A source changed. Reopen the environment.",
         })
-      if (oldLink.field === "value") {
-        const scoped = yield* tx.queryRows<RowDataPacket>(
-          `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE id=? AND scope_kind='app'`,
-          [r.sourceId]
-        )
-        if (scoped.length)
-          return yield* new StateConflictError({
-            message: "Edit this App variable in Variables.",
-          })
-      }
-      yield* tx.execute(`DELETE FROM ${table} WHERE app_id=? AND name=?`, [
-        appId,
-        r.name,
-      ])
+      yield* release(oldLink)
       byName.delete(r.name)
     }
     const reserved = new Set(
@@ -133,6 +178,11 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
         keep.add(link.name)
         continue
       }
+      if (recipeReleases(link, replace, old, next)) {
+        yield* release(link)
+        continue
+      }
+      keep.add(link.name)
       if (
         next.has(link.name) &&
         appVariableReference(next.get(link.name)) !== link.name &&
@@ -161,6 +211,7 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
         appId,
         link.name,
       ])
+    else keep.add(link.name)
   }
   const now = yield* Clock.currentTimeMillis
   const add = installed.filter(
@@ -196,7 +247,7 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   }
   const pinned = new Map<string, string>()
   for (const link of links) {
-    if (link.reference_alias && (!link.installed || keep.has(link.name)))
+    if (link.reference_alias && keep.has(link.name))
       pinned.set(link.reference_alias, link.source_id)
   }
   const parameters = []

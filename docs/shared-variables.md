@@ -11,13 +11,13 @@ or delete it from the menu on the `API_KEY` row.
 
 ## Instance aliases
 
-On the **Info** page of an App, database or game server, use the pencil
-next to **Alias** to change it. Choose **Variables** beside the alias to
-browse that instance's fields, including database credentials, game
-server addresses and App URLs.
-An alias such as `velocity`
-can come from a Brick, a Kiln file or the creation form. You can change it
-later. Aliases start with a lowercase letter and can include lowercase
+On an App’s **Info** page, choose **Configure** to edit its alias. On a
+database, game server or App following a Brick, choose the pencil next to **Alias**. Browse
+instance fields in the **Variables** picker in Environment or Files.
+
+An alias such as `velocity` can come from a Brick, a Kiln file or the
+creation form. It suggests a reference name for new Apps. Changing it
+leaves each existing App’s reference name and source ID intact. Aliases start with a lowercase letter and can include lowercase
 letters, numbers and dashes, up to 32 characters.
 
 If Pinewood and Oakcraft each have a `mysql`, Pinewood Survival can use both.
@@ -49,8 +49,8 @@ In **Environment → Variables**, choose how the App should get the value.
   **Password**. Set the name the App expects, like `STATS_PASSWORD`,
   and choose **Add**. Kiln saves that choice immediately.
 
-**Standard** and **Developer** share one draft. Type `{{` at the start of
-a value in either view to see suggestions. Type part of an alias to narrow
+**Standard** and **Developer** share one draft. Select a value in either
+view to see suggestions. Type part of an alias to narrow
 the list, then choose a field with the mouse or the arrow keys and Enter.
 Filter by alias, field or instance name. In Developer, move the cursor
 into an existing reference to see alternatives. Confirm new sources
@@ -138,7 +138,10 @@ see the login. After rotating a password, update pasted copies yourself.
   picker stays on the same Relay.
 
 Group and Relay variables are never inherited automatically. Remove them
-from the Apps that use them before deleting their scope.
+from the Apps that use them, then delete the variables before deleting
+the group or Relay. If the last member leaves a group with variables,
+an administrator can still remove those variables from **Variables**.
+The empty group disappears when its last variable is deleted.
 
 Hearth encrypts saved variables with its keyring. Browsing returns names
 and field descriptions. Reveal, copy and paste read the requested value through

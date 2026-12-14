@@ -17,9 +17,7 @@ import type { z } from "zod"
 import { Database } from "@/effect/database"
 import { InvalidRequestError, StateConflictError } from "@/effect/errors"
 import { appValueLinks, type LinkMetadata } from "@/effect/value-links"
-import { promiseEffect } from "@/effect/promise"
 import { runAppEffect } from "@/effect/runtime"
-import { requireRelayPermissionEffect } from "@/lib/access-control"
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import { databaseTable } from "@/lib/database-config"
 import { renderAppValues } from "@/lib/render-app-values.server"
@@ -29,6 +27,8 @@ import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { resourceOperation } from "@/server/resource-operation.server"
 import {
   connectedField,
+  deploymentOwner,
+  requireOwnerAccess,
   freezeValue,
   linkedValue,
   requireSource,
@@ -146,6 +146,7 @@ export const changeLink = resourceOperation({
           return
         }
         const candidate = yield* requireSource(catalog, source, relayId)
+        yield* requireOwnerAccess(catalog, relayId, appId, [source])
         const alias = candidate.alias ? (input.alias ?? candidate.alias) : null
         if (
           alias &&
@@ -207,18 +208,7 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
   const keys = requestedContext(config)
   const duplicates = new Set<string>()
   if (links.length || keys.size) {
-    const { owner } = yield* Effect.promise(
-      () => import("@/server/kiln-file-apply.server")
-    )
-    const person = yield* promiseEffect(() =>
-      owner(relayId, appId, "environment variables")
-    )
-    yield* requireRelayPermissionEffect({
-      user: person,
-      relayId,
-      appId,
-      permission: "app.manage",
-    })
+    const person = yield* deploymentOwner(relayId, appId)
     const catalog =
       keys.size || links.some((l) => !l.installed || l.fixed_value !== null)
         ? yield* valueCatalog(person)
@@ -250,7 +240,7 @@ export const deploymentValues = Effect.fn("SharedValues.deploy")(function* (
       values.set(link.name, value)
       if (link.reference_alias) {
         const key = link.reference_alias + "." + referenceField(link.field)
-        if (refs.has(key)) duplicates.add(key)
+        if (refs.has(key) && refs.get(key) !== value) duplicates.add(key)
         else refs.set(key, value)
       }
     }

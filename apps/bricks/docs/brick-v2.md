@@ -677,8 +677,9 @@ it sees, and refuses a group Brick that does more:
   templates `{{ connection }}` is the URL Kiln builds for the database's
   type, and `host`, `port`, `name`, `username` and `password` are its parts;
   the group's answers are there too.
-- Those variables are written once, when the group is installed. Rotating
-  a database's password afterwards doesn't change what its App was given.
+- Whole database fields refresh on each deployment unless the App owner
+  saves a fixed copy. Composed values, such as a URL with other text
+  around a field, keep the value written when the recipe was applied.
 - The databases are made first, then the Apps, all on one Relay. A member
   takes the group's name unless it has one of its own, or shares its kind
   with another member.

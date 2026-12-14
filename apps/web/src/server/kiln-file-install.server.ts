@@ -120,7 +120,7 @@ export interface KilnFilePreview {
   } | null
 }
 
-function requiredVariables(file: KilnFile) {
+export function requiredVariables(file: KilnFile) {
   const supplied = new Set<string>()
   for (const fields of Object.values(file.connect))
     for (const [name, template] of Object.entries(fields))

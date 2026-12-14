@@ -1,5 +1,5 @@
-import { appValueLinks } from "@/effect/value-links"
-import { referenceField } from "@workspace/contracts"
+import { appValueLinks, recipeReleases } from "@/effect/value-links"
+import { appEnvironmentVariables, referenceField } from "@workspace/contracts"
 import { requestedFields, connectionLinks } from "@/lib/shared-values"
 import {
   databaseVersionChangeProblem,
@@ -38,7 +38,10 @@ import { exclusive } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
-import { requireKilnSettings } from "@/server/kiln-file-install.server"
+import {
+  requireKilnSettings,
+  requiredVariables,
+} from "@/server/kiln-file-install.server"
 import {
   disconnectKilnFileDatabasesEffect,
   prepareKilnFileDatabasesEffect,
@@ -116,11 +119,33 @@ const applyKilnFile = resourceOperation({
       "kilnFile.grants",
       appValueLinks(app.appId)
     )
+    // Check the grants that will still exist after replacing the recipe.
+    // Direct database connections are checked separately below.
+    const previous = appEnvironmentVariables(app.config.environment)
+    const next = new Map(Object.entries(input.file.environment))
+    const retained = grants.filter(
+      (link) =>
+        !(
+          follows.environment.includes(link.name) &&
+          (link.installed ||
+            recipeReleases(link, follows.environment, previous, next))
+        )
+    )
+    for (const name of requiredVariables(input.file)) {
+      if (!retained.some((link) => link.name === name))
+        throw new KilnFileError({
+          message:
+            path +
+            ": Choose a source for " +
+            name +
+            " in Environment before deploying.",
+        })
+    }
     for (const request of requestedFields(
       Object.entries(input.file.environment)
     )) {
       if (
-        !grants.some(
+        !retained.some(
           (link) =>
             link.reference_alias === request.alias &&
             referenceField(link.field) === request.field

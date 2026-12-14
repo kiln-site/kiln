@@ -381,9 +381,7 @@ export async function installAppBrickRevision(
         const { healthcheck: _checked, ...rest } = config
         return Effect.succeed({
           brick: revised.record,
-          ...(revised.installedLinks && {
-            installedLinks: revised.installedLinks,
-          }),
+          installedLinks: revised.installedLinks ?? [],
           config: {
             ...rest,
             command: revised.command ?? "",

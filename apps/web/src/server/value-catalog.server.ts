@@ -28,7 +28,10 @@ import {
   PermissionDeniedError,
   StateConflictError,
 } from "@/effect/errors"
-import { listInstanceGroupsEffect } from "@/effect/instance-groups"
+import {
+  dropEmptyGroup,
+  listInstanceGroupsEffect,
+} from "@/effect/instance-groups"
 import { listManagedDatabaseRecordsEffect } from "@/effect/managed-databases"
 import { appValueLinks, type LinkRow } from "@/effect/value-links"
 import {
@@ -279,7 +282,7 @@ export const requireSource = (
   ref: ValueReference,
   relayId?: string,
   appId?: string
-) => {
+): Effect.Effect<ValueSource, PermissionDeniedError | InvalidRequestError> => {
   const source = catalog.sources.find(
     (s) => s.id === ref.id && s.fields.includes(ref.field)
   )
@@ -298,6 +301,49 @@ export const requireSource = (
     )
   return Effect.succeed(source)
 }
+
+export const deploymentOwner = Effect.fn("SharedValues.owner")(function* (
+  relayId: string,
+  appId: string
+) {
+  const { owner } = yield* Effect.promise(
+    () => import("@/server/kiln-file-apply.server")
+  )
+  const person = yield* promiseEffect(() =>
+    owner(relayId, appId, "environment variables")
+  )
+  yield* requireRelayPermissionEffect({
+    user: person,
+    relayId,
+    appId,
+    permission: "app.manage",
+  })
+  return person
+})
+
+// A manager may see more than the person who will run the deployment.
+export const requireOwnerAccess = Effect.fn("SharedValues.ownerAccess")(
+  function* (
+    editor: Catalog,
+    relayId: string,
+    appId: string,
+    sources: ReadonlyArray<ValueReference>
+  ) {
+    const person = yield* deploymentOwner(relayId, appId)
+    if (editor.user.id === person.id) return
+    const catalog = yield* valueCatalog(person)
+    for (const ref of sources)
+      yield* requireSource(catalog, ref, relayId, appId).pipe(
+        Effect.mapError(
+          () =>
+            new InvalidRequestError({
+              message:
+                "The App owner cannot read this source. Check its permissions before saving.",
+            })
+        )
+      )
+  }
+)
 
 // An installed connection already pins a database on this Relay. Recheck
 // the same credential permission as Kiln file application, without loading
@@ -491,6 +537,7 @@ export const changeVariable = operation<Change>()<
                   "Remove this variable from each App’s environment before deleting it.",
               })
             yield* tx.execute(`DELETE FROM ${table()} WHERE id=?`, [input.id])
+            if (scope.kind === "group") yield* dropEmptyGroup(tx, scope.id)
           })
         )
         return { id: input.id }
@@ -542,6 +589,16 @@ export const changeVariable = operation<Change>()<
           })
         yield* db.transaction("variable_create", (tx) =>
           Effect.gen(function* () {
+            if (scope.kind === "group" || scope.kind === "relay") {
+              const parent = databaseTable(
+                scope.kind === "group" ? "instance_group" : "relay"
+              )
+              const rows = yield* tx.queryRows<RowDataPacket>(
+                `SELECT 1 FROM ${parent} WHERE id=? FOR UPDATE`,
+                [scope.id]
+              )
+              if (!rows.length) return yield* denied()
+            }
             yield* tx.execute(
               `INSERT INTO ${table()} (id,scope_kind,scope_id,name,ciphertext,updated_at) VALUES (?,?,?,?,?,?)`,
               [id, scope.kind, scope.id, input.name, ciphertext, now]
@@ -680,6 +737,39 @@ export const changeAlias = operation<{ id: string; alias: string }>()<
   }),
 })
 
+// Creation forms only need alias conflicts on readable instances. Avoid
+// loading variable scopes, links, routes and deployment history here.
+export const visibleAliases = Effect.fn("SharedValues.visibleAliases")(
+  function* (user: AuthenticatedUser) {
+    const can = yield* memberAccessEffect(user)
+    const [aliases, apps, databases, servers] = yield* Effect.all(
+      [
+        instanceAliases(),
+        listAppRecordsEffect(),
+        listManagedDatabaseRecordsEffect(),
+        listInstanceDirectoryEffect(),
+      ],
+      { concurrency: "unbounded" }
+    )
+    const visible: Array<{ id: string; alias: string }> = []
+    const add = (
+      kind: "app" | "database" | "server",
+      id: string,
+      relayId: string,
+      name: string
+    ) => {
+      if (can({ kind, instanceId: id, relayId }, "read"))
+        visible.push({ id, alias: aliases.get(id) ?? suggestedAlias(name) })
+    }
+    for (const app of apps) add("app", app.appId, app.relayId, app.name)
+    for (const db of databases)
+      add("database", db.databaseId, db.relayId, db.name)
+    for (const server of servers)
+      add("server", server.id, server.relayId, server.name)
+    return visible
+  }
+)
+
 // Creation has already succeeded. Warnings only describe resources this
 // caller can see, including when using the CLI through a delegated grant.
 export const aliasNotice = Effect.fn("SharedValues.aliasNotice")(
@@ -687,7 +777,7 @@ export const aliasNotice = Effect.fn("SharedValues.aliasNotice")(
     const aliases = yield* instanceAliases()
     const alias = aliases.get(id)
     if (!alias) return {}
-    const { sources } = yield* valueCatalog(user)
+    const sources = yield* visibleAliases(user)
     const conflict = sources.some((s) => s.id !== id && s.alias === alias)
     return {
       alias,

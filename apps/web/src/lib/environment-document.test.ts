@@ -120,8 +120,16 @@ test("two approvals of the same field keep distinct names when copied or frozen"
   expect(raw).toBe("A={{ var.A }}\nB={{ var.B }}")
   const reopened = environmentDocument(
     raw,
-    approved.map((g) => ({ ...network, name: g.name, field: "host" }))
+    approved.map((g) => ({
+      ...network,
+      name: g.name,
+      alias: g.alias,
+      sourceId: g.source.id,
+      field: "host",
+    }))
   )
+  expect(reopened.text).toBe(draft)
+  expect(reopened.restore(draft + "\nC=1")).toBe(raw + "\nC=1")
   expect(reopened.problem(reopened.text)).toBeUndefined()
   expect(reopened.releases(appEnvironmentVariables(reopened.text))).toEqual([])
   expect(reopened.problem("A={{ mysql.h")).toBeDefined()
