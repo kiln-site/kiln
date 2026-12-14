@@ -47,7 +47,7 @@ test("completing an approved source keeps the same instance even after a rename 
   )
 })
 
-test("environment completion excludes paste-only values and other Apps' variables", () => {
+test("only suggests Personal values to owned Apps and keeps App variables local", () => {
   const sources: ValueSource[] = (["personal", "app", "relay"] as const).map(
     (kind) => ({
       id: kind,
@@ -58,14 +58,13 @@ test("environment completion excludes paste-only values and other Apps' variable
       fields: ["value"],
     })
   )
-  const options = environmentSuggestions(
-    { id: "stats", relayId: "one" },
-    sources,
-    []
-  )
-  expect(matchingReferences(options, "{{ var.").map((m) => m.key)).toEqual([
-    "var.RELAY",
-  ])
+  const keys = (id: string) =>
+    matchingReferences(
+      environmentSuggestions({ id, relayId: "one" }, sources, [], ["stats"]),
+      "{{ var."
+    ).map((m) => m.key)
+  expect(keys("stats")).toEqual(["var.PERSONAL", "var.RELAY"])
+  expect(keys("managed")).toEqual(["var.RELAY"])
 })
 
 test("editing a filled reference keeps its current choice and offers other fields in context", () => {

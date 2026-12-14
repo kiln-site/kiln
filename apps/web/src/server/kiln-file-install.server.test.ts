@@ -236,6 +236,8 @@ import {
   applyFollowedKilnFile,
   disconnectDroppedKilnDatabases,
 } from "./kiln-file-apply.server"
+import { transferResourceOwnershipEffect } from "@/lib/platform-access"
+import { unfollowAppKilnFile } from "./kiln-file-follow.server"
 import { createAppFromKilnFile } from "./kiln-file-install.server"
 
 // GitHub, for octo/site: its Kiln file builds its Dockerfile beside a
@@ -518,6 +520,7 @@ mounts:
     template: true
     content: "network={{ env.NETWORK }}"
 environment: |
+  TOKEN={{ var.TOKEN }}
   NETWORK={{ var.NETWORK }}
   PLUGIN_NETWORK={{ var.NETWORK }}
 `
@@ -531,9 +534,19 @@ environment: |
             },
             { user }
           )
+          const { id: tokenId } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              name: "TOKEN",
+              value: "personal-token",
+              scope: { kind: "personal", id: user.id },
+            },
+            { user }
+          )
           const missing = yield* create()
           assert.isNull(missing.created)
-          assert.include(missing.refused ?? "", "NETWORK")
+          assert.include(missing.refused ?? "", "TOKEN")
           assert.isEmpty(yield* apps)
           const { id } = yield* Effect.promise(() =>
             createAppFromKilnFile(
@@ -545,7 +558,10 @@ environment: |
                 name: "Stats",
                 relayId,
                 repository: "octo/site",
-                variables: [{ name: "NETWORK", sourceId }],
+                variables: [
+                  { name: "NETWORK", sourceId },
+                  { name: "TOKEN", sourceId: tokenId },
+                ],
               }
             )
           )
@@ -553,7 +569,12 @@ environment: |
           assert.isNotNull(saved)
           if (!saved) return
           assert.notInclude(JSON.stringify(saved.config), "pinewood")
+          assert.notInclude(JSON.stringify(saved.config), "personal-token")
           const sent = yield* deploymentValues(relayId, id, saved.config)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("TOKEN"),
+            "personal-token"
+          )
           assert.deepStrictEqual(sent.mounts[0]?.source, {
             type: "file",
             content: "network=pinewood",
@@ -564,6 +585,69 @@ environment: |
           )
           assert.isFalse(
             appEnvironmentVariables(sent.environment).has("NETWORK_NAME")
+          )
+        })
+    )
+    it.effect(
+      "requires releasing a followed Personal input before an App can change owners",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "app.read"])
+          yield* insertUser("next", {
+            role: "admin",
+            emailVerifiedAt: new Date(0),
+          })
+          const user = person("alice")
+          kilnFile = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+environment: |
+  TOKEN={{ var.TOKEN }}
+`
+          const { id: sourceId } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "personal", id: user.id },
+              name: "TOKEN",
+              value: "private",
+            },
+            { user }
+          )
+          const { id } = yield* Effect.promise(() =>
+            createAppFromKilnFile(
+              { user },
+              {
+                connectionId,
+                idempotencyKey: randomUUID(),
+                mode: "follow",
+                name: "Stats",
+                relayId,
+                repository: "octo/site",
+                variables: [{ name: "TOKEN", sourceId }],
+              }
+            )
+          )
+          const transfer = transferResourceOwnershipEffect(user, {
+            resourceType: "app",
+            resourceId: id,
+            relayId,
+            userId: "next",
+          })
+          assert.include((yield* Effect.flip(transfer)).message, "TOKEN")
+          const app = { relayId, appId: id }
+          const unlink = runOperation(
+            changeLink,
+            { ...app, name: "TOKEN", source: null },
+            { user }
+          )
+          assert.isTrue(yield* Effect.isFailure(unlink))
+          yield* Effect.promise(() => unfollowAppKilnFile({ user }, app))
+          yield* unlink
+          yield* transfer
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id: sourceId },
+            { user }
           )
         })
     )

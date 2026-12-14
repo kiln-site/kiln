@@ -26,7 +26,11 @@ import {
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Switch } from "@workspace/ui/components/switch"
-import { completionValue, type ContextKey } from "@/lib/environment-suggestions"
+import {
+  availableVariable,
+  completionValue,
+  type ContextKey,
+} from "@/lib/environment-suggestions"
 import { WorkspaceCopyValueButton } from "@/components/workspace-header"
 import { VariableValue } from "@/components/variable-value"
 import { Input } from "@workspace/ui/components/input"
@@ -163,7 +167,9 @@ function EditorValues({
         .filter((s) =>
           s.scope?.kind === "app"
             ? mode === "paste" && s.scope?.id === owner
-            : mode === "paste" || s.kind !== "personal"
+            : mode === "paste" ||
+              !s.scope ||
+              availableVariable(s, owner, query.data?.personalAppIds)
         )
         .map(sourceItem) ?? [],
     [query.data, mode, owner]
@@ -282,9 +288,11 @@ function EditorValues({
 function PickerHint({
   mode,
   issue,
+  personal,
 }: {
   mode: "add" | "paste"
   issue?: string
+  personal?: boolean
 }) {
   return (
     <p
@@ -296,7 +304,9 @@ function PickerHint({
     >
       {issue ??
         (mode === "add"
-          ? "Uses the latest value on each deploy."
+          ? personal
+            ? "App managers can use this value."
+            : "Uses the latest value on each deploy."
           : "Anyone with file access can read this value.")}
     </p>
   )
@@ -532,7 +542,11 @@ function SourceFields({
           {name + "={{ " + reference + "." + referenceField(field) + " }}"}
         </p>
       ) : mode === "add" ? (
-        <PickerHint mode={mode} issue={issue} />
+        <PickerHint
+          mode={mode}
+          issue={issue}
+          personal={source.kind === "personal"}
+        />
       ) : null}
     </>
   )
@@ -582,9 +596,7 @@ export const DeploymentSource = React.memo(function DeploymentSource({
   const field = context
     ? contextFieldLabel(context)
     : source?.scope
-      ? source.label === name
-        ? null
-        : source.label
+      ? source.label
       : link && fieldLabels[link.field]
   const onEdit = canManage
     ? () => {
@@ -620,8 +632,15 @@ export const DeploymentSource = React.memo(function DeploymentSource({
               {field ? (
                 <>
                   <ChevronRight className="size-3 text-muted-foreground/70" />
-                  <span className="type-control-sm max-w-[48%] truncate font-normal text-muted-foreground">
-                    {field}
+                  <span
+                    className={cn(
+                      "type-control-sm truncate font-normal text-muted-foreground",
+                      !source?.scope && "max-w-[48%]"
+                    )}
+                    // Keep the distinctive suffix of long variable names visible.
+                    dir={source?.scope ? "rtl" : undefined}
+                  >
+                    <bdi dir="ltr">{field}</bdi>
                   </span>
                 </>
               ) : null}
@@ -965,7 +984,7 @@ function InitialPicker({
   const items = React.useMemo(
     () =>
       query.data?.sources
-        .filter((s) => s.kind === "group" || s.kind === "relay")
+        .filter((s) => availableVariable(s, undefined))
         .map(sourceItem) ?? [],
     [query.data]
   )
@@ -1004,7 +1023,13 @@ function InitialPicker({
             Add variable
           </Button>
           <p className="type-meta p-3 text-muted-foreground">
-            Template reference <code>{"{{ env." + name + " }}"}</code>
+            {source.kind === "personal" ? (
+              "App managers can use this value."
+            ) : (
+              <>
+                Template reference <code>{"{{ env." + name + " }}"}</code>
+              </>
+            )}
           </p>
         </>
       ) : (
@@ -1026,7 +1051,7 @@ function InitialPicker({
                   ? "Loading…"
                   : query.isError
                     ? "Couldn’t load variables."
-                    : "No group or Relay variables available."
+                    : "No shared variables available."
               }
               selectedKeys={new Set(links.map((l) => l.sourceId))}
               onSelect={(item) => {

@@ -74,6 +74,7 @@ import { memberAccessEffect } from "@/server/instance-group-access.server"
 interface VariableRow extends RowDataPacket {
   id: string
   name: string
+  notes: string | null
   scope_kind: ValueScope["kind"]
   scope_id: string
 }
@@ -84,7 +85,7 @@ const denied = () =>
   })
 const table = () => databaseTable("shared_variable")
 
-// An inventory contains labels and field names only. Do not open any
+// An inventory contains metadata only. Do not open any
 // encrypted values while browsing or searching for a source.
 export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   user: AuthenticatedUser
@@ -234,7 +235,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   }
   const rows = yield* db.queryRows<VariableRow>(
     "shared_variables",
-    `SELECT id,name,scope_kind,scope_id FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
+    `SELECT id,name,scope_kind,scope_id,notes FROM ${table()} WHERE scope_kind<>'personal' OR scope_id=? ORDER BY name`,
     [user.id]
   )
   const accessible = new Map(
@@ -249,6 +250,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
         scope: { id: scope.id, kind: scope.kind },
         relayId: scope.relayId,
         label: row.name,
+        ...(row.notes ? { notes: row.notes } : {}),
         context:
           scope.kind === "personal"
             ? "Personal"
@@ -290,8 +292,8 @@ export const requireSource = (
   if (
     !source ||
     (relayId !== undefined &&
-      (source.kind === "personal" ||
-        (source.scope?.kind === "app" && source.scope.id !== appId)))
+      source.scope?.kind === "app" &&
+      source.scope.id !== appId)
   )
     return Effect.fail(denied())
   if (relayId && source.kind === "database" && source.relayId !== relayId)
@@ -322,7 +324,8 @@ export const deploymentOwner = Effect.fn("SharedValues.owner")(function* (
   return person
 })
 
-// A manager may see more than the person who will run the deployment.
+// Both catalogs must contain the same source ID. A Personal source only
+// appears in its owner's catalog, so only that owner's Apps can use it.
 export const requireOwnerAccess = Effect.fn("SharedValues.ownerAccess")(
   function* (
     editor: Catalog,
@@ -338,8 +341,11 @@ export const requireOwnerAccess = Effect.fn("SharedValues.ownerAccess")(
         Effect.mapError(
           () =>
             new InvalidRequestError({
-              message:
-                "The App owner cannot read this source. Check its permissions before saving.",
+              message: editor.sources.some(
+                (s) => s.id === ref.id && s.kind === "personal"
+              )
+                ? "Personal variables can only be used by Apps you own."
+                : "The App owner cannot read this source. Check its permissions before saving.",
             })
         )
       )
@@ -548,6 +554,15 @@ export const changeVariable = operation<Change>()<
         )
         return { id: input.id }
       }
+      // Notes are metadata. Only a value change should mark Apps for redeploy.
+      if (input.action === "notes") {
+        yield* db.execute(
+          "variable_notes",
+          `UPDATE ${table()} SET notes=? WHERE id=?`,
+          [input.notes || null, input.id]
+        )
+        return { id: input.id }
+      }
       if (scope.kind === "app") {
         if (!scope.relayId) return yield* denied()
         const app = yield* loadAppConfigEffect(scope.relayId, scope.id)
@@ -606,8 +621,16 @@ export const changeVariable = operation<Change>()<
               if (!rows.length) return yield* denied()
             }
             yield* tx.execute(
-              `INSERT INTO ${table()} (id,scope_kind,scope_id,name,ciphertext,updated_at) VALUES (?,?,?,?,?,?)`,
-              [id, scope.kind, scope.id, input.name, ciphertext, now]
+              `INSERT INTO ${table()} (id,scope_kind,scope_id,name,ciphertext,notes,updated_at) VALUES (?,?,?,?,?,?,?)`,
+              [
+                id,
+                scope.kind,
+                scope.id,
+                input.name,
+                ciphertext,
+                input.notes || null,
+                now,
+              ]
             )
             if (scope.kind === "app")
               yield* tx.execute(
@@ -619,8 +642,8 @@ export const changeVariable = operation<Change>()<
       } else
         yield* db.execute(
           "variable_replace",
-          `UPDATE ${table()} SET ciphertext=?,updated_at=? WHERE id=?`,
-          [ciphertext, now, id]
+          `UPDATE ${table()} SET ciphertext=?,notes=NULLIF(COALESCE(?,notes),''),updated_at=? WHERE id=?`,
+          [ciphertext, input.notes ?? null, now, id]
         )
       return { id }
     }),

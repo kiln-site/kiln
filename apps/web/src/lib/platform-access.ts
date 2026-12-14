@@ -345,6 +345,25 @@ export function transferResourceOwnershipEffect(
               )
             )
 
+          if (data.resourceType === "app") {
+            const personal = yield* transaction.queryRows<
+              RowDataPacket & { name: string }
+            >(
+              `SELECT l.name FROM ${databaseTable("value_link")} l
+               JOIN ${databaseTable("shared_variable")} v ON v.id=l.source_id
+               WHERE l.app_id=? AND v.scope_kind='personal' ORDER BY l.name`,
+              [data.resourceId]
+            )
+            if (personal.length)
+              return yield* Effect.fail(
+                new Error(
+                  "Remove Personal grants for " +
+                    personal.map((row) => row.name).join(", ") +
+                    " in Environment, then redeploy to clear them from the running container. " +
+                    "For managed inputs, stop following the Kiln file or detach the Brick first."
+                )
+              )
+          }
           const now = yield* Clock.currentTimeMillis
           if (resource.write) {
             yield* transaction.execute(resource.write, [

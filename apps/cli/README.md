@@ -177,6 +177,14 @@ isn't saved and list the saved ones until you choose one with
 
 ## Discover and operate
 
+`kiln variables list` shows the saved variables you can access across
+Personal, group, Relay and App scopes. Add `--json` for names, references,
+scope details, IDs and notes. The API never returns their values.
+For a Kiln file that requests `{{ var.TOKEN }}`, use the selected source's
+ID with `kiln apps create ... --shared-variable TOKEN=variable-id`.
+App-scoped variables stay with their App. Personal variables can only be
+granted to Apps you own.
+
 ```sh
 kiln relays list
 kiln relay info <relay-id>
@@ -207,6 +215,7 @@ kiln apps create <relay-id> compose --name stack --file ./compose.yml
 kiln apps create <relay-id> dockerfile --name api --repo owner/api --new-database postgres
 kiln apps create <relay-id> --name site --repo owner/site --source <source-id> --kiln-file follow
 kiln app auto-deploy <app-id> off
+kiln variables list --json
 kiln app env list <app-id>
 kiln app env set <app-id> --file - < secrets.env
 kiln app env unset <app-id> OLD_FLAG

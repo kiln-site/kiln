@@ -26,6 +26,7 @@ import { ports } from "./commands/ports.js"
 import { relay, relays } from "./commands/relays.js"
 import { brick, consoleCommand, create, startup } from "./commands/servers.js"
 import { deploy, limits, power, remove, rename } from "./commands/verbs.js"
+import { variables } from "./commands/variables.js"
 import { volumes } from "./commands/volumes.js"
 import { wait, watch } from "./commands/watch.js"
 import { cliVersion } from "./distribution.js"
@@ -138,6 +139,7 @@ export const kiln = Command.make("kiln").pipe(
         relays,
         relay,
         volumes,
+        variables,
         activity,
         backups,
         backup,

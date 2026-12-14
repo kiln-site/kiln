@@ -12,6 +12,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { Resend } from "resend"
 import { z } from "zod"
 
+import type { ResourceScope } from "@/lib/resource-permissions"
 import { AccessInvitationEmail } from "@/emails/access-invitation-email"
 import { kilnEmailAttachments } from "@/emails/kiln-email"
 import { Database } from "@/effect/database"
@@ -46,7 +47,14 @@ import {
   transferAppOwnershipHandler,
 } from "@/server/app-access"
 import type { AuthenticatedUser } from "@/lib/auth-session"
-import { accessKey, emailKey, exclusive, userKey } from "@/operations/lanes"
+import {
+  accessKey,
+  emailKey,
+  exclusive,
+  userKey,
+  lockAs,
+  resourceKey,
+} from "@/operations/lanes"
 import {
   operation,
   runOperationPromise,
@@ -605,6 +613,18 @@ export const removePlatformAccess = createServerFn({ method: "POST" })
     })
   )
 
+// Changing an App owner must not race a new Personal variable grant.
+const transferLocks = (scope: ResourceScope) => [
+  exclusive(accessKey(scope.resourceType, scope.relayId, scope.resourceId)),
+  ...(scope.resourceType === "app"
+    ? [
+        lockAs(resourceKey("app", scope.relayId, scope.resourceId), {
+          part: "config",
+        }),
+      ]
+    : []),
+]
+
 // Moving ownership changes who may do what on it.
 const transferOwnership = operation<
   z.infer<typeof transferResourceOwnershipSchema>
@@ -633,9 +653,7 @@ const transferOwnership = operation<
       yield* requireTransferableEffect(person, input)
       return { person, relay }
     }),
-  locks: ({ input }) => [
-    exclusive(accessKey(input.resourceType, input.relayId, input.resourceId)),
-  ],
+  locks: ({ input }) => transferLocks(input),
   run: ({ context: { person, relay }, input }) =>
     Effect.gen(function* () {
       const result = yield* transferResourceOwnershipEffect(person, input)
@@ -681,9 +699,12 @@ const transferApp = operation<z.infer<typeof transferAppOwnershipSchema>>()({
         })
       )
     ),
-  locks: ({ input }) => [
-    exclusive(accessKey("app", input.relayId, input.appId)),
-  ],
+  locks: ({ input }) =>
+    transferLocks({
+      resourceType: "app",
+      relayId: input.relayId,
+      resourceId: input.appId,
+    }),
   run: ({ context: person, input }) =>
     promiseEffect(() => transferAppOwnershipHandler(person, input)).pipe(
       Effect.map((result) => {

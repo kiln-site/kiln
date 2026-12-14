@@ -1,3 +1,4 @@
+import { transferResourceOwnershipEffect } from "@/lib/platform-access"
 import { changeAppConfig } from "@/server/app-access"
 import {
   createInstanceGroupEffect,
@@ -37,6 +38,7 @@ import {
   changeVariable,
   revealValue,
 } from "@/server/value-catalog.server"
+import { askCliApi, insertCliCredential } from "@/test/cli-api"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import {
   insertGrant,
@@ -46,7 +48,7 @@ import {
   selectRows,
 } from "@/test/seed"
 
-vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+vi.hoisted(() => vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`))
 afterAll(() => disposeAppRuntime())
 const alice: AuthenticatedUser = {
   id: "alice",
@@ -72,6 +74,22 @@ const seed = Effect.gen(function* () {
     relayId,
     name: "Stats",
     createdBy: alice.id,
+  })
+})
+
+const giveBobAppManagement = Effect.gen(function* () {
+  const accessId = crypto.randomUUID()
+  yield* insertGrant({
+    id: accessId,
+    userId: bob.id,
+    resourceType: "relay",
+    resourceId: relayId,
+    relayId,
+  })
+  yield* insertRows("access_selection", {
+    access_id: accessId,
+    selection_kind: "permission",
+    selection_key: "app.manage",
   })
 })
 
@@ -154,19 +172,7 @@ describeMysql("Shared values", () => {
             createdBy: bob.id,
             name: "Bob's App",
           })
-          const accessId = crypto.randomUUID()
-          yield* insertGrant({
-            id: accessId,
-            userId: bob.id,
-            resourceType: "relay",
-            resourceId: relayId,
-            relayId,
-          })
-          yield* insertRows("access_selection", {
-            access_id: accessId,
-            selection_kind: "permission",
-            selection_key: "app.manage",
-          })
+          yield* giveBobAppManagement
           assert.isTrue(
             (yield* valueLibrary(bob)).scopes.some(
               (s) => s.kind === "app" && s.id === other
@@ -231,11 +237,11 @@ describeMysql("Shared values", () => {
             changeVariable,
             {
               action: "create",
-              scope: { kind: "personal", id: alice.id },
+              scope: { kind: "personal", id: bob.id },
               name: "PRIVATE",
               value: "private",
             },
-            { user: alice }
+            { user: bob }
           )
           const grant = (id: string) => ({
             name: "NETWORK",
@@ -435,7 +441,72 @@ describeMysql("Shared values", () => {
         })
     )
     it.effect(
-      "keeps personal values private and refuses personal links, even for their owner",
+      "lists authorized metadata over a read-only CLI link and edits notes without rotating the value",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { token } = yield* insertCliCredential(alice.id, {
+            mode: "read_only",
+          })
+          const list = askCliApi("/variables", { token })
+          const save = (user: AuthenticatedUser, notes: string) =>
+            runOperation(
+              changeVariable,
+              {
+                action: "create",
+                name: "ENDPOINT",
+                scope: { kind: "personal", id: user.id },
+                value: "secret-endpoint",
+                notes,
+              },
+              { user }
+            )
+          const { id } = yield* save(alice, "Telemetry 📈\nメトリクス")
+          yield* save(bob, "Private to Bob")
+          const listed = yield* list
+          assert.equal(listed.status, 200)
+          assert.deepStrictEqual(listed.body, {
+            variables: [
+              {
+                id,
+                name: "ENDPOINT",
+                scope: { kind: "personal", id: alice.id, label: "Personal" },
+                reference: "{{ var.ENDPOINT }}",
+                notes: "Telemetry 📈\nメトリクス",
+              },
+            ],
+          })
+          const edit = { action: "notes" as const, id, notes: "Updated" }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(changeVariable, edit, { user: bob })
+            )
+          )
+          yield* runOperation(changeVariable, edit, { user: alice })
+          assert.include((yield* list).text, "Updated")
+          const reveal = runOperation(
+            revealValue,
+            { id, field: "value" },
+            { user: alice }
+          )
+          assert.equal(yield* reveal, "secret-endpoint")
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "rotated" },
+            { user: alice }
+          )
+          assert.include((yield* list).text, "Updated")
+          yield* runOperation(
+            changeVariable,
+            { ...edit, notes: "" },
+            { user: alice }
+          )
+          assert.notInclude((yield* list).text, "Updated")
+          assert.equal(yield* reveal, "rotated")
+        })
+    )
+    it.effect(
+      "requires an explicit Personal grant per App and rechecks ownership on deploy",
       () =>
         Effect.gen(function* () {
           yield* seed
@@ -468,14 +539,100 @@ describeMysql("Shared values", () => {
             yield* runOperation(revealValue, ref, { user: alice }),
             "unique-secret"
           )
+          const other = "bbbbbbbbbbbb"
+          yield* createAppRecordEffect({
+            appId: other,
+            relayId,
+            createdBy: alice.id,
+            name: "Other",
+          })
+          const deploy = (target: string) =>
+            deploymentValues(relayId, target, defaultAppConfig).pipe(
+              Effect.map((config) =>
+                appEnvironmentVariables(config.environment).get("TOKEN")
+              )
+            )
+          const grant = { name: "TOKEN", source: ref }
+          yield* runOperation(
+            changeLink,
+            { appId, relayId, ...grant },
+            { user: alice }
+          )
+          assert.equal(yield* deploy(appId), "unique-secret")
+          assert.isUndefined(yield* deploy(other))
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "rotated" },
+            { user: alice }
+          )
+          assert.equal(yield* deploy(appId), "rotated")
+          assert.include((yield* valueLibrary(alice)).personalAppIds, appId)
+          yield* runOperation(
+            changeLink,
+            { appId, relayId, ...grant, updateOnDeploy: false },
+            { user: alice }
+          )
+          assert.equal(yield* deploy(appId), "rotated")
+
+          yield* giveBobAppManagement
+          // Bob can manage this App but cannot reveal Alice's Personal value.
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                revealValue,
+                {
+                  id: appId,
+                  field: "environment",
+                  ...grant,
+                },
+                { user: bob }
+              )
+            )
+          )
+          const transfer = transferResourceOwnershipEffect(alice, {
+            resourceType: "app",
+            resourceId: appId,
+            relayId,
+            userId: bob.id,
+          })
+          assert.include((yield* Effect.flip(transfer)).message, "TOKEN")
+          assert.equal(yield* deploy(appId), "rotated")
+          yield* runOperation(
+            changeLink,
+            { appId, relayId, name: "TOKEN", source: null },
+            { user: alice }
+          )
+          yield* transfer
+          assert.notInclude((yield* valueLibrary(alice)).personalAppIds, appId)
+          assert.isUndefined(yield* deploy(appId))
           assert.isTrue(
             yield* Effect.isFailure(
               runOperation(
                 changeLink,
-                { appId, relayId, name: "KEY", source: ref },
+                { appId, relayId, ...grant },
                 { user: alice }
               )
             )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAppConfig,
+                {
+                  appId,
+                  relayId,
+                  config: { environment: "TOKEN={{ var.TOKEN }}" },
+                  environmentEdits: { release: [], approve: [grant] },
+                },
+                { user: alice }
+              )
+            )
+          )
+          assert.isEmpty(yield* appValueLinks(appId))
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id },
+            { user: alice }
           )
         })
     )

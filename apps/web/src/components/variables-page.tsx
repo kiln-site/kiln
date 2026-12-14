@@ -12,6 +12,7 @@ import {
   Pencil,
   Plus,
   Shuffle,
+  StickyNote,
   Trash2,
   Variable,
 } from "lucide-react"
@@ -31,6 +32,12 @@ import {
   DropdownMenuItem,
 } from "@workspace/ui/components/dropdown-menu"
 import { Input } from "@workspace/ui/components/input"
+import { Textarea } from "@workspace/ui/components/textarea"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
 import { showToast } from "@workspace/ui/components/sonner"
 import { VariableValue } from "@/components/variable-value"
 import { DataTableEmptyState } from "@/components/data-table"
@@ -54,7 +61,11 @@ import {
 import { createDataTableSearchStore } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
 import type { AnyPickerItem } from "@/lib/instance-picker-filters"
-import { variableName, type ValueSource } from "@/lib/shared-values"
+import {
+  variableName,
+  variableNotesLimit,
+  type ValueSource,
+} from "@/lib/shared-values"
 import { InstanceTableLink } from "@/components/instance-table-link"
 import { GroupName } from "@/components/instance-groups/group-name"
 import { IdentityName } from "@/components/identity-name"
@@ -86,6 +97,7 @@ const searchFields = [
   (r: Row) =>
     [
       r.variable.label,
+      r.variable.notes,
       r.scope.kind,
       r.scope.label,
       r.scope.id,
@@ -179,7 +191,7 @@ export function VariablesPage() {
           <DataTableToolbar
             search={{
               ariaLabel: "Search variables",
-              placeholder: "Search variables or scopes",
+              placeholder: "Search variables, scopes or notes",
               store: searchStore,
             }}
             actions={
@@ -233,7 +245,7 @@ function ScopeName({ scope }: { scope: Scope }) {
         className="px-3"
         icon={<UserRound className="size-4" />}
         name={label}
-        meta="Only you · Paste only"
+        meta="Only you and Apps you choose"
       />
     )
   if (kind === "group")
@@ -259,38 +271,62 @@ function VariableRow({
         label={label}
       >
         {(hide) => (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={"Actions for " + label}
-              >
-                <EllipsisVertical />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onSelect={() => {
-                  hide()
-                  edit({ action: "replace", source })
-                }}
-              >
-                <Pencil />
-                Edit variable
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={() => {
-                  hide()
-                  edit({ action: "delete", source })
-                }}
-              >
-                <Trash2 />
-                Delete variable
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <>
+            {source.notes ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={"Notes for " + label}
+                    onClick={() => {
+                      hide()
+                      edit({ action: "replace", source })
+                    }}
+                  >
+                    <StickyNote />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <span className="line-clamp-5 wrap-anywhere whitespace-pre-wrap">
+                    {source.notes}
+                  </span>
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={"Actions for " + label}
+                >
+                  <EllipsisVertical />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => {
+                    hide()
+                    edit({ action: "replace", source })
+                  }}
+                >
+                  <Pencil />
+                  Edit variable
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => {
+                    hide()
+                    edit({ action: "delete", source })
+                  }}
+                >
+                  <Trash2 />
+                  Delete variable
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
         )}
       </VariableValue>
     </div>
@@ -372,6 +408,11 @@ export function ChangeVariable({
 }) {
   const [name, setName] = React.useState("")
   const [value, setValue] = React.useState("")
+  const existingNotes =
+    edit.action === "create" ? "" : (edit.source.notes ?? "")
+  const [notes, setNotes] = React.useState(existingNotes)
+  const notesChanged = notes.trim() !== existingNotes
+  const notesOnly = edit.action === "replace" && !value
   const [shown, setShown] = React.useState(false)
   const [scope, setScope] = React.useState<Scope | undefined>(
     edit.action === "create"
@@ -391,6 +432,7 @@ export function ChangeVariable({
             action: "create",
             name,
             value,
+            notes,
             scope: { id: scope.id, kind: scope.kind },
           },
         })
@@ -399,13 +441,20 @@ export function ChangeVariable({
         data:
           edit.action === "delete"
             ? { action: "delete", id: edit.source.id }
-            : { action: "replace", id: edit.source.id, value },
+            : notesOnly
+              ? { action: "notes", id: edit.source.id, notes }
+              : {
+                  action: "replace",
+                  id: edit.source.id,
+                  value,
+                  ...(notesChanged ? { notes } : {}),
+                },
       })
     },
     onError: fail,
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: sharedValuesKey })
-      if (scope?.kind === "app" && scope.relayId)
+      if (!notesOnly && scope?.kind === "app" && scope.relayId)
         void client.invalidateQueries({
           queryKey: queryKeys.apps.config(scope.relayId, scope.id),
         })
@@ -413,7 +462,7 @@ export function ChangeVariable({
         type: "success",
         message:
           (edit.action === "delete" ? "Variable deleted" : "Variable saved") +
-          (scope?.kind === "app" ? ". Deploy to apply." : ""),
+          (!notesOnly && scope?.kind === "app" ? ". Deploy to apply." : ""),
       })
       close()
     },
@@ -445,6 +494,7 @@ export function ChangeVariable({
         : "Delete variable"
   const valid =
     edit.action === "delete" ||
+    (notesOnly && notesChanged) ||
     (!!value &&
       (edit.action === "replace" ||
         (!!scope && variableName.safeParse(name).success)))
@@ -518,7 +568,7 @@ export function ChangeVariable({
                 {scope?.kind === "app"
                   ? "Set on every deploy of this App."
                   : scope?.kind === "personal"
-                    ? "Only you can copy or paste this variable."
+                    ? "Paste it anywhere or grant it to Apps you own."
                     : "Use in files or App environments."}
               </p>
             </>
@@ -536,7 +586,7 @@ export function ChangeVariable({
                     id="saved-value"
                     placeholder={
                       edit.action === "replace"
-                        ? "Enter a new value"
+                        ? "Leave blank to keep the value"
                         : undefined
                     }
                     className="pr-10 font-mono"
@@ -571,6 +621,22 @@ export function ChangeVariable({
               </div>
             </div>
           ) : null}
+          {edit.action !== "delete" ? (
+            <label className="grid gap-2 text-xs font-medium">
+              Notes (optional)
+              <Textarea
+                {...notALoginField}
+                placeholder="What is this variable used for?"
+                className="field-sizing-fixed h-20 resize-none font-normal"
+                maxLength={variableNotesLimit}
+                value={notes}
+                onChange={(event) => setNotes(event.target.value)}
+              />
+              <span className="type-meta font-normal text-muted-foreground">
+                Visible in the CLI. Keep secrets in Value.
+              </span>
+            </label>
+          ) : null}
           <DialogFooter>
             <Button
               type="button"
@@ -592,7 +658,7 @@ export function ChangeVariable({
               ) : (
                 <KeyRound />
               )}
-              {edit.action === "create" ? "Save variable" : title}
+              {edit.action === "delete" ? title : "Save variable"}
             </Button>
           </DialogFooter>
         </form>

@@ -20,11 +20,18 @@ export type EnvironmentSuggestion = {
   search: string
 }
 
-export function availableVariable(s: ValueSource, appId: string | undefined) {
+export function availableVariable(
+  s: ValueSource,
+  appId: string | undefined,
+  personalAppIds: readonly string[] = []
+) {
+  if (!s.scope) return false
+  if (s.scope.kind === "app") return s.scope.id === appId
+  // During installation the person choosing a source will own the new App.
   return (
-    !!s.scope &&
-    s.scope.kind !== "personal" &&
-    (s.scope.kind !== "app" || s.scope.id === appId)
+    s.scope.kind !== "personal" ||
+    appId === undefined ||
+    personalAppIds.includes(appId)
   )
 }
 
@@ -38,7 +45,8 @@ export function environmentSuggestions(
     alias: string | null
     name: string
     sourceId: string
-  }[]
+  }[],
+  personalAppIds: readonly string[] = []
 ) {
   const suggestions = new Map<
     string,
@@ -76,7 +84,8 @@ export function environmentSuggestions(
     for (const field of fields)
       add(key + "." + field, contextLabels[key as ContextKey], 4)
   for (const s of sources) {
-    if (availableVariable(s, target.id)) add("var." + s.label, s.context, 1)
+    if (availableVariable(s, target.id, personalAppIds))
+      add("var." + s.label, s.context, 1)
     else if (s.alias && !pinned.has(s.alias)) instance(s.alias, s)
   }
 

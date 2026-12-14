@@ -9,6 +9,32 @@ an App as the scope to give it that environment variable on every deploy.
 For example, add `API_KEY` to **Stats** and deploy Stats. You can change
 or delete it from the menu on the `API_KEY` row.
 
+Use **Notes** to explain what a variable is for or when to rotate it.
+Hover over the note icon to read it or select it to edit. Leave **Value**
+blank to update just the notes. Notes are searchable, stored as plain text
+and visible to anyone who can list that variable, including read-only CLI
+clients. Keep credentials in **Value**. Notes never go into an App.
+
+Run `kiln variables list --json` to see each saved variable's name, ID,
+scope, notes and reference. When two scopes have the same name, use the
+scope and ID to choose the right source. For a Kiln file input, pass
+`--shared-variable NAME=variable-id` to `kiln apps create`. App-scoped
+variables can only be used by their own App.
+
+To reuse one value across Apps you own, save it once under **Personal**.
+In each App, open **Environment → Variables**. In Developer view, select
+**Every deploy**. Choose the Personal variable and select **Add**.
+You can also paste these lines into each App's Developer view and choose
+the Personal sources when you save.
+
+```dotenv
+OTEL_EXPORTER_OTLP_ENDPOINT={{ var.OTEL_EXPORTER_OTLP_ENDPOINT }}
+OTEL_EXPORTER_OTLP_HEADERS={{ var.OTEL_EXPORTER_OTLP_HEADERS }}
+```
+
+When you rotate the credential in Variables, redeploy those Apps to pick
+up the change.
+
 ## Instance aliases
 
 On an App’s **Info** page, choose **Configure** to edit its alias. On a
@@ -101,9 +127,10 @@ value.
 
 Paste the Developer text into the `environment` block of a
 [Kiln file](kiln-file.md). During setup, Kiln lists the inputs it needs.
-Choose a group or Relay source for each before initializing or following
-the file. An existing App needs a source in **Environment → Variables**
-for any new input. A repository cannot grant itself access to a source.
+Choose a Personal, group or Relay source for each input before initializing
+or following the file. An existing App needs a source in
+**Environment → Variables** for any new input. A repository cannot grant
+itself access to a source.
 
 For installs that connect a database, a whole field like
 `DB_PASS: "{{ password }}"` uses the current password on deployment.
@@ -126,8 +153,14 @@ see the login. After rotating a password, update pasted copies yourself.
 
 ## Who can use a value
 
-- Personal variables belong to the signed-in person. They can be copied
-  or pasted. App deployments can't use them as live sources.
+- Only you can browse, reveal or grant your Personal variables. Each App
+  you own needs a separate grant. A matching name in a repository gives
+  it no access. Anyone who controls the App's code can use the values
+  you grant it, including people who can manage and deploy Apps on the
+  Relay. Remove Personal grants, including fixed copies, before transferring
+  ownership. For a managed input, stop following the Kiln file or detach
+  the Brick first. Remove the reference in Environment and redeploy to
+  clear the value from the running container.
 - App variables are available to people who can manage that App. They
   belong to that App alone and are deleted with it.
 - Relay variables are available to people who can configure that Relay.
