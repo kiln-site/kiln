@@ -122,7 +122,11 @@ const acknowledgeSeen = ownNotifications({
  * pushed to the user's devices too.
  */
 export const acknowledgeNotificationsSeen = createServerFn({ method: "POST" })
-  .validator(z.strictObject({ ids: z.array(z.uuid()).min(1).max(50) }))
+  .validator(
+    z.strictObject({
+      ids: z.array(z.uuid()).min(1).max(notificationHistoryLimit),
+    })
+  )
   .handler(async ({ data }) => {
     await runOperationPromise(acknowledgeSeen, data, {
       user: await requireEligibleResourceUser(),

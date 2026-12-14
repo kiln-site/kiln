@@ -13,6 +13,7 @@ import {
   type NotificationPreferences,
   type NotificationPreferencesUpdate,
 } from "@/lib/notification-preferences"
+import { notificationGroups } from "@/lib/notification-groups"
 import type { InvitationOutcome, KilnNotification } from "@/lib/notifications"
 import { queryKeys } from "@/lib/query-options"
 import {
@@ -178,11 +179,13 @@ export const notificationsPopoverLimit = 10
 export function markCachedNotificationsRead(
   queryClient: QueryClient
 ): ReadonlySet<string> {
-  const shown = [
-    ...(queryClient.getQueryData(notificationsQueryOptions().queryKey) ?? []),
-  ]
-    .sort(newestFirst)
+  const shown = notificationGroups(
+    [
+      ...(queryClient.getQueryData(notificationsQueryOptions().queryKey) ?? []),
+    ].sort(newestFirst)
+  )
     .slice(0, notificationsPopoverLimit)
+    .flat()
   const unread = shown.flatMap((notification) =>
     notification.readAt === null ? [notification.id] : []
   )

@@ -28,6 +28,12 @@ import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
 import { RelativeTime } from "@/components/relative-time"
+import {
+  notificationGroupKey,
+  notificationGroups,
+  updateSummary,
+  type UpdateKind,
+} from "@/lib/notification-groups"
 import { ServerDeleteDialog } from "@/components/server-delete-dialog"
 import {
   notificationCommands,
@@ -56,35 +62,118 @@ import { accessCapabilitiesQueryOptions } from "@/lib/query-options"
 
 export type NotificationListItem =
   | { key: string; kind: "group"; label: string }
-  | { key: string; kind: "notification"; notification: KilnNotification }
+  | { key: string; kind: "updates"; rows: KilnNotification[]; open: boolean }
+  | {
+      key: string
+      kind: "notification"
+      notification: KilnNotification
+      nested: boolean
+    }
 
 /**
  * Notifications, newest first, under Today, Yesterday, and Older labels. Empty
  * groups are left out.
  */
-export function notificationListItems(
-  notifications: ReadonlyArray<KilnNotification>
-): Array<NotificationListItem> {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const todayStart = today.getTime()
-  const yesterdayStart = todayStart - 86_400_000
-  const items: Array<NotificationListItem> = []
-  let label: string | null = null
-  for (const notification of notifications) {
-    const nextLabel =
-      notification.createdAt >= todayStart
-        ? "Today"
-        : notification.createdAt >= yesterdayStart
-          ? "Yesterday"
-          : "Older"
-    if (nextLabel !== label) {
-      label = nextLabel
-      items.push({ key: `group:${label}`, kind: "group", label })
+export function useNotificationList(
+  notifications: ReadonlyArray<KilnNotification>,
+  {
+    limit,
+    focusId,
+    review,
+  }: { limit?: number; focusId?: string | null; review?: UpdateKind } = {}
+) {
+  // Keep expansion above the virtualized rows so it survives scrolling.
+  const [expanded, setExpanded] = React.useState(new Map<string, boolean>())
+  const toggle = (key: string, open: boolean) =>
+    setExpanded((previous) => new Map(previous).set(key, !open))
+  const items = React.useMemo(() => {
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const todayStart = today.getTime()
+    const yesterdayStart = todayStart - 86_400_000
+    const items: Array<NotificationListItem> = []
+    let label: string | null = null
+    for (const rows of notificationGroups(notifications).slice(0, limit)) {
+      const notification = rows[0]
+      if (!notification) continue
+      const nextLabel =
+        notification.createdAt >= todayStart
+          ? "Today"
+          : notification.createdAt >= yesterdayStart
+            ? "Yesterday"
+            : "Older"
+      if (nextLabel !== label) {
+        label = nextLabel
+        items.push({ key: `group:${label}`, kind: "group", label })
+      }
+      const nested = rows.length > 1
+      if (nested) {
+        const key = notificationGroupKey(notification)
+        const open =
+          expanded.get(key) ??
+          (notification.content.kind === review ||
+            rows.some((row) => row.id === focusId))
+        items.push({ kind: "updates", key, rows, open })
+        if (!open) continue
+      }
+      for (const row of rows)
+        items.push({
+          key: row.id,
+          kind: "notification",
+          notification: row,
+          nested,
+        })
     }
-    items.push({ key: notification.id, kind: "notification", notification })
-  }
-  return items
+    return items
+  }, [notifications, limit, focusId, review, expanded])
+  return { items, toggle }
+}
+
+export function UpdateGroupRow({
+  item,
+  highlighted,
+  toggle,
+}: {
+  item: Extract<NotificationListItem, { kind: "updates" }>
+  highlighted: ReadonlySet<string>
+  toggle: (key: string, open: boolean) => void
+}) {
+  const { rows, open, key } = item
+  const { title, detail } = updateSummary(rows)
+  const unread = rows.some(
+    (row) => highlighted.has(row.id) || row.readAt === null
+  )
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={() => toggle(key, open)}
+      className={cn(
+        "flex w-full items-center gap-3 border-b border-border/60 px-4 py-2.5 text-left hover:bg-accent/50 focus-visible:bg-accent/50",
+        unread && "bg-primary/[0.04]"
+      )}
+    >
+      <span
+        className={cn(
+          "grid size-8 shrink-0 place-items-center rounded-md border bg-muted/40 text-muted-foreground",
+          unread && "border-primary/30 bg-primary/10 text-primary-ink"
+        )}
+      >
+        <PackagePlus className="size-4" aria-hidden />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-sm font-medium">{title}</span>
+        <span className="truncate text-xs text-muted-foreground">{detail}</span>
+      </span>
+      <ChevronDown
+        className={cn(
+          "size-4 shrink-0 text-muted-foreground",
+          open && "rotate-180"
+        )}
+        aria-hidden
+      />
+    </button>
+  )
 }
 
 export const NotificationGroupLabel = React.memo(
@@ -118,6 +207,7 @@ export const NotificationGroupLabel = React.memo(
 export const NotificationRow = React.memo(function NotificationRow({
   className,
   focused = false,
+  nested = false,
   highlighted,
   notification,
   onDismiss,
@@ -126,6 +216,7 @@ export const NotificationRow = React.memo(function NotificationRow({
 }: {
   className?: string
   focused?: boolean
+  nested?: boolean
   highlighted: boolean
   notification: KilnNotification
   onDismiss: (id: string) => void
@@ -134,8 +225,15 @@ export const NotificationRow = React.memo(function NotificationRow({
 }) {
   const { content } = notification
   const Icon = notificationIcons[content.kind]
-  const title = notificationTitle(content)
-  const detail = notificationDetail(content)
+  const title =
+    nested && "resource" in content
+      ? content.resource.name
+      : notificationTitle(content)
+  const detail = nested
+    ? content.kind === "instance.image-update"
+      ? content.image
+      : null
+    : notificationDetail(content)
   const platformAdmin = usePlatformAdmin()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -168,19 +266,23 @@ export const NotificationRow = React.memo(function NotificationRow({
           void navigate({ href: destination })
         }}
       />
-      <span
-        className={cn(
-          "grid size-8 shrink-0 place-items-center rounded-md border border-border/70 bg-muted/40 text-muted-foreground",
-          highlighted && "border-primary/30 bg-primary/10 text-primary-ink"
-        )}
-      >
-        <Icon className="size-4" aria-hidden />
-      </span>
+      {nested ? (
+        <span className="ml-3 h-7 border-l border-border" aria-hidden />
+      ) : (
+        <span
+          className={cn(
+            "grid size-8 shrink-0 place-items-center rounded-md border border-border/70 bg-muted/40 text-muted-foreground",
+            highlighted && "border-primary/30 bg-primary/10 text-primary-ink"
+          )}
+        >
+          <Icon className="size-4" aria-hidden />
+        </span>
+      )}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p
           className={cn(
             "text-sm leading-snug font-medium",
-            variant === "page" ? "line-clamp-2 break-words" : "truncate"
+            variant === "page" ? "wrap-anywhere" : "truncate"
           )}
           title={variant === "page" ? title : undefined}
         >
@@ -202,7 +304,11 @@ export const NotificationRow = React.memo(function NotificationRow({
               <span aria-hidden className="opacity-60">
                 ·
               </span>
-              <span className="truncate">{detail}</span>
+              <span
+                className={variant === "page" ? "wrap-anywhere" : "truncate"}
+              >
+                {detail}
+              </span>
             </>
           ) : null}
         </p>

@@ -96,6 +96,8 @@ export const notificationContentSchema = z.discriminatedUnion("kind", [
   // recipe. Taking it, or not, is on the instance's page.
   z.object({
     brickName: z.string(),
+    // Older rows lack lineage and cannot safely merge on display name.
+    revisionKey: z.string().optional(),
     kind: z.literal("instance.brick-update"),
     resource: notificationResourceSchema,
     revision: z.number().int().positive(),

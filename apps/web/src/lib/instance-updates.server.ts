@@ -32,6 +32,7 @@ import { forkAppWorker } from "@/effect/runtime"
 import { newestBrickRevision } from "@/lib/brick-revisions.server"
 import { databaseTable } from "@/lib/database-config"
 import {
+  revisionClaim,
   updatedKind,
   updatedKinds,
   type DueUpdate,
@@ -438,6 +439,7 @@ const recordBrickAnswerEffect = Effect.fnUntraced(function* (
       `${prefix}${offered}`,
       {
         brickName: catalog.name,
+        revisionKey: revisionClaim(installed.source, offered),
         kind: "instance.brick-update",
         resource: {
           id: subject.id,

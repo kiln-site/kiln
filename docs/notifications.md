@@ -88,3 +88,21 @@ hearing what they heard before.
 
 Invitations, access changes, and a game server's move or copy are addressed to
 one person about something they did or need to answer, so they always arrive.
+
+## Shared updates
+
+The inbox keeps one notification per instance so installing, skipping, or
+clearing an offer only removes that instance. It shows a shared offer once,
+at the time of its newest member. The bell counts groups with unread members.
+Opening the popover reads the members of the first ten groups. Expanding a
+group reveals the original actions.
+
+Image offers match by repository and target digest, even across tags. Brick
+offers match by the same lineage and revision key that Kiln uses for automatic
+updates. Older rows without that key stay separate. A display name alone
+can't distinguish two publishers' recipes.
+
+A tab collects arrivals for 1.5 seconds, separately for images and Bricks.
+While the toast stays open, its counts follow new and settled offers. Review
+opens the inbox with that kind expanded and reads its current offers. Other
+notifications stay unread. A single offer keeps its individual destination.
