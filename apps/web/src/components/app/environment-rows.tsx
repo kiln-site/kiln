@@ -5,6 +5,7 @@ import {
 } from "@workspace/ui/components/popover"
 import {
   matchingReferences,
+  referenceQuery,
   completionValue,
   type EnvironmentSuggestion,
 } from "@/lib/environment-suggestions"
@@ -15,12 +16,33 @@ import {
   appEnvironmentAssignment,
   appEnvironmentUnreadLine,
 } from "@workspace/contracts"
-import { CodeXml, Eye, EyeOff, List, Plus, Trash2 } from "lucide-react"
+import {
+  Copy,
+  Check,
+  ClipboardCopy,
+  Pencil,
+  CodeXml,
+  Eye,
+  EyeOff,
+  List,
+  Plus,
+  Trash2,
+} from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 import { DeploymentSource } from "@/components/shared-values"
 import type { Library } from "@/components/value-source"
+import {
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
+} from "@workspace/ui/components/tooltip"
+import { useCopyFeedback } from "@/components/workspace-header"
 import { notALoginField } from "@/lib/not-a-login-field"
+
+const ChangeVariable = React.lazy(async () => ({
+  default: (await import("@/components/variables-page")).ChangeVariable,
+}))
 
 export function EnvironmentView({
   standard,
@@ -60,7 +82,7 @@ export function EnvironmentView({
 }
 
 const row =
-  "grid min-w-0 items-center gap-x-3 px-3 sm:grid-cols-[minmax(10rem,29%)_minmax(0,1fr)] sm:px-5"
+  "grid min-w-0 items-center gap-x-3 px-3 sm:grid-cols-[minmax(10rem,29%)_minmax(0,1fr)] sm:px-4"
 const input =
   "h-8 min-w-0 border-transparent bg-transparent px-2 font-mono shadow-none hover:border-input focus-visible:border-input"
 
@@ -79,7 +101,7 @@ export function EnvironmentRows({
   isPending: boolean
   draft: string
   source: (value: string) => string | undefined
-  change: (draft: string) => void
+  change: React.Dispatch<React.SetStateAction<string>>
   canManage: boolean
   suggestions: readonly EnvironmentSuggestion[]
 }) {
@@ -97,12 +119,17 @@ export function EnvironmentRows({
   const lines = draft.split("\n")
   const unread = appEnvironmentUnreadLine(draft)
   const panel = React.useRef<HTMLDivElement>(null)
-  function replace(index: number, text?: string) {
-    const next = lines.slice()
-    if (text === undefined) next.splice(index, 1)
-    else next[index] = text + (lines[index]?.endsWith("\r") ? "\r" : "")
-    change(next.join("\n"))
-  }
+  const replace = React.useCallback(
+    (index: number, text?: string) => {
+      change((current) => {
+        const next = current.split("\n")
+        if (text === undefined) next.splice(index, 1)
+        else next[index] = text + (next[index]?.endsWith("\r") ? "\r" : "")
+        return next.join("\n")
+      })
+    },
+    [change]
+  )
   function append() {
     let index = lines.length
     while (index && !lines[index - 1]?.trim()) index--
@@ -149,69 +176,24 @@ export function EnvironmentRows({
         const entry = appEnvironmentAssignment(line)
         const key = entry && source(entry.value)
         const link = key ? links.get(key) : undefined
-        const bound = (!!link || isPending) && key === name
         return (
-          <div
+          <EnvironmentRow
             key={index}
-            className={
-              row + " min-h-16 border-b border-border/70 py-2 hover:bg-muted/15"
-            }
-          >
-            {bound ? (
-              <code className="type-control-sm truncate px-2">{name}</code>
-            ) : (
-              <Input
-                {...notALoginField}
-                className={input}
-                value={name}
-                data-line={index}
-                readOnly={!canManage}
-                placeholder="NAME"
-                aria-label={"Variable name on line " + (index + 1)}
-                aria-invalid={unread === index + 1}
-                onChange={(e) =>
-                  replace(
-                    index,
-                    e.target.value.replace(/[=\s]/gu, "") + "=" + value
-                  )
-                }
-              />
-            )}
-            {key && (link || isPending) ? (
-              <div className="flex min-w-0 items-center gap-1">
-                <DeploymentSource
-                  target={app}
-                  name={name}
-                  link={link}
-                  source={link ? sources.get(link.sourceId) : undefined}
-                  loading={isPending}
-                  canManage={canManage}
-                />
-                {!bound && canManage ? (
-                  <Button
-                    type="button"
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={"Remove " + name}
-                    onClick={() => replace(index)}
-                  >
-                    <Trash2 />
-                  </Button>
-                ) : null}
-              </div>
-            ) : (
-              <Literal
-                key={line.slice(0, split)}
-                name={name}
-                value={value}
-                canManage={canManage}
-                suggestions={suggestions}
-                reference={key}
-                onChange={(v) => replace(index, raw.slice(0, split + 1) + v)}
-                remove={() => replace(index)}
-              />
-            )}
-          </div>
+            index={index}
+            raw={raw}
+            name={name}
+            value={value}
+            app={app}
+            canManage={canManage}
+            invalid={unread === index + 1}
+            suggestions={suggestions}
+            reference={key}
+            link={link}
+            loading={isPending}
+            source={link ? sources.get(link.sourceId) : undefined}
+            scopes={data?.scopes}
+            replace={replace}
+          />
         )
       })}
       {canManage ? (
@@ -226,68 +208,272 @@ export function EnvironmentRows({
   )
 }
 
-function Literal({
+function IconAction({
+  label,
+  children,
+  onClick,
+  disabled,
+  destructive = false,
+}: {
+  label: string
+  children: React.ReactNode
+  onClick: () => void
+  disabled?: boolean
+  destructive?: boolean
+}) {
+  return (
+    <Tooltip delayDuration={350}>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          disabled={disabled}
+          aria-label={label}
+          onClick={onClick}
+          className={
+            "active:not-aria-[haspopup]:translate-y-0 " +
+            (destructive
+              ? "text-destructive hover:bg-destructive/10 hover:text-destructive"
+              : "text-muted-foreground hover:text-foreground")
+          }
+        >
+          {children}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent sideOffset={6} className="z-[90]">
+        {label}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function CopyAction({
+  label,
+  text,
+  line = false,
+}: {
+  label: string
+  text: string
+  line?: boolean
+}) {
+  const { copied, copy } = useCopyFeedback(text)
+  return (
+    <IconAction label={label} disabled={!text} onClick={() => void copy()}>
+      {copied ? (
+        <Check className="text-emerald-500" />
+      ) : line ? (
+        <ClipboardCopy />
+      ) : (
+        <Copy />
+      )}
+    </IconAction>
+  )
+}
+
+const EnvironmentRow = React.memo(function EnvironmentRow({
+  index,
+  raw,
   name,
   value,
+  app,
   canManage,
+  invalid,
   suggestions,
   reference,
-  onChange,
+  link,
+  loading,
+  source,
+  scopes,
+  replace,
+}: {
+  index: number
+  raw: string
+  name: string
+  value: string
+  app: { id: string; relayId: string }
+  canManage: boolean
+  invalid: boolean
+  suggestions: readonly EnvironmentSuggestion[]
+  reference: string | undefined
+  link: Library["links"][number] | undefined
+  loading: boolean
+  source: Library["sources"][number] | undefined
+  scopes: Library["scopes"] | undefined
+  replace: (index: number, text?: string) => void
+}) {
+  const [editing, setEditing] = React.useState(false)
+  const [editSaved, setEditSaved] = React.useState(false)
+  const [revealed, setRevealed] = React.useState<string>()
+  const focused = React.useRef(false)
+  const field = React.useRef<HTMLInputElement>(null)
+  const split = raw.indexOf("=")
+  const bound = !!link && link.name === name
+  const scoped = bound && source?.scope?.kind === "app"
+  const showSource = !!reference && (!!link || loading) && !editing
+  const ref = sourceReference(value)
+  const expression = !!reference || !!ref
+  function edit() {
+    if (scoped) {
+      setEditSaved(true)
+      return
+    }
+    if (field.current) {
+      field.current.focus()
+      field.current.select()
+      return
+    }
+    focused.current = true
+    setEditing(true)
+  }
+  React.useLayoutEffect(() => {
+    if (editing && focused.current) {
+      focused.current = false
+      field.current?.focus()
+      field.current?.select()
+    }
+  }, [editing])
+  const show = revealed === name
+  return (
+    <div
+      className={
+        row + " min-h-16 border-b border-border/70 py-2 hover:bg-muted/15"
+      }
+    >
+      <div className="flex min-w-0 items-center gap-1 sm:border-r sm:pr-2">
+        <Input
+          {...notALoginField}
+          className={input}
+          value={name}
+          data-line={index}
+          readOnly={!canManage || bound}
+          placeholder="NAME"
+          aria-label={"Variable name on line " + (index + 1)}
+          aria-invalid={invalid}
+          onChange={(e) =>
+            replace(index, e.target.value.replace(/[=\s]/gu, "") + "=" + value)
+          }
+        />
+        <CopyAction text={name} label="Copy name" />
+      </div>
+      <div className="flex h-12 min-w-0 items-center gap-0.5">
+        {showSource ? (
+          <DeploymentSource
+            target={app}
+            name={name}
+            link={link}
+            source={source}
+            loading={loading}
+            canManage={canManage}
+            edit={edit}
+            remove={() => replace(index)}
+          />
+        ) : (
+          <EnvironmentValueInput
+            name={name}
+            value={value}
+            visible={show || expression}
+            canManage={canManage}
+            suggestions={suggestions}
+            field={field}
+            onFocus={() => setEditing(true)}
+            onBlur={() => setEditing(false)}
+            onChange={(v) => replace(index, raw.slice(0, split + 1) + v)}
+          />
+        )}
+        {!showSource && expression && !editing ? (
+          <span className="type-meta hidden shrink-0 text-muted-foreground md:inline">
+            {ref && isContext(ref.key) ? "On deploy" : "Choose on save"}
+          </span>
+        ) : null}
+        <RowActions
+          name={name}
+          value={value}
+          raw={raw}
+          expression={expression}
+          canManage={canManage}
+          scoped={scoped}
+          show={show}
+          edit={edit}
+          toggle={() => setRevealed(show ? undefined : name)}
+          remove={() => replace(index)}
+        />
+      </div>
+      {editSaved && source && scopes ? (
+        <React.Suspense fallback={null}>
+          <ChangeVariable
+            edit={{ action: "replace", source }}
+            scopes={scopes}
+            close={() => setEditSaved(false)}
+          />
+        </React.Suspense>
+      ) : null}
+    </div>
+  )
+})
+
+function RowActions({
+  name,
+  value,
+  raw,
+  expression,
+  canManage,
+  scoped,
+  show,
+  edit,
+  toggle,
   remove,
 }: {
   name: string
   value: string
+  raw: string
+  expression: boolean
   canManage: boolean
-  suggestions: readonly EnvironmentSuggestion[]
-  reference: string | undefined
-  onChange: (text: string) => void
+  scoped: boolean
+  show: boolean
+  edit: () => void
+  toggle: () => void
   remove: () => void
 }) {
-  const ref = sourceReference(value)
-  const [shown, setShown] = React.useState(false)
   return (
-    <div className="flex min-w-0 items-center gap-1">
-      <EnvironmentValueInput
-        name={name}
-        value={value}
-        visible={shown || !!reference || !!ref}
-        canManage={canManage}
-        suggestions={suggestions}
-        onChange={onChange}
-      />
-      {reference || ref ? (
-        <span className="type-meta shrink-0 text-muted-foreground">
-          {ref && isContext(ref.key) ? "On deploy" : "Needs source"}
-        </span>
+    <>
+      {expression ? (
+        canManage ? (
+          <IconAction label={"Edit " + name} onClick={edit}>
+            <Pencil />
+          </IconAction>
+        ) : null
       ) : (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className="active:not-aria-[haspopup]:translate-y-0"
-          aria-label={(shown ? "Hide " : "Reveal ") + name}
-          aria-pressed={shown}
-          onClick={() => setShown(!shown)}
+        <IconAction
+          label={(show ? "Hide " : "Reveal ") + name}
+          onClick={toggle}
         >
-          {shown ? <EyeOff /> : <Eye />}
-        </Button>
+          {show ? <EyeOff /> : <Eye />}
+        </IconAction>
       )}
+      <CopyAction
+        label={expression ? "Copy reference" : "Copy value"}
+        text={value}
+      />
+      <CopyAction label="Copy .env line" text={raw} line />
       {canManage ? (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={"Remove " + name}
+        <IconAction
+          label={"Remove " + name}
+          destructive
+          disabled={scoped}
           onClick={remove}
         >
           <Trash2 />
-        </Button>
+        </IconAction>
       ) : null}
-    </div>
+    </>
   )
 }
 
 function EnvironmentValueInput({
+  field,
+  onFocus,
+  onBlur,
   name,
   value,
   visible,
@@ -297,6 +483,9 @@ function EnvironmentValueInput({
 }: {
   name: string
   value: string
+  field: React.RefObject<HTMLInputElement | null>
+  onFocus: () => void
+  onBlur: () => void
   visible: boolean
   canManage: boolean
   suggestions: readonly EnvironmentSuggestion[]
@@ -306,7 +495,7 @@ function EnvironmentValueInput({
   const [typing, setTyping] = React.useState(false)
   const [index, select] = React.useState(0)
   const matches = typing
-    ? matchingReferences(suggestions, value).slice(0, 60)
+    ? matchingReferences(suggestions, value, name).slice(0, 60)
     : []
   const active = matches[index] ? index : 0
   const open = matches.length > 0
@@ -318,14 +507,24 @@ function EnvironmentValueInput({
   }, [list, active, open])
   function choose(key: string) {
     setTyping(false)
-    onChange(completionValue(key))
+    const next = completionValue(key)
+    onChange(next)
+    field.current?.setSelectionRange(next.length, next.length)
   }
   return (
     <Popover open={open} onOpenChange={setTyping}>
       <PopoverAnchor asChild>
         <Input
           {...notALoginField}
-          type={visible || open ? "text" : "password"}
+          ref={field}
+          onFocus={() => {
+            onFocus()
+            setTyping(true)
+          }}
+          onClick={() => setTyping(true)}
+          type={
+            visible || referenceQuery(value) !== undefined ? "text" : "password"
+          }
           className={input}
           aria-label={"Value for " + name}
           value={value}
@@ -336,14 +535,24 @@ function EnvironmentValueInput({
           aria-controls={open ? list : undefined}
           aria-activedescendant={open ? list + "-" + active : undefined}
           onKeyDown={(e) => {
-            if (!open || e.nativeEvent.isComposing) return
+            if (e.nativeEvent.isComposing) return
+            if (!open) {
+              if (
+                e.key === "ArrowDown" &&
+                referenceQuery(value) !== undefined
+              ) {
+                e.preventDefault()
+                setTyping(true)
+              }
+              return
+            }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault()
               select(
                 (active + (e.key === "ArrowUp" ? -1 : 1) + matches.length) %
                   matches.length
               )
-            } else if (e.key === "Tab" || e.key === "Enter") {
+            } else if (!e.shiftKey && (e.key === "Tab" || e.key === "Enter")) {
               e.preventDefault()
               choose(matches[active]!.key)
             } else if (e.key === "Escape") {
@@ -352,7 +561,10 @@ function EnvironmentValueInput({
               setTyping(false)
             }
           }}
-          onBlur={() => setTyping(false)}
+          onBlur={() => {
+            setTyping(false)
+            onBlur()
+          }}
           readOnly={!canManage}
           onChange={(e) => {
             select(0)
@@ -363,7 +575,10 @@ function EnvironmentValueInput({
       </PopoverAnchor>
       <PopoverContent
         align="start"
-        className="z-[80] max-h-60 w-96 max-w-[85vw] overflow-y-auto p-1"
+        className="z-[80] max-h-[min(15rem,var(--radix-popover-content-available-height))] w-96 max-w-[85vw] overflow-y-auto p-1"
+        onInteractOutside={(event) => {
+          if (event.target === field.current) event.preventDefault()
+        }}
         onOpenAutoFocus={(e) => e.preventDefault()}
         onCloseAutoFocus={(e) => e.preventDefault()}
       >

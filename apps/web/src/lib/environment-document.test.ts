@@ -3,12 +3,16 @@ import { expect, test } from "vite-plus/test"
 import { environmentDocument, syncBindings } from "./environment-document"
 
 const database = {
+  sourceId: "mysql",
+  revision: 1,
   name: "DB_PASS",
   field: "password",
   installed: true,
   alias: "main",
 }
 const network = {
+  sourceId: "network",
+  revision: 2,
   name: "NETWORK_NAME",
   field: "value",
   installed: false,
@@ -82,4 +86,43 @@ test("typing a reference requests approval only for the ungranted source or fiel
   expect(
     doc.missing(appEnvironmentVariables("CONFIG={{ var.OTHER }}"))
   ).toEqual({ name: "OTHER", alias: "var", field: "value" })
+})
+
+test("editing a generated line releases only its own grant and never loses an unfinished draft", () => {
+  const doc = environmentDocument("PORT=80", [network, database])
+  const changed = doc.text.replace("{{ var.NETWORK_NAME }}", "test")
+  expect(doc.releases(appEnvironmentVariables(changed))).toEqual([
+    {
+      name: network.name,
+      sourceId: network.sourceId,
+      revision: network.revision,
+    },
+  ])
+  expect(doc.restore(changed)).toContain("NETWORK_NAME=test")
+  expect(doc.problem(changed + "\nALSO={{ var.NETWORK_NAME }}")).toBeDefined()
+  const removed = doc.text
+    .split("\n")
+    .filter((l) => !l.startsWith("NETWORK_NAME="))
+    .join("\n")
+  expect(doc.releases(appEnvironmentVariables(removed))).toHaveLength(1)
+  expect(doc.restore(removed)).toBe("PORT=80")
+})
+
+test("two approvals of the same field keep distinct names when copied or frozen", () => {
+  const doc = environmentDocument("", [])
+  const draft = "A={{ mysql.host }}\nB={{ mysql.host }}"
+  const approved = ["A", "B"].map((name) => ({
+    name,
+    alias: "mysql",
+    source: { id: "db", field: "host" as const },
+  }))
+  const raw = doc.restore(draft, approved)
+  expect(raw).toBe("A={{ var.A }}\nB={{ var.B }}")
+  const reopened = environmentDocument(
+    raw,
+    approved.map((g) => ({ ...network, name: g.name, field: "host" }))
+  )
+  expect(reopened.problem(reopened.text)).toBeUndefined()
+  expect(reopened.releases(appEnvironmentVariables(reopened.text))).toEqual([])
+  expect(reopened.problem("A={{ mysql.h")).toBeDefined()
 })

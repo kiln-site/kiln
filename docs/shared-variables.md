@@ -52,7 +52,9 @@ In **Environment → Variables**, choose how the App should get the value.
 **Standard** and **Developer** share one draft. Type `{{` at the start of
 a value in either view to see suggestions. Type part of an alias to narrow
 the list, then choose a field with the mouse or the arrow keys and Enter.
-Kiln asks you to confirm new sources when you save.
+Filter by alias, field or instance name. In Developer, move the cursor
+into an existing reference to see alternatives. Confirm new sources
+when you save. Closing the editor cancels those draft changes.
 
 In Standard, select the
 source on a row to reveal or copy the value the App would receive on its
@@ -88,8 +90,14 @@ access stops the deployment. If you rotate a password, turn updates back
 on for any App still using a fixed copy of the old password.
 Anyone who can change the code the App runs can use its environment.
 
-To set a name directly in the file, select its source and choose
-**Remove** first. For an App-scoped variable, delete its row in **Kiln → Info → Variables**.
+Use the pencil to edit a reference or replace it with a literal. **Remove**
+deletes that line from the draft. Save to apply either change. App-scoped
+variables are edited at their source. Delete them in **Kiln → Info → Variables**.
+A followed Brick or Kiln file still controls the values it sets.
+
+The buttons beside a row copy the name, the displayed reference or literal,
+or the entire `NAME=value` line. Use the source popover to copy a resolved
+value.
 
 Paste the Developer text into the `environment` block of a
 [Kiln file](kiln-file.md). During setup, Kiln lists the inputs it needs.

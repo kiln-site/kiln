@@ -15,10 +15,12 @@ export function VariableValue({
   label,
   reference,
   metadata,
+  hideLabel,
   mobileScope,
   disabled,
   children,
 }: {
+  hideLabel?: boolean
   mobileScope?: string
   label: string
   reference: Parameters<typeof getValueForPaste>[0]["data"]
@@ -42,7 +44,9 @@ export function VariableValue({
   return (
     <>
       <div className="min-w-0 flex-1">
-        <div className="type-control-sm truncate">{label}</div>
+        {hideLabel ? null : (
+          <div className="type-control-sm truncate">{label}</div>
+        )}
         {mobileScope ? (
           <div className="type-meta truncate text-muted-foreground sm:hidden">
             {mobileScope}

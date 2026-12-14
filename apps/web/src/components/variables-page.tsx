@@ -361,7 +361,7 @@ function Uses({ row }: { row: Row }) {
   )
 }
 
-function ChangeVariable({
+export function ChangeVariable({
   edit,
   scopes,
   close,

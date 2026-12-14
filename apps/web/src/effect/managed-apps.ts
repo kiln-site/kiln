@@ -1,4 +1,4 @@
-import type { InstalledLink } from "@/lib/shared-values"
+import type { InstalledLink, EnvironmentEdits } from "@/lib/shared-values"
 import { reconcileLinks } from "@/effect/value-links"
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
@@ -507,7 +507,8 @@ export const updateAppConfigEffect = <E = never, R = never>(
    * saved, holding the App's row: a check of the saved and the new config,
    * or a volume it mounts made. Failing, nothing is saved.
    */
-  settle?: (saved: AppConfig, next: AppConfig) => Effect.Effect<void, E, R>
+  settle?: (saved: AppConfig, next: AppConfig) => Effect.Effect<void, E, R>,
+  environmentEdits?: EnvironmentEdits
 ) =>
   changeAppEffect(
     relayId,
@@ -538,7 +539,24 @@ export const updateAppConfigEffect = <E = never, R = never>(
           })
         )
       }
-      const changed: AppChange = { brick, config: next }
+      if (environmentEdits) {
+        const heldNames = new Set([
+          ...(brick?.environment ?? []),
+          ...(kilnFile?.environment ?? []),
+        ])
+        if (
+          [...environmentEdits.release, ...environmentEdits.approve].some(
+            (edit) => heldNames.has(edit.name)
+          )
+        )
+          return Effect.fail(
+            new StateConflictError({
+              message:
+                "This environment variable is managed by the App’s recipe.",
+            })
+          )
+      }
+      const changed: AppChange = { brick, config: next, environmentEdits }
       return settle
         ? settle(config, next).pipe(Effect.as(changed))
         : Effect.succeed(changed)
@@ -612,6 +630,7 @@ export interface AppFollowing {
 /** A change to one: a Kiln file it leaves out stays as it was. */
 export type AppChange = Omit<AppFollowing, "kilnFile"> & {
   installedLinks?: ReadonlyArray<InstalledLink>
+  environmentEdits?: EnvironmentEdits | undefined
   kilnFile?: AppKilnFile | null
 }
 
@@ -668,13 +687,18 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
           brick,
           config,
           installedLinks,
+          environmentEdits,
           kilnFile = followed,
         } = yield* change({
           brick: previousBrick,
           config: previous,
           kilnFile: followed,
         })
-        if (previous.environment !== config.environment || installedLinks) {
+        if (
+          previous.environment !== config.environment ||
+          installedLinks ||
+          environmentEdits
+        ) {
           yield* reconcileLinks(
             transaction,
             appId,
@@ -683,7 +707,8 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
             installedLinks,
             installedLinks
               ? (followed?.environment ?? previousBrick?.environment)
-              : []
+              : [],
+            environmentEdits
           )
         }
         const kept = yield* kilnFileText(kilnFile)

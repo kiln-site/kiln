@@ -1,6 +1,13 @@
-import { autocompletion, acceptCompletion } from "@codemirror/autocomplete"
+import {
+  autocompletion,
+  acceptCompletion,
+  startCompletion,
+  completionStatus,
+  closeCompletion,
+} from "@codemirror/autocomplete"
 import {
   matchingReferences,
+  referenceQuery,
   completionValue,
   type EnvironmentSuggestion,
 } from "@/lib/environment-suggestions"
@@ -589,6 +596,7 @@ function textScaleFor(fontSize: number): Extension {
 }
 
 export type SyntaxCodeEditorHandle = {
+  dismissSuggestions: () => boolean
   insertValue: (text: string) => boolean
   findNext: () => boolean
   findPrevious: () => boolean
@@ -598,31 +606,83 @@ function placeholderFor(text: string): Extension {
   return text ? placeholderText(text) : []
 }
 
+function referenceAtCursor(state: EditorState) {
+  const { from, to, head } = state.selection.main
+  const line = state.doc.lineAt(head)
+  const assignment = /^\s*(?:export\s+)?([A-Za-z_]\w*)=\s*(\{\{.*)$/u.exec(
+    line.text
+  )
+  if (
+    !assignment?.[2] ||
+    referenceQuery(assignment[2]) === undefined ||
+    from < line.from ||
+    to > line.to
+  )
+    return
+  const start = line.to - assignment[2].length
+  if (to < start) return
+  return { name: assignment[1], value: assignment[2], start, end: line.to }
+}
+
 function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
   return [
+    EditorView.updateListener.of(
+      ({ view, selectionSet, docChanged, state }) => {
+        if (
+          docChanged ||
+          !selectionSet ||
+          !view.hasFocus ||
+          !referenceAtCursor(state)
+        )
+          return
+        // A selection transaction cannot dispatch another transaction synchronously.
+        queueMicrotask(() => {
+          if (
+            view.hasFocus &&
+            view.state.selection.eq(state.selection) &&
+            !completionStatus(view.state) &&
+            referenceAtCursor(view.state)
+          )
+            startCompletion(view)
+        })
+      }
+    ),
+    EditorView.domEventHandlers({
+      click: (_, view) => {
+        if (referenceAtCursor(view.state) && !completionStatus(view.state))
+          startCompletion(view)
+      },
+    }),
     autocompletion({
       icons: false,
       activateOnTypingDelay: 50,
+      interactionDelay: 0,
       override: [
         (ctx) => {
-          const line = ctx.state.doc.lineAt(ctx.pos)
-          const before = line.text.slice(0, ctx.pos - line.from)
-          const after = line.text.slice(ctx.pos - line.from)
-          const prefix = /^\s*(?:export\s+)?[A-Za-z_]\w*=\s*(\{\{.*)$/u.exec(
-            before
-          )?.[1]
-          if (!prefix || !/^(\s*\}\})?\s*$/u.test(after)) return null
-          const options = matchingReferences(suggestions, prefix).map(
-            ({ key, detail }) => ({
-              label: key,
-              detail,
-              apply: completionValue(key),
-            })
-          )
+          const token = referenceAtCursor(ctx.state)
+          if (!token) return null
+          const options = matchingReferences(
+            suggestions,
+            token.value,
+            token.name
+          ).map(({ key, detail }) => ({
+            label: key,
+            detail,
+            apply: (view: EditorView) => {
+              const current = referenceAtCursor(view.state)
+              if (!current) return
+              const insert = completionValue(key)
+              view.dispatch({
+                changes: { from: current.start, to: current.end, insert },
+                selection: { anchor: current.start + insert.length },
+                userEvent: "input.complete",
+              })
+            },
+          }))
           return options.length
             ? {
-                from: ctx.pos - prefix.length,
-                to: line.to,
+                from: Math.min(token.start, ctx.pos),
+                to: token.end,
                 options,
                 filter: false,
               }
@@ -630,7 +690,12 @@ function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
         },
       ],
     }),
-    Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
+    Prec.highest(
+      keymap.of([
+        { key: "Tab", run: acceptCompletion },
+        { key: "Escape", run: closeCompletion, stopPropagation: true },
+      ])
+    ),
   ]
 }
 type SyntaxCodeEditorProps = {
@@ -716,6 +781,9 @@ export const SyntaxCodeEditor = React.forwardRef<
   React.useImperativeHandle(
     ref,
     () => ({
+      dismissSuggestions() {
+        return view.current ? closeCompletion(view.current) : false
+      },
       insertValue(text: string) {
         const editor = view.current
         if (

@@ -70,6 +70,29 @@ export const pasteSchema = z.union([
 ])
 export type ValueReference = z.infer<typeof referenceSchema>
 export type ValueScope = z.infer<typeof scopeSchema>
+// A draft may release only the exact source the editor opened. Approvals
+// are explicit, and are checked again on the server with the App config.
+export const environmentEditsSchema = z.strictObject({
+  release: z
+    .array(
+      z.strictObject({
+        name: variableName,
+        sourceId: referenceSchema.shape.id,
+        revision: z.number().int(),
+      })
+    )
+    .max(1024),
+  approve: z
+    .array(
+      z.strictObject({
+        name: variableName,
+        source: referenceSchema,
+        alias: instanceAliasSchema.optional(),
+      })
+    )
+    .max(1024),
+})
+export type EnvironmentEdits = z.infer<typeof environmentEditsSchema>
 const link = z.strictObject({
   appId: instanceIdSchema,
   relayId: relayIdSchema,

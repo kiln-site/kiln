@@ -1,7 +1,12 @@
 import { contextFields, referenceField } from "@workspace/contracts"
 import { sourcePriority, type ValueSource } from "./shared-values"
 
-export type EnvironmentSuggestion = { key: string; detail: string }
+export type EnvironmentSuggestion = {
+  key: string
+  detail: string
+  priority: number
+  search: string
+}
 
 export function availableVariable(s: ValueSource, appId: string | undefined) {
   return (
@@ -45,15 +50,15 @@ export function environmentSuggestions(
         byId.get(link.sourceId)?.context ?? "App environment"
       )
   }
-  function instance(alias: string, s: ValueSource) {
+  function instance(alias: string, s: ValueSource, approved = false) {
     const priority = sourcePriority(s, target, group)
     if (priority === undefined) return
     for (const field of s.fields)
-      add(alias + "." + referenceField(field), s.label, priority)
+      add(alias + "." + referenceField(field), s.label, approved ? 0 : priority)
   }
   for (const [alias, id] of pinned) {
     const s = byId.get(id)
-    if (s) instance(alias, s)
+    if (s) instance(alias, s, true)
   }
   const builtins = {
     self: "This App",
@@ -68,24 +73,80 @@ export function environmentSuggestions(
   }
   for (const [key, fields] of Object.entries(contextFields))
     for (const field of fields)
-      add(key + "." + field, builtins[key as keyof typeof contextFields])
+      add(key + "." + field, builtins[key as keyof typeof contextFields], 4)
   for (const s of sources) {
     if (availableVariable(s, target.id)) add("var." + s.label, s.context, 1)
     else if (s.alias && !pinned.has(s.alias)) instance(s.alias, s)
   }
-  return Array.from(suggestions, ([key, { count, detail }]) => ({
+
+  return Array.from(suggestions, ([key, { count, detail, priority }]) => ({
     key,
+    priority,
+    search: (key + " " + detail).toLowerCase(),
     detail: count > 1 ? count + " matches" : detail,
   }))
 }
 
+// References occupy the entire value. Accept the intermediate states while
+// backspacing, and allow an instance name or field to filter the list.
+export function referenceQuery(value: string) {
+  return /^\s*\{\{([\w. -]*)\}{0,2}\s*$/u.exec(value)?.[1]?.trim().toLowerCase()
+}
+
+const endings: Record<string, string> = {
+  pass: "password",
+  pwd: "password",
+  user: "username",
+  uri: "url",
+  db: "database",
+}
+
 export function matchingReferences(
   options: readonly EnvironmentSuggestion[],
-  value: string
+  value: string,
+  name = ""
 ) {
-  const prefix = /^\{\{\s*([\w.-]*)$/u.exec(value)?.[1]?.toLowerCase()
-  if (prefix === undefined) return []
-  return options.filter((o) => o.key.toLowerCase().startsWith(prefix))
+  const query = referenceQuery(value)
+  if (query === undefined) return []
+  const exact =
+    value.trimEnd().endsWith("}}") &&
+    options.some((o) => o.key.toLowerCase() === query)
+  const words = query.split(/\s+/u)
+  const variable = name.toLowerCase()
+  const last = variable.split("_").at(-1) ?? ""
+  const preferred = /(?:^|_)db_name$/u.test(variable)
+    ? "database"
+    : (endings[last] ?? last)
+  const matches = []
+  for (const item of options) {
+    const key = item.key.toLowerCase()
+    const [alias, field] = key.split(".")
+    const same = key === query
+    const filter = same
+      ? 0
+      : key.startsWith(query)
+        ? 1
+        : field?.startsWith(query)
+          ? 2
+          : words.every((w) => item.search.includes(w))
+            ? 3
+            : exact && alias === query.split(".")[0]
+              ? 4
+              : exact
+                ? 5
+                : 6
+    if (filter === 6) continue
+    const relevance =
+      field === variable
+        ? 0
+        : field === preferred
+          ? 1
+          : variable.startsWith(alias + "_")
+            ? 2
+            : 3
+    matches.push({ item, rank: filter * 100 + relevance * 10 + item.priority })
+  }
+  return matches.sort((a, b) => a.rank - b.rank).map((m) => m.item)
 }
 export function completionValue(key: string) {
   return "{{ " + key + " }}"

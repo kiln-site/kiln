@@ -9,7 +9,11 @@ import {
 import { Database, type DatabaseTransaction } from "@/effect/database"
 import { StateConflictError } from "@/effect/errors"
 import { databaseTable } from "@/lib/database-config"
-import type { InstalledLink, ValueReference } from "@/lib/shared-values"
+import type {
+  InstalledLink,
+  ValueReference,
+  EnvironmentEdits,
+} from "@/lib/shared-values"
 
 export interface LinkMetadata extends RowDataPacket {
   app_id: string
@@ -21,6 +25,7 @@ export interface LinkMetadata extends RowDataPacket {
 }
 
 export interface LinkRow extends LinkMetadata {
+  updated_at: number
   fixed_value: string | null
 }
 
@@ -30,7 +35,7 @@ export const appValueLinks = Effect.fn("SharedValues.links")(function* (
   const db = yield* Database
   return yield* db.queryRows<LinkRow>(
     "value_links",
-    `SELECT app_id,name,reference_alias,source_id,field,installed,fixed_value FROM ${databaseTable("value_link")} WHERE app_id=?`,
+    `SELECT app_id,name,reference_alias,source_id,field,installed,updated_at,fixed_value FROM ${databaseTable("value_link")} WHERE app_id=?`,
     [appId]
   )
 })
@@ -43,15 +48,71 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   before: string,
   after: string,
   installed: ReadonlyArray<InstalledLink> = [],
-  replace: ReadonlyArray<string> = []
+  replace: ReadonlyArray<string> = [],
+  edits?: EnvironmentEdits
 ) {
   const table = databaseTable("value_link")
   const old = appEnvironmentVariables(before)
   const next = appEnvironmentVariables(after)
-  const links = yield* tx.queryRows<LinkRow>(
-    `SELECT name,installed,field,reference_alias,source_id FROM ${table} WHERE app_id=? FOR UPDATE`,
+  const current = yield* tx.queryRows<LinkRow>(
+    `SELECT name,installed,field,reference_alias,source_id,updated_at FROM ${table} WHERE app_id=? FOR UPDATE`,
     [appId]
   )
+
+  const released = new Set(edits?.release.map((r) => r.name))
+  const links = current.filter((link) => !released.has(link.name))
+  if (edits) {
+    const byName = new Map(current.map((link) => [link.name, link]))
+    if (links.length + edits.approve.length > 1024)
+      return yield* new StateConflictError({
+        message: "Too many environment variables.",
+      })
+    for (const r of edits.release) {
+      const oldLink = byName.get(r.name)
+      if (
+        !oldLink ||
+        oldLink.installed ||
+        oldLink.source_id !== r.sourceId ||
+        Number(oldLink.updated_at) !== r.revision
+      )
+        return yield* new StateConflictError({
+          message: "A source changed. Reopen the environment.",
+        })
+      if (oldLink.field === "value") {
+        const scoped = yield* tx.queryRows<RowDataPacket>(
+          `SELECT 1 FROM ${databaseTable("shared_variable")} WHERE id=? AND scope_kind='app'`,
+          [r.sourceId]
+        )
+        if (scoped.length)
+          return yield* new StateConflictError({
+            message: "Edit this App variable in Variables.",
+          })
+      }
+      yield* tx.execute(`DELETE FROM ${table} WHERE app_id=? AND name=?`, [
+        appId,
+        r.name,
+      ])
+      byName.delete(r.name)
+    }
+    const reserved = new Set(
+      Array.from(byName.values())
+        .filter((l) => !l.installed || old.get(l.name) === next.get(l.name))
+        .map((l) => l.name)
+    )
+    for (const grant of edits.approve) {
+      const text = next.get(grant.name)
+      if (
+        reserved.has(grant.name) ||
+        (text === undefined
+          ? !!grant.alias
+          : appVariableReference(text) !== grant.name)
+      )
+        return yield* new StateConflictError({
+          message: "Choose an unused environment name for " + grant.name + ".",
+        })
+      reserved.add(grant.name)
+    }
+  }
   const keep = new Set<string>()
   for (const link of links) {
     const same = installed.find(
@@ -105,6 +166,14 @@ export const reconcileLinks = Effect.fn("SharedValues.reconcile")(function* (
   const add = installed.filter(
     (l) => !keep.has(l.name) && (l.field === "value" || next.has(l.name))
   )
+  for (const grant of edits?.approve ?? [])
+    add.push({
+      name: grant.name,
+      sourceId: grant.source.id,
+      field: grant.source.field,
+      manual: true,
+      ...(grant.alias ? { alias: grant.alias } : {}),
+    })
   if (!add.length) return
   const missing = [
     ...new Set(

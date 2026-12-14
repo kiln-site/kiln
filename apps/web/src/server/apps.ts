@@ -1,3 +1,4 @@
+import { environmentEditsSchema } from "@/lib/shared-values"
 import { sourceSelections, variableName } from "@/lib/shared-values"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
@@ -95,6 +96,7 @@ export const createAppInputSchema = z.strictObject({
 // a time, as every kind's do (`saveInstancePort` and the rest), so a list of
 // them is refused here.
 const appConfigInputSchema = appInputSchema.extend({
+  environmentEdits: environmentEditsSchema.optional(),
   config: appConfigPatchSchema.omit({ ports: true }),
 })
 const appMountsInputSchema = appInputSchema.extend({
@@ -142,6 +144,8 @@ export const getAppConfig = createServerFn({ method: "GET" })
       environmentLinks: links.map((l) => ({
         name: l.name,
         installed: Boolean(l.installed),
+        sourceId: l.source_id,
+        revision: Number(l.updated_at),
         field: l.field,
         alias:
           counts.get(l.reference_alias + "." + l.field) === 1

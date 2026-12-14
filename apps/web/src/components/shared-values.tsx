@@ -16,12 +16,12 @@ import {
   ClipboardPaste,
   KeyRound,
   Plus,
+  Pencil,
   Pin,
   RefreshCw,
   LoaderCircle,
   Trash2,
   Variable,
-  X,
 } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import { Switch } from "@workspace/ui/components/switch"
@@ -540,9 +540,13 @@ export const DeploymentSource = React.memo(function DeploymentSource({
   link,
   source,
   loading,
+  edit,
+  remove,
   canManage,
 }: {
   target: Target
+  edit: () => void
+  remove: () => void
   canManage: boolean
   name: string
   link: DeploymentVariable | undefined
@@ -550,6 +554,7 @@ export const DeploymentSource = React.memo(function DeploymentSource({
   loading: boolean
 }) {
   const [open, setOpen] = React.useState(false)
+  const editing = React.useRef(false)
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
       <DrawerPopoverTrigger asChild>
@@ -590,6 +595,12 @@ export const DeploymentSource = React.memo(function DeploymentSource({
         </Button>
       </DrawerPopoverTrigger>
       <DrawerPopoverContent
+        onCloseAutoFocus={(e) => {
+          if (editing.current) {
+            e.preventDefault()
+            editing.current = false
+          }
+        }}
         title={name}
         className="z-[70] w-80 overflow-hidden p-0"
         align="start"
@@ -598,10 +609,27 @@ export const DeploymentSource = React.memo(function DeploymentSource({
           <DeploymentSourceDetails
             key={link.sourceId + link.field}
             editable={canManage && name === link.name}
+            edit={
+              canManage
+                ? () => {
+                    editing.current = true
+                    setOpen(false)
+                    edit()
+                  }
+                : undefined
+            }
+            remove={
+              canManage &&
+              !(name === link.name && source?.scope?.kind === "app")
+                ? () => {
+                    setOpen(false)
+                    remove()
+                  }
+                : undefined
+            }
             target={target}
             link={link}
             source={source}
-            close={() => setOpen(false)}
           />
         ) : null}
       </DrawerPopoverContent>
@@ -613,17 +641,17 @@ function DeploymentSourceDetails({
   target,
   link,
   source,
-  close,
+  edit,
+  remove,
   editable,
 }: {
   editable: boolean
   target: Target
   link: DeploymentVariable
   source: ValueSource | undefined
-  close: () => void
+  edit: (() => void) | undefined
+  remove: (() => void) | undefined
 }) {
-  const [confirm, setConfirm] = React.useState(false)
-  const change = useChangeLink(target, close)
   const client = useQueryClient()
   const reference = { id: link.sourceId, field: link.field }
   const mode = useMutation({
@@ -637,24 +665,24 @@ function DeploymentSourceDetails({
           updateOnDeploy,
         },
       }),
-    onSuccess: () => client.invalidateQueries({ queryKey: sharedValuesKey }),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: sharedValuesKey }),
+        client.invalidateQueries({
+          queryKey: queryKeys.apps.config(target.relayId, target.id),
+        }),
+      ])
+    },
     onError: fail,
   })
   const updating = mode.isPending ? mode.variables : link.updateOnDeploy
-  const managed = !editable || link.installed || source?.scope?.kind === "app"
   return (
     <div className="flex flex-col">
-      <div className="flex h-14 items-center px-3">
-        {source ? (
-          <SourceCard source={source} />
-        ) : (
-          <span className="type-meta">Source unavailable</span>
-        )}
-      </div>
-      <div className="flex h-16 min-w-0 items-center gap-1 border-y px-3">
+      <div className="flex h-12 min-w-0 items-center gap-1 px-3">
         <VariableValue
           key={String(link.updateOnDeploy)}
-          label={source?.scope ? "Value" : fieldLabels[link.field]}
+          label="Value"
+          hideLabel
           reference={{
             id: target.id,
             field: "environment",
@@ -664,57 +692,44 @@ function DeploymentSourceDetails({
           disabled={!source || mode.isPending}
         />
       </div>
-      <label className="type-control-sm flex h-12 items-center justify-between gap-2 px-3">
-        <span>Update on every deploy</span>
-        <Switch
-          aria-label="Update on every deploy"
-          disabled={!editable || !source || mode.isPending || change.isPending}
-          checked={updating}
-          onCheckedChange={(checked) => mode.mutate(checked)}
-        />
-      </label>
-      <div className="flex h-12 items-center justify-between gap-1 border-t px-3">
-        <span className="type-meta min-w-0 truncate text-muted-foreground">
-          {confirm
-            ? "Remove from App?"
-            : link.pending
-              ? "Deploy to apply changes."
-              : "Up to date"}
-        </span>
-        {managed ? null : confirm ? (
-          <div className="flex gap-1">
+      {editable ? (
+        <label className="type-control-sm flex h-11 items-center justify-between gap-2 border-t px-3">
+          Update on every deploy
+          <Switch
+            aria-label="Update on every deploy"
+            disabled={!source || mode.isPending}
+            checked={updating}
+            onCheckedChange={(checked) => mode.mutate(checked)}
+          />
+        </label>
+      ) : null}
+      {edit || remove ? (
+        <div className="flex h-11 items-center gap-1 border-t px-2">
+          {edit ? (
             <Button
               size="sm"
-              type="button"
-              variant="destructive"
-              disabled={change.isPending || mode.isPending}
-              onClick={() => change.mutate({ name: link.name, source: null })}
+              variant="ghost"
+              disabled={mode.isPending}
+              onClick={edit}
             >
+              <Pencil />
+              Edit
+            </Button>
+          ) : null}
+          {remove ? (
+            <Button
+              className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
+              size="sm"
+              variant="ghost"
+              disabled={mode.isPending}
+              onClick={remove}
+            >
+              <Trash2 />
               Remove
             </Button>
-            <Button
-              size="icon-sm"
-              type="button"
-              variant="ghost"
-              aria-label="Cancel removal"
-              onClick={() => setConfirm(false)}
-            >
-              <X />
-            </Button>
-          </div>
-        ) : (
-          <Button
-            size="sm"
-            type="button"
-            variant="ghost"
-            disabled={mode.isPending}
-            onClick={() => setConfirm(true)}
-          >
-            <Trash2 />
-            Remove
-          </Button>
-        )}
-      </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }

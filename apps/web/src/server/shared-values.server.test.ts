@@ -1,3 +1,5 @@
+import { changeAppConfig } from "@/server/app-access"
+import { appValueLinks } from "@/effect/value-links"
 import { assert, layer } from "@effect/vitest"
 import { appEnvironmentVariables, defaultAppConfig } from "@workspace/contracts"
 import { Effect } from "effect"
@@ -61,6 +63,80 @@ const seed = Effect.gen(function* () {
 
 describeMysql("Shared values", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "saves an edited environment and its grants together and refuses stale or unauthorized replacements",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const saved = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "NETWORK",
+              value: "pinewood",
+            },
+            { user: alice }
+          )
+          const secret = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "personal", id: alice.id },
+              name: "PRIVATE",
+              value: "private",
+            },
+            { user: alice }
+          )
+          const grant = (id: string) => ({
+            name: "NETWORK",
+            source: { id, field: "value" as const },
+          })
+          const save = (
+            environment: string,
+            release: { name: string; sourceId: string; revision: number }[],
+            approve: ReturnType<typeof grant>[] = []
+          ) =>
+            runOperation(
+              changeAppConfig,
+              {
+                appId,
+                relayId,
+                config: { environment },
+                environmentEdits: { release, approve },
+              },
+              { user: alice }
+            )
+          const text = "NETWORK={{ var.NETWORK }}"
+          yield* save(text, [], [grant(saved.id)])
+          const [link] = yield* appValueLinks(appId)
+          const previous = {
+            name: "NETWORK",
+            sourceId: saved.id,
+            revision: Number(link!.updated_at),
+          }
+          const rendered = Effect.gen(function* () {
+            const app = yield* loadAppConfigEffect(relayId, appId)
+            const config = yield* deploymentValues(relayId, appId, app!.config)
+            return appEnvironmentVariables(config.environment).get("NETWORK")
+          })
+          assert.equal(yield* rendered, "pinewood")
+          assert.isTrue(
+            yield* Effect.isFailure(
+              save("NETWORK=broken", [
+                { ...previous, revision: previous.revision - 1 },
+              ])
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(save(text, [previous], [grant(secret.id)]))
+          )
+          assert.equal(yield* rendered, "pinewood")
+          yield* save("NETWORK=local", [previous])
+          assert.equal(yield* rendered, "local")
+          assert.isEmpty(yield* appValueLinks(appId))
+        })
+    )
     it.effect(
       "pins a field through alias collisions, renames and deletion, without granting other fields",
       () =>

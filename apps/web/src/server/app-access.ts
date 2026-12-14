@@ -1,3 +1,5 @@
+import type { EnvironmentEdits } from "@/lib/shared-values"
+import { requireSource, valueCatalog } from "@/server/value-catalog.server"
 import { isDeepStrictEqual } from "node:util"
 import type { RowDataPacket } from "mysql2/promise"
 import {
@@ -306,6 +308,7 @@ export async function updateAppConfigHandler(
     ports?: AppPortChange
     relayId: string
     variables?: AppVariablesChange
+    environmentEdits?: EnvironmentEdits | undefined
   },
   /** How its Relay is told who asked, as their operation has it. */
   subject?: string
@@ -320,7 +323,11 @@ export async function updateAppConfigHandler(
   variables: AppVariablesChanged | null
 }> {
   const patch = appConfigPatchSchema.parse(data.config)
-  const { ports, variables } = data
+  const { ports, variables, environmentEdits } = data
+  if (environmentEdits && patch.environment === undefined)
+    throw new InvalidRequestError({
+      message: "Include the environment when editing its sources.",
+    })
   if (variables && patch.environment !== undefined) {
     throw new InvalidRequestError({
       message: "Change the environment's text or its variables, not both",
@@ -376,6 +383,29 @@ export async function updateAppConfigHandler(
     mounts: AppMountsChanged | null
     ports: AppPortsChanged | null
   } = { before: app.config, change: null, mounts: null, ports: null }
+  if (environmentEdits?.approve.length) {
+    await runAppEffect(
+      "apps.config.approve",
+      Effect.gen(function* () {
+        const catalog = yield* valueCatalog(user)
+        for (const grant of environmentEdits.approve) {
+          const source = yield* requireSource(
+            catalog,
+            grant.source,
+            data.relayId
+          )
+          if (
+            source.id === data.appId ||
+            !!grant.alias !== !!source.alias ||
+            (!grant.alias && !source.scope)
+          )
+            return yield* new InvalidRequestError({
+              message: "Choose a variable or another instance.",
+            })
+        }
+      })
+    )
+  }
   const config = await runAppEffect(
     "apps.config.save",
     updateAppConfigEffect(
@@ -460,7 +490,8 @@ export async function updateAppConfigHandler(
           if (absent.length > 0) {
             yield* promiseEffect(() => makeKilnVolumes(subject, relay, absent))
           }
-        })
+        }),
+      environmentEdits
     )
   )
   return {
@@ -694,8 +725,13 @@ export const changeAppConfig = resourceOperation({
     config: z.infer<typeof appConfigPatchSchema>
     relayId: string
     variables?: AppVariablesChange
+    environmentEdits?: EnvironmentEdits | undefined
   }) => input.appId,
   name: "app.config.update",
+  alsoLocks: (input) =>
+    input.environmentEdits?.approve.map((g) =>
+      shared("variable:" + g.source.id)
+    ) ?? [],
   lock: { part: "config" },
   doing: "Changing this App's configuration",
   permission: () => "app.manage",

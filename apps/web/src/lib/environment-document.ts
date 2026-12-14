@@ -1,4 +1,8 @@
-import { requestedFields, type RequestedField } from "./shared-values"
+import {
+  requestedFields,
+  type RequestedField,
+  type EnvironmentEdits,
+} from "./shared-values"
 import {
   appEnvironmentAssignment,
   appEnvironmentVariables,
@@ -10,6 +14,8 @@ import {
 
 export type EnvironmentLinks = readonly {
   name: string
+  sourceId: string
+  revision: number
   installed: boolean
   field: string
   alias: string | null
@@ -99,40 +105,54 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
       ? fields.get(field.key + "." + field.field)
       : appVariableReference(value)
   }
-  function missing(entries: Map<string, string>): RequestedField | undefined {
+  function releases(entries: Map<string, string>) {
+    return links
+      .filter(
+        (l) => !l.installed && source(entries.get(l.name) ?? "") !== l.name
+      )
+      .map(({ name, sourceId, revision }) => ({ name, sourceId, revision }))
+  }
+  function missing(
+    entries: Map<string, string>,
+    approved: EnvironmentEdits["approve"] = []
+  ): RequestedField | undefined {
+    const granted = new Set(approved.map((g) => g.name))
     const field = requestedFields(entries).find(
-      (r) => !fields.has(r.alias + "." + r.field) && !byName.has(r.name)
+      (r) => !fields.has(r.alias + "." + r.field) && !granted.has(r.name)
     )
     if (field) return field
     for (const value of entries.values()) {
       const name = appVariableReference(value)
-      if (name && !byName.has(name))
+      if (name && !byName.has(name) && !granted.has(name))
         return { name, alias: "var", field: "value" }
     }
   }
-  function problem(draft: string) {
+  function problem(draft: string, approved: EnvironmentEdits["approve"] = []) {
     const entries = appEnvironmentVariables(draft)
-    for (const link of generated)
-      if (source(entries.get(link.name) ?? "") !== link.name)
-        return (
-          "Remove " + link.name + " from its source menu before changing it."
-        )
+    const granted = new Set(approved.map((g) => g.name))
     for (const [name, value] of entries) {
+      if (
+        value.startsWith("{{") &&
+        !value.endsWith("}}") &&
+        existing.get(name) !== value
+      )
+        return "Finish the reference for " + name + " before saving."
       if (!/^\{\{\s*[\w-]+\./u.test(value)) continue
       const ref = sourceReference(value)
       if (ref && isContext(ref.key)) continue
       const key = source(value)
+      if (granted.has(ref ? name : (key ?? ""))) continue
       if (!key)
         return "Unknown source for " + name + ". Choose a source in Variables."
       const linked = byName.get(key)
-      if (
-        !linked ||
-        (linked.installed && source(entries.get(key) ?? "") !== key)
-      )
+      if (!linked || source(entries.get(key) ?? "") !== key)
         return "Choose a source for " + key + " in Variables."
     }
   }
-  function restore(draft: string) {
+  function restore(draft: string, approved: EnvironmentEdits["approve"] = []) {
+    const newFields = new Set(
+      approved.filter((g) => g.alias).map((g) => g.name)
+    )
     if (draft === text) return saved
     const output = draft.split("\n")
     const used = new Map<string, number>()
@@ -146,11 +166,16 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
       const key = source(value)
       const prefix = line.slice(0, line.indexOf("=") + 1)
       const original = originals.get(name)?.at(-offset)
-      if (key === name && original !== undefined) output[i] = prefix + original
+      // The field grant owns the alias. Store its unique environment name
+      // so two copies of the same field can later be frozen independently.
+      if (newFields.has(name) && offset === 1)
+        output[i] = prefix + "{{ var." + name + " }}"
+      else if (key === name && original !== undefined)
+        output[i] = prefix + original
       else if (key && key !== name && sourceReference(value))
         output[i] = prefix + "{{ var." + key + " }}"
     }
     return syncBindings(output.join("\n"), generated, [])
   }
-  return { text, restore, source, problem, missing }
+  return { text, restore, source, problem, missing, releases }
 }

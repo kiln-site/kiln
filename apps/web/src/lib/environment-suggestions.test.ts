@@ -64,3 +64,31 @@ test("environment completion excludes paste-only values and other Apps' variable
     "var.RELAY",
   ])
 })
+
+test("editing a filled reference keeps its current choice and offers other fields in context", () => {
+  const options = environmentSuggestions(
+    { id: "stats", relayId: "one" },
+    [
+      {
+        kind: "database",
+        id: "one",
+        label: "Pinewood MySQL",
+        alias: "mysql",
+        context: "",
+        relayId: "one",
+        fields: ["name", "connection", "host", "password"],
+      },
+    ],
+    []
+  )
+  expect(matchingReferences(options, "{{", "DB_PASS")[0]?.key).toBe(
+    "mysql.password"
+  )
+  expect(matchingReferences(options, "{{ pinewood host")[0]?.key).toBe(
+    "mysql.host"
+  )
+  const filled = matchingReferences(options, "{{ mysql.host }}", "DB_PASS")
+  expect(filled[0]?.key).toBe("mysql.host")
+  expect(filled[1]?.key).toBe("mysql.password")
+  expect(matchingReferences(options, "{{ mysql.h }")[0]?.key).toBe("mysql.host")
+})
