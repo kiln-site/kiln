@@ -7,51 +7,47 @@ import {
 import { Context, Effect, Layer, Option, Ref } from "effect"
 
 import { cliVersion } from "./distribution.js"
-import { commandError, type CliCommandError } from "./errors.js"
 
-// Hearth and the CLI are released together, and nothing tells one's API to
-// the other's version. A CLI of another version than Hearth sees it only as
-// a failure: an answer it can't read, a request Hearth refuses as invalid,
-// or an endpoint one of them doesn't have. Hearth names its version on each
-// answer (`kilnVersionHeader`), and a failure of that kind says which side
-// to update.
+// One CLI invocation can make several requests, even reconnect an open
+// stream. Record the version Hearth reports and give advice only once.
+interface State {
+  readonly version?: string
+  readonly shown: boolean
+}
 
-/**
- * The Kiln version Hearth named on its latest answer to this command, if
- * it named one. Each run of the command line has its own.
- */
 export class HearthVersion extends Context.Service<
   HearthVersion,
-  Ref.Ref<Option.Option<string>>
+  Ref.Ref<State>
 >()("kiln-cli/hearth-version/HearthVersion") {
   static readonly layer = Layer.effect(
     HearthVersion,
-    Ref.make(Option.none<string>())
+    Ref.make<State>({ shown: false })
   )
 }
 
-/** Notes the version an answer of Hearth's names, or that it named none. */
+// An open stream may never finish or print a line. Its handler can show
+// the hint as soon as the response arrives, even on a quiet connection.
+export const OnStreamResponse = Context.Reference<Effect.Effect<void>>(
+  "kiln-cli/hearth-version/OnStreamResponse",
+  { defaultValue: () => Effect.void }
+)
+
 export const noteHearthVersion = (
   headers: Readonly<Record<string, string | undefined>>
 ) =>
-  Effect.serviceOption(HearthVersion).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.void,
-        onSome: (version) =>
-          Ref.set(
-            version,
-            // Shown on the terminal, so only a version, never other text.
-            Option.liftPredicate(
-              headers[kilnVersionHeader],
-              isKilnReleaseVersion
-            )
-          ),
-      })
+  Effect.gen(function* () {
+    // Shown on the terminal, so only a version, never other header text.
+    const version = headers[kilnVersionHeader]?.trim()
+    if (!isKilnReleaseVersion(version)) return
+    const service = yield* Effect.serviceOption(HearthVersion)
+    if (Option.isNone(service)) return
+    yield* Ref.update(service.value, (state) =>
+      state.shown ? state : { version, shown: false }
     )
-  )
+    yield* Effect.flatten(OnStreamResponse)
+  })
 
-// What a CLI and Hearth of different versions fail with.
+// Errors that can result from an incompatible API, whichever side is newer.
 const mismatchCodes = new Set([
   "invalid_response",
   "invalid_request",
@@ -62,52 +58,29 @@ const mismatchCodes = new Set([
   "http_415",
 ])
 
-/**
- * `error`, saying which to update when Hearth runs another Kiln version
- * than this CLI and the error is one that difference causes.
- */
-export const withVersionHint = (error: CliCommandError) =>
-  Effect.serviceOption(HearthVersion).pipe(
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed(Option.none<string>()),
-        onSome: Ref.get,
-      })
-    ),
-    Effect.map((hearth) => {
-      if (Option.isNone(hearth) || !mismatchCodes.has(error.code)) return error
-      const hint = versionHint(hearth.value)
-      return hint === null
-        ? error
-        : commandError({
-            code: error.code,
-            message: error.message,
-            retryable: error.retryable,
-            exitCode: error.exitCode,
-            hint: error.hint ? `${hint} ${error.hint}` : hint,
-            ...(error.requestId === undefined
-              ? {}
-              : { requestId: error.requestId }),
-            ...(error.detail === undefined ? {} : { detail: error.detail }),
-            ...(error.cause === undefined ? {} : { cause: error.cause }),
-          })
+/** Only a possible API mismatch adds a hint to an existing JSON error. */
+export const takeVersionHint = (json: boolean, errorCode?: string) =>
+  Effect.gen(function* () {
+    const mismatch = errorCode !== undefined && mismatchCodes.has(errorCode)
+    if (json && !mismatch) return null
+    const service = yield* Effect.serviceOption(HearthVersion)
+    if (Option.isNone(service)) return null
+    return yield* Ref.modify(service.value, (state) => {
+      if (state.shown || !state.version) return [null, state]
+      const hint = versionHint(state.version, mismatch)
+      return [hint, hint ? { shown: true } : state]
     })
-  )
+  })
 
-function versionHint(hearth: string): string | null {
+function versionHint(hearth: string, mismatch: boolean): string | null {
   const order = compareKilnReleaseVersions(cliVersion, hearth)
-  if (order === 0) return null
-  // The error may have another cause, such as a mistyped ID.
-  const versions = `Hearth runs Kiln ${hearth} and this CLI is ${cliVersion}, which may be why.`
-  // `kiln update` keeps to the CLI's channel, stable or nightly.
-  if (
-    order === -1 &&
-    isKilnNightlyVersion(cliVersion) === isKilnNightlyVersion(hearth)
-  ) {
-    return `${versions} Run \`kiln update\`.`
-  }
-  if (order === 1) {
+  const versions = `Hearth runs Kiln ${hearth} and this CLI is ${cliVersion}.`
+  if (order === 1 && mismatch) {
     return `${versions} Update Hearth, or install the CLI of its version.`
   }
-  return `${versions} Install the CLI of Hearth's version.`
+  if (order !== -1) return null
+  // `kiln update` keeps to the CLI's channel, stable or nightly.
+  return isKilnNightlyVersion(cliVersion) === isKilnNightlyVersion(hearth)
+    ? `${versions} Run \`kiln update\`.`
+    : `${versions} Install the CLI of Hearth's version.`
 }

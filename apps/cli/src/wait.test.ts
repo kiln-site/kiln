@@ -70,7 +70,10 @@ const kiln = (
           "stream" in reply
             ? new Response(reply.stream, {
                 status: 200,
-                headers: { "content-type": "application/x-ndjson" },
+                headers: {
+                  "content-type": "application/x-ndjson",
+                  "kiln-version": "99.0.0",
+                },
               })
             : new Response(JSON.stringify(reply.body), {
                 status: reply.status,
@@ -346,6 +349,19 @@ describe("kiln logs --follow", () => {
       }),
     }
   }
+
+  it.effect("shows one update notice across log reconnects", () =>
+    Effect.gen(function* () {
+      const result = yield* kilnOverTime(["logs", ID, "-f"], (request) =>
+        queryOf(request).has("after")
+          ? log([{ type: "line", line: line("finished"), cursor: cursor(2) }])
+          : log([{ ...first, cursor: cursor(1) }], true)
+      )
+      assert.strictEqual(result.exitCode, 0, result.stderr)
+      assert.strictEqual(result.stdout, "building\nfinished\n")
+      assert.lengthOf(result.stderr.match(/kiln update/gu) ?? [], 1)
+    })
+  )
 
   it.effect(
     "resumes after the last complete event when the response breaks",
