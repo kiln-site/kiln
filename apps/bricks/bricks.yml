@@ -11,6 +11,14 @@ recipes:
   - bricks/fabric.yml
   - bricks/velocity.yml
   - bricks/palworld.yml
+  - bricks/rust.yml
+  - bricks/valheim.yml
+  - bricks/ark.yml
+  - bricks/terraria.yml
+  - bricks/hytale.yml
+  - bricks/factorio.yml
+  - bricks/satisfactory.yml
+  - bricks/core-keeper.yml
   - bricks/postgres.yml
   - bricks/mysql.yml
   - bricks/mariadb.yml

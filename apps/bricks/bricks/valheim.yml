@@ -1,0 +1,95 @@
+format: kiln.brick/v2
+kind: game-server
+alias: valheim
+metadata:
+  id: valheim
+  name: Valheim
+  summary: A persistent Valheim world with optional crossplay and rotating backups.
+  author: Kiln
+  icon: ../icons/valheim.svg
+  color: "#c9a45c"
+  tags: [steam, survival, direct]
+  platforms: [amd64]
+  links:
+    source: https://github.com/pterodactyl/yolks/tree/master/games/valheim
+inputs:
+  - key: server_name
+    label: Game server name
+    type: text
+    default: Valheim
+    max: 64
+  - key: world
+    label: World name
+    type: text
+    default: Dedicated
+    pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+    max: 64
+  - key: password
+    label: Join password
+    help: Choose at least five characters that do not appear in the world name.
+    type: secret
+    min: 5
+    max: 20
+  - key: crossplay
+    label: Enable crossplay
+    type: boolean
+    default: true
+  - key: public
+    label: Show in the community list
+    type: boolean
+    default: true
+  - key: save_interval
+    label: Seconds between saves
+    type: number
+    default: 1800
+    min: 60
+    max: 86400
+    advanced: true
+  - key: backups
+    label: Backups to keep
+    type: number
+    default: 4
+    min: 0
+    max: 100
+    advanced: true
+deploy:
+  type: image
+  image: ghcr.io/pterodactyl/games:valheim
+  runtime: SteamCMD
+  user: "1000:1000"
+  env:
+    SERVER_NAME: "{{ server_name }}"
+    WORLD: "{{ world }}"
+    PASSWORD: "{{ password }}"
+    CROSSPLAY: "{{ crossplay }}"
+    PUBLIC: "{{ public }}"
+    SAVE_INTERVAL: "{{ save_interval }}"
+    BACKUPS: "{{ backups }}"
+  entrypoint: ["/bin/bash", "-euc"]
+  command:
+    - |
+      set -o pipefail
+      mkdir -p steamcmd steamapps .steam/sdk64
+      if [ ! -x steamcmd/steamcmd.sh ]; then
+        curl -fsSL --retry 3 https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz -C steamcmd
+      fi
+      steamcmd/steamcmd.sh +force_install_dir "$PWD" +login anonymous +app_update 896660 +quit
+      cp steamcmd/linux64/steamclient.so .steam/sdk64/
+      export LD_LIBRARY_PATH="$PWD/linux64" SteamAppId=892970
+      args=()
+      if [ "$CROSSPLAY" = true ]; then args+=(-crossplay); fi
+      if [ "$PUBLIC" = true ]; then listed=1; else listed=0; fi
+      exec ./valheim_server.x86_64 -nographics -batchmode -name "$SERVER_NAME" \
+        -port 2456 -world "$WORLD" -password "$PASSWORD" -public "$listed" \
+        -saveinterval "$SAVE_INTERVAL" -backups "$BACKUPS" "${args[@]}"
+  memory: 4G
+  pids: 1024
+  volumes: [/home/container]
+  stopSignal: SIGINT
+  ports:
+    - { name: game, port: 2456, protocol: udp, host: 2456 }
+    - { name: query, port: 2457, protocol: udp, host: 2457 }
+  ready:
+    log: ["DungeonDB Start", "Game server connected"]
+game-server:
+  game: Valheim

@@ -1,0 +1,81 @@
+format: kiln.brick/v2
+kind: game-server
+alias: core-keeper
+metadata:
+  id: core-keeper
+  name: Core Keeper
+  summary: Steam multiplayer with persistent worlds. Share the game ID in GameID.txt to invite players.
+  author: Kiln
+  icon: ../icons/core-keeper.svg
+  color: "#9b7be0"
+  tags: [steam, sandbox, survival, direct]
+  platforms: [amd64]
+  links:
+    source: https://github.com/pterodactyl/yolks/tree/master/steamcmd/debian
+inputs:
+  - key: world
+    label: World slot
+    type: number
+    default: 0
+    min: 0
+  - key: world_name
+    label: World name
+    type: text
+    default: Core Keeper
+    min: 3
+    max: 100
+  - key: seed
+    label: New world seed
+    help: Leave at zero for a random seed.
+    type: number
+    default: 0
+    min: 0
+    max: 2147483647
+  - key: mode
+    label: New world difficulty
+    type: select
+    options: [Normal, Hard]
+    default: Normal
+  - key: max_players
+    label: Maximum players
+    type: number
+    default: 8
+    min: 1
+    max: 100
+deploy:
+  type: image
+  image: ghcr.io/pterodactyl/steamcmd:debian
+  runtime: SteamCMD
+  user: "1000:1000"
+  env:
+    WORLD: "{{ world }}"
+    WORLD_NAME: "{{ world_name }}"
+    SEED: "{{ seed }}"
+    WORLD_MODE: "{{ mode }}"
+    MAX_PLAYERS: "{{ max_players }}"
+  command:
+    - bash
+    - -euc
+    - |
+      set -o pipefail
+      mkdir -p steamcmd steamapps .steam/sdk64
+      if [ ! -x steamcmd/steamcmd.sh ]; then
+        curl -fsSL --retry 3 https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz -C steamcmd
+      fi
+      steamcmd/steamcmd.sh +force_install_dir "$PWD" +login anonymous +app_update 1963720 +quit
+      cp steamcmd/linux64/steamclient.so .steam/sdk64/
+      if [ "$WORLD_MODE" = Hard ]; then mode=1; else mode=0; fi
+      exec xvfb-run -a -s "-screen 0 1x1x24 -nolisten tcp" ./CoreKeeperServer \
+        -batchmode -logfile - -world "$WORLD" -worldname "$WORLD_NAME" \
+        -worldseed "$SEED" -worldmode "$mode" -maxplayers "$MAX_PLAYERS" -port 27015
+  memory: 2G
+  pids: 1024
+  volumes: [/home/container]
+  stopSignal: SIGINT
+  ports:
+    - { name: game, port: 27015, protocol: udp }
+    - { name: query, port: 27016, protocol: udp }
+  ready:
+    log: ["Started session"]
+game-server:
+  game: Core Keeper

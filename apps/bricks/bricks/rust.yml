@@ -1,0 +1,82 @@
+format: kiln.brick/v2
+kind: game-server
+alias: rust
+metadata:
+  id: rust
+  name: Rust
+  summary: Vanilla Rust with a procedural map, Steam queries and Rust+ companion access.
+  author: Kiln
+  icon: ../icons/rust.svg
+  color: "#cd5a3c"
+  tags: [steam, survival, direct]
+  platforms: [amd64]
+  links:
+    docs: https://wiki.facepunch.com/rust/Creating-a-server
+inputs:
+  - key: version
+    label: Steam release
+    type: select
+    options: [latest]
+    default: latest
+  - key: server_name
+    label: Game server name
+    help: Use letters, digits, dots, underscores or dashes without spaces.
+    type: text
+    pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+    default: Rust
+    max: 60
+  - key: max_players
+    label: Maximum players
+    type: number
+    default: 40
+    min: 1
+    max: 500
+  - key: world_size
+    label: World size
+    type: number
+    default: 3000
+    min: 1000
+    max: 6000
+  - key: seed
+    label: World seed
+    help: Changing the seed or size starts a different map.
+    type: number
+    default: 12345
+    min: 1
+    max: 2147483647
+  - key: save_interval
+    label: Seconds between saves
+    type: number
+    default: 60
+    min: 30
+    max: 3600
+    advanced: true
+deploy:
+  type: image
+  image: ghcr.io/kiln-site/bricks-steamcmd:latest
+  runtime: SteamCMD
+  user: "1000:1000"
+  env:
+    KILN_VERSION: "{{ version }}"
+    KILN_STEAM_APP_ID: "258550"
+    KILN_STEAM_EXECUTABLE: RustDedicated
+    KILN_INSTALLATION_MARKER: .kiln-ember-installed
+    KILN_SERVER_ARGS: >-
+      -batchmode -nographics -logfile -
+      +server.port 28015 +server.queryport 27017 +app.port 28082
+      +server.identity rust +server.hostname {{ server_name }}
+      +server.maxplayers {{ max_players }} +server.worldsize {{ world_size }}
+      +server.seed {{ seed }} +server.saveinterval {{ save_interval }}
+  memory: 12G
+  pids: 2048
+  volumes: [/server]
+  stopSignal: SIGINT
+  ports:
+    - { name: game, port: 28015, protocol: udp, host: 28015 }
+    - { name: query, port: 27017, protocol: udp, host: 27017 }
+    - { name: rust-plus, port: 28082, host: 28082 }
+  ready:
+    log: ["Server startup complete"]
+game-server:
+  game: Rust
+  stop: [quit]

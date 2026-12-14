@@ -1,0 +1,73 @@
+format: kiln.brick/v2
+kind: game-server
+alias: hytale
+metadata:
+  id: hytale
+  name: Hytale
+  summary: Hytale on Java 25. Sign in with a Hytale account from the console on first start.
+  author: Kiln
+  icon: ../icons/hytale.svg
+  color: "#5b9bd5"
+  tags: [sandbox, java, direct]
+  platforms: [amd64]
+  links:
+    source: https://github.com/pterodactyl/yolks/tree/master/games/hytale
+    docs: https://support.hytale.com/hc/en-us/articles/45326769420827-Hytale-Server-Manual
+inputs:
+  - key: version
+    label: Patchline
+    help: Follow the downloader link in the console. After startup, run /auth login device and /auth persistence Encrypted.
+    type: select
+    options: [release, pre-release]
+    default: release
+  - key: allow_op
+    label: Allow operator commands
+    type: boolean
+    default: false
+  - key: disable_sentry
+    label: Disable crash reporting
+    type: boolean
+    default: false
+    advanced: true
+deploy:
+  type: image
+  image: ghcr.io/pterodactyl/games:hytale
+  runtime: Java 25
+  user: "1000:1000"
+  env:
+    PATCHLINE: "{{ version }}"
+    ALLOW_OP: "{{ allow_op }}"
+    DISABLE_SENTRY: "{{ disable_sentry }}"
+  command:
+    - bash
+    - -euc
+    - |
+      if [ ! -x ./hytale-downloader-linux-amd64 ]; then
+        curl -fsSL --retry 3 https://downloader.hytale.com/hytale-downloader.zip -o downloader.zip
+        unzip -oq downloader.zip hytale-downloader-linux-amd64
+        chmod +x hytale-downloader-linux-amd64
+        rm downloader.zip
+      fi
+      downloader=(./hytale-downloader-linux-amd64 -patchline "$PATCHLINE")
+      # Show the device login prompt even when refreshing expired credentials.
+      set -o pipefail
+      build=$("${downloader[@]}" -print-version | tee /dev/stderr | tail -n 1)
+      if [ ! -f Server/HytaleServer.jar ] || [ ! -f Assets.zip ] || [ "$(cat .version 2>/dev/null)" != "$build" ]; then
+        "${downloader[@]}" -download-path HytaleServer.zip
+        unzip -oq HytaleServer.zip
+        rm HytaleServer.zip
+        echo "$build" > .version
+      fi
+      args=()
+      if [ "$ALLOW_OP" = true ]; then args+=(--allow-op); fi
+      if [ "$DISABLE_SENTRY" = true ]; then args+=(--disable-sentry); fi
+      exec java -Xms128M -XX:MaxRAMPercentage=75 -jar Server/HytaleServer.jar --auth-mode authenticated --assets Assets.zip --bind 0.0.0.0:5520 "${args[@]}"
+  memory: 8G
+  volumes: [/home/container]
+  ports:
+    - { name: game, port: 5520, protocol: udp }
+  ready:
+    log: ["Hytale Server Booted"]
+game-server:
+  game: Hytale
+  stop: [/stop]
