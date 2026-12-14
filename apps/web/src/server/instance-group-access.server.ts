@@ -12,6 +12,7 @@ import {
   type NamedInstanceGroupMember,
 } from "@/effect/instance-groups"
 import { InvalidRequestError, PermissionDeniedError } from "@/effect/errors"
+import { requireEmptyVariableScope } from "@/effect/value-links"
 import { viewedOwnersEffect } from "@/effect/relay-owners"
 import {
   grantsAllowPermission,
@@ -238,7 +239,7 @@ export const deleteInstanceGroup = operation<DeleteInstanceGroupInput>()({
         [loadInstanceGroupEffect(input.groupId), memberAccessEffect(person)],
         { concurrency: 2 }
       )
-      if (!group) {
+      if (!group || !group.members.length) {
         return yield* new InvalidRequestError({
           message: "This group no longer exists",
         })
@@ -270,6 +271,7 @@ const deleteGroup = Effect.fn("instanceGroups.deleteWith")(function* (
     password: input.password,
     user,
   })
+  yield* requireEmptyVariableScope("group", group.id)
   const doomed = group.members.filter((member) =>
     input.delete.includes(member.instanceId)
   )

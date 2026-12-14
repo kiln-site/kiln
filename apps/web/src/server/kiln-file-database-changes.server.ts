@@ -172,6 +172,7 @@ const changeKilnDatabases = operation<KilnDatabaseChanges>()({
         yield* runOperation(
           createDatabase,
           kilnDatabaseCreateInput(database, {
+            alias: database.alias ?? key,
             brick,
             id,
             name,

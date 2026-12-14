@@ -572,6 +572,48 @@ describe("kiln", () => {
     })
   )
 
+  it.effect(
+    "only grants a named field and rejects an ambiguous command before sending it",
+    () =>
+      Effect.gen(function* () {
+        const make = (...flags: string[]) =>
+          kiln(
+            [
+              "apps",
+              "create",
+              ID,
+              "--name",
+              "Stats",
+              "--repo",
+              "octo/stats",
+              "--kiln-file",
+              "init",
+              "--alias",
+              "stats",
+              ...flags,
+              ...auth,
+            ],
+            refusal("CliForbidden", 403)
+          )
+        const arg = "DB_HOST=store.host@" + ID
+        const approved = yield* make("--bind", arg)
+        assert.deepInclude(JSON.parse(bodyOf(approved.requests[0]!)), {
+          alias: "stats",
+          references: [
+            { name: "DB_HOST", alias: "store", field: "host", sourceId: ID },
+          ],
+        })
+        for (const args of [
+          ["--bind", "DB_HOST=store@" + ID],
+          ["--bind", arg, "--bind", "DB_HOST=store.password@" + ID],
+          ["--bind", "DB_HOST=self.id@" + ID],
+        ]) {
+          const refused = yield* make(...args)
+          assert.isEmpty(refused.requests)
+          assert.strictEqual(refused.exitCode, 2)
+        }
+      })
+  )
   it.effect("sends a final backup's destination with a deletion", () =>
     Effect.gen(function* () {
       const result = yield* kiln(

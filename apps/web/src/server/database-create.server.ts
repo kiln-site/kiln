@@ -1,3 +1,4 @@
+import { initializeAlias } from "@/effect/instance-aliases"
 import { randomBytes, randomUUID } from "node:crypto"
 
 import {
@@ -41,6 +42,7 @@ import {
 } from "@/server/managed-database-access"
 
 export interface CreateDatabaseInput {
+  alias?: string | undefined
   /** The Brick it runs, of Kiln's own catalog, by its source or its ID. */
   brick: string
   /** Generated when left out. Ignored by an engine with no named databases. */
@@ -131,6 +133,10 @@ export async function createDatabaseHandler(
   const relay = await requiredRelay(data.relayId)
   // Its engine is its Brick's type.
   const { definition, engine, source } = await requiredDatabaseBrick(data.brick)
+  await runAppEffect(
+    "database.alias",
+    initializeAlias(id, data.name, data.alias ?? definition.alias)
+  )
   // A database listens on its Brick's first port.
   const internalPort = definition.deploy?.ports?.[0]?.port
   if (typeof internalPort !== "number") {

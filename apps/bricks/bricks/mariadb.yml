@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: database
 type: mariadb
+alias: mariadb
 metadata:
   id: mariadb
   name: MariaDB
-  revision: 2
+  revision: 3
   summary: A MySQL-compatible relational database, with Kiln's table viewer, dumps and restores.
   author: Kiln
   icon: ../icons/mariadb.svg
@@ -27,9 +28,9 @@ deploy:
   type: image
   image: mariadb:{{ version }}
   env:
-    MARIADB_DATABASE: "{{ database.name }}"
-    MARIADB_USER: "{{ database.username }}"
-    MARIADB_PASSWORD: "{{ database.password }}"
+    MARIADB_DATABASE: "{{ self.database }}"
+    MARIADB_USER: "{{ self.username }}"
+    MARIADB_PASSWORD: "{{ self.password }}"
     MARIADB_ROOT_PASSWORD: "{{ root_password }}"
   ports:
     - { name: mysql, port: 3306 }
@@ -37,4 +38,4 @@ deploy:
   ready:
     command: healthcheck.sh --connect --innodb_initialized
 database:
-  connection: "mysql://{{ database.username }}:{{ database.password }}@{{ database.host }}:{{ database.port }}/{{ database.name }}"
+  connection: "mysql://{{ self.username }}:{{ self.password }}@{{ self.host }}:{{ self.port }}/{{ self.database }}"

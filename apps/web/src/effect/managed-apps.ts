@@ -1,3 +1,5 @@
+import type { InstalledLink, EnvironmentEdits } from "@/lib/shared-values"
+import { reconcileLinks } from "@/effect/value-links"
 import type { RowDataPacket } from "mysql2/promise"
 import { Cause, Clock, Effect, Predicate } from "effect"
 
@@ -91,6 +93,9 @@ interface AppConfigRow extends AppRow {
  * keeps it.
  */
 export const appKilnFileSchema = z.strictObject({
+  // Permission to read a database field outlives individual environment
+  // names. A followed repository cannot add a new credential by itself.
+  databaseFields: z.record(databaseIdSchema, z.array(z.string())).optional(),
   /** Empty until a deployment has read it. */
   commit: z.string().max(64),
   /**
@@ -130,6 +135,7 @@ const APP_BRICK_PURPOSE = "kiln-app-brick"
  * owner's.
  */
 export const appBrickRecordSchema = z.strictObject({
+  id: z.string().optional(),
   /** Its answers, a secret Kiln made among them. A group's are the group's. */
   answers: z.record(z.string(), brickInputValueSchema).default({}),
   /**
@@ -272,6 +278,7 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
      */
     deploys?: Pick<AppConfig, "sourceType"> &
       Partial<Omit<AppConfig, "environment" | "mounts" | "sourceType">>
+    installedLinks?: ReadonlyArray<InstalledLink> | undefined
     environment?: string
     /** The Kiln file it follows, when it follows one. */
     kilnFile?: AppKilnFile
@@ -358,7 +365,17 @@ export const createAppRecordEffect = Effect.fn("apps.create")(
           )
         )
       : insert
-    yield* create.pipe(Effect.tapError(() => unkept))
+    const links = input.installedLinks
+    const save = links?.length
+      ? database.transaction("app_create_links", (tx) =>
+          create.pipe(
+            Effect.andThen(
+              reconcileLinks(tx, input.appId, "", config.environment, links)
+            )
+          )
+        )
+      : create
+    yield* save.pipe(Effect.tapError(() => unkept))
   }
 )
 
@@ -490,7 +507,8 @@ export const updateAppConfigEffect = <E = never, R = never>(
    * saved, holding the App's row: a check of the saved and the new config,
    * or a volume it mounts made. Failing, nothing is saved.
    */
-  settle?: (saved: AppConfig, next: AppConfig) => Effect.Effect<void, E, R>
+  settle?: (saved: AppConfig, next: AppConfig) => Effect.Effect<void, E, R>,
+  environmentEdits?: EnvironmentEdits
 ) =>
   changeAppEffect(
     relayId,
@@ -521,7 +539,24 @@ export const updateAppConfigEffect = <E = never, R = never>(
           })
         )
       }
-      const changed: AppChange = { brick, config: next }
+      if (environmentEdits) {
+        const heldNames = new Set([
+          ...(brick?.environment ?? []),
+          ...(kilnFile?.environment ?? []),
+        ])
+        if (
+          [...environmentEdits.release, ...environmentEdits.approve].some(
+            (edit) => heldNames.has(edit.name)
+          )
+        )
+          return Effect.fail(
+            new StateConflictError({
+              message:
+                "This environment variable is managed by the App’s recipe.",
+            })
+          )
+      }
+      const changed: AppChange = { brick, config: next, environmentEdits }
       return settle
         ? settle(config, next).pipe(Effect.as(changed))
         : Effect.succeed(changed)
@@ -594,6 +629,8 @@ export interface AppFollowing {
 
 /** A change to one: a Kiln file it leaves out stays as it was. */
 export type AppChange = Omit<AppFollowing, "kilnFile"> & {
+  installedLinks?: ReadonlyArray<InstalledLink>
+  environmentEdits?: EnvironmentEdits | undefined
   kilnFile?: AppKilnFile | null
 }
 
@@ -645,15 +682,35 @@ export const changeAppEffect = Effect.fn("apps.change")(function* <E, R>(
         const { databaseIds, peers, ...previous } =
           yield* decryptStoredConfig(row)
         const followed = yield* readAppKilnFile(row)
+        const previousBrick = yield* decryptBrick(row)
         const {
           brick,
           config,
+          installedLinks,
+          environmentEdits,
           kilnFile = followed,
         } = yield* change({
-          brick: yield* decryptBrick(row),
+          brick: previousBrick,
           config: previous,
           kilnFile: followed,
         })
+        if (
+          previous.environment !== config.environment ||
+          installedLinks ||
+          environmentEdits
+        ) {
+          yield* reconcileLinks(
+            transaction,
+            appId,
+            previous.environment,
+            config.environment,
+            installedLinks,
+            installedLinks
+              ? (followed?.environment ?? previousBrick?.environment)
+              : [],
+            environmentEdits
+          )
+        }
         const kept = yield* kilnFileText(kilnFile)
         const before = configuredVolumeIds(previous)
         const after = configuredVolumeIds(config)
@@ -948,6 +1005,14 @@ export const deleteAppRecordEffect = Effect.fn("apps.delete")(function* (
           )
         }
       }
+      yield* tx.execute(
+        `DELETE FROM ${databaseTable("shared_variable")} WHERE scope_kind='app' AND scope_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
+        [appId, appId, relayId]
+      )
+      yield* tx.execute(
+        `DELETE FROM ${databaseTable("value_link")} WHERE app_id=? AND EXISTS (SELECT 1 FROM ${databaseTable("app")} WHERE app_id=? AND relay_id=?)`,
+        [appId, appId, relayId]
+      )
       yield* tx.execute(
         `DELETE FROM ${databaseTable("app")} WHERE relay_id = ? AND app_id = ?`,
         [relayId, appId]

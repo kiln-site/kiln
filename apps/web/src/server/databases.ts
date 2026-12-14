@@ -1,3 +1,4 @@
+import { instanceAliasSchema } from "@workspace/contracts"
 import { randomBytes } from "node:crypto"
 
 import { createServerFn } from "@tanstack/react-start"
@@ -61,6 +62,7 @@ import {
 } from "@/server/managed-database-access"
 
 export const createDatabaseInputSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
   ...newDatabaseNamesShape,
   brick: brickSourceSchema,
   variables: brickVariableValuesSchema.optional(),

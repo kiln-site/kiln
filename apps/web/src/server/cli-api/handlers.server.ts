@@ -1,3 +1,4 @@
+import { aliasNotice } from "@/server/value-catalog.server"
 import { createHash, randomUUID } from "node:crypto"
 
 import {
@@ -989,6 +990,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
           payload.relayId
         )
         const input = yield* validated(hearthCreateInstanceInputSchema, {
+          alias: payload.alias,
           idempotencyKey: payload.idempotencyKey,
           ...(payload.limits ? { limits: payload.limits } : {}),
           name: payload.name,
@@ -1002,6 +1004,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
           createGameServerFor(who, input)
         )
         return {
+          ...(yield* aliasNotice(who.user, server.id)),
           id: server.id,
           name: server.name,
           relayId: payload.relayId,
@@ -1315,6 +1318,9 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
                     : { autoDeploy: payload.source.autoDeploy }),
                 }
         const input = yield* validated(createAppInputSchema, {
+          references: payload.references,
+          sharedVariables: payload.sharedVariables,
+          alias: payload.alias,
           brick,
           ...(database ? { database } : {}),
           deploy: payload.deploy,
@@ -1327,6 +1333,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         const who = yield* caller
         const created = yield* promiseEffect(() => createAppFor(who, input))
         return {
+          ...(yield* aliasNotice(who.user, created.id)),
           id: created.id,
           name: input.name,
           relayId: created.relayId,
@@ -1363,6 +1370,9 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
     .handle("createFromKilnFile", ({ payload }) =>
       Effect.gen(function* () {
         const input = yield* validated(createKilnFileAppInputSchema, {
+          references: payload.references,
+          variables: payload.sharedVariables,
+          alias: payload.alias,
           ...(payload.autoDeploy === undefined
             ? {}
             : { autoDeploy: payload.autoDeploy }),
@@ -1386,6 +1396,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
           createAppFromKilnFile(who, input)
         )
         return {
+          ...(yield* aliasNotice(who.user, created.id)),
           id: created.id,
           name: input.name,
           relayId: created.relayId,
@@ -1865,6 +1876,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
           payload.relayId
         )
         const input = yield* validated(createDatabaseInputSchema, {
+          alias: payload.alias,
           brick,
           ...(payload.databaseName === undefined
             ? {}
@@ -1882,6 +1894,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
           createDatabaseFor(who, input)
         )
         return {
+          ...(yield* aliasNotice(who.user, created.id)),
           id: created.id,
           name: created.name,
           relayId: created.relayId,

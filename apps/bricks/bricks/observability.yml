@@ -3,7 +3,7 @@ kind: group
 metadata:
   id: observability
   name: Observability
-  revision: 2
+  revision: 3
   summary: Grafana and PostgreSQL, an authenticated OTLP collector, private Loki and Tempo on object storage, and local Prometheus.
   author: Kiln
   icon: ../icons/observability.svg
@@ -25,6 +25,7 @@ group:
       kind: app
       brick: prometheus
     collector:
+      alias: otel-collector
       kind: app
       brick: otel-collector
       connect:

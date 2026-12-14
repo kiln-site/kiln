@@ -1,13 +1,22 @@
+import {
+  instanceAliasSchema,
+  sourceReference,
+  isContext,
+  referenceField,
+} from "./instance-alias.js"
 import { z } from "zod"
 
 // What an App's settings are, and their rules, are the App's own. Used only
 // inside functions: the index re-exports this module.
 import { appServiceNameSchema } from "./app-keys.js"
 import {
+  appEnvironmentAssignment,
+  appVariableReference,
+} from "./app-environment.js"
+import {
   brickConnectionTemplateNames,
   brickIdSchema,
   brickInputValuesSchema,
-  brickNamePattern,
   brickTemplateProblem,
   type BrickInputValue,
 } from "./brick-recipe.js"
@@ -80,16 +89,12 @@ const variableNameSchema = z
   )
 
 // What the file knows a database by, as a group its members.
-const databaseKeySchema = z
-  .string()
-  .regex(
-    brickNamePattern,
-    "Name a database in lowercase letters, digits and dashes"
-  )
+const databaseKeySchema = instanceAliasSchema
 
 // A database it makes: one of Kiln's database Bricks, by its ID, with that
 // Brick's answers, and the names inside it, each used when it is made.
 const databaseSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
   brick: brickIdSchema,
   databaseName: z.string().min(1).max(64).optional(),
   inputs: brickInputValuesSchema.optional(),
@@ -117,12 +122,20 @@ const mountSchema = z
   .strictObject({
     content: z.string().optional(),
     file: repositoryPathSchema.optional(),
+    template: z.boolean().optional(),
     host: z.string().optional(),
     path: z.string(),
     readOnly: z.boolean().optional(),
     service: z.string().optional(),
     volume: volumeNameSchema.optional(),
   })
+  .refine(
+    (mount) =>
+      !mount.template ||
+      mount.file !== undefined ||
+      mount.content !== undefined,
+    { message: "Only a file or content mount can be a template" }
+  )
   .refine(
     (mount) =>
       [mount.content, mount.file, mount.host, mount.volume].filter(
@@ -133,6 +146,7 @@ const mountSchema = z
 
 // Read whole and strict: a key Kiln doesn't know is a slip, said back.
 const fileSchema = z.strictObject({
+  alias: instanceAliasSchema.optional(),
   $schema: z.string().optional(),
   format: z.literal(KILN_FILE_FORMAT, {
     error: `Say which format it is written in: ${KILN_FILE_FORMAT}`,
@@ -158,6 +172,7 @@ const fileSchema = z.strictObject({
       (variables) => Object.keys(variables).length <= KILN_FILE_MAX_VARIABLES,
       `Too many variables: a file sets ${KILN_FILE_MAX_VARIABLES} at most`
     )
+    .or(z.string())
     .optional(),
   healthcheck: z.unknown().optional(),
   limits: limitsSchema.optional(),
@@ -168,6 +183,7 @@ const fileSchema = z.strictObject({
 
 /** What a Kiln file mounts at a path of its App's container. */
 export type KilnMount = {
+  template?: boolean
   path: string
   readOnly: boolean
   /** The Compose service it is mounted in, or null for every one. */
@@ -211,6 +227,7 @@ const routeBesideSchema = z.object({
  * login take inside it. Each is used when the database is made.
  */
 export interface KilnDatabase {
+  alias?: string
   /** The database Brick it is made from, by its ID in Kiln's catalog. */
   brick: string
   databaseName?: string
@@ -220,6 +237,7 @@ export interface KilnDatabase {
 
 /** A Kiln file, read: the settings it sets, each as its App keeps them. */
 export interface KilnFile {
+  alias?: string
   /** What it builds, and from where in its repository. */
   build: { path: string; type: "compose" | "dockerfile" }
   /** Its start command, when it sets one. */
@@ -362,11 +380,40 @@ export function readKilnFile(
     return problemOf(healthcheck.error, ["healthcheck"])
   }
   const environment: Record<string, string> = {}
-  for (const [name, value] of Object.entries(read.data.environment ?? {})) {
+  const raw = read.data.environment
+  const entries: Array<[string, string | number | boolean]> = []
+  if (typeof raw === "string") {
+    const seen = new Set<string>()
+    for (const [index, line] of raw.split("\n").entries()) {
+      if (!line.trim() || line.trim().startsWith("#")) continue
+      const entry = appEnvironmentAssignment(line)
+      if (
+        !entry ||
+        !variableNameSchema.safeParse(entry.name).success ||
+        entry.name === "__proto__"
+      )
+        return {
+          problem: "environment line " + (index + 1) + ": Expected NAME=value",
+        }
+      if (seen.has(entry.name))
+        return {
+          problem: "environment: The file sets " + entry.name + " twice",
+        }
+      seen.add(entry.name)
+      entries.push([entry.name, entry.value])
+    }
+  } else entries.push(...Object.entries(raw ?? {}))
+  for (const [name, value] of entries) {
     const line = String(value)
     if (/[\r\n]/u.test(line)) {
       return { problem: `environment.${name}: A variable is one line` }
     }
+    if (
+      /^\{\{\s*[\w-]+\./u.test(line) &&
+      !appVariableReference(line) &&
+      !sourceReference(line)
+    )
+      return { problem: "environment." + name + ": Invalid variable reference" }
     environment[name] = line
   }
   // Its databases, and what its App gets for reaching each.
@@ -380,6 +427,7 @@ export function readKilnFile(
   for (const [key, database] of declared) {
     databases[key] = {
       brick: database.brick,
+      ...(database.alias && { alias: database.alias }),
       ...(database.databaseName === undefined
         ? {}
         : { databaseName: database.databaseName }),
@@ -413,6 +461,31 @@ export function readKilnFile(
     }
     connect[key] = { ...variables }
   }
+  // A database placeholder is the same grant as a whole-field connect
+  // entry. It can only refer to a database declared by this file.
+  for (const [name, value] of Object.entries(environment)) {
+    const ref = sourceReference(value)
+    if (!ref || isContext(ref.key) || !Object.hasOwn(databases, ref.key))
+      continue
+    const field = brickConnectionTemplateNames.find(
+      (f) => referenceField(f) === ref.field
+    )
+    if (!field)
+      return {
+        problem:
+          "environment." +
+          name +
+          ": Unknown database or field " +
+          ref.key +
+          "." +
+          ref.field,
+      }
+    const fields = Object.hasOwn(connect, ref.key)
+      ? connect[ref.key]!
+      : (connect[ref.key] = {})
+    fields[name] = "{{ " + field + " }}"
+    delete environment[name]
+  }
   if (given.size > KILN_FILE_MAX_VARIABLES) {
     return {
       problem: `Too many variables: a file sets ${KILN_FILE_MAX_VARIABLES} at most`,
@@ -443,6 +516,7 @@ export function readKilnFile(
   const mounts: Array<KilnMount> = (read.data.mounts ?? []).map((mount) => {
     const where = {
       path: mount.path,
+      ...(mount.template ? { template: true } : {}),
       readOnly:
         mount.readOnly ??
         (mount.file !== undefined || mount.content !== undefined),
@@ -584,6 +658,7 @@ export function readKilnFile(
   }
   return {
     file: {
+      ...(read.data.alias && { alias: read.data.alias }),
       build,
       ...(read.data.command === undefined ? {} : { command: command.data }),
       connect,

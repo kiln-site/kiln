@@ -61,6 +61,10 @@ export const create = Command.make(
     brick: Argument.optional(brickArgument()),
     brickFlag: brickOption,
     name: instanceName,
+    alias: Flag.String("alias").pipe(
+      Flag.withDescription("Instance alias used by variable references"),
+      Flag.optional
+    ),
     ...limitFlags,
     ...variableFlags,
     start: startFlag,
@@ -89,6 +93,7 @@ export const create = Command.make(
             relayId: input.relayId,
             brick,
             name: input.name,
+            ...(Option.isSome(input.alias) ? { alias: input.alias.value } : {}),
             ...(Object.keys(variables).length > 0 ? { variables } : {}),
             ...(Object.keys(limits).length > 0 ? { limits } : {}),
             start: input.start,
@@ -98,8 +103,12 @@ export const create = Command.make(
           },
         })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
-      return answer(created, (server) =>
-        line(`Created ${server.name} (${server.id}).`)
+      return answer(
+        created,
+        (server) => line(`Created ${server.name} (${server.id}).`),
+        undefined,
+        (server) =>
+          server.aliasWarning ? line("Warning: " + server.aliasWarning) : ""
       )
     })
   )

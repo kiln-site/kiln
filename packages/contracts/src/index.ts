@@ -94,6 +94,7 @@ export * from "./relay-capacity.js"
 export * from "./database-login.js"
 export * from "./app-bricks.js"
 export * from "./app-environment.js"
+export * from "./instance-alias.js"
 export * from "./database-bricks.js"
 export * from "./tunnel-bricks.js"
 export * from "./group-bricks.js"
@@ -1137,6 +1138,7 @@ export const appMountSourceSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     content: z.string().max(APP_MOUNT_FILE_MAX_LENGTH),
+    template: z.boolean().optional(),
     type: z.literal("file"),
   }),
 ])

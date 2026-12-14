@@ -1,3 +1,5 @@
+import { instanceAliasSchema } from "@workspace/contracts"
+import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -189,12 +191,14 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
   const { compatible: relayCompatible, connected: relayConnected } =
     useBrickRelayReady(relays, relayId, brick)
 
+  const [alias, setAlias] = React.useState("")
   const submittingRef = React.useRef(false)
   const idempotencyKeyFor = useIdempotencyKey()
 
   async function provision(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (
+      (alias && !instanceAliasSchema.safeParse(alias).success) ||
       !relayConnected ||
       !relayId ||
       !relayCompatible ||
@@ -226,6 +230,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
     const variables = {}
     const provisioningInput = {
       diskLimitBytes: DEFAULT_INSTANCE_DISK_LIMIT_BYTES,
+      ...(alias && { alias }),
       name: name || selectionName || "New server",
       recipe,
       relayId,
@@ -265,6 +270,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
   }
 
   const canProvision =
+    (!alias || instanceAliasSchema.safeParse(alias).success) &&
     relayConnected &&
     Boolean(relayId) &&
     relayCompatible &&
@@ -288,6 +294,12 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
           required
         />
       </label>
+      <AliasInput
+        value={alias}
+        onChange={setAlias}
+        disabled={pending}
+        name={brick?.alias || selectionName || "server"}
+      />
       <BrickRelayField
         brick={brick}
         disabled={pending}

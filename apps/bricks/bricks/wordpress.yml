@@ -3,7 +3,7 @@ kind: group
 metadata:
   id: wordpress
   name: WordPress
-  revision: 2
+  revision: 3
   summary: A website and blog, with a MySQL database of its own.
   author: Kiln
   icon: ../icons/wordpress.svg
@@ -22,6 +22,7 @@ group:
     database:
       brick: mysql
     web:
+      alias: wordpress
       kind: app
       deploy:
         type: image
@@ -40,9 +41,10 @@ group:
             http://127.0.0.1/wp-login.php) && [ "$code" -ge 200 ] && [
             "$code" -lt 500 ]
         volumes: [/var/www/html]
+        env:
+          WORDPRESS_DB_NAME: "{{ database.database }}"
+          WORDPRESS_DB_USER: "{{ database.username }}"
+          WORDPRESS_DB_PASSWORD: "{{ database.password }}"
       connect:
         database:
           WORDPRESS_DB_HOST: "{{ host }}:{{ port }}"
-          WORDPRESS_DB_NAME: "{{ name }}"
-          WORDPRESS_DB_USER: "{{ username }}"
-          WORDPRESS_DB_PASSWORD: "{{ password }}"

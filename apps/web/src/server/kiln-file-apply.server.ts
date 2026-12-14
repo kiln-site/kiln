@@ -1,3 +1,6 @@
+import { appValueLinks, planLinks } from "@/effect/value-links"
+import { appEnvironmentVariables, referenceField } from "@workspace/contracts"
+import { requestedFields, connectionLinks } from "@/lib/shared-values"
 import {
   databaseVersionChangeProblem,
   type KilnFile,
@@ -35,7 +38,10 @@ import { exclusive } from "@/operations/lanes"
 import { runOperationPromise } from "@/operations/operation"
 import { authorizedAppFor, publishAppChange } from "@/server/app-access"
 import { makeKilnVolumes } from "@/server/app-brick-volumes.server"
-import { requireKilnSettings } from "@/server/kiln-file-install.server"
+import {
+  requireKilnSettings,
+  requiredVariables,
+} from "@/server/kiln-file-install.server"
 import {
   disconnectKilnFileDatabasesEffect,
   prepareKilnFileDatabasesEffect,
@@ -47,6 +53,7 @@ import {
   kilnBoundDatabaseEffect,
   kilnConnectedEnvironmentEffect,
   kilnConnectedNames,
+  databaseFields,
   kilnDatabaseBricksEffect,
   requireKilnDatabaseAccess,
 } from "@/server/kiln-file-databases.server"
@@ -108,6 +115,13 @@ const applyKilnFile = resourceOperation({
       "kilnFile.databases.followed",
       followedDatabasesEffect(follows, input)
     )
+    const grants = await runAppEffect(
+      "kilnFile.grants",
+      appValueLinks(app.appId)
+    )
+    // Check the grants that will still exist after replacing the recipe.
+    // Direct database connections are checked separately below.
+    const previous = appEnvironmentVariables(app.config.environment)
     let connected: Record<string, string> = kilnConnectedNames(input.file)
     const configured = (held: AppKilnFile, config: typeof app.config) =>
       kilnConfiguration({
@@ -119,6 +133,71 @@ const applyKilnFile = resourceOperation({
         held,
       })
     let planned = configured(follows, app.config)
+    const installedLinks = connectionLinks(input.file.connect, databases.bound)
+    const plan = planLinks(
+      grants,
+      previous,
+      appEnvironmentVariables(planned.config.environment),
+      installedLinks,
+      follows.environment
+    )
+    if (plan.problem !== undefined)
+      throw new KilnFileError({ message: path + ": " + plan.problem })
+    const retained = [...plan.keep.values()]
+    for (const name of requiredVariables(input.file)) {
+      if (!plan.keep.has(name))
+        throw new KilnFileError({
+          message:
+            path +
+            ": Choose a source for " +
+            name +
+            " in Environment before deploying.",
+        })
+    }
+    for (const request of requestedFields(
+      Object.entries(input.file.environment)
+    )) {
+      if (
+        !retained.some(
+          (link) =>
+            link.reference_alias === request.alias &&
+            referenceField(link.field) === request.field
+        )
+      )
+        throw new KilnFileError({
+          message:
+            path +
+            ": Choose a source for " +
+            request.alias +
+            "." +
+            request.field +
+            " in Environment before deploying.",
+        })
+    }
+    const fields = databaseFields(input.file.connect, databases.bound)
+    const existing = new Set([
+      ...Object.values(follows.databases),
+      ...Object.values(follows.disconnect),
+    ])
+    for (const [id, names] of Object.entries(fields)) {
+      if (!existing.has(id)) continue
+      for (const field of names) {
+        if (
+          follows.databaseFields?.[id]?.includes(field) ||
+          grants.some((link) => link.source_id === id && link.field === field)
+        )
+          continue
+        throw new KilnFileError({
+          message:
+            path +
+            ": Grant " +
+            referenceField(field) +
+            " from database " +
+            id +
+            " in Environment before deploying.",
+        })
+      }
+    }
     // Before anything is made or saved: a configuration that couldn't be
     // read back is never saved, and the App stays as it was.
     const unsavable = kilnConfigurationProblem(planned)
@@ -259,8 +338,18 @@ const applyKilnFile = resourceOperation({
             ? Effect.succeed({
                 brick,
                 config: next.config,
+                installedLinks,
                 kilnFile: {
                   ...next.held,
+                  databaseFields: {
+                    ...Object.fromEntries(
+                      Object.values(databases.disconnect).map((id) => [
+                        id,
+                        follows.databaseFields?.[id] ?? [],
+                      ])
+                    ),
+                    ...fields,
+                  },
                   commit: input.commit,
                   databases: databases.bound,
                   disconnect: databases.disconnect,

@@ -12,7 +12,13 @@ import { Argument, Command, Flag } from "effect/cli"
 
 import { asking, Hearth, longRequest, RequestTimeout } from "../api.js"
 import { usageError } from "../errors.js"
-import { kilnDatabaseFlag, readText, variableFlag } from "../inputs.js"
+import {
+  bindFlag,
+  sharedVariableFlag,
+  kilnDatabaseFlag,
+  readText,
+  variableFlag,
+} from "../inputs.js"
 import { answer, line, lines } from "../output.js"
 import { brickArgument, brickFlag, instanceName, relayId } from "../params.js"
 
@@ -79,7 +85,13 @@ const created = (
     // Made either way: what didn't happen after is a warning.
     (made) =>
       lines(
-        [made.sourceError, made.routeError, made.groupError, made.deployError]
+        [
+          made.aliasWarning ?? null,
+          made.sourceError,
+          made.routeError,
+          made.groupError,
+          made.deployError,
+        ]
           .filter((error) => error !== null)
           .map((error) => `Warning: ${error}`)
       )
@@ -94,6 +106,12 @@ export const createApp = Command.make(
       "A Brick's ID, as `kiln bricks list` shows it, or its HTTPS address; left out with --kiln-file"
     ).pipe(Argument.optional),
     name: instanceName,
+    alias: Flag.String("alias").pipe(
+      Flag.withDescription("Instance alias used by variable references"),
+      Flag.optional
+    ),
+    bind: bindFlag,
+    sharedVariable: sharedVariableFlag,
     variable: variableFlag,
     repo: Flag.String("repo").pipe(
       Flag.withDescription(
@@ -229,6 +247,13 @@ export const createApp = Command.make(
               payload: {
                 relayId: input.relayId,
                 name: input.name,
+                ...(input.bind.length ? { references: input.bind } : {}),
+                ...(input.sharedVariable.length
+                  ? { sharedVariables: input.sharedVariable }
+                  : {}),
+                ...(Option.isSome(input.alias)
+                  ? { alias: input.alias.value }
+                  : {}),
                 repository: input.repo.value,
                 mode: input.kilnFile.value,
                 ...(input.noDeploy ? { deploy: false } : {}),
@@ -304,6 +329,13 @@ export const createApp = Command.make(
               relayId: input.relayId,
               brick: input.brick.value,
               name: input.name,
+              ...(input.bind.length ? { references: input.bind } : {}),
+              ...(input.sharedVariable.length
+                ? { sharedVariables: input.sharedVariable }
+                : {}),
+              ...(Option.isSome(input.alias)
+                ? { alias: input.alias.value }
+                : {}),
               ...(input.noDeploy ? { deploy: false } : {}),
               ...(Object.keys(input.variable).length > 0
                 ? { variables: input.variable }
@@ -368,6 +400,10 @@ export const createDatabase = Command.make(
       "One of Kiln's database Bricks, by its ID as `kiln bricks list --kind database` shows it"
     ),
     name: instanceName,
+    alias: Flag.String("alias").pipe(
+      Flag.withDescription("Instance alias used by variable references"),
+      Flag.optional
+    ),
     variable: variableFlag,
     databaseName: textFlag(
       "database-name",
@@ -384,6 +420,7 @@ export const createDatabase = Command.make(
             relayId: input.relayId,
             brick: input.brick,
             name: input.name,
+            ...(Option.isSome(input.alias) ? { alias: input.alias.value } : {}),
             ...(Object.keys(input.variable).length > 0
               ? { variables: input.variable }
               : {}),
@@ -400,8 +437,12 @@ export const createDatabase = Command.make(
           },
         })
         .pipe(Effect.provideService(RequestTimeout, longRequest))
-      return answer(created, (database) =>
-        line(`Created ${database.name} (${database.id}).`)
+      return answer(
+        created,
+        (database) => line(`Created ${database.name} (${database.id}).`),
+        undefined,
+        (database) =>
+          database.aliasWarning ? line("Warning: " + database.aliasWarning) : ""
       )
     })
   )

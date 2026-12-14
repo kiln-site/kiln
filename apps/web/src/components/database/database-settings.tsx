@@ -100,6 +100,7 @@ export function DatabaseProfile({
   )
   return (
     <InstanceProfile
+      alias="inline"
       brick={
         <InstanceProfileBrick
           icon={

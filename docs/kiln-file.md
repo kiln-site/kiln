@@ -64,7 +64,7 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 | `build`       | The source's build file              | `type`: `dockerfile` or `compose`; `path` |
 | `command`     | Start command                        | For a Dockerfile                          |
 | `healthcheck` | Health check                         | `{ command }`, for a Dockerfile           |
-| `environment` | Variables, a name to a value         | Other variables are its owner's           |
+| `environment` | A mapping or a block of `.env` text  | Other variables are its owner's           |
 | `ports`       | Published ports                      | For a Dockerfile                          |
 | `mounts`      | Volumes, files and paths on the node | See below                                 |
 | `limits`      | Memory and CPU                       | See below                                 |
@@ -80,6 +80,62 @@ A Kiln file never holds a secret. A secret is a variable its owner sets in
 Hearth, which the file leaves alone because it doesn't name it, or one
 Kiln fills in for it, as a database's password. A file sets 1,024
 variables at most, its `connect` ones among them.
+
+### Using the Developer view
+
+Copy the lines from **Environment → Developer** into a YAML block. Keep
+literal secrets out of the repository.
+
+```yaml
+format: kiln.file/v1
+alias: stats
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: mysql, alias: pinewood-mysql }
+environment: |
+  LOG_LEVEL=info
+  INSTANCE={{ self.id }}
+  PROXY={{ velocity.host }}
+  DB_HOST={{ main.host }}
+  DB_PASS={{ main.password }}
+  NETWORK_NAME={{ var.NETWORK_NAME }}
+```
+
+Here `main` is a key under `databases`. During setup, choose an existing
+database for that key or let Kiln create one. The App keeps that choice by
+instance ID. A database placeholder is equivalent to a whole field in
+`connect`. Use one form per variable. The new database is discoverable
+as `pinewood-mysql` while this file continues to use `main`. If omitted,
+the new database's alias defaults to its key. Choosing an existing database
+keeps its current alias. The App itself defaults to `stats` in this example.
+
+`velocity.host` asks for an existing instance. Choose it in Hearth during
+initialization or setup. Following the repository keeps that ID and checks
+the App owner's access at deploy time. A new field on an existing source
+needs approval before deployment, even when the alias has a single match.
+See [Shared variables](shared-variables.md) for the available fields.
+With `kiln apps create`, use `--bind PROXY=velocity.host@a1b2c3d4e5f6`
+and `--shared-variable NETWORK_NAME=<variable-id>` to supply these choices.
+Repeat the flags for additional fields.
+
+`var.NETWORK_NAME` requests an input you assign to the App. Choose its
+source in **Environment variables** during setup. A later commit can use
+an input already granted to that App. If it requests a new input, add it
+in **Environment → Variables** before deployment. A missing input stops
+deployment. A reference takes the entire value and is expanded once.
+The mapping form accepts the same placeholders in quoted strings.
+
+### Upgrading existing followed Apps
+
+Older installs may lack the approved database fields in Hearth. Changing
+the repository alone cannot grant them. Before deploying, back up the
+App record and check its `kiln_file` JSON. In `databaseFields`, map each
+existing database ID from `databases` to the fields the owner approved
+in the previous recipe. For example, a recipe that used only the host
+and password would have `"databaseFields":{"a1b2c3d4e5f6":["host","password"]}`.
+Use the connection field names (`name` for the database name and
+`connection` for the URL). Keep the other settings intact. Review any
+new fields separately. The next successful apply saves the current grants.
 
 ### Ports
 
@@ -106,6 +162,34 @@ mounted and nothing else. Another name is another volume.
 A file from the repository is UTF-8 text of at most 100 KB, as one typed
 into Hearth is. A Compose project's mounts name the `service` they are mounted in, or
 none for every service.
+
+### Rendering a configuration file
+
+Add `template: true` to a `file` or `content` mount to substitute the App's
+environment at deployment. For example, use the database connection from
+the example above and add a [shared variable](shared-variables.md) as
+`NETWORK_NAME` when adding the App.
+
+```yaml
+mounts:
+  - path: /etc/app/stats.conf
+    file: deploy/stats.conf
+    template: true
+```
+
+In `deploy/stats.conf` write the local environment names.
+
+```ini
+network={{ env.NETWORK_NAME }}
+host={{ env.DB_HOST }}
+port={{ env.DB_PORT }}
+```
+
+Hearth substitutes each reference once, literally, before sending the
+configuration to the Relay. Choose quoting suitable for the file format.
+An unset name or an oversized result stops the deployment. A plain mount
+keeps its contents unchanged. The repository keeps the template. Anyone
+who can read the mounted file can read the rendered values.
 
 ### Limits
 

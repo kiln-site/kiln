@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: tempo
 metadata:
   id: tempo
   name: Tempo
-  revision: 2
+  revision: 3
   summary: Search traces held in an S3-compatible bucket or prefix. The write-ahead log stays local.
   author: Kiln
   icon: ../icons/tempo.svg

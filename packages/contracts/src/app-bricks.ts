@@ -1,3 +1,5 @@
+import { appVariableReference } from "./app-environment.js"
+import { sourceReference } from "./instance-alias.js"
 import {
   brickAnswers,
   brickAnswersProblem,
@@ -413,8 +415,13 @@ export function appBrickDeploy(
 
   const environment: Record<string, string> = {}
   for (const [name, template] of Object.entries(deploy.env ?? {})) {
-    const value = filled(template)
-    if (value.includes("{{")) {
+    // Check the recipe itself. An answer cannot introduce a new reference.
+    const ref = sourceReference(template)
+    const deferred = ref
+      ? ref.key !== "brick" || ref.field === "version"
+      : appVariableReference(template)
+    const value = deferred ? template : filled(template)
+    if (!deferred && value.includes("{{")) {
       return { problem: `${name} needs an answer this Brick wasn't given` }
     }
     // An App's environment is kept a line to a variable.

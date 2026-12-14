@@ -1,3 +1,4 @@
+import { ProfileAlias } from "@/components/instance-alias"
 import * as React from "react"
 
 import { InfoCopyValue } from "@/components/info-page"
@@ -7,6 +8,7 @@ import { InfoCopyValue } from "@/components/info-page"
 // configures it, split where the facts below split. What its Brick deploys
 // follows, the facts that matter to it.
 export function InstanceProfile({
+  alias,
   brick,
   brickAction,
   children,
@@ -17,6 +19,7 @@ export function InstanceProfile({
   name,
   rename,
 }: {
+  alias?: "inline" | "configure"
   /** The Brick it runs, as one line. */
   brick: React.ReactNode
   /** What opens the Brick's settings, for whoever may change them. */
@@ -47,10 +50,10 @@ export function InstanceProfile({
                 </h3>
                 {rename}
               </div>
-              <div className="type-meta mt-1 flex min-w-0 items-center gap-1.5 text-muted-foreground">
+              <div className="type-meta mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground">
                 <span className="shrink-0">Kiln ID</span>
                 <InfoCopyValue
-                  className="text-muted-foreground"
+                  className="text-foreground"
                   label={idLabel}
                   value={id}
                 />
@@ -62,10 +65,10 @@ export function InstanceProfile({
               facts under it. */}
           <div className="flex min-w-0 items-center gap-4 border-t border-border/60 py-4 @lg:-ml-4 @lg:border-t-0 @lg:border-l @lg:pl-4">
             <div className="min-w-0 flex-1">
-              <p className="type-technical-label text-muted-foreground/80 light:text-muted-foreground/90">
-                Brick
-              </p>
               {brick}
+              {alias ? (
+                <ProfileAlias id={id} name={name} inline={alias === "inline"} />
+              ) : null}
             </div>
             {brickAction}
           </div>
@@ -87,7 +90,7 @@ export function InstanceProfileBrick({
   icon: React.ReactNode
 }) {
   return (
-    <p className="mt-1 flex h-5 min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground">
+    <p className="flex h-5 min-w-0 items-center gap-1.5 text-sm font-medium [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground">
       {icon}
       <span className="truncate">{children}</span>
     </p>

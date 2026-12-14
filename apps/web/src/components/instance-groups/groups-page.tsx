@@ -24,7 +24,6 @@ import { cn } from "@workspace/ui/lib/utils"
 import { CopyIdentifierMenuItem } from "@/components/copy-identifier-menu-item"
 import {
   DataTableEmptyState,
-  dataTableRowLinkClassName,
   dataTableRowMenuTriggerClassName,
 } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
@@ -35,7 +34,7 @@ import {
 import { IdentityName } from "@/components/identity-name"
 import { InfraSyncButton } from "@/components/infra-sync-button"
 import { RenameGroupDialog } from "@/components/instance-groups/group-dialogs"
-import { GroupIcon } from "@/components/instance-groups/group-icon"
+import { GroupName } from "@/components/instance-groups/group-name"
 import { NewGroupPopover } from "@/components/instance-groups/group-picker"
 import {
   GroupKindIcon,
@@ -116,7 +115,12 @@ export function GroupsPage({
             id: "name",
             header: "Group",
             sortFn: "text",
-            cell: ({ row }) => <GroupName group={row.original} />,
+            cell: ({ row }) => (
+              <GroupName
+                group={row.original}
+                fromBrick={!!row.original.brick}
+              />
+            ),
             meta: dataTableColumnMeta(
               { width: { base: "minmax(0,1fr)", md: "minmax(0,1.4fr)" } },
               { cellClassName: "px-0" }
@@ -240,36 +244,6 @@ const GroupsSyncButton = React.memo(function GroupsSyncButton() {
   )
   return <InfraSyncButton label="Refresh groups" sync={sync} />
 })
-
-function GroupName({ group }: { group: GroupRow }) {
-  return (
-    <Link
-      className={cn(
-        dataTableRowLinkClassName,
-        "group/group flex min-h-14 min-w-0 flex-1 items-center px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
-      )}
-      params={{ groupId: group.id }}
-      preload="intent"
-      to="/infra/groups/$groupId"
-    >
-      <IdentityName
-        className="min-w-0 flex-1"
-        icon={<GroupIcon groupId={group.id} />}
-        meta={group.id}
-        metaClassName="font-mono"
-        name={group.name}
-        nameAccessory={
-          group.brick ? (
-            <span className="hidden shrink-0 rounded-sm border border-border/70 px-1 text-[0.625rem] font-normal text-muted-foreground sm:inline">
-              From a Brick
-            </span>
-          ) : null
-        }
-        nameClassName="transition-colors group-hover/group:text-primary-ink"
-      />
-    </Link>
-  )
-}
 
 // A count per kind, as the targets columns show theirs, dimmed at zero.
 function GroupMembers({ group }: { group: GroupRow }) {

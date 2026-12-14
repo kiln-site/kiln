@@ -1,3 +1,4 @@
+import { connectionLinks, type InstalledLink } from "@/lib/shared-values"
 import {
   appBrickDeploy,
   appBrickProblem,
@@ -49,6 +50,7 @@ export interface NewestBrick {
 // its routes are: a revision that publishes other ports of its container
 // is refused (`samePorts`).
 interface Revised {
+  installedLinks?: ReadonlyArray<InstalledLink>
   /** Its start command, or none: its image's own. */
   command: string | undefined
   environment: Record<string, string>
@@ -190,11 +192,13 @@ async function revisedInGroup(
   // How each of the group's databases is reached now, read before the
   // group's answers are held.
   const connections: Record<string, GroupConnection> = {}
+  const databaseIds: Record<string, string> = {}
   const peerIds = new Map<string, string>()
   for (const instance of group.members) {
     if (instance.kind === "app" && instance.member)
       peerIds.set(instance.member, instance.instanceId)
     if (instance.kind === "database" && instance.member) {
+      databaseIds[instance.member] = instance.instanceId
       connections[instance.member] = await groupDatabaseConnection(
         relay.id,
         instance.instanceId
@@ -278,6 +282,7 @@ async function revisedInGroup(
             // resolved, a secret it made.
             keep: { answers, databases: kept.databases },
             made: {
+              installedLinks: connectionLinks(app.connect, databaseIds),
               command: app.command,
               environment,
               ready: app.ready,
@@ -376,6 +381,7 @@ export async function installAppBrickRevision(
         const { healthcheck: _checked, ...rest } = config
         return Effect.succeed({
           brick: revised.record,
+          installedLinks: revised.installedLinks ?? [],
           config: {
             ...rest,
             command: revised.command ?? "",

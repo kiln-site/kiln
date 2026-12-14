@@ -6,6 +6,10 @@ import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
+import { instanceAliases } from "@/effect/instance-aliases"
+import { runOperation } from "@/operations/operation"
+import { changeVariable } from "@/server/value-catalog.server"
+import { changeLink, deploymentValues } from "@/server/shared-values.server"
 import { saveAppGitHubSourceEffect } from "@/effect/app-deployments"
 import { instanceGroupOfEffect } from "@/effect/instance-groups"
 import { loadAppConfigEffect } from "@/effect/managed-apps"
@@ -37,6 +41,7 @@ const relay = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/relay-connection", () => ({
+  relayConnectionSnapshot: () => null,
   relayRpc: async (
     _relay: unknown,
     operation: string,
@@ -376,13 +381,17 @@ const seed = (permissions: ReadonlyArray<AccessPermission>) =>
     )
   })
 
-const create = (databases?: Record<string, string>) =>
+const create = (
+  databases?: Record<string, string>,
+  references?: Parameters<typeof createAppFromKilnFile>[1]["references"]
+) =>
   Effect.promise(() =>
     createAppFromKilnFile(
       { user: person("alice") },
       {
         connectionId,
         ...(databases ? { databases } : {}),
+        ...(references && { references }),
         idempotencyKey: randomUUID(),
         mode: "follow",
         name: "Shop",
@@ -405,17 +414,85 @@ const databases = selectRows<{
 describeMysql("Creating an App from a Kiln file with databases", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "renders only the explicitly selected variable when initializing from a repository",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "relay.configure"])
+          const user = person("alice")
+          kilnFile = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+mounts:
+  - path: /etc/stats.conf
+    template: true
+    content: "network={{ env.NETWORK }}"
+environment: |
+  NETWORK={{ var.NETWORK }}
+  PLUGIN_NETWORK={{ var.NETWORK }}
+`
+          const { id: sourceId } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              name: "NETWORK_NAME",
+              value: "pinewood",
+              scope: { kind: "relay", id: relayId },
+            },
+            { user }
+          )
+          const missing = yield* create()
+          assert.isNull(missing.created)
+          assert.include(missing.refused ?? "", "NETWORK")
+          assert.isEmpty(yield* apps)
+          const { id } = yield* Effect.promise(() =>
+            createAppFromKilnFile(
+              { user },
+              {
+                connectionId,
+                idempotencyKey: randomUUID(),
+                mode: "init",
+                name: "Stats",
+                relayId,
+                repository: "octo/site",
+                variables: [{ name: "NETWORK", sourceId }],
+              }
+            )
+          )
+          const saved = yield* loadAppConfigEffect(relayId, id)
+          assert.isNotNull(saved)
+          if (!saved) return
+          assert.notInclude(JSON.stringify(saved.config), "pinewood")
+          const sent = yield* deploymentValues(relayId, id, saved.config)
+          assert.deepStrictEqual(sent.mounts[0]?.source, {
+            type: "file",
+            content: "network=pinewood",
+          })
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("PLUGIN_NETWORK"),
+            "pinewood"
+          )
+          assert.isFalse(
+            appEnvironmentVariables(sent.environment).has("NETWORK_NAME")
+          )
+        })
+    )
+    it.effect(
       "makes the database its file names first, connects the App to it, and keeps them as a group",
       () =>
         Effect.gen(function* () {
           yield* seed(["app.create", "app.manage", "database.create"])
 
+          kilnFile =
+            mainOnly.split("connect:")[0] +
+            "alias: backend\nenvironment: |\n  DB_HOST={{ main.host }}\n  DB_PASS={{ main.password }}\n"
           const { created, refused } = yield* create()
           assert.isNull(refused)
           const appId = created?.id ?? ""
 
           const [database] = yield* databases
           const databaseId = database?.database_id ?? ""
+          const aliases = yield* instanceAliases()
+          assert.equal(aliases.get(appId), "backend")
+          assert.equal(aliases.get(databaseId), "main")
           // Named as its App is, since it is the only one made.
           assert.strictEqual(database?.name, "Shop")
           assert.deepStrictEqual(relay.jobs, [
@@ -493,6 +570,13 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
             ),
             "bobs-password"
           )
+          assert.isNotNull(app)
+          if (!app) return
+          const send = deploymentValues(relayId, appId, app.config)
+          assert.equal(
+            appEnvironmentVariables((yield* send).environment).get("DB_PASS"),
+            "bobs-password"
+          )
           // Nothing was made with it, so nothing is grouped with it.
           assert.isNull(yield* instanceGroupOfEffect(appId))
 
@@ -501,6 +585,7 @@ describeMysql("Creating an App from a Kiln file with databases", () => {
           yield* saveSource(appId)
           const sql = yield* SqlClient.SqlClient
           yield* sql`DELETE FROM ${sql(databaseTableName("access_selection"))} WHERE selection_key = ${"database.credentials.read"}`
+          assert.isTrue(yield* Effect.isFailure(send))
           assert.include(yield* deployed(appId, "a"), "logins")
         })
     )
@@ -586,6 +671,172 @@ const deployed = (appId: string, commit: string) =>
 
 describeMysql("Deploying a commit of a followed Kiln file", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps an App variable when its recipe drops the line and rejects overwrites before provisioning",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+          const header = mainOnly.split("databases:")[0]!
+          kilnFile = header
+          const { created } = yield* create()
+          const appId = created!.id
+          yield* saveSource(appId)
+          yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "app", id: appId },
+              name: "NETWORK",
+              value: "pinewood",
+            },
+            { user: person("alice") }
+          )
+          kilnFile = header + "environment: |\n  NETWORK={{ var.NETWORK }}\n"
+          assert.isNull(yield* deployed(appId, "a"))
+          kilnFile = mainOnly + "environment: |\n  NETWORK=oakcraft\n"
+          assert.include(yield* deployed(appId, "b"), "NETWORK")
+          assert.isEmpty(yield* databases)
+          kilnFile = header
+          assert.isNull(yield* deployed(appId, "c"))
+          const app = yield* loadAppConfigEffect(relayId, appId)
+          const sent = yield* deploymentValues(relayId, appId, app!.config)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("NETWORK"),
+            "pinewood"
+          )
+        })
+    )
+    it.effect(
+      "checks a manually granted instance field before a followed recipe creates a database",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.read",
+            "database.credentials.read",
+            "database.create",
+          ])
+          kilnFile = mainOnly.split("databases:")[0]!
+          const { created } = yield* create()
+          const appId = created!.id
+          yield* saveSource(appId)
+          const id = "bbbbbbbbbbbb"
+          yield* seedDatabase(id, "mysql")
+          yield* runOperation(
+            changeLink,
+            {
+              relayId,
+              appId,
+              name: "DB_URL",
+              alias: "oak",
+              source: { id, field: "connection" },
+            },
+            { user: person("alice") }
+          )
+          kilnFile = mainOnly + "environment: |\n  DB_URL=literal\n"
+          assert.include(yield* deployed(appId, "a"), "DB_URL")
+          assert.deepEqual(
+            (yield* databases).map((row) => row.database_id),
+            [id]
+          )
+        })
+    )
+    it.effect(
+      "releases approved instance fields when a followed recipe replaces or removes their lines",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.read",
+            "database.credentials.read",
+          ])
+          const sourceId = "bbbbbbbbbbbb"
+          yield* seedDatabase(sourceId, "mysql")
+          const header = mainOnly.split("databases:")[0] + "environment: |\n"
+          kilnFile =
+            header + "  PASS={{ oak.password }}\n  LOGIN={{ oak.username }}\n"
+          const { created, refused } = yield* create(undefined, [
+            { name: "PASS", alias: "oak", field: "password", sourceId },
+            { name: "LOGIN", alias: "oak", field: "username", sourceId },
+          ])
+          assert.isNull(refused)
+          const appId = created!.id
+          yield* saveSource(appId)
+          const env = Effect.gen(function* () {
+            const saved = yield* loadAppConfigEffect(relayId, appId)
+            const sent = yield* deploymentValues(relayId, appId, saved!.config)
+            return appEnvironmentVariables(sent.environment)
+          })
+          assert.isNull(yield* deployed(appId, "a"))
+          assert.equal((yield* env).get("PASS"), "bobs-password")
+          kilnFile = header + "  PASS=local\n  OTHER={{ oak.username }}\n"
+          assert.include(yield* deployed(appId, "b"), "Environment")
+          kilnFile = header + "  PASS=local\n"
+          assert.isNull(yield* deployed(appId, "c"))
+          const after = yield* env
+          assert.equal(after.get("PASS"), "local")
+          assert.isFalse(after.has("LOGIN"))
+          kilnFile = header + "  PASS={{ oak.password }}\n"
+          assert.include(yield* deployed(appId, "d"), "Environment")
+        })
+    )
+    it.effect(
+      "blocks a commit adding a credential to an existing database or picking another instance",
+      () =>
+        Effect.gen(function* () {
+          yield* seed([
+            "app.create",
+            "app.manage",
+            "database.create",
+            "database.read",
+            "database.credentials.read",
+          ])
+          kilnFile =
+            mainOnly.split("connect:")[0] +
+            "environment: |\n  HOST={{ main.host }}\n"
+          const { created } = yield* create()
+          const appId = created?.id ?? ""
+          yield* saveSource(appId)
+          const approved = kilnFile
+          for (const line of [
+            "  PASS={{ main.password }}",
+            "  PASS={{ oakcraft.password }}",
+            "  PASS={{ var.NEW_INPUT }}",
+            'connect:\n  main:\n    PASS: "secret={{ password }}"',
+          ]) {
+            kilnFile = approved + line + "\n"
+            assert.include(yield* deployed(appId, "a"), "Environment")
+            const saved = yield* loadAppConfigEffect(relayId, appId)
+            assert.isFalse(
+              appEnvironmentVariables(saved?.config.environment ?? "").has(
+                "PASS"
+              )
+            )
+          }
+          const [db] = yield* databases
+          yield* runOperation(
+            changeLink,
+            {
+              relayId,
+              appId,
+              name: "PASS",
+              alias: "main",
+              source: { id: db!.database_id, field: "password" },
+            },
+            { user: person("alice") }
+          )
+          kilnFile = approved + "  PASS={{ main.password }}\n"
+          assert.isNull(yield* deployed(appId, "b"))
+          const saved = yield* loadAppConfigEffect(relayId, appId)
+          const sent = yield* deploymentValues(relayId, appId, saved!.config)
+          assert.isAbove(
+            appEnvironmentVariables(sent.environment).get("PASS")?.length ?? 0,
+            20
+          )
+        })
+    )
     it.effect(
       "makes and connects a database a commit adds, and disconnects and keeps one it drops",
       () =>

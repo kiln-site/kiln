@@ -1,0 +1,785 @@
+import { changeAppConfig } from "@/server/app-access"
+import {
+  createInstanceGroupEffect,
+  addInstanceGroupMemberEffect,
+  removeInstanceGroupMemberEffect,
+  loadInstanceGroupEffect,
+} from "@/effect/instance-groups"
+import { deletePersistedRelay } from "@/lib/relay-registry"
+import { appValueLinks, requireEmptyVariableScope } from "@/effect/value-links"
+import { assert, layer } from "@effect/vitest"
+import { appEnvironmentVariables, defaultAppConfig } from "@workspace/contracts"
+import { Effect } from "effect"
+import { afterAll, vi } from "vite-plus/test"
+import {
+  createAppRecordEffect,
+  loadAppConfigEffect,
+  deleteAppRecordEffect,
+} from "@/effect/managed-apps"
+import {
+  createManagedDatabaseRecordEffect,
+  rotateManagedDatabaseCredentialEffect,
+} from "@/effect/managed-databases"
+import { disposeAppRuntime } from "@/effect/runtime"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import { aliasCandidates, type ValueSource } from "@/lib/shared-values"
+import { it as test } from "vite-plus/test"
+import { runOperation } from "@/operations/operation"
+import {
+  changeLink,
+  deploymentValues,
+  valueLibrary,
+} from "@/server/shared-values.server"
+import {
+  changeAlias,
+  readAlias,
+  visibleAliases,
+  changeVariable,
+  revealValue,
+} from "@/server/value-catalog.server"
+import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
+import {
+  insertGrant,
+  insertRows,
+  insertUser,
+  insertRelay,
+  selectRows,
+} from "@/test/seed"
+
+vi.stubEnv("BETTER_AUTH_SECRETS", `1:${"x".repeat(32)}`)
+afterAll(() => disposeAppRuntime())
+const alice: AuthenticatedUser = {
+  id: "alice",
+  name: "Alice",
+  email: "alice@example.test",
+  emailVerified: true,
+  emailVerifiedAt: "2026-01-01T00:00:00.000Z",
+  status: "enabled",
+  role: "admin",
+  isDevelopmentBypass: false,
+  twoFactorEnabled: false,
+}
+const bob: AuthenticatedUser = { ...alice, id: "bob", role: "user" }
+const relayId = "123456789abc",
+  appId = "456789123abc"
+const seed = Effect.gen(function* () {
+  yield* resetDatabase
+  yield* insertRelay(relayId, { enabled: 1 })
+  yield* insertUser("alice", { role: "admin", emailVerifiedAt: new Date(0) })
+  yield* insertUser("bob", { emailVerifiedAt: new Date(0) })
+  yield* createAppRecordEffect({
+    appId,
+    relayId,
+    name: "Stats",
+    createdBy: alice.id,
+  })
+})
+
+describeMysql("Shared values", () => {
+  layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps scoped variables accessible when the last member leaves and blocks Relay retirement before it begins",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const id = "aaaaaaaaaaaa"
+          yield* createInstanceGroupEffect({
+            id,
+            name: "Pinewood",
+            createdBy: alice.id,
+          })
+          yield* addInstanceGroupMemberEffect(id, {
+            instanceId: appId,
+            kind: "app",
+            relayId,
+          })
+          const variable = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "group", id },
+              name: "GROUP_KEY",
+              value: "secret",
+            },
+            { user: alice }
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(requireEmptyVariableScope("group", id))
+          )
+          yield* removeInstanceGroupMemberEffect(appId)
+          assert.equal(
+            yield* runOperation(
+              revealValue,
+              { id: variable.id, field: "value" },
+              { user: alice }
+            ),
+            "secret"
+          )
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id: variable.id },
+            { user: alice }
+          )
+          assert.isNull(yield* loadInstanceGroupEffect(id))
+          yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "RELAY_KEY",
+              value: "secret",
+            },
+            { user: alice }
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              Effect.tryPromise(() => deletePersistedRelay(relayId))
+            )
+          )
+          assert.equal(
+            (yield* selectRows<{ enabled: number }>("relay"))[0]?.enabled,
+            1
+          )
+        })
+    )
+    it.effect(
+      "refuses both ways of granting a source the App owner cannot use",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const other = "bbbbbbbbbbbb"
+          yield* createAppRecordEffect({
+            appId: other,
+            relayId,
+            createdBy: bob.id,
+            name: "Bob's App",
+          })
+          const accessId = crypto.randomUUID()
+          yield* insertGrant({
+            id: accessId,
+            userId: bob.id,
+            resourceType: "relay",
+            resourceId: relayId,
+            relayId,
+          })
+          yield* insertRows("access_selection", {
+            access_id: accessId,
+            selection_kind: "permission",
+            selection_key: "app.manage",
+          })
+          assert.isTrue(
+            (yield* valueLibrary(bob)).scopes.some(
+              (s) => s.kind === "app" && s.id === other
+            )
+          )
+          const saved = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "NETWORK",
+              value: "secret",
+            },
+            { user: alice }
+          )
+          const grant = {
+            name: "NETWORK",
+            source: { id: saved.id, field: "value" as const },
+          }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { appId: other, relayId, ...grant },
+                { user: alice }
+              )
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAppConfig,
+                {
+                  appId: other,
+                  relayId,
+                  config: { environment: "NETWORK={{ var.NETWORK }}" },
+                  environmentEdits: { release: [], approve: [grant] },
+                },
+                { user: alice }
+              )
+            )
+          )
+          assert.isEmpty(yield* appValueLinks(other))
+        })
+    )
+    it.effect(
+      "saves an edited environment and its grants together and refuses stale or unauthorized replacements",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const saved = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "NETWORK",
+              value: "pinewood",
+            },
+            { user: alice }
+          )
+          const secret = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "personal", id: alice.id },
+              name: "PRIVATE",
+              value: "private",
+            },
+            { user: alice }
+          )
+          const grant = (id: string) => ({
+            name: "NETWORK",
+            source: { id, field: "value" as const },
+          })
+          const save = (
+            environment: string,
+            release: { name: string; sourceId: string; revision: number }[],
+            approve: ReturnType<typeof grant>[] = []
+          ) =>
+            runOperation(
+              changeAppConfig,
+              {
+                appId,
+                relayId,
+                config: { environment },
+                environmentEdits: { release, approve },
+              },
+              { user: alice }
+            )
+          const text = "NETWORK={{ var.NETWORK }}"
+          yield* save(text, [], [grant(saved.id)])
+          const [link] = yield* appValueLinks(appId)
+          const previous = {
+            name: "NETWORK",
+            sourceId: saved.id,
+            revision: Number(link!.updated_at),
+          }
+          const rendered = Effect.gen(function* () {
+            const app = yield* loadAppConfigEffect(relayId, appId)
+            const config = yield* deploymentValues(relayId, appId, app!.config)
+            return appEnvironmentVariables(config.environment).get("NETWORK")
+          })
+          assert.equal(yield* rendered, "pinewood")
+          assert.isTrue(
+            yield* Effect.isFailure(
+              save("NETWORK=broken", [
+                { ...previous, revision: previous.revision - 1 },
+              ])
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(save(text, [previous], [grant(secret.id)]))
+          )
+          assert.equal(yield* rendered, "pinewood")
+          yield* save("NETWORK=local", [previous])
+          assert.equal(yield* rendered, "local")
+          assert.isEmpty(yield* appValueLinks(appId))
+        })
+    )
+    it.effect(
+      "pins a field through alias collisions, renames and deletion, without granting other fields",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const first = "666666666666",
+            second = "777777777777"
+          for (const id of [first, second]) {
+            yield* createAppRecordEffect({
+              appId: id,
+              relayId,
+              createdBy: alice.id,
+              name: "Proxy " + id,
+            })
+            yield* runOperation(
+              changeAlias,
+              { id, alias: "velocity" },
+              { user: alice }
+            )
+          }
+          assert.isTrue(yield* Effect.isFailure(readAlias(bob, first)))
+          assert.isEmpty(yield* visibleAliases(bob))
+          assert.lengthOf(
+            (yield* visibleAliases(alice)).filter(
+              (s) => s.alias === "velocity"
+            ),
+            2
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAlias,
+                { id: first, alias: "hijacked" },
+                { user: bob }
+              )
+            )
+          )
+          assert.equal((yield* readAlias(alice, first)).alias, "velocity")
+          const deploy = (field: string) =>
+            deploymentValues(relayId, appId, {
+              ...defaultAppConfig,
+              environment:
+                "COPY={{ velocity." +
+                field +
+                " }}\nME={{ self.id }}\nOWNER={{ account.id }}\nNODE={{ relay.id }}",
+            })
+          assert.isTrue(yield* Effect.isFailure(deploy("id")))
+          const grant = (id: string, name: string) =>
+            runOperation(
+              changeLink,
+              { appId, relayId, name, source: { id, field: "id" } },
+              { user: alice }
+            )
+          yield* grant(first, "PROXY")
+          yield* grant(first, "ALSO_PROXY")
+          assert.isTrue(yield* Effect.isFailure(grant(second, "OTHER")))
+          assert.isTrue(yield* Effect.isFailure(deploy("name")))
+          yield* runOperation(
+            changeAlias,
+            { id: first, alias: "new-name" },
+            { user: alice }
+          )
+          const env = appEnvironmentVariables((yield* deploy("id")).environment)
+          assert.equal(env.get("COPY"), first)
+          assert.equal(env.get("NODE"), relayId)
+          assert.equal(env.get("ME"), appId)
+          assert.equal(env.get("OWNER"), alice.id)
+          yield* deleteAppRecordEffect(relayId, first)
+          assert.isTrue(yield* Effect.isFailure(deploy("id")))
+        })
+    )
+    it.effect(
+      "keeps App variables private to their App and applies them without a second step",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const other = "bbbbbbbbbbbb"
+          yield* createAppRecordEffect({
+            appId: other,
+            relayId,
+            name: "Other",
+            createdBy: alice.id,
+          })
+          const input = {
+            action: "create",
+            scope: { kind: "app", id: appId },
+            name: "TOKEN",
+            value: "app-secret",
+          } as const
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(changeVariable, input, { user: bob })
+            )
+          )
+          const { id } = yield* runOperation(changeVariable, input, {
+            user: alice,
+          })
+          const ref = { id, field: "value" as const }
+          const token = (target: string) =>
+            deploymentValues(relayId, target, defaultAppConfig).pipe(
+              Effect.map((config) =>
+                appEnvironmentVariables(config.environment).get("TOKEN")
+              )
+            )
+          assert.equal(yield* token(appId), "app-secret")
+          assert.isUndefined(yield* token(other))
+          assert.notInclude(JSON.stringify(yield* valueLibrary(bob)), id)
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(revealValue, ref, { user: bob })
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { relayId, appId: other, name: "TOKEN", source: ref },
+                { user: alice }
+              )
+            )
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { relayId, appId, name: "TOKEN", source: null },
+                { user: alice }
+              )
+            )
+          )
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "updated" },
+            { user: alice }
+          )
+          assert.equal(yield* token(appId), "updated")
+          yield* runOperation(
+            changeVariable,
+            { action: "delete", id },
+            { user: alice }
+          )
+          assert.isUndefined(yield* token(appId))
+          yield* runOperation(changeVariable, input, { user: alice })
+          yield* deleteAppRecordEffect(relayId, appId)
+          assert.isEmpty(yield* selectRows("shared_variable"))
+          assert.isEmpty(yield* selectRows("value_link"))
+        })
+    )
+    it.effect(
+      "keeps personal values private and refuses personal links, even for their owner",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "personal", id: alice.id },
+              name: "TOKEN",
+              value: "unique-secret",
+            },
+            { user: alice }
+          )
+          const ref = { id, field: "value" as const }
+          assert.notInclude(
+            JSON.stringify(yield* valueLibrary(alice)),
+            "unique-secret"
+          )
+          assert.notInclude(
+            JSON.stringify(yield* selectRows("shared_variable")),
+            "unique-secret"
+          )
+          assert.notInclude(JSON.stringify(yield* valueLibrary(bob)), id)
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(revealValue, ref, { user: bob })
+            )
+          )
+          assert.equal(
+            yield* runOperation(revealValue, ref, { user: alice }),
+            "unique-secret"
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeLink,
+                { appId, relayId, name: "KEY", source: ref },
+                { user: alice }
+              )
+            )
+          )
+        })
+    )
+    it.effect(
+      "uses the new login after rotation without exposing it through discovery or stale app settings",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const databaseId = "bbbbbbbbbbbb"
+          yield* createManagedDatabaseRecordEffect({
+            brickId: "mysql",
+            brickSource: "https://bricks.test/mysql.yml",
+            createdBy: alice.id,
+            databaseId,
+            databaseName: "kiln_main",
+            engine: "mysql",
+            internalPort: 3306,
+            name: "Pinewood",
+            password: "original",
+            relayId,
+            username: "kiln_user",
+          })
+          const field = { id: databaseId, field: "password" as const }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                revealValue,
+                { id: databaseId, field: "yaml" },
+                { user: bob }
+              )
+            )
+          )
+          yield* runOperation(
+            changeLink,
+            { appId, relayId, name: "DB_PASS", source: field },
+            { user: alice }
+          )
+          const recipeId = "cccccccccccc"
+          yield* createAppRecordEffect({
+            appId: recipeId,
+            relayId,
+            name: "Recipe",
+            createdBy: alice.id,
+            environment: "DB_PASS=old-install-snapshot",
+            installedLinks: [
+              {
+                name: "DB_PASS",
+                sourceId: databaseId,
+                field: "password",
+                alias: "main",
+              },
+            ],
+          })
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAppConfig,
+                {
+                  appId: recipeId,
+                  relayId,
+                  config: {
+                    environment:
+                      "DB_PASS=old-install-snapshot\nCOPY={{ var.COPY }}",
+                  },
+                  environmentEdits: {
+                    release: [],
+                    approve: [
+                      {
+                        name: "COPY",
+                        source: { id: appId, field: "id" },
+                        alias: "main",
+                      },
+                    ],
+                  },
+                },
+                { user: alice }
+              )
+            )
+          )
+          const recipe = {
+            appId: recipeId,
+            relayId,
+            name: "DB_PASS",
+            source: field,
+          }
+          yield* runOperation(
+            changeLink,
+            { ...recipe, updateOnDeploy: false },
+            { user: alice }
+          )
+          yield* rotateManagedDatabaseCredentialEffect(
+            relayId,
+            databaseId,
+            'new:#"pass'
+          )
+          const sent = yield* deploymentValues(relayId, appId, defaultAppConfig)
+          assert.equal(
+            appEnvironmentVariables(sent.environment).get("DB_PASS"),
+            'new:#"pass'
+          )
+          const config = (yield* loadAppConfigEffect(relayId, recipeId))!.config
+          const recipePassword = deploymentValues(
+            relayId,
+            recipeId,
+            config
+          ).pipe(
+            Effect.map((c) =>
+              appEnvironmentVariables(c.environment).get("DB_PASS")
+            )
+          )
+          yield* runOperation(
+            changeLink,
+            { ...recipe, name: "LIVE_PASS", alias: "main" },
+            { user: alice }
+          )
+          // Run this again after the two copies agree.
+          const copied = deploymentValues(relayId, recipeId, {
+            ...config,
+            environment: "COPY={{ main.password }}",
+          })
+          assert.isTrue(yield* Effect.isFailure(copied))
+          assert.equal(yield* recipePassword, "original")
+          yield* runOperation(
+            changeLink,
+            { ...recipe, updateOnDeploy: true },
+            { user: alice }
+          )
+          assert.equal(yield* recipePassword, 'new:#"pass')
+          assert.equal(
+            appEnvironmentVariables((yield* copied).environment).get("COPY"),
+            'new:#"pass'
+          )
+          yield* deleteAppRecordEffect(relayId, recipeId)
+          const block = yield* runOperation(
+            revealValue,
+            { id: databaseId, field: "yaml" },
+            { user: alice }
+          )
+          assert.include(block, "password: " + JSON.stringify('new:#"pass'))
+          assert.notInclude(JSON.stringify(yield* valueLibrary(alice)), "new:#")
+          yield* deleteAppRecordEffect("cccccccccccc", appId)
+          assert.lengthOf((yield* valueLibrary(alice)).links, 1)
+        })
+    )
+    it.effect(
+      "keeps a private copy across rotations until the App resumes updates",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "TOKEN",
+              value: "private-original",
+            },
+            { user: alice }
+          )
+          const source = { id, field: "value" as const }
+          const link = { appId, relayId, name: "APP_TOKEN", source }
+          yield* runOperation(changeLink, link, { user: alice })
+          const updates = (updateOnDeploy: boolean, user = alice) =>
+            runOperation(changeLink, { ...link, updateOnDeploy }, { user })
+          const read = (user: AuthenticatedUser) =>
+            runOperation(
+              revealValue,
+              {
+                id: appId,
+                name: link.name,
+                field: "environment",
+                source,
+              },
+              { user }
+            )
+          const deployed = deploymentValues(
+            relayId,
+            appId,
+            defaultAppConfig
+          ).pipe(
+            Effect.map((config) =>
+              appEnvironmentVariables(config.environment).get(link.name)
+            )
+          )
+          assert.isTrue(yield* Effect.isFailure(updates(false, bob)))
+          yield* updates(false)
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "rotated" },
+            { user: alice }
+          )
+          yield* updates(false)
+          assert.equal(yield* deployed, "private-original")
+          assert.equal(yield* read(alice), "private-original")
+          assert.isTrue(yield* Effect.isFailure(read(bob)))
+          assert.notInclude(
+            JSON.stringify(yield* selectRows("value_link")),
+            "private-original"
+          )
+          const library = yield* valueLibrary(alice)
+          assert.notInclude(JSON.stringify(library), "private-original")
+          assert.isFalse(library.links[0]?.updateOnDeploy)
+          yield* updates(true)
+          assert.equal(yield* read(alice), "rotated")
+          assert.equal(yield* deployed, "rotated")
+          assert.isTrue((yield* valueLibrary(alice)).links[0]?.updateOnDeploy)
+        })
+    )
+    it.effect(
+      "resolves the selected source at deploy and protects it until its App is gone",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              scope: { kind: "relay", id: relayId },
+              name: "TOKEN",
+              value: "original",
+            },
+            { user: alice }
+          )
+          const source = { id, field: "value" as const }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(revealValue, source, { user: bob })
+            )
+          )
+          yield* runOperation(
+            changeLink,
+            { appId, relayId, name: "API_TOKEN", source },
+            { user: alice }
+          )
+          const deploy = deploymentValues(relayId, appId, defaultAppConfig)
+          assert.equal(
+            appEnvironmentVariables((yield* deploy).environment).get(
+              "API_TOKEN"
+            ),
+            "original"
+          )
+          yield* runOperation(
+            changeVariable,
+            { action: "replace", id, value: "rotated" },
+            { user: alice }
+          )
+          assert.equal(
+            appEnvironmentVariables((yield* deploy).environment).get(
+              "API_TOKEN"
+            ),
+            "rotated"
+          )
+          assert.notInclude(
+            (yield* loadAppConfigEffect(relayId, appId))?.config.environment ??
+              "",
+            "rotated"
+          )
+          assert.equal((yield* valueLibrary(alice)).links[0]?.appName, "Stats")
+          const remove = runOperation(
+            changeVariable,
+            { action: "delete", id },
+            { user: alice }
+          )
+          assert.isTrue(yield* Effect.isFailure(remove))
+          yield* deleteAppRecordEffect(relayId, appId)
+          yield* remove
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(revealValue, source, { user: alice })
+            )
+          )
+        })
+    )
+  })
+})
+
+test("ranks visible matches by membership, then Relay, without breaking ties or overriding a pin", () => {
+  const source = (id: string, groupId: string, node: string): ValueSource => ({
+    kind: "server",
+    id,
+    label: id,
+    context: "Game server",
+    fields: ["host"],
+    groupId,
+    relayId: node,
+    alias: "velocity",
+  })
+  const own = source("owner", "mine", "local")
+  const one = source("one", "mine", "remote")
+  const two = source("two", "mine", "local")
+  const other = source("three", "else", "local")
+  const remote = source("four", "else", "remote")
+  const all = [own, one, two, other, remote]
+  const choose = (sources: ValueSource[], pin?: string) =>
+    aliasCandidates(
+      sources,
+      { id: own.id, relayId: "local" },
+      "velocity",
+      "host",
+      pin
+    )
+  assert.deepEqual(choose(all), [one, two])
+  assert.deepEqual(choose([own, other, remote]), [other])
+  assert.deepEqual(choose([own, remote]), [remote])
+  assert.deepEqual(choose(all, remote.id), [remote])
+  assert.deepEqual(choose(all, "deleted"), [])
+})

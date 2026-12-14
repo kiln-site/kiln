@@ -1,8 +1,14 @@
+import { instanceAliasSchema } from "@workspace/contracts"
+import { AliasInput } from "@/components/instance-alias"
+import { ReferencePicker } from "@/components/reference-picker"
+import { requestedFields, type RequestedField } from "@/lib/shared-values"
+import { InitialVariables } from "@/components/shared-values"
 import { GatewayFields } from "./destinations"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import {
+  appVariableReference,
   appBrickDeploy,
   brickInstallAnswers,
   brickInputs,
@@ -95,6 +101,9 @@ interface NewAppValues {
    */
   kilnDatabases: Record<string, string>
   /** Whether it and the databases its Kiln file makes are kept in a group. */
+  references: Array<RequestedField & { sourceId: string }>
+  kilnVariables: Array<{ name: string; sourceId: string }>
+  alias?: string
   kilnGroup: boolean
   name: string
   relayId: string
@@ -131,6 +140,8 @@ export const AddAppPane = React.memo(function AddAppPane({
       kilnDatabases,
       kilnFile,
       kilnGroup,
+      references,
+      kilnVariables,
       repository,
       ...values
     }: NewAppValues) => {
@@ -142,9 +153,12 @@ export const AddAppPane = React.memo(function AddAppPane({
           branch: repository.branch,
           connectionId: repository.connectionId,
           databases: kilnDatabases,
+          references,
+          variables: kilnVariables,
           group: kilnGroup,
           mode: kilnFile,
           name: values.name,
+          ...(values.alias && { alias: values.alias }),
           relayId: values.relayId,
           repository: repository.repository,
         }
@@ -160,6 +174,8 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
       const input = {
         ...values,
+        references,
+        sharedVariables: kilnVariables,
         database: appDatabaseInput(database, values.name),
         // A source it can't save is set on its page; the App is made.
         ...(repository && {
@@ -343,7 +359,12 @@ function NewGroupForm({
     [installed]
   )
   const blocked =
-    pending || !name.trim() || !relayId || !compatible || !connected || refused
+    pending ||
+    !name.trim() ||
+    !relayId ||
+    !compatible ||
+    !connected ||
+    refused
 
   return (
     <form
@@ -468,6 +489,7 @@ function NewAppForm({
   relays: ReadonlyArray<BrickRelayOption>
 }) {
   const [name, setName] = React.useState("")
+  const [alias, setAlias] = React.useState("")
   // The Relay chosen, and until one is, the first it can go on.
   const [chosenRelayId, setRelayId] = React.useState<string | null>(null)
   const relayId = chosenRelayId ?? relays[0]?.id ?? ""
@@ -481,6 +503,12 @@ function NewAppForm({
   const [kilnDatabases, setKilnDatabases] = React.useState<KilnDatabaseChoices>(
     {}
   )
+  const [references, setReferences] = React.useState<
+    NewAppValues["references"]
+  >([])
+  const [kilnVariables, setKilnVariables] = React.useState<
+    NewAppValues["kilnVariables"]
+  >([])
   const [kilnGroup, setKilnGroup] = React.useState(true)
   const chooseKilnDatabase = React.useCallback(
     (key: string, chosen: ChosenKilnDatabase | null) =>
@@ -524,7 +552,25 @@ function NewAppForm({
   // Whether the App is to be made from it.
   const kiln = choice !== "ignore"
   const kilnFileDatabases = kiln ? (preview?.reads?.databases ?? []) : []
+  const env =
+    installed && "deploy" in installed ? installed.deploy.environment : {}
+  const requests = kiln
+    ? (preview?.reads?.references ?? [])
+    : requestedFields(Object.entries(env))
+  const inputs = [
+    ...new Set(
+      Object.values(env)
+        .map(appVariableReference)
+        .filter((v) => v !== undefined)
+    ),
+  ]
+  const missingVariables = kiln
+    ? (preview?.reads?.requiredVariables ?? []).filter(
+        (name) => !kilnVariables.some((l) => l.name === name)
+      )
+    : inputs.filter((name) => !kilnVariables.some((v) => v.name === name))
   const blocked =
+    (!!alias && !instanceAliasSchema.safeParse(alias).success) ||
     pending ||
     brick === null ||
     !name.trim() ||
@@ -533,6 +579,13 @@ function NewAppForm({
     !connected ||
     // Until it's known whether the repository has a Kiln file to make it from.
     kilnFile.isLoading ||
+    requests.some(
+      (r) =>
+        !references.some(
+          (v) => r.name === v.name && v.alias === r.alias && v.field === r.field
+        )
+    ) ||
+    missingVariables.length > 0 ||
     (!kiln &&
       (installed === null ||
         "problem" in installed ||
@@ -559,6 +612,9 @@ function NewAppForm({
           ),
           kilnFile: choice === "ignore" ? null : choice,
           kilnGroup,
+          references,
+          ...(alias && { alias }),
+          kilnVariables,
           name: name.trim(),
           relayId,
           repository: fromRepository ? repository : null,
@@ -577,6 +633,12 @@ function NewAppForm({
           onChange={(event) => setName(event.currentTarget.value)}
         />
       </label>
+      <AliasInput
+        value={alias}
+        onChange={setAlias}
+        disabled={pending}
+        name={(kiln ? preview?.reads?.alias : brick?.alias) || name}
+      />
       {/* Its Kiln file says its settings, in place of its Brick's answers. */}
       {brick && !kiln && (
         <InstallFields
@@ -622,7 +684,17 @@ function NewAppForm({
           draft={repository}
           fixedBuild
           fixedPath={kiln}
-          onChange={setRepository}
+          onChange={(next) => {
+            if (
+              next.branch !== repository.branch ||
+              next.repository !== repository.repository ||
+              next.connectionId !== repository.connectionId
+            ) {
+              setKilnVariables([])
+              setReferences([])
+            }
+            setRepository(next)
+          }}
         >
           {preview ? (
             <AddAppKilnFile
@@ -644,8 +716,33 @@ function NewAppForm({
           // What's on one Relay, or allowed there, isn't on another.
           setDatabase(noAppDatabase)
           setKilnDatabases({})
+          setReferences([])
+          setKilnVariables([])
         }}
       />
+      {requests.map((request) => (
+        <ReferencePicker
+          key={request.name}
+          target={{ relayId }}
+          request={request}
+          selected={references.find((r) => r.name === request.name)?.sourceId}
+          select={(source) =>
+            setReferences((prev) => [
+              ...prev.filter((r) => r.alias !== request.alias),
+              ...requests
+                .filter((r) => r.alias === request.alias)
+                .map((r) => ({ ...r, sourceId: source.id })),
+            ])
+          }
+        />
+      ))}
+      {relayId && (kiln || inputs.length > 0) ? (
+        <InitialVariables
+          missing={missingVariables}
+          links={kilnVariables}
+          onChange={setKilnVariables}
+        />
+      ) : null}
       {relayId && kilnFileDatabases.length > 0 ? (
         <AddAppKilnDatabases
           appName={name.trim()}

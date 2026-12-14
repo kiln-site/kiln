@@ -1,3 +1,4 @@
+import { connectionLinks } from "@/lib/shared-values"
 import type { GatewayGrant } from "@/effect/storage-paths"
 import {
   appEnvironmentWith,
@@ -335,6 +336,7 @@ async function makeMembers(
         runOperationPromise(
           createDatabase,
           {
+            alias: database.alias,
             brick: database.brick,
             id: database.id,
             name: database.name,
@@ -373,6 +375,7 @@ async function makeMembers(
       { instanceId: app.id, kind: "app", member: app.key, relayId: relay.id },
       () =>
         provisionApp(caller, relay, {
+          alias: app.alias,
           // It follows the group's Brick, as the App of it that it is. Its
           // answers are the group's.
           brick: {
@@ -380,6 +383,7 @@ async function makeMembers(
             connect: Object.keys(app.connect),
             environment: Object.keys(variables),
             member: app.key,
+            id: plan.brick.id,
             name: plan.brick.name,
             ...publishedBy(app.ports),
             revision: plan.brick.revision,
@@ -387,6 +391,7 @@ async function makeMembers(
             volumes: [...app.volumes],
             ...(app.runs.type === "image" ? {} : { written: true }),
           },
+          installedLinks: connectionLinks(app.connect, ids),
           databaseIds: Object.keys(app.connect).flatMap(
             (key) => ids[key] ?? []
           ),

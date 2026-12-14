@@ -1,3 +1,4 @@
+import { ValuePicker } from "@/components/shared-values"
 import * as React from "react"
 import type { RelayFileContent } from "@workspace/contracts"
 import { LoaderCircle, RefreshCw, Save, TriangleAlert } from "lucide-react"
@@ -103,6 +104,7 @@ function Editor({
   const searchStore = React.useMemo(createEditorSearchStore, [])
   const renderedKind = fileViewerRendersText(kind) ? kind : null
   const [viewStore] = React.useState(createFileTextViewStore)
+  const textMode = useFileTextViewMode(viewStore)
   const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const sectionRef = React.useRef<HTMLElement>(null)
@@ -259,6 +261,17 @@ function Editor({
                 <FileTextViewToggle kind={renderedKind} store={viewStore} />
               ) : null}
 
+              {canWrite && !file.readOnly ? (
+                <ValuePicker
+                  target={instance}
+                  editorRef={editorRef}
+                  disabled={
+                    loading ||
+                    !editorModule ||
+                    (renderedKind !== null && textMode === "rendered")
+                  }
+                />
+              ) : null}
               <EditorResponsiveActions
                 canShare={canShare}
                 canWrite={canWrite}

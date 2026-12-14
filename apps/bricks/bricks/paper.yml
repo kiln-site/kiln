@@ -1,10 +1,11 @@
 format: kiln.brick/v2
 kind: game-server
 type: minecraft
+alias: paper
 metadata:
   id: paper
   name: Paper
-  revision: 1
+  revision: 2
   summary: Fast, plugin-compatible Minecraft server for most projects.
   author: Kiln
   icon: ../icons/paper.svg

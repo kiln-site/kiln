@@ -226,6 +226,26 @@ asked for it, in Hearth before the form is sent and again by the Relay. It
 is never swapped for the default: a Minecraft release that needs a Java this
 Brick doesn't offer fails at install, not after it starts.
 
+## Instance aliases
+
+Give a Brick a default alias alongside its kind.
+
+```yaml
+kind: game-server
+alias: velocity
+```
+
+An App Brick can request a field in `deploy.env`, for example
+`PROXY_HOST: "{{ velocity.host }}"`. Choose the game server when installing
+the App. A person installing another copy can override its alias in Hearth
+or with `--alias` in the CLI. Aliases can repeat.
+
+For a group, use a member's key inside the recipe. With
+`store: { brick: mysql, alias: stats-db }`, an App member can use
+`DB_HOST: "{{ store.host }}"`. Changing the database's alias outside the
+group leaves the recipe intact. The existing `connect` format also works
+for composed strings. See [Shared variables](../../../docs/shared-variables.md).
+
 ## Templates
 
 A deployment's `image`, `runtime`, `env` and `memory`, the `database`
@@ -235,8 +255,8 @@ section, and a group member's `connect` can use `{{ name }}`:
 | ----------------------------------------------- | -------------------------------------- |
 | `{{ <input key> }}`                             | An answer                              |
 | `{{ brick.id }}`, `{{ brick.name }}`            | The Brick's own                        |
-| `{{ database.name }}`, `.username`, `.password` | A database Brick: the login Kiln makes |
-| `{{ database.host }}`, `{{ database.port }}`    | A database Brick: where it is reached  |
+| `{{ self.database }}`, `.username`, `.password` | A database Brick: the login Kiln makes |
+| `{{ self.host }}`, `{{ self.port }}`    | A database Brick: where it is reached  |
 | `{{ connection }}`, `host`, `port`, `name`, …   | In `connect`: the member connected to  |
 
 Templates are literal replacement: no expressions, escaping or shell. A
@@ -364,8 +384,8 @@ which publishes only its first port and gives it an SRV record. Without a
 | `import`     |          | A command that reads a dump from stdin.                     |
 
 A database's name, login, host and port are Kiln's to give, not answers:
-its templates take them as `database.name`, `database.username`,
-`database.password`, `database.host` and `database.port`, in `deploy.env`
+its templates take them as `self.database`, `self.username`,
+`self.password`, `self.host` and `self.port`, in `deploy.env`
 and in `connection`.
 
 A database listens on its first port, keeps its data in its first volume,
@@ -399,8 +419,8 @@ them back inside the container:
 | `mysql`    | `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, and `MYSQL_ROOT_PASSWORD` as a made secret |
 | `mariadb`  | `MARIADB_DATABASE`, `MARIADB_USER`, `MARIADB_PASSWORD`, and `MARIADB_ROOT_PASSWORD` likewise |
 
-The name, user and password are `{{ database.name }}`,
-`{{ database.username }}` and `{{ database.password }}`; a root password is
+The name, user and password are `{{ self.database }}`,
+`{{ self.username }}` and `{{ self.password }}`; a root password is
 a `secret` input with `generate: true` and no `default` or `suggest`, so
 that it is always one Kiln made.
 
@@ -657,8 +677,9 @@ it sees, and refuses a group Brick that does more:
   templates `{{ connection }}` is the URL Kiln builds for the database's
   type, and `host`, `port`, `name`, `username` and `password` are its parts;
   the group's answers are there too.
-- Those variables are written once, when the group is installed. Rotating
-  a database's password afterwards doesn't change what its App was given.
+- Whole database fields refresh on each deployment unless the App owner
+  saves a fixed copy. Composed values, such as a URL with other text
+  around a field, keep the value written when the recipe was applied.
 - The databases are made first, then the Apps, all on one Relay. A member
   takes the group's name unless it has one of its own, or shares its kind
   with another member.

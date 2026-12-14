@@ -64,7 +64,6 @@ import {
   DataTableSelectAllCheckbox,
   DataTableTextCell,
   dataTablePhoneDetailCellClassName,
-  dataTableRowLinkClassName,
   dataTableRowMenuTriggerClassName,
 } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
@@ -72,7 +71,8 @@ import {
   DataTableToolbar,
   DataTableWorkspace,
 } from "@/components/data-table-workspace"
-import { InstanceCard, InstanceStatus } from "@/components/instance-card"
+import { InstanceTableLink } from "@/components/instance-table-link"
+import { InstanceStatus } from "@/components/instance-card"
 import {
   InstanceFavoriteToggle,
   useInstanceFavoriteKeys,
@@ -1473,17 +1473,9 @@ function GroupChip({ group }: { group: EntryGroup }) {
   )
 }
 
-const linkClassName = cn(
-  dataTableRowLinkClassName,
-  "group/instance flex min-h-14 min-w-0 flex-1 items-center px-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-inset"
-)
-
 function InstanceLink({ row }: { row: InstanceRow }) {
-  const card = (
-    <InstanceCard
-      className="min-w-0 flex-1"
-      iconFavorite
-      iconFavoriteClassName="md:hidden"
+  return (
+    <InstanceTableLink
       instance={{
         brickId: row.brickId ?? undefined,
         id: row.id,
@@ -1493,44 +1485,7 @@ function InstanceLink({ row }: { row: InstanceRow }) {
       }}
       meta={<InstanceBrick row={row} />}
       name={row.name}
-      nameClassName="transition-colors group-hover/instance:text-primary-ink"
-      showFavorite={false}
       state={row.instanceState}
     />
   )
-  switch (row.kind) {
-    case "app":
-      return (
-        <Link
-          className={linkClassName}
-          params={{ appId: row.id }}
-          preload="intent"
-          to="/app/$appId"
-        >
-          {card}
-        </Link>
-      )
-    case "database":
-      return (
-        <Link
-          className={linkClassName}
-          params={{ databaseId: row.id }}
-          preload="intent"
-          to="/db/$databaseId"
-        >
-          {card}
-        </Link>
-      )
-    case "server":
-      return (
-        <Link
-          className={linkClassName}
-          params={{ serverId: row.id }}
-          preload="intent"
-          to="/server/$serverId/console"
-        >
-          {card}
-        </Link>
-      )
-  }
 }

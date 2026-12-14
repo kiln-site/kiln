@@ -13,8 +13,8 @@ import { publishRealtimeChange } from "@/lib/realtime-source.server"
 
 // An instance group keeps instances together: a name, and members of any
 // kind on any Relay. It is its own record, not a feature of one kind. An
-// instance is in one group at most, and a group with no members left is
-// gone.
+// instance is in one group at most. A group with no members or variables
+// left is gone.
 
 /** The kinds of instance a group keeps, as the rest of Hearth names them. */
 export type InstanceGroupMemberKind = ResourceKind
@@ -335,9 +335,12 @@ export const instanceGroupOfEffect = Effect.fn("instanceGroups.of")(function* (
   return membership ? yield* loadInstanceGroupEffect(membership.group_id) : null
 })
 
-// A group is its members: without any, nothing keeps it. Only a group that
-// just lost a member is looked at: one being installed has none yet.
-const dropIfEmpty = (transaction: DatabaseTransaction, groupId: string) =>
+// A group may outlive its last member while it owns variables. Only
+// check groups losing a member or variable, never one being installed.
+export const dropEmptyGroup = (
+  transaction: DatabaseTransaction,
+  groupId: string
+) =>
   transaction
     .execute(
       `DELETE FROM ${databaseTable("instance_group")}
@@ -345,8 +348,12 @@ const dropIfEmpty = (transaction: DatabaseTransaction, groupId: string) =>
           AND NOT EXISTS (
             SELECT 1 FROM ${databaseTable("instance_group_member")}
              WHERE group_id = ?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ${databaseTable("shared_variable")}
+             WHERE scope_kind = 'group' AND scope_id = ?
           )`,
-      [groupId, groupId]
+      [groupId, groupId, groupId]
     )
     .pipe(Effect.andThen(forgetIconIfGone(transaction, groupId)))
 
@@ -378,7 +385,7 @@ export const renameInstanceGroupEffect = Effect.fn("instanceGroups.rename")(
 
 /**
  * Puts instances in a group, taking each out of the group it was in, as
- * one change: a group they leave with no members left is gone. One already
+ * one change: empty groups without variables are removed. One already
  * in the group stays as it is, keeping what its Brick calls it. What a
  * Brick called one that moves is its old group's, so it leaves that behind.
  */
@@ -419,7 +426,7 @@ export const moveInstanceGroupMembersEffect = Effect.fn(
           WHERE id = ?`,
         [now, groupId]
       )
-      for (const old of left) yield* dropIfEmpty(transaction, old)
+      for (const old of left) yield* dropEmptyGroup(transaction, old)
     })
   )
 })
@@ -513,7 +520,7 @@ export const removeInstanceGroupMemberEffect = Effect.fn(
           WHERE instance_id = ?`,
         [instanceId]
       )
-      yield* dropIfEmpty(transaction, membership.group_id)
+      yield* dropEmptyGroup(transaction, membership.group_id)
     })
   )
 })
@@ -561,6 +568,6 @@ export const removeRelayFromInstanceGroups = (
       [relayId]
     )
     for (const { group_id: groupId } of left) {
-      yield* dropIfEmpty(transaction, groupId)
+      yield* dropEmptyGroup(transaction, groupId)
     }
   })

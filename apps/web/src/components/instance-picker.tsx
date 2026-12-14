@@ -1,3 +1,8 @@
+import {
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
+} from "@workspace/ui/components/tooltip"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useVirtualizer } from "@tanstack/react-virtual"
@@ -12,6 +17,7 @@ import {
   Minus,
   Search,
   Star,
+  Variable,
   X,
 } from "lucide-react"
 import type { LucideProps } from "lucide-react"
@@ -83,6 +89,8 @@ interface InstancePickerContentProps<Item extends AnyPickerItem> {
    * what's on.
    */
   filterBar?: boolean
+  /** Form choices shouldn't inherit filters from navigation or change them. */
+  filters?: "shared" | "local" | "none"
   /** Stays below the list, whatever it's searched for or filtered by. */
   footer?: React.ReactNode
   /** Off when another field above the picker should take focus first. */
@@ -143,6 +151,7 @@ const kindPresentation: Record<
   tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
+  variable: { Icon: Variable, label: "Variable", plural: "variables" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
 }
 
@@ -164,6 +173,7 @@ function InstancePickerContentView<
   emptyMessage = "No instances found",
   favoritesFilter = true,
   filterBar: showFilterBar = true,
+  filters: filterMode = "shared",
   focusSearch = true,
   footer,
   header,
@@ -187,7 +197,11 @@ function InstancePickerContentView<
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const [search, setSearch] = React.useState("")
   const [activeIndex, setActiveIndex] = React.useState(-1)
-  const { filterIds, setFilterIds } = useInstancePickerFilterIds()
+  const sharedFilters = useInstancePickerFilterIds()
+  const [localIds, setLocalIds] = React.useState<ReadonlyArray<string>>([])
+  const filterIds = filterMode === "shared" ? sharedFilters.filterIds : localIds
+  const setFilterIds =
+    filterMode === "shared" ? sharedFilters.setFilterIds : setLocalIds
   const favoriteKeys = useInstanceFavoriteKeys()
   const items = React.useMemo(
     () =>
@@ -201,11 +215,12 @@ function InstancePickerContentView<
     [favoriteKeys, sourceItems]
   )
   const availableFilters = React.useMemo(() => {
+    if (filterMode === "none") return emptyFilterList
     const filters = availableInstancePickerFilters(items)
     return favoritesFilter
       ? filters
       : filters.filter((filter) => filter !== favoriteInstancePickerFilter)
-  }, [favoritesFilter, items])
+  }, [favoritesFilter, items, filterMode])
   const typeFilters = React.useMemo(
     () => availableFilters.filter((filter) => filter.group === "type"),
     [availableFilters]
@@ -365,6 +380,7 @@ function InstancePickerContentView<
   const filteredKind =
     onlyTypeId === undefined ||
     onlyTypeId === "volume" ||
+    onlyTypeId === "variable" ||
     onlyTypeId === "group"
       ? undefined
       : (onlyTypeId as InstancePickerKind)
@@ -419,7 +435,7 @@ function InstancePickerContentView<
           )}
         />
       </div>
-      {favoritesFilter ? (
+      {favoritesFilter && filterMode !== "none" ? (
         <InstancePickerToolButton
           active={favoritesOnly}
           label="Show favorites only"
@@ -594,6 +610,7 @@ function isInstance(identity: PickerIdentity) {
   return (
     identity.kind !== "volume" &&
     identity.kind !== "group" &&
+    identity.kind !== "variable" &&
     identity.kind !== "endpoint"
   )
 }
@@ -657,12 +674,11 @@ const InstancePickerToolButton = React.memo(function InstancePickerToolButton({
   /** Touch-sized, and leaves the search field focused. */
   touch: boolean
 }) {
-  return (
+  const button = (
     <button
       type="button"
       aria-label={label}
       aria-pressed={active}
-      title={label}
       className={cn(
         toolButtonClassName,
         toolButtonSize(touch),
@@ -673,6 +689,16 @@ const InstancePickerToolButton = React.memo(function InstancePickerToolButton({
     >
       {children}
     </button>
+  )
+  return touch ? (
+    button
+  ) : (
+    <Tooltip delayDuration={350}>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent className="z-[90]" sideOffset={6}>
+        {label}
+      </TooltipContent>
+    </Tooltip>
   )
 })
 
@@ -704,7 +730,6 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
               .join(" and ")}`
           : "Filter by type"
       }
-      title="Filter by type"
       className={cn(
         toolButtonClassName,
         toolButtonSize(touch),
@@ -773,7 +798,14 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
 
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <Tooltip delayDuration={350}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent className="z-[90]" sideOffset={6}>
+          Filter by type
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" className="z-[80] w-44 p-1">
         {filters.map((filter) => {
           const { Icon } = kindPresentation[filter.id as InstancePickerKind]

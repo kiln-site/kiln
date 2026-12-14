@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: beszel
 metadata:
   id: beszel
   name: Beszel
-  revision: 1
+  revision: 2
   summary: Lightweight monitoring for your nodes and their containers. This is the hub, where you read it.
   author: Kiln
   icon: ../icons/beszel.svg

@@ -20,6 +20,39 @@ const problem = (parts: Record<string, unknown>) => {
 }
 
 describe("readKilnFile", () => {
+  it("keeps local database names stable across instance alias overrides", () => {
+    const file = read({
+      alias: "stats",
+      databases: { main: { brick: "mysql", alias: "pinewood-db" } },
+      environment:
+        "SCHEMA={{ main.database }}\nURL={{ main.url }}\nPROXY={{ velocity.host }}\nID={{ self.id }}",
+    })
+    assert.equal(file.alias, "stats")
+    assert.equal(file.databases.main?.alias, "pinewood-db")
+    assert.deepEqual(file.connect.main, {
+      SCHEMA: "{{ name }}",
+      URL: "{{ connection }}",
+    })
+    assert.deepEqual(file.environment, {
+      PROXY: "{{ velocity.host }}",
+      ID: "{{ self.id }}",
+    })
+    for (const alias of [
+      "self",
+      "kiln",
+      "env",
+      "var",
+      "git",
+      "account",
+      "group",
+      "relay",
+      "domain",
+    ])
+      assert.isNotNull(problem({ alias }))
+    assert.isNotNull(
+      problem({ environment: { HOST: "{{ database.main.host }}" } })
+    )
+  })
   it("reads each setting as saving it by hand keeps it", () => {
     const file = read({
       $schema: "https://kiln.site/schema/kiln-file.json",
@@ -185,4 +218,35 @@ describe("readKilnFile", () => {
       "problem"
     )
   })
+})
+
+it("reads the raw editor format and connects only declared database keys", () => {
+  const databases = { main: { brick: "mysql" } }
+  const file = read({
+    databases,
+    environment:
+      '# production\nPORT=3000\nexport NETWORK_NAME={{ var.NETWORK_NAME }}\nDB_HOST="{{ main.host }}"\n',
+  })
+  assert.deepEqual(file.environment, {
+    PORT: "3000",
+    NETWORK_NAME: "{{ var.NETWORK_NAME }}",
+  })
+  assert.deepEqual(file.connect, { main: { DB_HOST: "{{ host }}" } })
+  assert.isNotNull(
+    problem({ databases, environment: "DB_HOST={{ database.other.host }}" })
+  )
+  assert.isNotNull(
+    problem({ databases, environment: "DB_PASS={{ main.bad }}" })
+  )
+  assert.isNotNull(problem({ databases, environment: "DB_PASS={{ var. }}" }))
+  assert.isNotNull(problem({ environment: "BAD LINE" }))
+  assert.isNotNull(problem({ environment: "X=one\nX=two" }))
+  assert.isNotNull(problem({ environment: "__proto__=x" }))
+  assert.isNotNull(
+    problem({
+      databases,
+      environment: "DB_PASS={{ main.password }}",
+      connect: { main: { DB_PASS: "abc" } },
+    })
+  )
 })

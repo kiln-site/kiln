@@ -1,3 +1,18 @@
+import {
+  autocompletion,
+  acceptCompletion,
+  startCompletion,
+  selectedCompletionIndex,
+  setSelectedCompletion,
+  completionStatus,
+  closeCompletion,
+} from "@codemirror/autocomplete"
+import {
+  matchingReferences,
+  referenceQuery,
+  completionValue,
+  type EnvironmentSuggestion,
+} from "@/lib/environment-suggestions"
 import * as React from "react"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
@@ -157,6 +172,28 @@ const kilnEditorTheme = EditorView.theme(
       maxWidth: "100%",
       backgroundColor: "transparent",
       color: "var(--foreground)",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete": {
+      backgroundColor: "var(--popover)",
+      color: "var(--popover-foreground)",
+      border: "1px solid var(--border)",
+      padding: "4px",
+      fontSize: "13px",
+    },
+    ".cm-tooltip-autocomplete > ul > li": {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "12px",
+      padding: "5px 8px",
+    },
+    ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+      backgroundColor: "var(--popover-accent)",
+      color: "var(--foreground)",
+    },
+    ".cm-completionDetail": {
+      color: "var(--muted-foreground)",
+      fontStyle: "normal",
+      fontFamily: "var(--font-sans)",
     },
     "&.cm-focused": { outline: "none" },
     "&.cm-editor.cm-focused .cm-cursor": {
@@ -561,6 +598,8 @@ function textScaleFor(fontSize: number): Extension {
 }
 
 export type SyntaxCodeEditorHandle = {
+  dismissSuggestions: () => boolean
+  insertValue: (text: string) => boolean
   findNext: () => boolean
   findPrevious: () => boolean
 }
@@ -569,7 +608,114 @@ function placeholderFor(text: string): Extension {
   return text ? placeholderText(text) : []
 }
 
+function referenceAtCursor(state: EditorState) {
+  const { from, to, head } = state.selection.main
+  const line = state.doc.lineAt(head)
+  const assignment = /^\s*(?:export\s+)?([A-Za-z_]\w*)=/u.exec(line.text)
+  if (!assignment || state.readOnly || state.selection.ranges.length !== 1)
+    return
+  const start = line.from + assignment[0].length
+  if (from < line.from || to < start || to > line.to) return
+  return {
+    name: assignment[1],
+    value: line.text.slice(assignment[0].length),
+    start,
+    end: line.to,
+  }
+}
+
+function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
+  function accept(view: EditorView) {
+    // Preserve the shortcut for explicit {{ queries. Plain values require
+    // selecting a suggestion before Enter or Tab can replace the line's value.
+    if (
+      completionStatus(view.state) === "active" &&
+      selectedCompletionIndex(view.state) === null
+    ) {
+      const token = referenceAtCursor(view.state)
+      if (!token || referenceQuery(token.value) === undefined) return false
+      view.dispatch({ effects: setSelectedCompletion(0) })
+    }
+    return acceptCompletion(view)
+  }
+  return [
+    EditorView.updateListener.of(
+      ({ view, selectionSet, docChanged, state, transactions }) => {
+        if (
+          (docChanged
+            ? !transactions.some((t) => t.isUserEvent("delete"))
+            : !selectionSet) ||
+          !view.hasFocus ||
+          !referenceAtCursor(state)
+        )
+          return
+        // A selection transaction cannot dispatch another transaction synchronously.
+        queueMicrotask(() => {
+          if (
+            view.hasFocus &&
+            view.state.selection.eq(state.selection) &&
+            !completionStatus(view.state) &&
+            referenceAtCursor(view.state)
+          )
+            startCompletion(view)
+        })
+      }
+    ),
+    EditorView.domEventHandlers({
+      click: (_, view) => {
+        if (referenceAtCursor(view.state) && !completionStatus(view.state))
+          startCompletion(view)
+      },
+    }),
+    autocompletion({
+      icons: false,
+      selectOnOpen: false,
+      activateOnTypingDelay: 50,
+      interactionDelay: 0,
+      override: [
+        (ctx) => {
+          const token = referenceAtCursor(ctx.state)
+          if (!token) return null
+          const options = matchingReferences(
+            suggestions,
+            token.value,
+            token.name
+          ).map(({ key, detail }) => ({
+            label: key,
+            detail,
+            apply: (view: EditorView) => {
+              const current = referenceAtCursor(view.state)
+              if (!current) return
+              const insert = completionValue(key)
+              view.dispatch({
+                changes: { from: current.start, to: current.end, insert },
+                selection: { anchor: current.start + insert.length },
+                userEvent: "input.complete",
+              })
+            },
+          }))
+          return options.length
+            ? {
+                from: Math.min(token.start, ctx.pos),
+                to: token.end,
+                options,
+                filter: false,
+              }
+            : null
+        },
+      ],
+    }),
+    Prec.highest(
+      keymap.of([
+        { key: "Tab", run: accept },
+        { key: "Enter", run: accept },
+        { key: "Escape", run: closeCompletion, stopPropagation: true },
+      ])
+    ),
+  ]
+}
 type SyntaxCodeEditorProps = {
+  suggestions?: readonly EnvironmentSuggestion[] | undefined
   ariaLabel: string
   disabled: boolean
   fontSize: number
@@ -594,6 +740,7 @@ export const SyntaxCodeEditor = React.forwardRef<
   SyntaxCodeEditorProps
 >(function SyntaxCodeEditor(
   {
+    suggestions,
     ariaLabel,
     disabled,
     fontSize,
@@ -631,6 +778,7 @@ export const SyntaxCodeEditor = React.forwardRef<
   const initialWrapLines = React.useRef(wrapLines)
   const syncing = React.useRef(false)
   const currentPath = React.useRef(path)
+  const [completion] = React.useState(() => new Compartment())
   const [contentAttributes] = React.useState(() => new Compartment())
   const [editability] = React.useState(() => new Compartment())
   const [indentation] = React.useState(() => new Compartment())
@@ -649,6 +797,29 @@ export const SyntaxCodeEditor = React.forwardRef<
   React.useImperativeHandle(
     ref,
     () => ({
+      dismissSuggestions() {
+        return view.current ? closeCompletion(view.current) : false
+      },
+      insertValue(text: string) {
+        const editor = view.current
+        if (
+          !editor ||
+          editor.state.readOnly ||
+          !editor.contentDOM.isContentEditable
+        )
+          return false
+        const from = editor.state.selection.main.from
+        const prefix = editor.state.sliceDoc(
+          editor.state.doc.lineAt(from).from,
+          from
+        )
+        const indent = /^ +$/u.test(prefix) ? prefix : ""
+        editor.dispatch(
+          editor.state.replaceSelection(text.replaceAll("\n", "\n" + indent))
+        )
+        editor.focus()
+        return true
+      },
       findNext() {
         return view.current ? findNextSearchMatch(view.current) : false
       },
@@ -677,6 +848,7 @@ export const SyntaxCodeEditor = React.forwardRef<
         doc: initialValue.current,
         extensions: [
           minimalSetup,
+          completion.of([]),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(
             keymap.of([
@@ -747,6 +919,7 @@ export const SyntaxCodeEditor = React.forwardRef<
     }
   }, [
     applyLoadedLanguage,
+    completion,
     contentAttributes,
     editability,
     indentation,
@@ -757,6 +930,14 @@ export const SyntaxCodeEditor = React.forwardRef<
     textScale,
     wrapping,
   ])
+
+  React.useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: completion.reconfigure(
+        suggestions ? environmentCompletion(suggestions) : []
+      ),
+    })
+  }, [completion, suggestions])
 
   React.useLayoutEffect(() => {
     const editor = view.current

@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: beszel-agent
 metadata:
   id: beszel-agent
   name: Beszel Agent
-  revision: 1
+  revision: 2
   summary: Reports a node's usage and its containers to a Beszel hub.
   author: Kiln
   icon: ../icons/beszel.svg

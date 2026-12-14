@@ -3,7 +3,7 @@ kind: group
 metadata:
   id: umami
   name: Umami
-  revision: 5
+  revision: 6
   summary: Privacy-focused web analytics, with a PostgreSQL database of its own.
   author: Kiln
   icon: ../icons/umami.svg
@@ -26,12 +26,14 @@ group:
     database:
       brick: postgres
     web:
+      alias: umami
       kind: app
       deploy:
         type: image
         image: ghcr.io/umami-software/umami:3.4.1
         env:
           APP_SECRET: "{{ app_secret }}"
+          DATABASE_URL: "{{ database.url }}"
         ports:
           - name: web
             port: 3000
@@ -39,6 +41,3 @@ group:
         # serves, which is after it has set up its database.
         ready:
           command: curl -fsS -o /dev/null http://127.0.0.1:3000/api/heartbeat
-      connect:
-        database:
-          DATABASE_URL: "{{ connection }}"

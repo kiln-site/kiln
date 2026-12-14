@@ -1,3 +1,15 @@
+import { appVariableReference } from "@workspace/contracts"
+import {
+  requestedFields,
+  type InstalledLink,
+  type SourceSelections,
+} from "@/lib/shared-values"
+import {
+  grantReferences,
+  requireSource,
+  valueCatalog,
+} from "@/server/value-catalog.server"
+import { initializeAlias } from "@/effect/instance-aliases"
 import type { GatewayGrant } from "@/effect/storage-paths"
 import { randomUUID } from "node:crypto"
 
@@ -70,6 +82,9 @@ import {
 } from "@/server/managed-database-access"
 
 export interface CreateAppInput {
+  references?: SourceSelections | undefined
+  sharedVariables?: Array<{ name: string; sourceId: string }> | undefined
+  alias?: string | undefined
   /** The App Brick it is installed from, by its source or its ID. */
   brick: string
   /** Ask for the first deployment unless false. Pushes are set separately. */
@@ -80,7 +95,7 @@ export interface CreateAppInput {
   database?:
     | (Pick<
         CreateDatabaseInput,
-        "brick" | "databaseName" | "username" | "variables"
+        "brick" | "alias" | "databaseName" | "username" | "variables"
       > & { kind: "new"; name?: string | undefined })
     | { id: string; kind: "existing" }
   // The same for every try of one create, so a retry gets the same IDs.
@@ -369,11 +384,70 @@ async function createAppHandler(
   const relay = await requiredRelay(data.relayId)
   // Before anything is made: a Brick or an answer Kiln can't install from
   // leaves nothing behind.
-  const { deploys, follows } = await installedAppBrick(
+  const { alias, deploys, follows } = await installedAppBrick(
     data.brick,
     data.variables ?? {},
     user
   )
+  const requests = requestedFields(Object.entries(deploys.environment))
+  const variables = new Set(
+    Object.values(deploys.environment)
+      .map(appVariableReference)
+      .filter((name) => name !== undefined)
+  )
+  const grants: InstalledLink[] = []
+  if (requests.length || variables.size) {
+    await requireRelayPermission({
+      user,
+      relayId: relay.id,
+      permission: "app.manage",
+    })
+    await runAppEffect(
+      "app.variables",
+      Effect.gen(function* () {
+        const catalog = yield* valueCatalog(user)
+        const selections = []
+        for (const request of requests) {
+          const match = data.references?.find(
+            (r) =>
+              r.name === request.name &&
+              r.alias === request.alias &&
+              r.field === request.field
+          )
+          if (!match)
+            return yield* new InvalidRequestError({
+              message:
+                "Choose a source for " +
+                request.alias +
+                "." +
+                request.field +
+                " before installing.",
+            })
+          selections.push(match)
+        }
+        grants.push(...(yield* grantReferences(catalog, relay.id, selections)))
+        for (const name of variables) {
+          const sourceId = data.sharedVariables?.find(
+            (v) => v.name === name
+          )?.sourceId
+          if (
+            !sourceId ||
+            (Object.hasOwn(deploys.environment, name) &&
+              appVariableReference(deploys.environment[name]) !== name)
+          )
+            return yield* new InvalidRequestError({
+              message: "Choose an available variable for " + name + ".",
+            })
+          yield* requireSource(
+            catalog,
+            { id: sourceId, field: "value" },
+            relay.id
+          )
+          grants.push({ sourceId, name, field: "value" })
+        }
+      })
+    )
+  }
   // A Brick that builds a file from a source, which an image's doesn't, nor
   // one that carries its own.
   const builds =
@@ -446,6 +520,7 @@ async function createAppHandler(
     await runOperationPromise(
       createDatabase,
       {
+        alias: data.database.alias,
         brick: data.database.brick,
         databaseName: data.database.databaseName,
         id: databaseId,
@@ -459,15 +534,24 @@ async function createAppHandler(
   }
   const connected =
     databaseId === null
-      ? ""
+      ? { environment: "", links: [] }
       : appDatabaseEnvironment(await requiredCredential(relay.id, databaseId))
   // What its Brick sets goes in beside what reaches its database.
-  const environment = appEnvironmentWith(connected, [], {
+  const environment = appEnvironmentWith(connected.environment, [], {
     ...deploys.environment,
     ...destination?.environment,
   })
   const made = await provisionApp(caller, relay, {
+    alias: data.alias ?? alias,
     brick: follows,
+    installedLinks: [
+      ...grants,
+      ...connected.links.filter(
+        ({ name }) =>
+          !Object.hasOwn(deploys.environment, name) &&
+          !Object.hasOwn(destination?.environment ?? {}, name)
+      ),
+    ],
     gatewayGrant: destination?.grant,
     databaseIds: databaseId === null ? [] : [databaseId],
     deploys,
@@ -502,12 +586,14 @@ export async function provisionApp(
   relay: PersistedRelay,
   app: {
     /** The Brick it follows, when it follows one. */
+    alias?: string | undefined
     brick?: AppBrickRecord | undefined
     gatewayGrant?: GatewayGrant | undefined
     peers?: string[] | undefined
     /** Databases on its Relay it starts connected to. */
     databaseIds: ReadonlyArray<string>
     deploys: AppBrickDeploy
+    installedLinks?: AppRecordInput["installedLinks"]
     environment: string | undefined
     id: string
     name: string
@@ -520,6 +606,7 @@ export async function provisionApp(
 ) {
   const volumes = app.volumes ?? []
   return provisionConfiguredApp(caller, relay, {
+    alias: app.alias,
     brick: app.brick,
     gatewayGrant: app.gatewayGrant,
     peers: app.peers,
@@ -546,6 +633,7 @@ export async function provisionApp(
         ? {}
         : { ports: [...app.deploys.ports] }),
     },
+    installedLinks: app.installedLinks,
     environment: app.environment,
     id: app.id,
     mounts: brickVolumeMounts(volumes),
@@ -566,11 +654,13 @@ export async function provisionConfiguredApp(
   caller: PersonCaller,
   relay: PersistedRelay,
   app: {
+    alias?: string | undefined
     brick?: AppBrickRecord | undefined
     gatewayGrant?: GatewayGrant | undefined
     peers?: string[] | undefined
     databaseIds: ReadonlyArray<string>
     deploys: NonNullable<AppRecordInput["deploys"]>
+    installedLinks?: AppRecordInput["installedLinks"]
     environment: string | undefined
     /** The Kiln file it follows, when it follows one. */
     kilnFile?: AppKilnFile | undefined
@@ -604,6 +694,7 @@ export async function provisionConfiguredApp(
         )
       )
     )
+  await runAppEffect("app.alias", initializeAlias(id, app.name, app.alias))
   // Recorded first, so a job the Relay holds always has an app in Hearth to
   // show it and delete it from.
   await runAppEffect(
@@ -616,6 +707,7 @@ export async function provisionConfiguredApp(
       ...(app.kilnFile ? { kilnFile: app.kilnFile } : {}),
       createdBy: caller.user.id,
       deploys: app.deploys,
+      installedLinks: app.installedLinks,
       environment: app.environment,
       mounts: app.mounts,
       name: app.name,

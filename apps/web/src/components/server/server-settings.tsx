@@ -101,6 +101,7 @@ export function ServerProfile({
   const provisioning = Boolean(instance.provisioning)
   return (
     <InstanceProfile
+      alias="inline"
       brick={
         <InstanceProfileBrick
           icon={

@@ -1,3 +1,6 @@
+import { environmentEditsSchema } from "@/lib/shared-values"
+import { sourceSelections, variableName } from "@/lib/shared-values"
+import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
@@ -17,6 +20,7 @@ import type { RelayApp } from "@workspace/contracts"
 import { z } from "zod"
 
 import { detachAppBrickEffect } from "@/effect/managed-apps"
+import { appValueLinks } from "@/effect/value-links"
 import { runAppEffect } from "@/effect/runtime"
 import { appMountChangesSchema } from "@/lib/app-mount-changes"
 import type { AccessPermission } from "@/lib/permissions"
@@ -41,6 +45,12 @@ const appInputSchema = z.strictObject({
   relayId: relayIdSchema,
 })
 export const createAppInputSchema = z.strictObject({
+  references: sourceSelections.optional(),
+  sharedVariables: z
+    .array(z.strictObject({ name: variableName, sourceId: z.uuid() }))
+    .max(1024)
+    .optional(),
+  alias: instanceAliasSchema.optional(),
   // The App Brick it is installed from, and its answers.
   brick: brickSourceSchema,
   deploy: z.boolean().optional(),
@@ -50,6 +60,7 @@ export const createAppInputSchema = z.strictObject({
     .discriminatedUnion("kind", [
       z.strictObject({
         ...newDatabaseNamesShape,
+        alias: instanceAliasSchema.optional(),
         brick: brickSourceSchema,
         kind: z.literal("new"),
         variables: brickVariableValuesSchema.optional(),
@@ -85,6 +96,7 @@ export const createAppInputSchema = z.strictObject({
 // a time, as every kind's do (`saveInstancePort` and the rest), so a list of
 // them is refused here.
 const appConfigInputSchema = appInputSchema.extend({
+  environmentEdits: environmentEditsSchema.optional(),
   config: appConfigPatchSchema.omit({ ports: true }),
 })
 const appMountsInputSchema = appInputSchema.extend({
@@ -113,9 +125,35 @@ export const getAppDirectory = createServerFn({ method: "GET" }).handler(
 // secrets, so only people who can change the app see them.
 export const getAppConfig = createServerFn({ method: "GET" })
   .validator(appInputSchema)
-  .handler(async ({ data }) =>
-    getAppConfigHandler(await requireEligibleResourceUser(), data)
-  )
+  .handler(async ({ data }) => {
+    const saved = await getAppConfigHandler(
+      await requireEligibleResourceUser(),
+      data
+    )
+    const links = saved.environmentHidden
+      ? []
+      : await runAppEffect("apps.config.links", appValueLinks(data.appId))
+    // One source field can have multiple separately frozen snapshots.
+    const counts = new Map<string, number>()
+    for (const l of links) {
+      const field = l.reference_alias + "." + l.field
+      counts.set(field, (counts.get(field) ?? 0) + 1)
+    }
+    return {
+      ...saved,
+      environmentLinks: links.map((l) => ({
+        name: l.name,
+        installed: Boolean(l.installed),
+        sourceId: l.source_id,
+        revision: Number(l.updated_at),
+        field: l.field,
+        alias:
+          counts.get(l.reference_alias + "." + l.field) === 1
+            ? l.reference_alias
+            : null,
+      })),
+    }
+  })
 
 // Who created the app, for its Info rail. Their email only for those who can
 // read the Relay's people.

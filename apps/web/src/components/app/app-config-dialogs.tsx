@@ -1,7 +1,42 @@
+import {
+  environmentSuggestions,
+  availableVariable,
+} from "@/lib/environment-suggestions"
+import {
+  sourceField,
+  type RequestedField,
+  type EnvironmentEdits,
+} from "@/lib/shared-values"
+import {
+  AliasInput,
+  useAliasDraft,
+  useInstanceAlias,
+} from "@/components/instance-alias"
+import { ReferencePicker } from "@/components/reference-picker"
+import { library } from "@/components/value-source"
+import { ValuePicker } from "@/components/shared-values"
 import * as React from "react"
+import {
+  environmentDocument,
+  syncBindings,
+  type EnvironmentLinks,
+} from "@/lib/environment-document"
+import {
+  EnvironmentRows,
+  EnvironmentView,
+} from "@/components/app/environment-rows"
+import {
+  appEnvironmentUnreadLine,
+  appEnvironmentVariables,
+} from "@workspace/contracts"
+import { sharedValuesKey } from "@/components/value-source"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import type { AppConfig, AppSourceType } from "@workspace/contracts"
+import {
+  appFileRootId,
+  type AppConfig,
+  type AppSourceType,
+} from "@workspace/contracts"
 import { LoaderCircle, Rocket } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -16,6 +51,7 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
+import type { SyntaxCodeEditorHandle } from "@/components/syntax-code-editor"
 
 import {
   showAppOperationError,
@@ -55,16 +91,18 @@ export function useAppConfigSave(
   return useMutation({
     mutationFn: async ({
       config,
+      environmentEdits,
       github,
       next,
     }: {
       config: Partial<EditableAppConfig>
+      environmentEdits?: EnvironmentEdits | undefined
       /** Makes this repository the app's source, deploying it if asked. */
       github?: GitHubSourceDraft
       next: SaveNext
     }) => {
       const result = await updateAppConfig({
-        data: { appId: app.id, config, relayId: app.relayId },
+        data: { appId: app.id, config, relayId: app.relayId, environmentEdits },
       })
       if (github) {
         const saved = await saveAppGitHubSource({
@@ -81,7 +119,7 @@ export function useAppConfigSave(
       if (next === "deploy") await deployAgain(app)
       return { config: result.config, next }
     },
-    onSuccess: async ({ config, next }, { github }) => {
+    onSuccess: async ({ config, next }, { github, config: changed }) => {
       // Another repository's file, though its branch and path are the same.
       if (github) {
         void saved.queryClient.invalidateQueries({
@@ -89,6 +127,12 @@ export function useAppConfigSave(
         })
       }
       await saved.after({ config: () => config, mounts: false, next })
+      if (changed.environment !== undefined) {
+        void saved.queryClient.invalidateQueries({ queryKey: sharedValuesKey })
+        void saved.queryClient.invalidateQueries({
+          queryKey: queryKeys.apps.config(app.relayId, app.id),
+        })
+      }
     },
     onError: (error) => showAppOperationError("Could not save", error),
   })
@@ -241,6 +285,7 @@ export type AppDocumentKind = keyof typeof appDocuments
 // code dialog a Brick recipe opens in.
 export function AppDocumentDialog({
   kind,
+  environmentLinks,
   ...props
 }: {
   app: Pick<App, "containers" | "id" | "permissions" | "relayId">
@@ -248,15 +293,18 @@ export function AppDocumentDialog({
   deploying: boolean
   // Where the cursor opens, such as at a volume's definition.
   cursorAt?: number | undefined
-  kind: AppDocumentKind
   // A line above the document, such as what of it isn't the person's.
   notice?: React.ReactNode
   onOpenChange: (open: boolean) => void
   saved: string
-}) {
+} & (
+  | { kind: "environment"; environmentLinks: EnvironmentLinks }
+  | { kind: Exclude<AppDocumentKind, "environment">; environmentLinks?: never }
+)) {
   return (
     <AppCodeDialog
       {...props}
+      environmentLinks={environmentLinks}
       saveAs={{ config: (draft) => ({ [kind]: draft }) }}
       document={appDocuments[kind]}
     />
@@ -270,6 +318,7 @@ export function AppCodeDialog({
   canManage,
   saveAs,
   deploying,
+  environmentLinks,
   document,
   cursorAt,
   notice,
@@ -278,6 +327,7 @@ export function AppCodeDialog({
 }: {
   app: Pick<App, "containers" | "id" | "permissions" | "relayId">
   canManage: boolean
+  environmentLinks?: EnvironmentLinks | undefined
   saveAs:
     | { config: (draft: string) => Partial<EditableAppConfig> }
     | { mounts: (draft: string) => ReadonlyArray<AppMountChange> }
@@ -296,16 +346,95 @@ export function AppCodeDialog({
   onOpenChange: (open: boolean) => void
   saved: string
 }) {
-  const [draft, setDraft] = React.useState(saved)
+  const editorRef = React.useRef<SyntaxCodeEditorHandle>(null)
+  const [initial] = React.useState(saved)
+  const environment = React.useMemo(
+    () => environmentLinks && environmentDocument(initial, environmentLinks),
+    [initial, environmentLinks]
+  )
+  const { data: values, isPending: loadingValues } = useQuery({
+    ...library,
+    enabled: !!environmentLinks && (canManage || !!environmentLinks.length),
+  })
+  const suggestions = React.useMemo(
+    () =>
+      environmentLinks && canManage
+        ? environmentSuggestions(
+            { id: app.id, relayId: app.relayId },
+            values?.sources ?? [],
+            values?.links ?? []
+          )
+        : undefined,
+    [environmentLinks, canManage, app.id, app.relayId, values]
+  )
+  const original = environment?.text ?? saved
+  const [edit, setEdit] = React.useState({
+    draft: original,
+    links: environmentLinks,
+  })
+  if (environmentLinks && edit.links && edit.links !== environmentLinks) {
+    setEdit({
+      draft: syncBindings(edit.draft, edit.links, environmentLinks),
+      links: environmentLinks,
+    })
+  }
+  const { draft } = edit
+  const setDraft = React.useCallback((next: React.SetStateAction<string>) => {
+    setEdit((current) => ({
+      ...current,
+      draft: typeof next === "function" ? next(current.draft) : next,
+    }))
+  }, [])
+  const [standard, setStandard] = React.useState(true)
+  const [request, resolve] = React.useState<{
+    field: RequestedField
+    next: SaveNext
+    approved: EnvironmentEdits["approve"]
+  }>()
   const saveConfig = useAppConfigSave(app)
   const saveMounts = useAppMountsSave(app)
-  const submit = async (next: SaveNext) => {
+  const submit = async (
+    next: SaveNext,
+    approved: EnvironmentEdits["approve"] = []
+  ) => {
+    let environmentEdits: EnvironmentEdits | undefined
+    if (environment) {
+      const entries = appEnvironmentVariables(draft)
+      const missing = environment.missing(entries, approved)
+      if (
+        missing &&
+        (missing.alias !== "var" ||
+          values?.sources.some(
+            (s) => availableVariable(s, app.id) && s.label === missing.name
+          ))
+      ) {
+        resolve({ field: missing, next, approved })
+        return
+      }
+      const line = appEnvironmentUnreadLine(draft)
+      const problem = line
+        ? "Check line " + line + " in Developer."
+        : environment.problem(draft, approved)
+      const release = environment.releases(entries)
+      if (release.length || approved.length)
+        environmentEdits = { release, approve: approved }
+      if (problem) {
+        showToast({ type: "error", message: problem })
+        return
+      }
+    }
     // The mutation reports failures; the dialog stays open for them.
     const done = await recoverPromise(
       () =>
         ("mounts" in saveAs
           ? saveMounts.mutateAsync({ changes: saveAs.mounts(draft), next })
-          : saveConfig.mutateAsync({ config: saveAs.config(draft), next })
+          : saveConfig.mutateAsync({
+              config: saveAs.config(
+                environment?.restore(draft, approved) ?? draft
+              ),
+              environmentEdits,
+              next,
+            })
         ).then(() => true),
       () => false
     )
@@ -318,19 +447,49 @@ export function AppCodeDialog({
       : null
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
+    <Dialog
+      open
+      onOpenChange={(open, event) => {
+        if (
+          !open &&
+          event.reason === "escape-key" &&
+          editorRef.current?.dismissSuggestions()
+        ) {
+          event.cancel()
+          return
+        }
+        onOpenChange(open)
+      }}
+    >
       <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-6xl">
         <DialogHeader className="sr-only">
           <DialogTitle>{document.path}</DialogTitle>
           <DialogDescription>{document.hint}</DialogDescription>
         </DialogHeader>
+        {request ? (
+          <ApproveReference
+            target={app}
+            key={request.field.name}
+            request={request.field}
+            approve={(grant) => {
+              resolve(undefined)
+              void submit(request.next, [...request.approved, grant])
+            }}
+            close={() => resolve(undefined)}
+          />
+        ) : null}
         <CodeDocumentPanel
           className="h-[min(84dvh,52rem)] min-h-0"
           footer={
             canManage ? (
               <>
+                {environment ? (
+                  <span className="type-meta mr-auto hidden items-center gap-1 text-muted-foreground sm:flex">
+                    Select a value for suggestions
+                  </span>
+                ) : null}
                 <Button
-                  disabled={pending !== null || draft === saved}
+                  disabled={pending !== null || draft === original}
                   size="sm"
                   type="button"
                   variant="outline"
@@ -360,10 +519,30 @@ export function AppCodeDialog({
             ) : null
           }
           content={draft}
+          viewControl={
+            environment ? (
+              <EnvironmentView standard={standard} change={setStandard} />
+            ) : null
+          }
+          alternateView={
+            environment && standard ? (
+              <EnvironmentRows
+                app={app}
+                draft={draft}
+                change={setDraft}
+                data={values}
+                isPending={loadingValues}
+                suggestions={suggestions ?? []}
+                source={environment.source}
+                canManage={canManage}
+              />
+            ) : null
+          }
           edit={
             canManage
               ? {
-                  original: saved,
+                  original,
+                  suggestions,
                   placeholder: document.placeholder,
                   onChange: setDraft,
                 }
@@ -372,6 +551,21 @@ export function AppCodeDialog({
           cursorAt={cursorAt}
           languagePath={document.path}
           notice={notice}
+          editorRef={editorRef}
+          editorActions={
+            canManage ? (
+              <ValuePicker
+                target={
+                  environment
+                    ? app
+                    : { id: appFileRootId(app.id), relayId: app.relayId }
+                }
+                environment={environment ? draft : undefined}
+                standard={!!environment && standard}
+                editorRef={editorRef}
+              />
+            ) : null
+          }
           noun={document.noun}
           title={document.path}
           wrapPreference={document.wrapPreference}
@@ -405,7 +599,7 @@ export function AppSourceDialog({
   onOpenChange,
   saved,
 }: {
-  app: Pick<App, "id" | "permissions" | "relayId">
+  app: Pick<App, "id" | "name" | "permissions" | "relayId">
   deploying: boolean
   onOpenChange: (open: boolean) => void
   saved: EditableAppConfig
@@ -438,34 +632,59 @@ export function AppSourceDialog({
   const [github, setGitHub] = React.useState<GitHubSourceDraft | null>(null)
   const githubDraft = github ?? savedGitHub ?? emptyGitHubSourceDraft()
   const save = useAppConfigSave(app)
-  const dirty =
+  const { alias: savedAlias, canRename } = useInstanceAlias(app.id, app.name)
+  const alias = useAliasDraft(app.id, savedAlias)
+  const [pending, setPending] = React.useState<SaveNext | null>(null)
+  const sourceChanged =
     draft.command !== initial.command ||
     draft.image !== initial.image ||
     draft.sourceType !== initial.sourceType ||
     (draft.sourceType === "github" && github !== null)
   const update = <K extends keyof SourceDraft>(key: K, value: SourceDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }))
+  const aliasChanged = canRename && alias.changed
+  const validAlias = !aliasChanged || alias.valid
+  const sourceReady =
+    draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
+  const ready = pending === null && validAlias
+  const canSave = ready && (sourceChanged ? sourceReady : aliasChanged)
+  const canDeploy = ready && sourceReady && !deploying
   const submit = async (next: SaveNext) => {
+    if (!(next === "stay" ? canSave : canDeploy)) return
+    setPending(next)
     const { sourceType, ...rest } = draft
     // Saving the repository makes GitHub the source. It's saved only when
     // it changes, since that needs its source's owner.
     const saveRepository =
       sourceType === "github" &&
       (github !== null || initial.sourceType !== "github")
+    // The alias belongs to Hearth. An alias-only edit never writes the
+    // Relay's source config or requires a GitHub connection.
+    const writeSource = sourceChanged || next === "deploy"
+    let renamed = false
     const done = await recoverPromise(
-      () =>
-        save
-          .mutateAsync(
+      async () => {
+        if (aliasChanged) {
+          await alias.save.mutateAsync()
+          renamed = true
+        }
+        if (writeSource) {
+          await save.mutateAsync(
             saveRepository
               ? { config: rest, github: githubDraft, next }
               : { config: draft, next }
           )
-          .then(() => true),
+        }
+        return true
+      },
       () => false
     )
+    // A source error leaves the dialog open with the alias already saved.
+    if (renamed && (!writeSource || !done))
+      showToast({ type: "success", message: "Alias updated" })
     if (done) onOpenChange(false)
+    else setPending(null)
   }
-  const pending = save.isPending ? save.variables.next : null
   const singleContainer =
     draft.sourceType === "github"
       ? githubDraft.build === "dockerfile"
@@ -474,16 +693,14 @@ export function AppSourceDialog({
     draft.sourceType === "image" || draft.sourceType === "github"
       ? null
       : appDocuments[draft.sourceType]
-  const ready =
-    draft.sourceType !== "github" || githubSourceDraftReady(githubDraft)
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[min(92dvh,52rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Source</DialogTitle>
+          <DialogTitle>Configure App</DialogTitle>
           <DialogDescription>
-            What the app deploys from. Changes apply on the next deploy.
+            Source changes apply on the next deploy.
           </DialogDescription>
         </DialogHeader>
         <form
@@ -562,6 +779,16 @@ export function AppSourceDialog({
               />
             </SourceField>
           ) : null}
+          {canRename ? (
+            <AliasInput
+              instanceId={app.id}
+              labelClassName="type-technical-label block"
+              name={app.name}
+              value={alias.alias}
+              onChange={alias.set}
+              disabled={pending !== null}
+            />
+          ) : null}
           <DialogFooter>
             <Button
               type="button"
@@ -570,18 +797,14 @@ export function AppSourceDialog({
             >
               Cancel
             </Button>
-            <Button
-              disabled={pending !== null || !dirty || !ready}
-              type="submit"
-              variant="outline"
-            >
+            <Button disabled={!canSave} type="submit" variant="outline">
               {pending === "stay" ? (
                 <LoaderCircle className="animate-spin" />
               ) : null}
               Save
             </Button>
             <Button
-              disabled={pending !== null || deploying || !ready}
+              disabled={!canDeploy}
               type="button"
               onClick={() => void submit("deploy")}
             >
@@ -620,5 +843,67 @@ function SourceField({
         </span>
       ) : null}
     </label>
+  )
+}
+
+function ApproveReference({
+  approve,
+  request,
+  target,
+  close,
+}: {
+  approve: (grant: EnvironmentEdits["approve"][number]) => void
+  request: RequestedField
+  target: { id: string; relayId: string }
+  close: () => void
+}) {
+  const { data } = useQuery(library)
+  const [selected, select] = React.useState<string>()
+  const pinned = data?.links.find(
+    (l) => l.appId === target.id && l.alias === request.alias
+  )?.sourceId
+  const candidate = data?.sources.find((s) => s.id === selected)
+  const field = candidate && sourceField(candidate, request.field)
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close()
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Choose a source</DialogTitle>
+          <DialogDescription>
+            This App will receive the selected value on every deploy.
+          </DialogDescription>
+        </DialogHeader>
+        <ReferencePicker
+          target={target}
+          request={request}
+          selected={selected}
+          pinned={pinned}
+          select={(s) => select(s.id)}
+        />
+        <DialogFooter>
+          <Button variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            disabled={!candidate || !field}
+            onClick={() => {
+              if (field && candidate)
+                approve({
+                  alias: request.alias === "var" ? undefined : request.alias,
+                  name: request.name,
+                  source: { id: candidate.id, field },
+                })
+            }}
+          >
+            Confirm source
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

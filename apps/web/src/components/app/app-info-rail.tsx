@@ -1,4 +1,5 @@
 import * as React from "react"
+import { appEnvironmentVariables } from "@workspace/contracts"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
@@ -14,6 +15,7 @@ import {
 import { Button } from "@workspace/ui/components/button"
 import { cn } from "@workspace/ui/lib/utils"
 
+import type { EnvironmentLinks } from "@/lib/environment-document"
 import { AppDocumentDialog } from "@/components/app/app-config-dialogs"
 import {
   InstanceUpdatesStatus,
@@ -198,6 +200,7 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
           }
           deploying={app.deployment?.state === "running"}
           kind="environment"
+          environmentLinks={data.environmentLinks}
           notice={
             data.held ? (
               <p className="truncate" title={data.held.names.join(", ")}>
@@ -215,20 +218,21 @@ const AppEnvironmentRow = React.memo(function AppEnvironmentRow({
 })
 
 function environmentSummary({
+  environmentLinks,
   kilnFile,
   config,
   environmentHidden,
 }: {
   kilnFile: { environment: ReadonlyArray<string>; path: string } | null
   config: { environment: string }
+  environmentLinks: EnvironmentLinks
   environmentHidden: boolean
 }) {
-  const count = config.environment.split("\n").filter((line) => {
-    const trimmed = line.trim()
-    return trimmed && !trimmed.startsWith("#") && trimmed.includes("=")
-  }).length
+  const names = new Set(appEnvironmentVariables(config.environment).keys())
+  for (const link of environmentLinks) names.add(link.name)
   return {
-    count,
+    count: names.size,
+    environmentLinks,
     environment: config.environment,
     // The variables its Kiln file set, which stay as they are.
     held:

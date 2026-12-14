@@ -1,9 +1,10 @@
 format: kiln.brick/v2
 kind: app
+alias: grafana
 metadata:
   id: grafana
   name: Grafana
-  revision: 1
+  revision: 2
   summary: Explore logs, metrics and traces. Use local SQLite alone or PostgreSQL in the observability group.
   author: Kiln
   icon: ../icons/grafana.svg

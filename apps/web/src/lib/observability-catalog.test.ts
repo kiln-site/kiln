@@ -99,3 +99,43 @@ it("keeps each credential in its intended service when installing the official o
       expect(app.destination).toBeUndefined()
   }
 })
+
+it("delivers the intended database credentials for the official WordPress and Umami recipes", async () => {
+  const { snapshot } = await loadBrickCatalogSource(
+    new URL("../../../bricks/bricks.yml", import.meta.url).href,
+    { allowFile: true }
+  )
+  const database = {
+    host: "database-test",
+    port: "3306",
+    name: "schema",
+    username: "account",
+    password: "test-secret",
+    connection: "postgres://account:test-secret@database-test/schema",
+  }
+  for (const id of ["wordpress", "umami"]) {
+    const brick = snapshot.bricks.find((b) => b.metadata.id === id)!
+    const answers = brickInstallAnswers(brick, {}, () => "session-secret")
+    const made = groupBrickInstall(brick, answers)
+    if ("problem" in made) throw new Error(made.problem)
+    const { apps } = made.install
+    const bound = connectedGroupApp(
+      apps[0]!,
+      apps,
+      new Map(),
+      { database },
+      answers
+    )
+    if ("problem" in bound) throw new Error(bound.problem)
+    expect(bound.environment).toEqual(
+      id === "wordpress"
+        ? {
+            WORDPRESS_DB_HOST: "database-test:3306",
+            WORDPRESS_DB_NAME: "schema",
+            WORDPRESS_DB_USER: "account",
+            WORDPRESS_DB_PASSWORD: "test-secret",
+          }
+        : { DATABASE_URL: database.connection, APP_SECRET: "session-secret" }
+    )
+  }
+})

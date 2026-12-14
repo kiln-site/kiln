@@ -50,13 +50,13 @@ const database = {
   deploy: {
     type: "image",
     image: "postgres:17",
-    env: { POSTGRES_PASSWORD: "{{ database.password }}" },
+    env: { POSTGRES_PASSWORD: "{{ self.password }}" },
     ports: [{ name: "sql", port: 5432 }],
     volumes: ["/var/lib/postgresql/data"],
   },
   database: {
     connection:
-      "postgresql://{{ database.username }}:{{ database.password }}@{{ database.host }}:{{ database.port }}/{{ database.name }}",
+      "postgresql://{{ self.username }}:{{ self.password }}@{{ self.host }}:{{ self.port }}/{{ self.database }}",
   },
 }
 

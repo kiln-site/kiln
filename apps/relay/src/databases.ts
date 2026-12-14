@@ -2182,9 +2182,9 @@ function newRevision(
     {
       host: databaseHostname(id),
       name:
-        kept("database.name") || (labels["kiln.database.database-name"] ?? ""),
-      password: kept("database.password"),
-      username: kept("database.username"),
+        kept("self.database") || (labels["kiln.database.database-name"] ?? ""),
+      password: kept("self.password"),
+      username: kept("self.username"),
     },
     brick.recipe
   )

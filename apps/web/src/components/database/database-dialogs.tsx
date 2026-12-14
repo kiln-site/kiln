@@ -1,3 +1,5 @@
+import { DatabaseValueUses } from "@/components/shared-values"
+import { sharedValuesKey } from "@/components/value-source"
 import { FinalBackupFields } from "@/components/final-backup-fields"
 import { instanceInventoryScope } from "@/lib/instance-inventory"
 import { useInstanceState } from "@/lib/instance-state"
@@ -209,6 +211,7 @@ function RotateDatabasePasswordDialog({
       await queryClient.invalidateQueries({
         queryKey: queryKeys.databases.credential(database.relayId, database.id),
       })
+      await queryClient.invalidateQueries({ queryKey: sharedValuesKey })
       showToast({ message: "Database password rotated", type: "success" })
       onOpenChange(false)
     },
@@ -227,6 +230,7 @@ function RotateDatabasePasswordDialog({
             connect until you give it the new password.
           </DialogDescription>
         </DialogHeader>
+        <DatabaseValueUses id={database.id} />
         {rotate.error ? (
           <p className="text-xs text-destructive">{rotate.error.message}</p>
         ) : null}

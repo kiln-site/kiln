@@ -87,7 +87,7 @@ it("binds inherited inputs and connects private members in dependency order with
     deploy: {
       type: "compose",
       compose: "services: {}",
-      env: { URL: "{{ url }}" },
+      env: { URL: "{{ url }}", HOST: "{{ storage.host }}" },
     },
   })
   const group = brickRecipeSchema.parse({
@@ -100,7 +100,7 @@ it("binds inherited inputs and connects private members in dependency order with
           brick: "reader",
           connect: { storage: { URL: "{{ connection }}" } },
         },
-        storage: { kind: "app", brick: "logs" },
+        storage: { kind: "app", brick: "logs", alias: "log-store" },
       },
     },
   })
@@ -122,6 +122,7 @@ it("binds inherited inputs and connects private members in dependency order with
     allocationId: null,
     readOnly: false,
   })
+  expect(expanded.group?.members.storage?.alias).toBe("log-store")
   expect(storage?.ports).toBeUndefined()
   expect(storage?.web).toBeUndefined()
   const bound = connectedGroupApp(
@@ -132,7 +133,10 @@ it("binds inherited inputs and connects private members in dependency order with
     result.install.answers
   )
   expect(bound).toMatchObject({
-    environment: { URL: "http://logs.app-aaaaaaaaaaaa:3100" },
+    environment: {
+      URL: "http://logs.app-aaaaaaaaaaaa:3100",
+      HOST: "logs.app-aaaaaaaaaaaa",
+    },
     peers: ["aaaaaaaaaaaa"],
     runs: { content: "services: {}" },
   })
