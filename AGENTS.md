@@ -60,7 +60,8 @@ Before editing files for a substantial task:
 ## Work
 
 - Use Vite+ (`vp`) and existing Effect patterns.
-- Keep `.agents/skills/kiln-cli/SKILL.md` in sync with CLI changes.
+- Keep `.agents/skills/kiln-cli/SKILL.md` and its topic guides in `references/`
+  in sync with CLI changes. Include new guides in `apps/cli/src/skill-bundle.ts`.
 - Follow the Testing rules below; prefer browser validation during
   development.
 - Hearth, Relays, and the browser export OpenTelemetry traces, logs, and

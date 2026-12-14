@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { binaryName, dist, platform, root, version } from "./distribution.mjs"
 import { packageMain } from "./package.mjs"
@@ -35,6 +35,18 @@ const npm = (args, cwd = directory) =>
 try {
   assert.ok(platform)
   assert.equal(run(join(dist, binaryName), ["--version"]), `kiln ${version}`)
+  // Release binaries must be able to supply every topic without a checkout.
+  const skill = join(root, "../../.agents/skills/kiln-cli")
+  for (const file of await readdir(join(skill, "references"))) {
+    const topic = file.slice(0, -".md".length)
+    const text = run(join(dist, binaryName), ["skill", "show", topic], {
+      cwd: directory,
+    })
+    assert.equal(
+      text,
+      (await readFile(join(skill, "references", file), "utf8")).trim()
+    )
+  }
   const fixtureSource = join(directory, "fixture.ts")
   await writeFile(
     fixtureSource,

@@ -52,6 +52,10 @@ const instanceGuesses: Record<string, string> = {
 
 // Commands people guess after `kiln` alone.
 const topLevelGuesses: Record<string, string> = {
+  auth: "whoami",
+  profiles: "profile list",
+  details: "about",
+  skills: "skill show",
   ls: "list",
   ps: "list",
   upload: "files upload <id> <source>",

@@ -354,7 +354,7 @@ export const createApp = Command.make(
 ).pipe(
   Command.withShortDescription("Create an App on a Relay from a Brick"),
   Command.withDescription(
-    "Create an App on a Relay from a Brick. The Brick decides what it runs, and --variable sets its inputs: `kiln bricks list --kind app` shows each Brick's. A Brick that builds a file takes it from a repository with --repo, or from a local file with --file. A repository with a Kiln file (kiln.yaml) needs no Brick: --repo with --kiln-file makes the App the file describes. Pass --no-deploy to skip the first deployment and run `kiln deploy <app-id>` when ready."
+    "Run `kiln skill show apps` for a deployment walkthrough. Choose a Relay with `kiln relays list`, a GitHub source with `kiln sources list` and Brick inputs with `kiln bricks list --kind app`. A Brick that builds a file takes it from a repository with --repo, or from a local file with --file. Only --repo includes the repository build context. A repository with a Kiln file (kiln.yaml) needs no Brick: --repo with --kiln-file makes the App the file describes. Pass --no-deploy to skip the first deployment and run `kiln deploy <app-id>` when ready."
   ),
   Command.withExamples([
     {
@@ -369,8 +369,9 @@ export const createApp = Command.make(
     },
     {
       command:
-        "kiln apps create <relay-id> dockerfile --name api --repo owner/api --source <source-id> --branch main",
-      description: "A Dockerfile from a selected GitHub source",
+        "kiln apps create <relay-id> dockerfile --name api --repo owner/api --source <source-id> --branch main --variable port=3000",
+      description:
+        "An HTTP App listening on port 3000, built from a GitHub Dockerfile",
     },
     {
       command:

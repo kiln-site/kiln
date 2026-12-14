@@ -2,6 +2,15 @@
 
 Kiln is a self-hosted platform for managing apps, databases, and game servers. Hearth is the web panel; Relay is the agent that runs on each host.
 
+## CLI and agent guides
+
+Install the [Kiln CLI](apps/cli/README.md) on your computer with
+`npm install --global kiln-cli` (Node.js 20+). Run `kiln about` for the
+source and documentation matching your release. `kiln skill show apps`
+walks through deploying a GitHub repository using its Dockerfile or
+[Kiln file](docs/kiln-file.md). The [agent skill](.agents/skills/kiln-cli/SKILL.md)
+and its topic guides work offline, before sign-in.
+
 ## Images
 
 ```text
