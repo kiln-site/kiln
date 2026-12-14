@@ -5,6 +5,7 @@ import {
 } from "@/lib/shared-values"
 import {
   scopeType,
+  resourceKindSchema,
   suggestedAlias,
   appEnvironmentVariables,
   appVariableReference,
@@ -261,10 +262,6 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
     const groupId = groupIds.get(s.id)
     if (groupId) s.groupId = groupId
     s.alias = aliases.get(s.id) ?? suggestedAlias(s.label)
-    s.canRename = memberAccess(
-      { instanceId: s.id, kind: s.kind, relayId: s.relayId },
-      "group"
-    )
     s.fields.push("alias")
     output.set(s.id, {
       ...output.get(s.id),
@@ -619,6 +616,36 @@ export const revealValue = operation<z.infer<typeof pasteSchema>>()({
   audit: ({ input }) => ({ id: input.id, kind: "variable" }),
 })
 
+export const readAlias = Effect.fn("SharedValues.readAlias")(function* (
+  user: AuthenticatedUser,
+  id: string
+) {
+  const db = yield* Database
+  const [row] = yield* db.queryRows<
+    RowDataPacket & {
+      kind: string
+      relay_id: string | null
+      alias: string | null
+    }
+  >(
+    "instance_alias_read",
+    `SELECT d.kind,d.relay_id,a.alias FROM ${databaseTable("instance_id")} d
+ LEFT JOIN ${databaseTable("instance_alias")} a ON a.instance_id=d.id WHERE d.id=?`,
+    [id]
+  )
+  const kind = resourceKindSchema.safeParse(row?.kind)
+  if (!kind.success || !row?.relay_id) return yield* denied()
+  const member = { instanceId: id, kind: kind.data, relayId: row.relay_id }
+  const can = yield* memberAccessEffect(user)
+  if (!can(member, "read")) return yield* denied()
+  return {
+    alias: row.alias,
+    canRename: can(member, "group"),
+    kind: member.kind,
+    relayId: member.relayId,
+  }
+})
+
 export const changeAlias = operation<{ id: string; alias: string }>()<
   { id: string; alias: string },
   AppError,
@@ -629,16 +656,8 @@ export const changeAlias = operation<{ id: string; alias: string }>()<
   doing: "Changing an instance alias",
   authorize: ({ input, user }) =>
     Effect.gen(function* () {
-      const catalog = yield* valueCatalog(yield* signedIn(user))
-      const source = catalog.sources.find((s) => s.id === input.id && !s.scope)
-      if (
-        !source?.canRename ||
-        !source.relayId ||
-        (source.kind !== "app" &&
-          source.kind !== "server" &&
-          source.kind !== "database")
-      )
-        return yield* denied()
+      const source = yield* readAlias(yield* signedIn(user), input.id)
+      if (!source.canRename) return yield* denied()
       return { kind: source.kind, relayId: source.relayId }
     }),
   locks: ({ input, context }) => [

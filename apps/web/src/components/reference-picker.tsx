@@ -1,3 +1,4 @@
+import { availableVariable } from "@/lib/environment-suggestions"
 import { useQuery } from "@tanstack/react-query"
 import { InstancePickerField } from "@/components/instance-picker-field"
 import { InstancePickerContent } from "@/components/instance-picker"
@@ -26,15 +27,21 @@ export function ReferencePicker({
   const { data } = useQuery(library)
   const sources = data?.sources ?? []
   const { alias, field, name } = request
-  const matches = aliasCandidates(sources, target, alias, field, pinned)
-  const rest = sources.filter(
-    (s) =>
-      s.alias &&
-      !matches.includes(s) &&
-      s.id !== target.id &&
-      sourceField(s, field) &&
-      (!pinned || s.id === pinned)
-  )
+  const variable = alias === "var"
+  const matches = variable
+    ? sources.filter((s) => availableVariable(s, target.id) && s.label === name)
+    : aliasCandidates(sources, target, alias, field, pinned)
+  const matchingIds = new Set(matches.map((s) => s.id))
+  const rest = variable
+    ? []
+    : sources.filter(
+        (s) =>
+          s.alias &&
+          !matchingIds.has(s.id) &&
+          s.id !== target.id &&
+          sourceField(s, field) &&
+          (!pinned || s.id === pinned)
+      )
   const offered = [...matches, ...rest].filter(
     (s) => s.kind !== "database" || s.relayId === target.relayId
   )
@@ -42,18 +49,18 @@ export function ReferencePicker({
   const items = offered.map(sourceItem)
   return (
     <InstancePickerField
-      label={name + " · {{ " + alias + "." + field + " }}"}
-      title="Choose an instance"
+      label={name + " · {{ " + alias + "." + (variable ? name : field) + " }}"}
+      title={variable ? "Choose a variable" : "Choose an instance"}
       value={
         current ? (
           <SourceCard source={current} />
         ) : (
           <span className="truncate text-muted-foreground">
             {matches.length > 1
-              ? "Multiple matches · Choose instance"
+              ? "Multiple matches · Choose a source"
               : matches.length === 1 && offered.includes(matches[0]!)
                 ? "Select " + matches[0]!.label
-                : "Choose an instance"}
+                : "Choose a source"}
           </span>
         )
       }
@@ -64,7 +71,7 @@ export function ReferencePicker({
             items={items}
             selectedKeys={new Set(selected ? [selected] : [])}
             filters="local"
-            ariaLabel="instances"
+            ariaLabel={variable ? "variables" : "instances"}
             emptyMessage="No eligible sources"
             filterBar={false}
             onSelect={(item) => {

@@ -1,3 +1,9 @@
+import { autocompletion, acceptCompletion } from "@codemirror/autocomplete"
+import {
+  matchingReferences,
+  completionValue,
+  type EnvironmentSuggestion,
+} from "@/lib/environment-suggestions"
 import * as React from "react"
 import { indentLess, indentMore } from "@codemirror/commands"
 import {
@@ -157,6 +163,28 @@ const kilnEditorTheme = EditorView.theme(
       maxWidth: "100%",
       backgroundColor: "transparent",
       color: "var(--foreground)",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete": {
+      backgroundColor: "var(--popover)",
+      color: "var(--popover-foreground)",
+      border: "1px solid var(--border)",
+      padding: "4px",
+      fontSize: "13px",
+    },
+    ".cm-tooltip-autocomplete > ul > li": {
+      display: "flex",
+      justifyContent: "space-between",
+      gap: "12px",
+      padding: "5px 8px",
+    },
+    ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+      backgroundColor: "var(--popover-accent)",
+      color: "var(--foreground)",
+    },
+    ".cm-completionDetail": {
+      color: "var(--muted-foreground)",
+      fontStyle: "normal",
+      fontFamily: "var(--font-sans)",
     },
     "&.cm-focused": { outline: "none" },
     "&.cm-editor.cm-focused .cm-cursor": {
@@ -570,7 +598,43 @@ function placeholderFor(text: string): Extension {
   return text ? placeholderText(text) : []
 }
 
+function environmentCompletion(suggestions: readonly EnvironmentSuggestion[]) {
+  return [
+    autocompletion({
+      icons: false,
+      activateOnTypingDelay: 50,
+      override: [
+        (ctx) => {
+          const line = ctx.state.doc.lineAt(ctx.pos)
+          const before = line.text.slice(0, ctx.pos - line.from)
+          const after = line.text.slice(ctx.pos - line.from)
+          const prefix = /^\s*(?:export\s+)?[A-Za-z_]\w*=\s*(\{\{.*)$/u.exec(
+            before
+          )?.[1]
+          if (!prefix || !/^(\s*\}\})?\s*$/u.test(after)) return null
+          const options = matchingReferences(suggestions, prefix).map(
+            ({ key, detail }) => ({
+              label: key,
+              detail,
+              apply: completionValue(key),
+            })
+          )
+          return options.length
+            ? {
+                from: ctx.pos - prefix.length,
+                to: line.to,
+                options,
+                filter: false,
+              }
+            : null
+        },
+      ],
+    }),
+    Prec.highest(keymap.of([{ key: "Tab", run: acceptCompletion }])),
+  ]
+}
 type SyntaxCodeEditorProps = {
+  suggestions?: readonly EnvironmentSuggestion[] | undefined
   ariaLabel: string
   disabled: boolean
   fontSize: number
@@ -595,6 +659,7 @@ export const SyntaxCodeEditor = React.forwardRef<
   SyntaxCodeEditorProps
 >(function SyntaxCodeEditor(
   {
+    suggestions,
     ariaLabel,
     disabled,
     fontSize,
@@ -632,6 +697,7 @@ export const SyntaxCodeEditor = React.forwardRef<
   const initialWrapLines = React.useRef(wrapLines)
   const syncing = React.useRef(false)
   const currentPath = React.useRef(path)
+  const [completion] = React.useState(() => new Compartment())
   const [contentAttributes] = React.useState(() => new Compartment())
   const [editability] = React.useState(() => new Compartment())
   const [indentation] = React.useState(() => new Compartment())
@@ -698,6 +764,7 @@ export const SyntaxCodeEditor = React.forwardRef<
         doc: initialValue.current,
         extensions: [
           minimalSetup,
+          completion.of([]),
           search({ top: true, createPanel: createSearchBridgePanel }),
           Prec.highest(
             keymap.of([
@@ -768,6 +835,7 @@ export const SyntaxCodeEditor = React.forwardRef<
     }
   }, [
     applyLoadedLanguage,
+    completion,
     contentAttributes,
     editability,
     indentation,
@@ -778,6 +846,14 @@ export const SyntaxCodeEditor = React.forwardRef<
     textScale,
     wrapping,
   ])
+
+  React.useLayoutEffect(() => {
+    view.current?.dispatch({
+      effects: completion.reconfigure(
+        suggestions ? environmentCompletion(suggestions) : []
+      ),
+    })
+  }, [completion, suggestions])
 
   React.useLayoutEffect(() => {
     const editor = view.current

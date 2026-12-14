@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { instanceIdSchema, instanceAliasSchema } from "@workspace/contracts"
-import { changeAlias } from "@/server/value-catalog.server"
+import { changeAlias, readAlias } from "@/server/value-catalog.server"
 import { createServerFn } from "@tanstack/react-start"
 import { linkChange, pasteSchema, variableChange } from "@/lib/shared-values"
 import { requireEligibleResourceUser } from "@/server/auth"
@@ -37,6 +37,15 @@ export const getValueForPaste = createServerFn({ method: "POST" })
       user: await requireEligibleResourceUser(),
     })
   )
+export const getInstanceAlias = createServerFn({ method: "GET" })
+  .validator(instanceIdSchema)
+  .handler(async ({ data }) =>
+    runAppEffect(
+      "instance.alias.read",
+      readAlias(await requireEligibleResourceUser(), data)
+    )
+  )
+
 export const saveInstanceAlias = createServerFn({ method: "POST" })
   .validator(
     z.strictObject({ id: instanceIdSchema, alias: instanceAliasSchema })

@@ -1,8 +1,8 @@
 import {
-  requestedFields,
-  sourceField,
-  type RequestedField,
-} from "@/lib/shared-values"
+  environmentSuggestions,
+  availableVariable,
+} from "@/lib/environment-suggestions"
+import { sourceField, type RequestedField } from "@/lib/shared-values"
 import { ReferencePicker } from "@/components/reference-picker"
 import { library } from "@/components/value-source"
 import { ValuePicker, useChangeLink } from "@/components/shared-values"
@@ -341,6 +341,21 @@ export function AppCodeDialog({
     () => environmentLinks && environmentDocument(initial, environmentLinks),
     [initial, environmentLinks]
   )
+  const { data: values, isPending: loadingValues } = useQuery({
+    ...library,
+    enabled: !!environmentLinks && (canManage || !!environmentLinks.length),
+  })
+  const suggestions = React.useMemo(
+    () =>
+      environmentLinks && canManage
+        ? environmentSuggestions(
+            { id: app.id, relayId: app.relayId },
+            values?.sources ?? [],
+            values?.links ?? []
+          )
+        : undefined,
+    [environmentLinks, canManage, app.id, app.relayId, values]
+  )
   const original = environment?.text ?? saved
   const [edit, setEdit] = React.useState({
     draft: original,
@@ -361,12 +376,15 @@ export function AppCodeDialog({
   const saveMounts = useAppMountsSave(app)
   const submit = async (next: SaveNext) => {
     if (environment) {
-      const missing = requestedFields(appEnvironmentVariables(draft)).find(
-        (r) =>
-          !environment.source("{{ " + r.alias + "." + r.field + " }}") &&
-          !environmentLinks?.some((link) => link.name === r.name)
-      )
-      if (missing) {
+      const entries = appEnvironmentVariables(draft)
+      const missing = environment.missing(entries)
+      if (
+        missing &&
+        (missing.alias !== "var" ||
+          values?.sources.some(
+            (s) => availableVariable(s, app.id) && s.label === missing.name
+          ))
+      ) {
         resolve(missing)
         return
       }
@@ -418,6 +436,11 @@ export function AppCodeDialog({
           footer={
             canManage ? (
               <>
+                {environment ? (
+                  <span className="type-meta mr-auto hidden items-center gap-1 text-muted-foreground sm:flex">
+                    Type <code>{"{{"}</code> for variables
+                  </span>
+                ) : null}
                 <Button
                   disabled={pending !== null || draft === original}
                   size="sm"
@@ -460,6 +483,9 @@ export function AppCodeDialog({
                 app={app}
                 draft={draft}
                 change={setDraft}
+                data={values}
+                isPending={loadingValues}
+                suggestions={suggestions ?? []}
                 source={environment.source}
                 canManage={canManage}
               />
@@ -469,6 +495,7 @@ export function AppCodeDialog({
             canManage
               ? {
                   original,
+                  suggestions,
                   placeholder: document.placeholder,
                   onChange: setDraft,
                 }
@@ -790,7 +817,7 @@ function ApproveReference({
             onClick={() => {
               if (field && candidate)
                 grant.mutate({
-                  alias: request.alias,
+                  alias: request.alias === "var" ? undefined : request.alias,
                   name: request.name,
                   source: { id: candidate.id, field },
                 })

@@ -1,3 +1,4 @@
+import { appEnvironmentVariables } from "@workspace/contracts"
 import { expect, test } from "vite-plus/test"
 import { environmentDocument, syncBindings } from "./environment-document"
 
@@ -62,4 +63,23 @@ test("only an unchanged reference under its original name restores a recipe snap
   expect(doc.restore("OTHER={{ var.KEY }}")).toBe("OTHER={{ var.KEY }}")
   expect(doc.problem("OTHER={{ var.KEY }}")).toBeDefined()
   expect(doc.restore("KEY=")).toBe("KEY=")
+})
+
+test("typing a reference requests approval only for the ungranted source or field", () => {
+  const doc = environmentDocument("", [database, network])
+  expect(
+    doc.missing(
+      appEnvironmentVariables(
+        "A={{ main.password }}\nB={{ var.NETWORK_NAME }}\nC={{ self.id }}"
+      )
+    )
+  ).toBeUndefined()
+  expect(doc.missing(appEnvironmentVariables("HOST={{ main.host }}"))).toEqual({
+    name: "HOST",
+    alias: "main",
+    field: "host",
+  })
+  expect(
+    doc.missing(appEnvironmentVariables("CONFIG={{ var.OTHER }}"))
+  ).toEqual({ name: "OTHER", alias: "var", field: "value" })
 })

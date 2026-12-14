@@ -1,4 +1,3 @@
-import { EditAlias } from "@/components/instance-alias"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
@@ -34,10 +33,7 @@ import {
 import { Input } from "@workspace/ui/components/input"
 import { showToast } from "@workspace/ui/components/sonner"
 import { VariableValue } from "@/components/variable-value"
-import {
-  DataTableActionGroup,
-  DataTableEmptyState,
-} from "@/components/data-table"
+import { DataTableEmptyState } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
 import {
   DataTableToolbar,
@@ -58,12 +54,7 @@ import {
 import { createDataTableSearchStore } from "@/lib/data-table-search"
 import type { DataTableSource } from "@/lib/data-table-source"
 import type { AnyPickerItem } from "@/lib/instance-picker-filters"
-import {
-  fieldLabels,
-  variableName,
-  type ValueSource,
-  type ValueReference,
-} from "@/lib/shared-values"
+import { variableName, type ValueSource } from "@/lib/shared-values"
 import { InstanceTableLink } from "@/components/instance-table-link"
 import { GroupName } from "@/components/instance-groups/group-name"
 import { IdentityName } from "@/components/identity-name"
@@ -81,94 +72,49 @@ import {
 } from "@/components/value-source"
 
 type Edit =
-  | { action: "create"; scope?: Scope }
+  | { action: "create" }
   | { action: "replace" | "delete"; source: ValueSource }
 
-type Field = {
-  source: ValueSource
-  field: ValueReference["field"]
-  label: string
-}
 type Row = {
-  key: string
-  label: string
-  type: string
-  instance?: ValueSource
-  scope?: Scope
-  fields: Field[]
+  app: Scope | undefined
+  variable: ValueSource
+  scope: Scope
   links: Library["links"]
 }
 const helper = createDataTableColumnHelper<Row>()
-const kinds = {
-  personal: "Personal",
-  relay: "Relay",
-  group: "Group",
-  database: "Database",
-  node: "Relay",
-  app: "App",
-  server: "Game server",
-}
 const searchFields = [
   (r: Row) =>
     [
-      r.label,
-      r.type,
-      r.instance?.context,
-      r.instance?.id,
-      r.instance?.alias,
-      ...r.fields.map((f) => f.label),
+      r.variable.label,
+      r.scope.kind,
+      r.scope.label,
+      r.scope.id,
       ...r.links.map((l) => l.appName + " " + l.name),
     ].join(" "),
 ]
 function rowsOf(data: Library) {
-  const rows = new Map<string, Row>()
-  const bySource = new Map<string, Row>()
-  for (const scope of data.scopes) {
-    const key = scope.kind + "/" + scope.id
-    rows.set(key, {
-      key,
-      label: scope.label,
-      type: kinds[scope.kind],
-      scope,
-      fields: [],
-      links: [],
-    })
+  const scopes = new Map(data.scopes.map((s) => [s.kind + "/" + s.id, s]))
+  const uses = new Map<string, Library["links"]>()
+  for (const link of data.links) {
+    const links = uses.get(link.sourceId)
+    if (links) links.push(link)
+    else uses.set(link.sourceId, [link])
   }
-  for (const source of data.sources) {
-    const key = source.scope
-      ? source.scope.kind + "/" + source.scope.id
-      : (source.kind === "node" ? "relay" : source.kind) + "/" + source.id
-    const row: Row = rows.get(key) ?? {
-      key,
-      label: source.label,
-      type: kinds[source.kind],
-      fields: [],
-      links: [],
-    }
-    if (!source.scope) row.instance = source
-    for (const field of source.fields) {
-      const entry = {
-        source,
-        field,
-        label: field === "value" ? source.label : fieldLabels[field],
-      }
-      row.fields.push(entry)
-    }
-    rows.set(key, row)
-    bySource.set(source.id, row)
+  const rows: Row[] = []
+  for (const variable of data.sources) {
+    if (!variable.scope) continue
+    const scope = scopes.get(variable.scope.kind + "/" + variable.scope.id)
+    if (!scope) continue
+    const links = uses.get(variable.id) ?? []
+    const app =
+      links.length === 1 ? scopes.get("app/" + links[0]!.appId) : undefined
+    rows.push({ variable, scope, links, app })
   }
-  for (const link of data.links) bySource.get(link.sourceId)?.links.push(link)
-  // Put user-defined names ahead of built-in instance fields.
-  for (const row of rows.values())
-    row.fields.sort(
-      (a, b) => Number(!!b.source.scope) - Number(!!a.source.scope)
-    )
-  return Array.from(rows.values())
+  return rows
 }
 
 export function VariablesPage() {
   const [searchStore] = React.useState(() => createDataTableSearchStore())
-  const [view, setView] = React.useState<string>()
   const [edit, setEdit] = React.useState<Edit>()
   const { data, error, isPending, refetch } = useQuery(library)
   const source = React.useMemo<DataTableSource<Row>>(
@@ -185,85 +131,42 @@ export function VariablesPage() {
     }),
     [data, error, isPending, refetch]
   )
-  const selected = source.rows.find((r) => r.key === view)
   const definition = React.useMemo(
     () =>
       defineDataTable({
         ariaLabel: "Variables",
-        getRowId: (r) => r.key,
+        getRowId: (r) => r.variable.id,
         search: { fields: searchFields },
         virtualization: true,
         columns: helper.columns([
-          helper.accessor((r) => r.label, {
+          helper.accessor((r) => r.variable.label, {
             id: "name",
-            header: "Source",
+            header: "Variable",
+            sortFn: "text",
+            meta: dataTableColumnMeta({ width: "minmax(0,1.35fr)" }),
+            cell: ({ row }) => (
+              <VariableRow source={row.original.variable} edit={setEdit} />
+            ),
+          }),
+          helper.accessor((r) => r.scope.label, {
+            id: "scope",
+            header: "Scope",
             sortFn: "text",
             meta: dataTableColumnMeta(
-              { width: "minmax(0,1.4fr)" },
+              { width: "minmax(0,1fr)", hideBelow: "sm" },
               { cellClassName: "px-0" }
             ),
-            cell: ({ row }) => <SourceName row={row.original} />,
-          }),
-          helper.accessor((r) => r.type, {
-            id: "kind",
-            header: "Type",
-            sortFn: "text",
-            meta: dataTableColumnMeta({ width: "8rem", hideBelow: "md" }),
-            cell: ({ getValue }) => (
-              <span className="type-control-sm">{getValue()}</span>
-            ),
-          }),
-          helper.accessor((r) => r.fields.length, {
-            id: "variables",
-            header: "Variables",
-            meta: dataTableColumnMeta({
-              width: "minmax(0,1fr)",
-              hideBelow: "sm",
-            }),
-            cell: ({ row }) => (
-              <span
-                className="type-control-sm truncate"
-                title={row.original.fields.map((f) => f.label).join(", ")}
-              >
-                {row.original.fields
-                  .slice(0, 2)
-                  .map((f) => f.label)
-                  .join(", ") || "None"}
-                {row.original.fields.length > 2 ? (
-                  <span className="type-meta ml-1.5 text-muted-foreground">
-                    +{row.original.fields.length - 2}
-                  </span>
-                ) : null}
-              </span>
-            ),
+            cell: ({ row }) => <ScopeName scope={row.original.scope} />,
           }),
           helper.display({
             id: "used",
             header: "Used by",
             enableSorting: false,
-            meta: dataTableColumnMeta({ width: "7rem", hideBelow: "md" }),
+            meta: dataTableColumnMeta({
+              width: "minmax(0,1fr)",
+              hideBelow: "md",
+            }),
             cell: ({ row }) => <Uses row={row.original} />,
-          }),
-          helper.display({
-            id: "actions",
-            header: () => <span className="sr-only">Actions</span>,
-            enableSorting: false,
-            meta: dataTableColumnMeta(
-              { width: "5rem" },
-              { cellClassName: "relative z-10 px-2" }
-            ),
-            cell: ({ row }) => (
-              <DataTableActionGroup>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  aria-label={"View variables for " + row.original.label}
-                  onClick={() => setView(row.original.key)}
-                >
-                  View
-                </Button>
-              </DataTableActionGroup>
-            ),
           }),
         ]),
       }),
@@ -276,7 +179,7 @@ export function VariablesPage() {
           <DataTableToolbar
             search={{
               ariaLabel: "Search variables",
-              placeholder: "Search variables and instances",
+              placeholder: "Search variables or scopes",
               store: searchStore,
             }}
             actions={
@@ -299,23 +202,18 @@ export function VariablesPage() {
           emptyState={({ searchActive }) => (
             <DataTableEmptyState
               icon={<Variable className="size-6 text-muted-foreground" />}
-              title={searchActive ? "No matching variables" : "No values yet"}
+              title={
+                searchActive ? "No matching variables" : "No saved variables"
+              }
               description={
                 searchActive
-                  ? "Try a name, field or Relay."
-                  : "Add a variable or an instance to get started."
+                  ? "Try a variable name, scope or App."
+                  : "Save a value to reuse in files or App environments."
               }
             />
           )}
         />
       </DataTableWorkspace>
-      {selected ? (
-        <ViewVariables
-          row={selected}
-          close={() => setView(undefined)}
-          edit={setEdit}
-        />
-      ) : null}
       {data && edit ? (
         <ChangeVariable
           edit={edit}
@@ -327,8 +225,9 @@ export function VariablesPage() {
   )
 }
 
-function SourceName({ row: { instance, scope, label } }: { row: Row }) {
-  if (scope?.kind === "personal")
+function ScopeName({ scope }: { scope: Scope }) {
+  const { label, id, kind } = scope
+  if (kind === "personal")
     return (
       <IdentityName
         className="px-3"
@@ -337,148 +236,62 @@ function SourceName({ row: { instance, scope, label } }: { row: Row }) {
         meta="Only you · Paste only"
       />
     )
-  if (scope?.kind === "group")
+  if (kind === "group")
     return <GroupName group={{ id: scope.id, name: label }} />
-  const kind = instance?.kind ?? scope?.kind
-  const id = instance?.id ?? scope?.id
-  const relayId =
-    instance?.relayId ?? scope?.relayId ?? (kind === "relay" ? id : undefined)
-  if (!id || !relayId || !kind || kind === "personal" || kind === "group")
-    return null
-  return (
-    <InstanceTableLink
-      instance={{ id, kind: kind === "node" ? "relay" : kind, relayId }}
-      name={label}
-    />
-  )
-}
-
-function ViewVariables({
-  row,
-  close,
-  edit,
-}: {
-  row: Row
-  close: () => void
-  edit: (action: Edit) => void
-}) {
-  const heading = React.useRef<HTMLHeadingElement>(null)
-  const [visibleRows] = React.useState(() =>
-    Math.max(3, Math.min(6, row.fields.length))
-  )
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) close()
-      }}
-    >
-      <DialogContent
-        initialFocus={heading}
-        className="gap-0 overflow-hidden p-0 sm:max-w-lg"
-      >
-        <DialogHeader className="border-b px-5 py-4 pr-10">
-          <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
-            Variables
-          </DialogTitle>
-          <DialogDescription className="truncate">
-            {row.label}
-            {row.instance ? " · " + row.instance.id : ""}
-          </DialogDescription>
-        </DialogHeader>
-        {row.instance?.canRename && row.instance.alias ? (
-          <EditAlias
-            key={row.instance.alias}
-            id={row.instance.id}
-            initial={row.instance.alias}
-          />
-        ) : null}
-        <div
-          style={{ height: visibleRows * 4 + "rem" }}
-          className="max-h-[55dvh] min-w-0 divide-y overflow-y-auto"
-        >
-          {!row.fields.length ? (
-            <p className="type-support p-6 text-center text-muted-foreground">
-              No variables yet.
-            </p>
-          ) : null}
-          {row.fields.map((item) => (
-            <VariableRow
-              key={item.source.id + item.field}
-              item={item}
-              edit={edit}
-            />
-          ))}
-        </div>
-        {row.scope ? (
-          <DialogFooter className="m-0 border-t p-3">
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => edit({ action: "create", scope: row.scope })}
-            >
-              <Plus />
-              Add Variable
-            </Button>
-          </DialogFooter>
-        ) : null}
-      </DialogContent>
-    </Dialog>
-  )
+  const relayId = scope.relayId ?? id
+  return <InstanceTableLink instance={{ id, kind, relayId }} name={label} />
 }
 
 function VariableRow({
-  item: { source, field, label },
+  source,
   edit,
 }: {
-  item: Field
+  source: ValueSource
   edit: (action: Edit) => void
 }) {
-  const metadata =
-    field === "id" ? source.id : field === "title" ? source.label : undefined
+  const label = source.label
   return (
-    <div className="flex h-16 min-w-0 items-center gap-1 px-4">
+    <div className="relative z-10 flex w-full min-w-0 items-center gap-1">
       <VariableValue
-        reference={{ id: source.id, field }}
+        key={source.id}
+        mobileScope={source.context}
+        reference={{ id: source.id, field: "value" }}
         label={label}
-        metadata={metadata}
       >
-        {(hide) =>
-          source.scope ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={"Actions for " + label}
-                >
-                  <EllipsisVertical />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem
-                  onSelect={() => {
-                    hide()
-                    edit({ action: "replace", source })
-                  }}
-                >
-                  <Pencil />
-                  Edit variable
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={() => {
-                    hide()
-                    edit({ action: "delete", source })
-                  }}
-                >
-                  <Trash2 />
-                  Delete variable
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null
-        }
+        {(hide) => (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={"Actions for " + label}
+              >
+                <EllipsisVertical />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                onSelect={() => {
+                  hide()
+                  edit({ action: "replace", source })
+                }}
+              >
+                <Pencil />
+                Edit variable
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => {
+                  hide()
+                  edit({ action: "delete", source })
+                }}
+              >
+                <Trash2 />
+                Delete variable
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </VariableValue>
     </div>
   )
@@ -488,6 +301,20 @@ function Uses({ row }: { row: Row }) {
   const [open, setOpen] = React.useState(false)
   if (!row.links.length)
     return <span className="type-meta text-muted-foreground">—</span>
+  if (row.app?.relayId) {
+    const link = row.links[0]!
+    return (
+      <InstanceTableLink
+        instance={{ id: link.appId, kind: "app", relayId: row.app.relayId }}
+        name={link.appName}
+        meta={
+          link.name +
+          (link.updateOnDeploy ? "" : " · Fixed") +
+          (link.pending ? " · Redeploy" : "")
+        }
+      />
+    )
+  }
   const count = new Set(row.links.map((l) => l.appId)).size
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
@@ -501,7 +328,7 @@ function Uses({ row }: { row: Row }) {
         </button>
       </DrawerPopoverTrigger>
       <DrawerPopoverContent
-        title="Apps using these variables"
+        title="Apps using this variable"
         className="w-80 overflow-hidden p-0"
         align="end"
       >
@@ -516,12 +343,7 @@ function Uses({ row }: { row: Row }) {
               <div className="min-w-0 flex-1">
                 <p className="type-control-sm truncate">{l.appName}</p>
                 <p className="type-meta truncate text-muted-foreground">
-                  {
-                    row.fields.find(
-                      (f) => f.source.id === l.sourceId && f.field === l.field
-                    )?.label
-                  }{" "}
-                  → <code>{l.name}</code>
+                  <code>{l.name}</code>
                   {l.updateOnDeploy ? null : " · Fixed"}
                 </p>
               </div>
@@ -532,7 +354,7 @@ function Uses({ row }: { row: Row }) {
           ))}
         </div>
         <p className="type-meta border-t px-3 py-2 text-muted-foreground">
-          Only Apps you manage are shown. Pasted copies aren’t tracked.
+          Pasted copies aren’t tracked.
         </p>
       </DrawerPopoverContent>
     </DrawerPopover>
@@ -553,7 +375,7 @@ function ChangeVariable({
   const [shown, setShown] = React.useState(false)
   const [scope, setScope] = React.useState<Scope | undefined>(
     edit.action === "create"
-      ? (edit.scope ?? scopes[0])
+      ? scopes[0]
       : scopes.find(
           (s) =>
             s.kind === edit.source.scope?.kind && s.id === edit.source.scope.id

@@ -1,3 +1,8 @@
+import {
+  Tooltip,
+  TooltipTrigger,
+  TooltipContent,
+} from "@workspace/ui/components/tooltip"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useVirtualizer } from "@tanstack/react-virtual"
@@ -669,12 +674,11 @@ const InstancePickerToolButton = React.memo(function InstancePickerToolButton({
   /** Touch-sized, and leaves the search field focused. */
   touch: boolean
 }) {
-  return (
+  const button = (
     <button
       type="button"
       aria-label={label}
       aria-pressed={active}
-      title={label}
       className={cn(
         toolButtonClassName,
         toolButtonSize(touch),
@@ -685,6 +689,16 @@ const InstancePickerToolButton = React.memo(function InstancePickerToolButton({
     >
       {children}
     </button>
+  )
+  return touch ? (
+    button
+  ) : (
+    <Tooltip delayDuration={350}>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent className="z-[90]" sideOffset={6}>
+        {label}
+      </TooltipContent>
+    </Tooltip>
   )
 })
 
@@ -716,7 +730,6 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
               .join(" and ")}`
           : "Filter by type"
       }
-      title="Filter by type"
       className={cn(
         toolButtonClassName,
         toolButtonSize(touch),
@@ -785,7 +798,14 @@ const InstancePickerTypeMenu = React.memo(function InstancePickerTypeMenu({
 
   return (
     <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+      <Tooltip delayDuration={350}>
+        <TooltipTrigger asChild>
+          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent className="z-[90]" sideOffset={6}>
+          Filter by type
+        </TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="end" className="z-[80] w-44 p-1">
         {filters.map((filter) => {
           const { Icon } = kindPresentation[filter.id as InstancePickerKind]

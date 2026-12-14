@@ -77,6 +77,7 @@ export function AppProfile({
   const editor = useAppIconEditor(app)
   return (
     <InstanceProfile
+      alias
       brick={
         brick.state === "ready" ? (
           <AppBrickName deploys={brick.deploys} follows={brick.follows} />

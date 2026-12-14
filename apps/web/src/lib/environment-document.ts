@@ -1,3 +1,4 @@
+import { requestedFields, type RequestedField } from "./shared-values"
 import {
   appEnvironmentAssignment,
   appEnvironmentVariables,
@@ -98,6 +99,17 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
       ? fields.get(field.key + "." + field.field)
       : appVariableReference(value)
   }
+  function missing(entries: Map<string, string>): RequestedField | undefined {
+    const field = requestedFields(entries).find(
+      (r) => !fields.has(r.alias + "." + r.field) && !byName.has(r.name)
+    )
+    if (field) return field
+    for (const value of entries.values()) {
+      const name = appVariableReference(value)
+      if (name && !byName.has(name))
+        return { name, alias: "var", field: "value" }
+    }
+  }
   function problem(draft: string) {
     const entries = appEnvironmentVariables(draft)
     for (const link of generated)
@@ -140,5 +152,5 @@ export function environmentDocument(saved: string, links: EnvironmentLinks) {
     }
     return syncBindings(output.join("\n"), generated, [])
   }
-  return { text, restore, source, problem }
+  return { text, restore, source, problem, missing }
 }

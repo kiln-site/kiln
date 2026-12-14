@@ -23,6 +23,7 @@ import {
 } from "@/server/shared-values.server"
 import {
   changeAlias,
+  readAlias,
   changeVariable,
   revealValue,
 } from "@/server/value-catalog.server"
@@ -80,6 +81,17 @@ describeMysql("Shared values", () => {
               { user: alice }
             )
           }
+          assert.isTrue(yield* Effect.isFailure(readAlias(bob, first)))
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeAlias,
+                { id: first, alias: "hijacked" },
+                { user: bob }
+              )
+            )
+          )
+          assert.equal((yield* readAlias(alice, first)).alias, "velocity")
           const deploy = (field: string) =>
             deploymentValues(relayId, appId, {
               ...defaultAppConfig,

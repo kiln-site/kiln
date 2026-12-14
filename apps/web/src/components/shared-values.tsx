@@ -392,7 +392,8 @@ function SourceFields({
   const [alias, setAlias] = React.useState<string>()
   const name = alias ?? defaultName(source, field)
   const [reference, setReference] = React.useState(
-    links.find((l) => l.sourceId === source.id && l.alias)?.alias ??
+    () =>
+      links.find((l) => l.sourceId === source.id && l.alias)?.alias ??
       source.alias
   )
   const clash =
@@ -474,7 +475,7 @@ function SourceFields({
       ) : null}
       {mode === "add" ? (
         <form
-          className="flex shrink-0 items-center gap-2 border-t p-2"
+          className="flex shrink-0 items-end gap-2 border-t p-2"
           onSubmit={(e) => {
             e.preventDefault()
             e.stopPropagation()
@@ -486,23 +487,29 @@ function SourceFields({
               })
           }}
         >
-          <Input
-            className="h-8 min-w-0 font-mono text-xs"
-            {...notALoginField}
-            aria-label="Environment name"
-            aria-invalid={!!issue}
-            value={name}
-            onChange={(e) => setAlias(e.target.value)}
-          />
-          {source.alias ? (
+          <label className="type-meta flex min-w-0 flex-1 flex-col gap-1 text-muted-foreground">
+            Environment name
             <Input
+              className="h-8 min-w-0 font-mono text-xs text-foreground"
               {...notALoginField}
-              className="h-8 min-w-0 font-mono text-xs"
-              aria-label="Reference alias for this App"
-              maxLength={32}
-              value={reference ?? ""}
-              onChange={(e) => setReference(e.target.value)}
+              aria-label="Environment name"
+              aria-invalid={!!issue}
+              value={name}
+              onChange={(e) => setAlias(e.target.value)}
             />
+          </label>
+          {source.alias ? (
+            <label className="type-meta flex min-w-0 flex-1 flex-col gap-1 text-muted-foreground">
+              Alias in this App
+              <Input
+                {...notALoginField}
+                className="h-8 min-w-0 font-mono text-xs text-foreground"
+                aria-label="Reference alias for this App"
+                maxLength={32}
+                value={reference ?? ""}
+                onChange={(e) => setReference(e.target.value)}
+              />
+            </label>
           ) : null}
           <Button type="submit" size="sm" disabled={disabled || !!issue}>
             {change.isPending ? (
@@ -657,15 +664,8 @@ function DeploymentSourceDetails({
           disabled={!source || mode.isPending}
         />
       </div>
-      <label className="type-control-sm flex h-14 items-center justify-between gap-2 px-3">
-        <span>
-          Update on every deploy
-          <span className="type-meta block text-muted-foreground">
-            {updating
-              ? "Use the latest source value."
-              : "Keep the saved value."}
-          </span>
-        </span>
+      <label className="type-control-sm flex h-12 items-center justify-between gap-2 px-3">
+        <span>Update on every deploy</span>
         <Switch
           aria-label="Update on every deploy"
           disabled={!editable || !source || mode.isPending || change.isPending}
@@ -909,17 +909,13 @@ function InitialPicker({
             Add variable
           </Button>
           <p className="type-meta p-3 text-muted-foreground">
-            This repository gets the current value on each deploy. Use{" "}
-            <code>{"{{ env." + name + " }}"}</code> in a template.
+            Template reference <code>{"{{ env." + name + " }}"}</code>
           </p>
         </>
       ) : (
         <>
           {missing.length ? (
-            <p
-              className="type-meta shrink-0 truncate border-b px-3 py-2"
-              title={missing.join(", ")}
-            >
+            <p className="type-meta shrink-0 truncate border-b px-3 py-2">
               Choose a source for <code>{missing[0]}</code>
             </p>
           ) : null}

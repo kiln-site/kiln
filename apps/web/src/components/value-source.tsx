@@ -54,7 +54,9 @@ function sourceMeta(source: ValueSource) {
     ? source.id
     : source.id +
         " · " +
-        (source.alias ? source.alias + " · " : "") +
+        (source.alias && !source.context.startsWith(source.alias + " · ")
+          ? source.alias + " · "
+          : "") +
         source.context
 }
 

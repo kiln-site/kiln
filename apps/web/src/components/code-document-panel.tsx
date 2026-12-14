@@ -1,3 +1,4 @@
+import type { EnvironmentSuggestion } from "@/lib/environment-suggestions"
 import * as React from "react"
 import { Effect } from "effect"
 import {
@@ -59,6 +60,7 @@ export function CodeDocumentPanel({
   cursorAt?: number | undefined
   edit?: {
     // The saved content, which changes are marked against.
+    suggestions?: readonly EnvironmentSuggestion[] | undefined
     original: string
     placeholder?: string
     onChange: (content: string) => void
@@ -291,6 +293,7 @@ export function CodeDocumentPanel({
               originalValue={edit?.original ?? content}
               path={languagePath}
               placeholder={edit?.placeholder}
+              suggestions={edit?.suggestions}
               redactSensitive={false}
               readOnly={!edit}
               searchOpen={false}

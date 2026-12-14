@@ -1,3 +1,4 @@
+import { ProfileAlias } from "@/components/instance-alias"
 import * as React from "react"
 
 import { InfoCopyValue } from "@/components/info-page"
@@ -7,6 +8,7 @@ import { InfoCopyValue } from "@/components/info-page"
 // configures it, split where the facts below split. What its Brick deploys
 // follows, the facts that matter to it.
 export function InstanceProfile({
+  alias,
   brick,
   brickAction,
   children,
@@ -17,6 +19,7 @@ export function InstanceProfile({
   name,
   rename,
 }: {
+  alias?: boolean
   /** The Brick it runs, as one line. */
   brick: React.ReactNode
   /** What opens the Brick's settings, for whoever may change them. */
@@ -55,6 +58,7 @@ export function InstanceProfile({
                   value={id}
                 />
               </div>
+              {alias ? <ProfileAlias id={id} name={name} /> : null}
             </div>
             {favorite}
           </div>

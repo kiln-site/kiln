@@ -1,18 +1,21 @@
 # Shared variables
 
-Open **Kiln → Info → Variables**. Select a source name to visit its page,
-or choose **View** on its row to see the fields. Use the eye to
-reveal one value and the copy button to copy it. Database credentials,
-game server addresses and App URLs come from the instances themselves.
+Open **Kiln → Info → Variables** to manage saved values. Each row shows
+the variable, its scope and the Apps using it. Use the eye to reveal the
+value or the copy button to copy it. Pasted copies aren't tracked.
 
 Choose **Add Variable** to store a setting or secret of your own. Select
 an App as the scope to give it that environment variable on every deploy.
 For example, add `API_KEY` to **Stats** and deploy Stats. You can change
-or delete it by choosing **View** on the Stats row.
+or delete it from the menu on the `API_KEY` row.
 
 ## Instance aliases
 
-Open **View** on an instance to see its alias. An alias such as `velocity`
+On the **Info** page of an App, database or game server, use the pencil
+next to **Alias** to change it. Choose **Variables** beside the alias to
+browse that instance's fields, including database credentials, game
+server addresses and App URLs.
+An alias such as `velocity`
 can come from a Brick, a Kiln file or the creation form. You can change it
 later. Aliases start with a lowercase letter and can include lowercase
 letters, numbers and dashes, up to 32 characters.
@@ -46,7 +49,12 @@ In **Environment → Variables**, choose how the App should get the value.
   **Password**. Set the name the App expects, like `STATS_PASSWORD`,
   and choose **Add**. Kiln saves that choice immediately.
 
-**Standard** and **Developer** share one draft. In Standard, select the
+**Standard** and **Developer** share one draft. Type `{{` at the start of
+a value in either view to see suggestions. Type part of an alias to narrow
+the list, then choose a field with the mouse or the arrow keys and Enter.
+Kiln asks you to confirm new sources when you save.
+
+In Standard, select the
 source on a row to reveal or copy the value the App would receive on its
 next deploy. Turn off **Update on every deploy** to save an encrypted
 copy of the current source value for this App. A pin marks that choice. Turn updates back on to discard the copy
@@ -81,8 +89,7 @@ on for any App still using a fixed copy of the old password.
 Anyone who can change the code the App runs can use its environment.
 
 To set a name directly in the file, select its source and choose
-**Remove** first. For an App-scoped variable, delete it on the App's
-row in **Kiln → Info → Variables**.
+**Remove** first. For an App-scoped variable, delete its row in **Kiln → Info → Variables**.
 
 Paste the Developer text into the `environment` block of a
 [Kiln file](kiln-file.md). During setup, Kiln lists the inputs it needs.

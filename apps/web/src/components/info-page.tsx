@@ -397,9 +397,7 @@ export function InfoCopyValue({
           )}
           onClick={() => void copy()}
         >
-          <span className="truncate" title={value}>
-            {display ?? value}
-          </span>
+          <span className="truncate">{display ?? value}</span>
           {copied ? (
             <Check className="size-3 shrink-0" />
           ) : (

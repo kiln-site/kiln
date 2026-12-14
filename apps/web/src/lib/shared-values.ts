@@ -84,7 +84,6 @@ export const linkChange = z.union([
 export interface ValueSource {
   alias?: string
   groupId?: string
-  canRename?: boolean
   id: string
   kind: ValueScope["kind"] | "database" | "server" | "node"
   label: string
@@ -140,6 +139,22 @@ export function connectionLinks(
   return links
 }
 
+// Both the picker and inline completion rank candidates within the same field.
+export function sourcePriority(
+  s: ValueSource,
+  target: { id?: string; relayId: string },
+  group: string | undefined
+) {
+  if (
+    s.scope ||
+    s.id === target.id ||
+    (s.kind === "database" && s.relayId !== target.relayId)
+  )
+    return
+  if (group && s.groupId === group) return 1
+  return s.relayId === target.relayId ? 2 : 3
+}
+
 // Return all equally close choices. Ranking never grants access and never
 // silently breaks ties. An existing selection stays pinned to its ID.
 export function aliasCandidates(
@@ -152,18 +167,17 @@ export function aliasCandidates(
   const ownGroup = target.id
     ? sources.find((s) => s.id === target.id)?.groupId
     : undefined
-  const candidates = sources.filter(
-    (s) =>
-      !s.scope &&
-      s.id !== target.id &&
-      (s.kind !== "database" || s.relayId === target.relayId) &&
-      (sourceId ? s.id === sourceId : s.alias === key) &&
-      s.fields.some((f) => referenceField(f) === field)
-  )
-  const group = ownGroup ? candidates.filter((s) => s.groupId === ownGroup) : []
-  if (group.length) return group
-  const local = candidates.filter((s) => s.relayId === target.relayId)
-  return local.length ? local : candidates
+  const matches: ValueSource[] = []
+  let best = Infinity
+  for (const s of sources) {
+    if (sourceId ? s.id !== sourceId : s.alias !== key) continue
+    const rank = sourcePriority(s, target, ownGroup)
+    if (rank === undefined || rank > best || !sourceField(s, field)) continue
+    if (rank < best) matches.length = 0
+    best = rank
+    matches.push(s)
+  }
+  return matches
 }
 
 export type RequestedField = { name: string; alias: string; field: string }

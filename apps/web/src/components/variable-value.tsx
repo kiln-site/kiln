@@ -15,9 +15,11 @@ export function VariableValue({
   label,
   reference,
   metadata,
+  mobileScope,
   disabled,
   children,
 }: {
+  mobileScope?: string
   label: string
   reference: Parameters<typeof getValueForPaste>[0]["data"]
   metadata?: string | undefined
@@ -40,10 +42,13 @@ export function VariableValue({
   return (
     <>
       <div className="min-w-0 flex-1">
-        <div className="type-control-sm truncate" title={label}>
-          {label}
-        </div>
-        <div className="type-meta overflow-x-auto font-mono whitespace-pre text-muted-foreground">
+        <div className="type-control-sm truncate">{label}</div>
+        {mobileScope ? (
+          <div className="type-meta truncate text-muted-foreground sm:hidden">
+            {mobileScope}
+          </div>
+        ) : null}
+        <div className="type-meta max-h-5 overflow-x-auto font-mono whitespace-pre text-muted-foreground">
           {metadata ?? value ?? "••••••••••••"}
         </div>
       </div>
@@ -71,7 +76,9 @@ export function VariableValue({
               )}
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{reveal}</TooltipContent>
+          <TooltipContent sideOffset={6} className="z-[90]">
+            {shown ? "Hide value" : "Reveal value"}
+          </TooltipContent>
         </Tooltip>
       ) : null}
       <Tooltip>
@@ -80,14 +87,17 @@ export function VariableValue({
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={"Copy " + label}
+            className="active:not-aria-[haspopup]:translate-y-0"
+            aria-label={"Copy value of " + label}
             disabled={disabled || read.isPending}
             onClick={() => read.mutate("copy")}
           >
             <Copy />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Copy value</TooltipContent>
+        <TooltipContent sideOffset={6} className="z-[90]">
+          Copy value
+        </TooltipContent>
       </Tooltip>
       {children?.(() => setValue(undefined))}
     </>

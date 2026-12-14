@@ -1,0 +1,66 @@
+import { test, expect } from "vite-plus/test"
+import {
+  environmentSuggestions,
+  matchingReferences,
+  completionValue,
+} from "./environment-suggestions"
+import type { ValueSource } from "./shared-values"
+import { sourceReference } from "@workspace/contracts"
+
+test("completing an approved source keeps the same instance even after a rename and a new local match", () => {
+  const target = { id: "stats", relayId: "one" }
+  const db: ValueSource = {
+    kind: "database",
+    id: "old",
+    label: "Oak",
+    alias: "oak",
+    relayId: "one",
+    context: "",
+    fields: ["name", "connection", "password"],
+  }
+  const sources: ValueSource[] = [
+    db,
+    { ...db, id: "new", label: "Pine", alias: "mysql", groupId: "pine" },
+    { ...db, id: "remote", alias: "other", relayId: "two" },
+    {
+      ...target,
+      kind: "app",
+      label: "Stats",
+      context: "",
+      groupId: "pine",
+      alias: "stats",
+      fields: ["id"],
+    },
+  ]
+  const options = environmentSuggestions(target, sources, [
+    { appId: "stats", name: "URL", sourceId: "old", alias: "mysql" },
+  ])
+  const matches = matchingReferences(options, "{{ mysql.")
+  expect(matches.map((m) => m.detail)).toEqual(["Oak", "Oak", "Oak"])
+  expect(
+    matches.map((m) => sourceReference(completionValue(m.key))?.field)
+  ).toEqual(["database", "url", "password"])
+  expect(matchingReferences(options, "{{ other.")).toHaveLength(0)
+  expect(matchingReferences(options, "secret{{")).toHaveLength(0)
+})
+
+test("environment completion excludes paste-only values and other Apps' variables", () => {
+  const sources: ValueSource[] = (["personal", "app", "relay"] as const).map(
+    (kind) => ({
+      id: kind,
+      label: kind.toUpperCase(),
+      scope: { kind, id: "other" },
+      kind,
+      context: kind,
+      fields: ["value"],
+    })
+  )
+  const options = environmentSuggestions(
+    { id: "stats", relayId: "one" },
+    sources,
+    []
+  )
+  expect(matchingReferences(options, "{{ var.").map((m) => m.key)).toEqual([
+    "var.RELAY",
+  ])
+})
