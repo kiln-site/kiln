@@ -235,19 +235,23 @@ export const manageSkill = Effect.fn("cli.manageSkill")(function* (
     ...local,
   }
   if (action === "status" || dryRun) return result
-  if (local.state === "modified" || local.state === "unmanaged")
+  const scope = global ? " --global" : ""
+  if (local.state === "modified")
     return yield* commandError({
       code: "skill_conflict",
-      message:
-        local.state === "modified"
-          ? "The local skill has edits. Kiln left it unchanged."
-          : "The skill location is managed outside Kiln. Kiln left it unchanged.",
-      hint: "Check the skill location and back up your changes before installing again.",
+      message: "The local skill has edits. Kiln left it unchanged.",
+      hint: `Back up your changes, move ${path} elsewhere, then run \`kiln skill install${scope}\`.`,
+    })
+  if (local.state === "unmanaged")
+    return yield* commandError({
+      code: "skill_conflict",
+      message: "Another tool installed this skill, so Kiln left it unchanged.",
+      hint: `Remove it with that tool, such as \`npx skills remove kiln-cli${scope}\`, or move ${path} elsewhere. Then run \`kiln skill install${scope}\`.`,
     })
   if (action === "update" && local.state === "missing")
     return yield* commandError({
       code: "skill_missing",
-      message: `No skill is installed here. Run \`kiln skill install${global ? " --global" : ""}\`.`,
+      message: `No skill is installed here. Run \`kiln skill install${scope}\`.`,
     })
   if (local.state !== "current") {
     yield* publish(path, bundle, local.state === "outdated")
@@ -270,7 +274,7 @@ export const manageSkill = Effect.fn("cli.manageSkill")(function* (
           code: "skill_link_failed",
           message:
             "The skill is installed, but Kiln could not create all its links.",
-          hint: `Check the directory permissions and run \`kiln skill install${global ? " --global" : ""}\` again.`,
+          hint: `Check the directory permissions and run \`kiln skill install${scope}\` again.`,
         })
       )
     )

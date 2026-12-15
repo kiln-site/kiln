@@ -99,9 +99,8 @@ function describeSkill(result: SkillResult) {
         : "",
     missing: `Run \`kiln skill install${suffix}\` to install the bundled skill.`,
     outdated: `Run \`kiln skill update${suffix}\` to match this CLI.`,
-    modified: "Local edits detected. Kiln will leave this copy untouched.",
-    unmanaged:
-      "This location is managed outside Kiln. Kiln will leave it untouched.",
+    modified: `Local edits detected. Kiln will leave this copy untouched. Back up your changes and move it elsewhere, then run \`kiln skill install${suffix}\`.`,
+    unmanaged: `Another tool installed this copy. Kiln will leave it untouched. To let Kiln manage it, remove it with that tool, such as \`npx skills remove kiln-cli${suffix}\`, then run \`kiln skill install${suffix}\`.`,
   }
   return lines([
     `Kiln CLI skill (${scope}): ${state}`,

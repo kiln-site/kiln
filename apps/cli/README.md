@@ -146,8 +146,10 @@ also refresh an unmodified copy or repair missing links. Status reports
 `missing`, `current`, `outdated`, `modified` or `unmanaged` for the copy,
 with separate states for agent links.
 
-If another tool installed the skill, keep using that manager or back up the
-old copy and move it out of the destination before installing with Kiln.
+If another tool installed the skill, keep using that manager or remove the
+old copy before installing with Kiln. For a copy from skills.sh, run
+`npx skills remove kiln-cli --global` (omit `--global` for a project), then
+`kiln skill install --global`.
 The [repository skill](../../.agents/skills/kiln-cli/SKILL.md) tracks the
 repository revision and may describe a different release.
 
