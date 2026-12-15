@@ -356,7 +356,7 @@ export const changeTags = operation<Change>()({
       : { id: context.ids[0]!, kind: "tag" },
 })
 
-export const publishTagChanges = (relays: string[]) =>
+const publishTagChanges = (relays: string[]) =>
   Effect.try(() => {
     if (relays.length) {
       publishScheduleCollectionChange(relays)
@@ -383,9 +383,9 @@ export const checkMoveTags = Effect.fnUntraced(function* (
   yield* db.transaction("tags.checkMove", (tx) =>
     Effect.gen(function* () {
       const rows = yield* tx.queryRows<
-        RowDataPacket & { id: string | null; created_by: string | null }
+        RowDataPacket & { name: string | null; created_by: string | null }
       >(
-        `SELECT DISTINCT s.id, s.created_by FROM ${t("tag_member")} m
+        `SELECT DISTINCT s.name, s.created_by FROM ${t("tag_member")} m
          LEFT JOIN ${t("schedule_tag")} st ON st.tag_id=m.tag_id
          LEFT JOIN ${t("schedule")} s ON s.id=st.schedule_id AND s.deleted_at IS NULL
         WHERE m.subject_id=?`,
@@ -395,22 +395,55 @@ export const checkMoveTags = Effect.fnUntraced(function* (
         return yield* invalidTag(
           "Only a platform administrator can move a tagged instance."
         )
-      for (const owner of new Set(
-        rows.flatMap((row) => (row.id ? [row.created_by] : []))
-      ))
-        yield* requireTagOwner(tx, owner)
+      const checked = new Set<string | null>()
+      for (const { name, created_by } of rows) {
+        if (name === null || checked.has(created_by)) continue
+        yield* requireTagOwner(tx, created_by, name)
+        checked.add(created_by)
+      }
     })
   )
 })
 
-// Called only in a move's finish transaction, under both whole-resource
-// lanes. Lock the tag rows before reading their current schedule bindings.
-// Replaying a committed transfer finds nothing on the original.
-export const transferTags = Effect.fnUntraced(function* (
-  tx: DatabaseTransaction,
+// The parent already holds both resources. Only the handover needs the
+// additional lanes. Admission repeats this lookup if it has to wait.
+export const prepareTagTransfer = Effect.fnUntraced(function* (
   source: string,
   destination: string,
   actor: AuthenticatedUser
+) {
+  const db = yield* Database
+  const rows = yield* db.queryRows<
+    RowDataPacket & { tag_id: string; schedule_id: string | null }
+  >(
+    "tags.transfer",
+    `SELECT m.tag_id, st.schedule_id FROM ${t("tag_member")} m
+       LEFT JOIN ${t("schedule_tag")} st ON st.tag_id=m.tag_id WHERE m.subject_id=?`,
+    [source]
+  )
+  const ids = new Set(rows.map((row) => row.tag_id))
+  const schedules = new Set(
+    rows.flatMap((row) => (row.schedule_id ? [row.schedule_id] : []))
+  )
+  return {
+    locks: [
+      ...Array.from(ids, (id) => exclusive(tagKey(id))),
+      ...Array.from(schedules, (id) => exclusive(scheduleSettingsKey(id))),
+    ],
+    transfer: (tx: DatabaseTransaction) =>
+      transferTags(tx, source, destination, actor, ids, schedules),
+    publish: publishTagChanges,
+  }
+})
+
+// Replaying a committed transfer finds nothing on the original.
+const transferTags = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  source: string,
+  destination: string,
+  actor: AuthenticatedUser,
+  heldTags: ReadonlySet<string>,
+  heldSchedules: ReadonlySet<string>
 ) {
   const tags = yield* tx.queryRows<RowDataPacket & { id: string }>(
     `SELECT tag.id FROM ${t("tag")} tag JOIN ${t("tag_member")} m ON m.tag_id=tag.id
@@ -429,6 +462,13 @@ export const transferTags = Effect.fnUntraced(function* (
       WHERE tag_id IN (${marks(tags)}) ORDER BY schedule_id LOCK IN SHARE MODE`,
     tags.map((tag) => tag.id)
   )
+  if (
+    tags.some((tag) => !heldTags.has(tag.id)) ||
+    schedules.some((row) => !heldSchedules.has(row.schedule_id))
+  )
+    return yield* new StateConflictError({
+      message: "The tags or schedules changed during the move. Try again.",
+    })
   yield* tx.execute(
     `UPDATE ${t("tag_member")} SET subject_id=? WHERE subject_id=?`,
     [destination, source]

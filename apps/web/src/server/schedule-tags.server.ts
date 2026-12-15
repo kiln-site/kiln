@@ -25,7 +25,8 @@ export interface TagTarget extends RowDataPacket {
 
 export const requireTagOwner = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
-  id: string | null
+  id: string | null,
+  name: string
 ) {
   if (id === developmentBypassUserId && developmentBypassEnabled()) return
   const [owner] = yield* tx.queryRows<RowDataPacket & AccountPolicy>(
@@ -35,7 +36,7 @@ export const requireTagOwner = Effect.fnUntraced(function* (
   )
   if (!owner || !isEligibleAccount(owner))
     return yield* invalidTag(
-      "The owner of a tag schedule must be an active platform administrator."
+      `The owner of schedule “${name}” must be an active platform administrator.`
     )
 })
 
@@ -54,7 +55,7 @@ export const saveTagSelection = Effect.fnUntraced(function* (
     return yield* invalidTag(
       "Choose a live local backup, start, stop or restart step for all targets."
     )
-  yield* requireTagOwner(tx, owner)
+  yield* requireTagOwner(tx, owner, schedule.name)
   const found = yield* tx.queryRows(
     `SELECT id FROM ${t("tag")} WHERE id IN (${marks(tagIds)}) LOCK IN SHARE MODE`,
     [...tagIds]
@@ -100,9 +101,13 @@ export const syncTaggedSchedules = Effect.fnUntraced(function* (
   const relays = new Set<string>()
   for (const id of scheduleIds) {
     const [schedule] = yield* tx.queryRows<
-      RowDataPacket & { revision: number; created_by: string | null }
+      RowDataPacket & {
+        revision: number
+        created_by: string | null
+        name: string
+      }
     >(
-      `SELECT revision,created_by FROM ${t("schedule")} WHERE id=? AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT revision,created_by,name FROM ${t("schedule")} WHERE id=? AND deleted_at IS NULL FOR UPDATE`,
       [id]
     )
     if (!schedule) continue
@@ -139,7 +144,7 @@ export const syncTaggedSchedules = Effect.fnUntraced(function* (
         "A schedule cannot have more than 2,000 targets."
       )
     if (add.length) {
-      yield* requireTagOwner(tx, schedule.created_by)
+      yield* requireTagOwner(tx, schedule.created_by, schedule.name)
       for (const r of add)
         yield* tx.execute(
           `INSERT INTO ${t("schedule_target")} (schedule_id,relay_id,target_id,target_kind,target_name,via_tag,created_at) VALUES (?,?,?,?,?,TRUE,?)`,

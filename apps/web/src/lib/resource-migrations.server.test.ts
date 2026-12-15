@@ -27,7 +27,9 @@ import {
   type OperationsEngineContext,
 } from "@/operations/engine-service"
 import { operationsAtRest } from "@/operations/test/at-rest"
-import { runOperation } from "@/operations/operation"
+import { scheduleSettingsKey } from "@/lib/schedule-lanes"
+import { laneOccupants, shared } from "@/operations/lanes"
+import { operation, runOperation } from "@/operations/operation"
 import { changeTags } from "@/server/tags.server"
 import { stopScheduleDeliveries } from "@/server/schedule-deployment.server"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -680,8 +682,8 @@ const seedApp = Effect.gen(function* () {
 })
 
 // A schedule that restarts an App of the old Relay.
+const schedule = "14bb1e12-fab9-45f3-8f85-ae22d2f074e5"
 const scheduled = Effect.fnUntraced(function* (id: string) {
-  const schedule = "14bb1e12-fab9-45f3-8f85-ae22d2f074e5"
   yield* insertRows("schedule", {
     created_at: at,
     created_by: mover.id,
@@ -1145,7 +1147,7 @@ describeMysql("Server migrations", () => {
       })
       yield* insertRows("schedule_tag", {
         tag_id: tagId,
-        schedule_id: "14bb1e12-fab9-45f3-8f85-ae22d2f074e5",
+        schedule_id: schedule,
       })
       const sql = yield* SqlClient.SqlClient
       yield* sql`UPDATE ${sql(databaseTableName("schedule_target"))} SET via_tag=TRUE`
@@ -1250,7 +1252,32 @@ describeMysql("Server migrations", () => {
           // Its Relay can't serve anything, so its DNS is what waits.
           relay.proxy = "down"
           relay.proxyRuns = false
-          relay.deployment = { error: null, state: "succeeded" }
+          // A Run now already sending its revision to the Relays must see
+          // the same targets until it finishes, even across move recovery.
+          yield* runOperation(
+            operation<void>()({
+              name: "test.schedule.run",
+              doing: "Running the schedule",
+              locks: () => [shared(scheduleSettingsKey(schedule))],
+              run: () =>
+                Effect.gen(function* () {
+                  relay.deployment = { error: null, state: "succeeded" }
+                  yield* migrationUntil(
+                    id,
+                    (row) =>
+                      ended(row) ||
+                      [...laneOccupants.values()].some(
+                        (entry) =>
+                          entry.name === "resource.migration.tags" &&
+                          entry.startedAt === null
+                      )
+                  )
+                  assert.deepStrictEqual(yield* runsOn, [website])
+                }),
+            }),
+            undefined,
+            { user: mover }
+          )
           const row = yield* migrationUntil(id, ended)
           yield* operationsEnded
           yield* stopHearth(second)

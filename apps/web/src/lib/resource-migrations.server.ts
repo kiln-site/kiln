@@ -23,7 +23,7 @@ import type { RowDataPacket } from "mysql2/promise"
 
 import { getBackupCatalogRecordEffect } from "@/effect/backups"
 import { Database } from "@/effect/database"
-import { DatabaseError } from "@/effect/errors"
+import { DatabaseError, StateConflictError } from "@/effect/errors"
 import {
   notifyUsersEffect,
   publishNotificationChange,
@@ -53,6 +53,7 @@ import {
   type MigratedKindName,
   type ResourceMigrationOptions,
 } from "@/lib/resource-migration-input"
+import { CurrentOperation } from "@/operations/current"
 import { currentActingUser } from "@/operations/acting-user"
 import {
   durableOperation,
@@ -68,6 +69,7 @@ import {
 } from "@/operations/lanes"
 import {
   operation,
+  runOperation,
   runOperationPromise,
   signedIn,
 } from "@/operations/operation"
@@ -751,6 +753,61 @@ const recordMigration = (input: ResourceMigrationInput, operationId: string) =>
     publishMigrationChange(input.requestedBy)
   }).pipe(untilMySqlAnswers)
 
+const advanceStep = () => `UPDATE ${databaseTable("resource_migration")}
+            SET step = ?, updated_at = ?
+          WHERE id = ? AND state = 'running'`
+
+// The move holds both resources throughout. Its continuation takes only
+// the tags and schedules, so a run in progress can finish before the
+// revision changes. A refusal rolls back the checkpoint with the transfer.
+const finishMove = operation<ResourceMigrationInput>()({
+  name: "resource.migration.tags",
+  doing: "Moving instance tags",
+  continuation: true,
+  authorize: ({ input }) =>
+    Effect.gen(function* () {
+      const { prepareTagTransfer } = yield* promiseEffect(
+        () => import("@/server/tags.server")
+      )
+      const actor = yield* currentActingUser(input.requestedBy, input.actor)
+      return yield* prepareTagTransfer(
+        input.source.id,
+        input.destination.id,
+        actor
+      )
+    }),
+  locks: ({ context }) => context.locks,
+  run: ({ input, context }) =>
+    Effect.gen(function* () {
+      const database = yield* Database
+      const now = yield* Clock.currentTimeMillis
+      const result = yield* database.transaction(
+        "resourceMigrations.finish",
+        (tx) =>
+          Effect.gen(function* () {
+            const changed = yield* tx.execute(advanceStep(), [
+              "finish",
+              now,
+              input.migrationId,
+            ])
+            if (!changed.affectedRows) return null
+            return { relays: yield* context.transfer(tx) }
+          })
+      )
+      if (result?.relays) yield* context.publish(result.relays)
+      return result !== null
+    }),
+  changed: (running) => running,
+  audit: ({ input, context }) =>
+    context.locks.length
+      ? {
+          id: input.destination.id,
+          kind: input.kind,
+          relayId: input.destination.relayId,
+        }
+      : null,
+})
+
 // Moves the migration on to `next`, unless it was cancelled meanwhile, as a
 // step: what it found holds however often the workflow runs again.
 const checkpoint = (input: ResourceMigrationInput, next: MigrationStep) =>
@@ -759,48 +816,28 @@ const checkpoint = (input: ResourceMigrationInput, next: MigrationStep) =>
     success: Schema.Boolean,
     error: ResourceMigrationError,
     execute: Effect.gen(function* () {
-      const database = yield* Database
-      const now = yield* Clock.currentTimeMillis
-      const statement = `UPDATE ${databaseTable("resource_migration")}
-            SET step = ?, updated_at = ?
-          WHERE id = ? AND state = 'running'`
-      const values = [next, now, input.migrationId]
-      // The move holds both resources. Only lock their tags and schedules
-      // during handover. Commit them with the finish checkpoint so any
-      // refusal still runs the normal pre-handover cleanup.
       let running: boolean
       if (
         next === "finish" &&
         input.mode === "migrate" &&
         input.kind !== "volume"
       ) {
-        const { transferTags, publishTagChanges } = yield* promiseEffect(
-          () => import("@/server/tags.server")
+        const user = yield* currentActingUser(input.requestedBy, input.actor)
+        running = yield* runOperation(finishMove, input, {
+          user,
+          initiator: "system",
+        }).pipe(
+          // Start the continuation outside the parent, keeping the workflow’s services.
+          Effect.provideService(CurrentOperation, null),
+          Effect.retry({ times: 2, while: Schema.is(StateConflictError) })
         )
-        const actor = yield* currentActingUser(input.requestedBy, input.actor)
-        const result = yield* database.transaction(
-          "resourceMigrations.finish",
-          (tx) =>
-            Effect.gen(function* () {
-              const changed = yield* tx.execute(statement, values)
-              if (!changed.affectedRows) return null
-              return {
-                relays: yield* transferTags(
-                  tx,
-                  input.source.id,
-                  input.destination.id,
-                  actor
-                ),
-              }
-            })
-        )
-        running = result !== null
-        if (result?.relays) yield* publishTagChanges(result.relays)
       } else {
+        const database = yield* Database
+        const now = yield* Clock.currentTimeMillis
         const changed = yield* database.execute(
           "resourceMigrations.step",
-          statement,
-          values
+          advanceStep(),
+          [next, now, input.migrationId]
         )
         running = changed.affectedRows > 0
       }
