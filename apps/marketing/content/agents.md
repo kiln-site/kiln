@@ -10,7 +10,7 @@ Run this from a project on Linux or macOS.
 curl -fsSL https://kiln.site/install | sh -s -- --cli --skill
 ```
 
-With an existing CLI, use `kiln skill install --dry-run` then `kiln skill install`. Add `--global` for your user account. Restart the agent session. Use `kiln skill status` and `kiln skill update` in the same scope.
+With an existing CLI, use `kiln skill install --dry-run` then `kiln skill install`. Add `--global` for your user account. Restart the agent session. Use `kiln skill status` and `kiln skill update` in the same scope. Installed it earlier with `npx skills add`? Run `npx skills remove kiln-cli --global` first so Kiln can manage it.
 
 ## Rehearse offline
 

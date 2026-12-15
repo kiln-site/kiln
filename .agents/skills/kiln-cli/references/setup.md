@@ -18,8 +18,10 @@ mismatch may require installing a matching release.
 `kiln skill show` and `kiln about` work offline on releases with bundled guides.
 Use `kiln skill status`, `kiln skill install` and `kiln skill update` in the
 project root, or add `--global` for your home directory. Preview writes with
-`--dry-run`. Preserve edited copies and use the original installer for an
-unmanaged skill. Restart the agent session to load changes.
+`--dry-run`. Preserve edited copies. An unmanaged skill came from another
+installer: keep using it, or with the user's consent remove that copy with it
+(`npx skills remove kiln-cli --global` for skills.sh) and install with Kiln.
+Restart the agent session to load changes.
 
 ## Choose a Hearth
 
