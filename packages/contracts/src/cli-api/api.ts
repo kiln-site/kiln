@@ -198,11 +198,31 @@ export class CliRelaysApi extends HttpApiGroup.make("relays").add(
 export class CliInstancesApi extends HttpApiGroup.make("instances").add(
   HttpApiEndpoint.get("list", "/instances", {
     query: {
+      tag: Schema.optionalKey(Schema.String),
       kind: Schema.optionalKey(CliListKind),
       relay: Schema.optionalKey(InstanceId),
     },
     success: CliInstances,
   }),
+  HttpApiEndpoint.get("tags", "/tags", {
+    success: Schema.Struct({
+      tags: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          name: Schema.String,
+          members: Schema.Array(InstanceId),
+        })
+      ),
+    }),
+  }),
+  HttpApiEndpoint.post("tag", "/tags", {
+    payload: Schema.Struct({
+      action: Schema.Literals(["create", "add", "remove"]),
+      name: Schema.String,
+      instances: Schema.Array(InstanceId),
+    }),
+    success: Schema.Struct({ id: Schema.String }),
+  }).middleware(CliChanges),
   HttpApiEndpoint.get("info", "/instances/:id", {
     params: instance,
     // `skip` leaves out its domains and an App's volumes, then null.

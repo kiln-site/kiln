@@ -1262,3 +1262,11 @@ the maintainers' tailnet; see
 [Tailnet S3](development.md#tailnet-s3) for it, and for running your own.
 
 Ceph RGW works through the S3-compatible destination.
+
+## Tag protection
+
+A tag can specify a minimum age before ordinary retention may expire a
+backup. Use the longest period on the backup itself or its game server or
+database. App volumes can be shared, so tag those backups individually.
+Platform ceilings still apply. Tag protection never initiates cleanup on
+a target without a policy and never prevents manual deletion.

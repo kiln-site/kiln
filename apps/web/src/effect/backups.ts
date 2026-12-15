@@ -2402,8 +2402,14 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
         OR LOWER(COALESCE(relay.name, '')) LIKE ? ESCAPE '\\\\'
         OR LOWER(COALESCE(instance.source_name, '')) LIKE ? ESCAPE '\\\\'
         OR LOWER(COALESCE(managed_database.name, '')) LIKE ? ESCAPE '\\\\'
+        ${input.isAdmin ? `OR EXISTS (
+          SELECT 1 FROM ${databaseTable("tag_member")} tm
+          JOIN ${databaseTable("tag")} t ON tm.tag_id = t.id
+          WHERE tm.subject_id = backup.id AND LOWER(t.name) LIKE ? ESCAPE '\\\\'
+        )` : ""}
       )`)
     values.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern)
+    if (input.isAdmin) values.push(pattern)
   }
   if (input.status === "active") clauses.push(backupActiveSql)
   if (input.status === "failed") {

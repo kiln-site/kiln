@@ -60,6 +60,42 @@ describeMysql("backup retention", () => {
         })
     )
 
+    it.effect(
+      "keeps the longer tag protection but respects platform ceilings",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertPolicy({ quantity_limit: 1, admin_retention_days: 20 })
+          for (const [id, age] of [
+            ["new", 1],
+            ["recent", 4],
+            ["expired", 8],
+            ["special", 12],
+            ["limit", 21],
+          ] as const)
+            yield* insertAged(id, age, 100)
+          yield* insertRows("tag", {
+            id: "weekly",
+            name: "weekly",
+            retention_days: 7,
+          })
+          yield* insertRows("tag", {
+            id: "monthly",
+            name: "monthly",
+            retention_days: 30,
+          })
+          yield* insertRows("tag_member", {
+            tag_id: "weekly",
+            subject_id: "instance-one",
+          })
+          for (const id of ["special", "limit"])
+            yield* insertRows("tag_member", {
+              tag_id: "monthly",
+              subject_id: id,
+            })
+          assert.deepStrictEqual(yield* expired, ["limit", "expired"])
+        })
+    )
     it.effect("keeps every backup of a target without retention", () =>
       Effect.gen(function* () {
         yield* resetDatabase

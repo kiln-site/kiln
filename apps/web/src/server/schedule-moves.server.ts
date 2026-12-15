@@ -68,6 +68,7 @@ export async function schedulesToMove(
   const grants = isPlatformAdmin(user) ? [] : await listUserGrants(user.id)
   const engine = await engineOf(from)
   const shown = (schedule: LoadedSchedule) =>
+    (!schedule.tagIds.length || isPlatformAdmin(user)) &&
     scheduleAuthorizationFailure({
       actions: [],
       grants,
@@ -280,6 +281,8 @@ async function whyItStays(input: {
   readonly user: AuthenticatedUser
 }): Promise<string | null> {
   const { copy, grants, schedule, user } = input
+  if (schedule.tagIds.length)
+    return "This schedule follows tags. Tag the copy to include it."
   const moved = movedSchedule(schedule, input.from, copy)
   for (const { actions, targets } of [schedule, moved]) {
     const failure = scheduleAuthorizationFailure({

@@ -28,6 +28,7 @@ interface RetentionPolicyRow extends RowDataPacket {
 }
 
 interface KeptBackupRow extends RowDataPacket {
+  protected_days: number | null
   bytes: number | string | null
   created_at: number | string
   id: string
@@ -88,14 +89,35 @@ export const expiredBackupsEffect = Effect.fn("backups.expired")(function* (
     }
     const backups = yield* database.queryRows<KeptBackupRow>(
       "backup_retention_backups",
-      `SELECT id, created_at, bytes
-         FROM ${databaseTable("backup")}
+      `SELECT id, created_at, bytes,
+              (SELECT MAX(t.retention_days)
+                 FROM ${databaseTable("tag_member")} m JOIN ${databaseTable("tag")} t ON t.id=m.tag_id
+                WHERE m.subject_id=b.id OR (b.target_kind IN ('instance','database') AND m.subject_id=b.target_id)) protected_days
+         FROM ${databaseTable("backup")} b
         WHERE relay_id = ? AND target_kind = ? AND target_id = ?
           AND status = 'available' AND reason <> 'final_delete'
         ORDER BY created_at DESC, id DESC`,
       [policy.relay_id, policy.target_kind, policy.target_id]
     )
+    // A tag can extend the owner's policy, never an administrator's ceiling.
+    const forced = new Set(
+      expiredBackups(
+        backups,
+        {
+          bytes: nullableNumber(policy.admin_size_limit_bytes),
+          days: policy.admin_retention_days,
+          quantity: policy.admin_quantity_limit,
+        },
+        now
+      )
+    )
     for (const backup of expiredBackups(backups, retention, now)) {
+      if (
+        backup.protected_days !== null &&
+        Number(backup.created_at) >= now - backup.protected_days * DAY_MS &&
+        !forced.has(backup)
+      )
+        continue
       expired.push({
         backupId: backup.id,
         createdAt: Number(backup.created_at),

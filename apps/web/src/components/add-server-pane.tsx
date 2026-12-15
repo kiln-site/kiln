@@ -1,3 +1,4 @@
+import { useNewInstanceTags } from "@/components/tags"
 import { BrickSetup } from "@/components/brick-setup"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
@@ -89,6 +90,7 @@ const AddServerForm = React.memo(function AddServerForm({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
+  const tags = useNewInstanceTags("server")
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [selection, setSelection] = React.useState<BrickSelection | null>(
@@ -102,6 +104,7 @@ const AddServerForm = React.memo(function AddServerForm({
   const { isPending: pending, mutateAsync: provisionServer } = useMutation({
     mutationFn: createBrickInstance,
     onSuccess: async (instance, variables) => {
+      await tags.assign(instance.id)
       const relay = relays.find((item) => item.id === variables.data.relayId)
       if (!relay) throw new Error("Provisioning Relay is no longer available")
 
@@ -142,6 +145,7 @@ const AddServerForm = React.memo(function AddServerForm({
       className="h-full rounded-none border-0 bg-transparent"
       configuration={
         <AddServerConfiguration
+          tagField={tags.field}
           selection={selection}
           relays={relays}
           relayId={relayId}
@@ -156,6 +160,7 @@ const AddServerForm = React.memo(function AddServerForm({
 })
 
 const AddServerConfiguration = React.memo(function AddServerConfiguration({
+  tagField,
   selection,
   relays,
   relayId,
@@ -164,6 +169,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
   onProvision,
   pending,
 }: {
+  tagField: React.ReactNode
   selection: BrickSelection | null
   relays: Array<PersistedRelay>
   relayId: string
@@ -319,6 +325,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
         <p className="type-technical-label text-muted-foreground">
           Server settings
         </p>
+        {tagField}
         <AliasInput
           value={alias}
           onChange={setAlias}

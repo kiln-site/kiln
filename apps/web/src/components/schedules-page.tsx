@@ -1,3 +1,5 @@
+import { TagField, tagsQuery, useTags } from "@/components/tags"
+import { supportsTagTargets } from "@/lib/tags"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -265,7 +267,8 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
       ),
     [instances, kiln, scheduleOptions, schedules]
   )
-  const canCreate = options.some((option) => option.canCreate)
+  const canCreate =
+    isPlatformAdmin || options.some((option) => option.canCreate)
   const optionMap = React.useMemo(
     () => new Map(options.map((option) => [scheduleTargetKey(option), option])),
     [options]
@@ -662,7 +665,9 @@ function scheduleTableItem(
     ),
     canDuplicate: canOperateSchedule(schedule, optionMap, "canCreate"),
     canEdit: canOperateSchedule(schedule, optionMap, "canUpdate"),
-    canRun: canOperateSchedule(schedule, optionMap, "canExecute"),
+    canRun:
+      schedule.targets.length > 0 &&
+      canOperateSchedule(schedule, optionMap, "canExecute"),
     lastRun: scheduleLastRun(schedule, scope),
     schedule,
     targetCounts: historyTargetCounts(targets),
@@ -682,10 +687,18 @@ const ScheduleName = React.memo(function ScheduleName({
   schedule: Schedule
   onEdit: (schedule: Schedule) => void
 }) {
+  const { tags } = useTags()
+  const labels = tags
+    .filter((t) => schedule.tagIds.includes(t.id))
+    .map((t) => t.name)
   const card = (
     <IdentityName
       icon={<ListTodo className="size-4" aria-hidden="true" />}
-      meta={scheduleActionSummary(schedule)}
+      meta={[
+        scheduleActionSummary(schedule),
+        ...labels,
+        ...(!schedule.targets.length ? ["Waiting for matches"] : []),
+      ].join(" · ")}
       name={schedule.name}
       nameClassName={
         canEdit
@@ -792,6 +805,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
         },
       }),
     onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
       upsertScheduleCache(queryClient, created)
       showToast({ message: "Schedule duplicated", type: "success" })
     },
@@ -2344,10 +2358,23 @@ function ScheduleEditorDialog({
   const [continueOnFailure, setContinueOnFailure] = React.useState(
     existing?.continueOnFailure ?? false
   )
+  const { tags } = useTags()
+  const [tagIds, setTagIds] = React.useState<string[]>(existing?.tagIds ?? [])
+  const taggedIds = React.useMemo(
+    () =>
+      new Set(
+        tags
+          .filter((t) => tagIds.includes(t.id))
+          .flatMap((t) => t.members.map((m) => m.instanceId))
+      ),
+    [tags, tagIds]
+  )
+  const editedTargets = React.useRef(!!existing)
   const [selectedTargets, setSelectedTargets] = React.useState(() => {
-    if (existing) return new Set(existing.targets.map(scheduleTargetKey))
+    if (existing) return new Set(existing.directKeys)
     const selectable = editorOptions.filter((option) => option[permissionKey])
-    const onlyTarget = selectable.length === 1 ? selectable[0] : undefined
+    const onlyTarget =
+      selectable.length === 1 && !tags.length ? selectable[0] : undefined
     return new Set(onlyTarget ? [scheduleTargetKey(onlyTarget)] : [])
   })
   const [actions, setActions] = React.useState<Array<ScheduleActionDraft>>(
@@ -2359,10 +2386,12 @@ function ScheduleEditorDialog({
   )
   const selectedOptions = React.useMemo(
     () =>
-      editorOptions.filter((option) =>
-        selectedTargets.has(scheduleTargetKey(option))
+      editorOptions.filter(
+        (option) =>
+          selectedTargets.has(scheduleTargetKey(option)) ||
+          taggedIds.has(option.id)
       ),
-    [editorOptions, selectedTargets]
+    [editorOptions, selectedTargets, taggedIds]
   )
   const completeActions = React.useMemo(() => {
     const selectedTargetKeys = new Set(
@@ -2397,7 +2426,8 @@ function ScheduleEditorDialog({
   const canSave =
     name.trim().length > 0 &&
     cronSummary !== null &&
-    selectedOptions.length > 0 &&
+    (selectedOptions.length > 0 || tagIds.length > 0) &&
+    (!tagIds.length || supportsTagTargets(completeActions)) &&
     selectedOptions.every((option) => option.available) &&
     selectedOptions.every((option) => option[permissionKey]) &&
     actions.length > 0 &&
@@ -2411,6 +2441,8 @@ function ScheduleEditorDialog({
   const mutation = useMutation({
     mutationFn: async () => {
       const data = {
+        tagIds,
+        directKeys: [...selectedTargets],
         actions: completeActions,
         continueOnFailure,
         cron,
@@ -2431,6 +2463,7 @@ function ScheduleEditorDialog({
         : createSchedule({ data })
     },
     onSuccess: (schedule) => {
+      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
       upsertScheduleCache(queryClient, schedule)
       // A volume is among the schedule options only once a schedule names
       // it, and the options say what may be run or edited.
@@ -2483,6 +2516,7 @@ function ScheduleEditorDialog({
   }, [])
   const toggleTargets = React.useCallback(
     (keys: ReadonlyArray<string>, checked: boolean) => {
+      editedTargets.current = true
       setSelectedTargets((current) => {
         const next = new Set(current)
         for (const key of keys) {
@@ -2515,6 +2549,42 @@ function ScheduleEditorDialog({
           className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-5"
         >
           <ScheduleEditorFields
+            tags={
+              <>
+                <TagField
+                  schedule
+                  value={tagIds}
+                  onChange={(next) => {
+                    if (next.length && !editedTargets.current)
+                      setSelectedTargets(new Set())
+                    setTagIds(next)
+                    if (next.length && !actions.length)
+                      setActions([
+                        {
+                          type: "backup",
+                          mode: "full",
+                          id: crypto.randomUUID(),
+                          destination: { kind: "local" },
+                          name: "scheduled-<schedule>-<timestamp>",
+                        },
+                      ])
+                  }}
+                />
+                {tagIds.length ? (
+                  <p className="type-support max-h-14 overflow-auto text-muted-foreground">
+                    {supportsTagTargets(completeActions)
+                      ? taggedIds.size
+                        ? "Matched by tag · " +
+                          selectedOptions
+                            .filter((o) => taggedIds.has(o.id))
+                            .map((o) => o.name)
+                            .join(", ")
+                        : "Waiting for tagged instances"
+                      : "Choose a live local backup, start, stop or restart step for all targets."}
+                  </p>
+                ) : null}
+              </>
+            }
             actionSelectionValid={actionSelectionValid}
             actions={actions}
             appVolumes={appVolumes}
@@ -2586,6 +2656,7 @@ function ScheduleEditorDialog({
 }
 
 const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
+  tags,
   actionSelectionValid,
   actions,
   appVolumes,
@@ -2609,6 +2680,7 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
   onNameChange,
   onTargetToggle,
 }: {
+  tags: React.ReactNode
   actionSelectionValid: boolean
   actions: ReadonlyArray<ScheduleActionDraft>
   appVolumes: AppVolumes
@@ -2649,6 +2721,7 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
         }
         title="Targets"
       >
+        <div className="mb-1 flex flex-wrap items-center gap-2">{tags}</div>
         <ScheduleTargetSelector
           options={options}
           permissionKey={permissionKey}
@@ -3875,6 +3948,7 @@ function DeleteScheduleDialog({
         ? deleteSchedule({ data: { id: schedule.id } })
         : Promise.resolve(null),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
       if (schedule) removeScheduleFromCache(queryClient, schedule.id)
       showToast({ message: "Schedule deleted", type: "success" })
       onClose()
@@ -4374,6 +4448,8 @@ function cronDescription(cron: string, timeZone: string) {
 
 function scheduleInput(schedule: Schedule) {
   return {
+    tagIds: schedule.tagIds,
+    directKeys: schedule.directKeys,
     actions: schedule.actions,
     continueOnFailure: schedule.continueOnFailure,
     cron: schedule.cron,

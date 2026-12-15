@@ -1,7 +1,9 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { tagsQuery } from "@/components/tags"
 import { Link } from "@tanstack/react-router"
 import {
+  Tag,
   UserRound,
   Eye,
   EyeOff,
@@ -239,6 +241,15 @@ export function VariablesPage() {
 
 function ScopeName({ scope }: { scope: Scope }) {
   const { label, id, kind } = scope
+  if (kind === "tag")
+    return (
+      <IdentityName
+        className="px-3"
+        icon={<Tag className="size-4" />}
+        name={label}
+        meta="Tagged Apps"
+      />
+    )
   if (kind === "personal")
     return (
       <IdentityName
@@ -454,6 +465,7 @@ export function ChangeVariable({
     onError: fail,
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: sharedValuesKey })
+      void client.invalidateQueries({ queryKey: tagsQuery.queryKey })
       if (!notesOnly && scope?.kind === "app" && scope.relayId)
         void client.invalidateQueries({
           queryKey: queryKeys.apps.config(scope.relayId, scope.id),
@@ -474,7 +486,10 @@ export function ChangeVariable({
           ({
             key: s.kind + s.id,
             identity: {
-              kind: s.kind === "personal" ? ("variable" as const) : s.kind,
+              kind:
+                s.kind === "personal" || s.kind === "tag"
+                  ? ("variable" as const)
+                  : s.kind,
               id: s.id,
               relayId: s.relayId ?? s.id,
             },
@@ -565,11 +580,13 @@ export function ChangeVariable({
                 )}
               </InstancePickerField>
               <p className="type-meta -mt-2 flex min-h-10 items-start text-muted-foreground">
-                {scope?.kind === "app"
-                  ? "Set on every deploy of this App."
-                  : scope?.kind === "personal"
-                    ? "Paste it anywhere or grant it to Apps you own."
-                    : "Use in files or App environments."}
+                {scope?.kind === "tag"
+                  ? "Available to Apps with this tag."
+                  : scope?.kind === "app"
+                    ? "Set on every deploy of this App."
+                    : scope?.kind === "personal"
+                      ? "Paste it anywhere or grant it to Apps you own."
+                      : "Use in files or App environments."}
               </p>
             </>
           ) : (

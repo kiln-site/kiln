@@ -1288,7 +1288,7 @@ export const CliSavedVariables = Schema.Struct({
       id: CliSourceId,
       name: Schema.String,
       scope: Schema.Struct({
-        kind: Schema.Literals(["personal", "group", "relay", "app"]),
+        kind: Schema.Literals(["personal", "group", "relay", "app", "tag"]),
         id: Schema.String,
         label: Schema.String,
       }),

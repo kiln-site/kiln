@@ -1,3 +1,4 @@
+import { useNewInstanceTags } from "@/components/tags"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -36,6 +37,7 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
+  const tags = useNewInstanceTags("database")
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: relays = NO_RELAYS } = useQuery({
@@ -55,6 +57,7 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
       })
     },
     onSuccess: async (created, { name }) => {
+      await tags.assign(created.id)
       await queryClient.invalidateQueries({
         queryKey: queryKeys.databases.all,
       })
@@ -79,6 +82,7 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
     >
       {(brick) => (
         <CreateDatabaseForm
+          tagField={tags.field}
           brick={brick}
           // What went wrong creating from another Brick isn't this one's.
           error={
@@ -107,6 +111,7 @@ function creatableRelays({
 }
 
 function CreateDatabaseForm({
+  tagField,
   brick,
   error,
   onClose,
@@ -116,6 +121,7 @@ function CreateDatabaseForm({
   relayId,
   relays,
 }: {
+  tagField: React.ReactNode
   brick: Brick | null
   error: string | undefined
   onClose: () => void
@@ -136,6 +142,7 @@ function CreateDatabaseForm({
       onClose={onClose}
       onSubmit={onSubmit}
     >
+      {tagField}
       <BrickRelayField
         brick={brick}
         disabled={pending}

@@ -1,3 +1,4 @@
+import { waitingSchedule } from "@/lib/tags"
 import { randomUUID } from "node:crypto"
 
 import { Clock, Effect, Exit, Result } from "effect"
@@ -768,10 +769,7 @@ export async function scheduledBucketBackupStep(
   )
   if (!schedule || targets.length === 0 || !stored.success) return null
   const action = stored.data
-  if (
-    action.type !== "backup" ||
-    action.destination.kind !== "storage"
-  ) {
+  if (action.type !== "backup" || action.destination.kind !== "storage") {
     return null
   }
   const named = new Set(
@@ -941,6 +939,7 @@ export interface ScheduleActionRow extends RowDataPacket {
 }
 
 export interface ScheduleTargetRow extends RowDataPacket {
+  via_tag: number
   relay_id: string
   schedule_id: string
   target_id: string
@@ -993,12 +992,17 @@ function readScheduleDefinitions() {
               ORDER BY schedule_id, position`
           )
           const targets = await connection.query<ScheduleTargetRow[]>(
-            `SELECT schedule_id, relay_id, target_kind, target_id, target_name
+            `SELECT schedule_id, relay_id, target_kind, target_id, target_name, via_tag
                FROM ${databaseTable("schedule_target")}
               ORDER BY schedule_id, relay_id, target_kind, target_name`
           )
+          const bindings = await connection.query<
+            Array<RowDataPacket & { schedule_id: string; tag_id: string }>
+          >(
+            `SELECT schedule_id,tag_id FROM ${databaseTable("schedule_tag")} ORDER BY schedule_id,tag_id`
+          )
           await connection.query("COMMIT")
-          return [schedules, actions, targets] as const
+          return [schedules, actions, targets, bindings] as const
         }),
       (connection, exit) =>
         Effect.sync(() =>
@@ -1009,21 +1013,25 @@ function readScheduleDefinitions() {
 }
 
 export async function loadSchedules() {
-  const [[scheduleRows, actionRows, targetRows], deploymentRows, runRows] =
-    await Promise.all([
-      readScheduleDefinitions(),
-      databasePool.query<ScheduleDeploymentRow[]>(
-        `SELECT schedule_id, relay_id, desired_revision,
+  const [
+    [scheduleRows, actionRows, targetRows, bindingRows],
+    deploymentRows,
+    runRows,
+  ] = await Promise.all([
+    readScheduleDefinitions(),
+    databasePool.query<ScheduleDeploymentRow[]>(
+      `SELECT schedule_id, relay_id, desired_revision,
                 acknowledged_revision, status, next_run_at, last_error
            FROM ${databaseTable("schedule_deployment")}`
-      ),
-      databasePool.query<ScheduleRunRow[]>(
-        `SELECT schedule_id, relay_id, run_json
+    ),
+    databasePool.query<ScheduleRunRow[]>(
+      `SELECT schedule_id, relay_id, run_json
            FROM ${databaseTable("schedule_run")}
           ORDER BY scheduled_at DESC
           LIMIT 1000`
-      ),
-    ])
+    ),
+  ])
+  const tagsBySchedule = groupRows(bindingRows[0], (row) => row.schedule_id)
   const actionsBySchedule = groupRows(actionRows[0], (row) => row.schedule_id)
   const targetsBySchedule = groupRows(targetRows[0], (row) => row.schedule_id)
   const deploymentsBySchedule = groupRows(
@@ -1032,7 +1040,10 @@ export async function loadSchedules() {
   )
   const runsBySchedule = groupRows(runRows[0], (row) => row.schedule_id)
   return scheduleRows[0].map((row) => {
-    const definition = scheduleDefinitionSchema.parse({
+    const tagIds = (tagsBySchedule.get(row.id) ?? []).map((b) => b.tag_id)
+    const definition = (
+      tagIds.length ? waitingSchedule : scheduleDefinitionSchema
+    ).parse({
       actions: (actionsBySchedule.get(row.id) ?? []).map((action) =>
         scheduleActionSchema.parse(jsonValue(action.action_config))
       ),
@@ -1051,6 +1062,16 @@ export async function loadSchedules() {
     })
     return {
       ...definition,
+      tagIds,
+      directKeys: (targetsBySchedule.get(row.id) ?? [])
+        .filter((t) => !t.via_tag)
+        .map((t) =>
+          scheduleTargetKey({
+            id: t.target_id,
+            kind: t.target_kind,
+            relayId: t.relay_id,
+          })
+        ),
       createdAt: new Date(row.created_at).toISOString(),
       createdBy: row.created_by,
       deployments: (deploymentsBySchedule.get(row.id) ?? []).map(

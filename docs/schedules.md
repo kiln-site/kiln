@@ -231,3 +231,15 @@ one is.
 - Relay SQLite: `relay_schedules`, what Hearth last sent;
   `relay_schedule_tombstones`; and `relay_schedule_runs`, the 1,000 most
   recently finished runs.
+
+## Live tag targets
+
+Hearth stores the selector in `schedule_tag` and its current matches in
+`schedule_target`. A direct selection wins over a derived one. Removing a
+tag recomputes the union for the changed instances. Live local backups, starts, stops, restarts and waits can follow tags. Adding a target checks that the
+owner is still an active administrator.
+
+Membership, the concrete target set, revision and pending deliveries commit
+together. A Relay still receives an ordinary projection or a removal. An
+empty selection waits in Hearth, including after the last target is deleted.
+A disconnected Relay applies its last projection until it reconnects.

@@ -9,6 +9,15 @@ account. Copy the full ID. An alias, name or prefix is insufficient.
 such as `kiln app info <id>` to check the kind. A wrong kind can look like
 `not_found`. Use `kiln relay info <relay-id>` for a host.
 
+## Tags
+
+Use `kiln tags list` and `kiln list --tag production` to see visible members.
+A platform administrator can use `kiln tag create production`, then
+`kiln tag add production <instance-id>...` or
+`kiln tag remove production <instance-id>...`. Check what uses a tag in
+Hearth before changing it. A change can affect schedule targets, retention
+and variable references. Tags grant no user permissions.
+
 ## Changes and readiness
 
 ```sh

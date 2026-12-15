@@ -1,3 +1,4 @@
+import { useNewInstanceTags } from "@/components/tags"
 import {
   BrickSetup,
   editableBrickOptions,
@@ -120,6 +121,7 @@ export const AddAppPane = React.memo(function AddAppPane({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
+  const tags = useNewInstanceTags("app")
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const bricksQuery = useQuery(appBricksQueryOptions())
@@ -195,6 +197,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
     },
     onSuccess: async ({ created, groupError, routeError, sourceError }) => {
+      await tags.assign(created.id)
       if (sourceError) {
         showToast({
           message: `App created, but its repository wasn't saved: ${sourceError}`,
@@ -289,6 +292,7 @@ export const AddAppPane = React.memo(function AddAppPane({
           />
         ) : (
           <NewAppForm
+            tagField={tags.field}
             // Another Brick asks other things, of another source.
             key={brick?.source ?? ""}
             brick={brick}
@@ -462,6 +466,7 @@ const fileNames: Record<Exclude<AppBrickDeployType, "image">, string> = {
 }
 
 function NewAppForm({
+  tagField,
   brick,
   error,
   onClose,
@@ -469,6 +474,7 @@ function NewAppForm({
   pending,
   relays,
 }: {
+  tagField: React.ReactNode
   brick: Brick | null
   error: string | undefined
   onClose: () => void
@@ -656,6 +662,7 @@ function NewAppForm({
         />
       </div>
       <div className="min-w-0 space-y-3">
+        {tagField}
         <AliasInput
           value={alias}
           onChange={setAlias}

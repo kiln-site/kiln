@@ -18,6 +18,7 @@ import {
 import { domains } from "./commands/domains.js"
 import { files } from "./commands/files.js"
 import { about, skill } from "./commands/guides.js"
+import { tag, tags } from "./commands/tags.js"
 import { group, groups } from "./commands/groups.js"
 import { info, list } from "./commands/instances.js"
 import { logs } from "./commands/logs.js"
@@ -132,6 +133,8 @@ export const kiln = Command.make("kiln").pipe(
         mounts(),
         groups,
         group,
+        tags,
+        tag,
       ],
     },
     { group: "Kinds", commands: [...kindLists, ...kindNouns] },

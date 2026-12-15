@@ -100,6 +100,30 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
   const scopes: Array<ValueScope & { label: string; relayId?: string }> = [
     { id: user.id, kind: "personal", label: "Personal" },
   ]
+  const tagMembers = new Map<string, string[]>()
+  const instanceTags = new Map<string, string[]>()
+  if (admin) {
+    for (const tag of yield* db.queryRows<
+      RowDataPacket & { id: string; name: string }
+    >(
+      "value_tags",
+      `SELECT id,name FROM ${databaseTable("tag")} ORDER BY name`
+    ))
+      scopes.push({ id: tag.id, kind: "tag", label: tag.name })
+    for (const row of yield* db.queryRows<
+      RowDataPacket & { tag_id: string; subject_id: string }
+    >(
+      "value_tag_members",
+      `SELECT tag_id,subject_id FROM ${databaseTable("tag_member")} WHERE CHAR_LENGTH(subject_id)=12`
+    )) {
+      const members = tagMembers.get(row.tag_id) ?? []
+      members.push(row.subject_id)
+      tagMembers.set(row.tag_id, members)
+      const ids = instanceTags.get(row.subject_id) ?? []
+      ids.push(row.tag_id)
+      instanceTags.set(row.subject_id, ids)
+    }
+  }
   const sources: ValueSource[] = []
   const output = new Map<
     string,
@@ -247,6 +271,9 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       sources.push({
         id: row.id,
         kind: scope.kind,
+        ...(scope.kind === "tag"
+          ? { tagMembers: tagMembers.get(scope.id) ?? [] }
+          : {}),
         scope: { id: scope.id, kind: scope.kind },
         relayId: scope.relayId,
         label: row.name,
@@ -254,7 +281,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
         context:
           scope.kind === "personal"
             ? "Personal"
-            : `${scope.kind === "relay" ? "Relay" : scope.kind === "app" ? "App" : "Group"} · ${scope.label}`,
+            : `${scope.kind === "relay" ? "Relay" : scope.kind === "app" ? "App" : scope.kind === "tag" ? "Tag" : "Group"} · ${scope.label}`,
         fields: ["value"],
       })
   }
@@ -265,6 +292,7 @@ export const valueCatalog = Effect.fn("SharedValues.catalog")(function* (
       (s.kind !== "database" && s.kind !== "server" && s.kind !== "app")
     )
       continue
+    if (instanceTags.has(s.id)) s.tagIds = instanceTags.get(s.id)
     const groupId = groupIds.get(s.id)
     if (groupId) s.groupId = groupId
     s.alias = aliases.get(s.id) ?? suggestedAlias(s.label)
@@ -291,6 +319,9 @@ export const requireSource = (
   )
   if (
     !source ||
+    (relayId !== undefined &&
+      source.scope?.kind === "tag" &&
+      (!appId || !source.tagMembers?.includes(appId))) ||
     (relayId !== undefined &&
       source.scope?.kind === "app" &&
       source.scope.id !== appId)
@@ -522,9 +553,11 @@ export const changeVariable = operation<Change>()<
         ]
       : scope.kind === "relay"
         ? [shared(relayKey(scope.id))]
-        : scope.kind === "group"
-          ? [shared(instanceGroupKey(scope.id))]
-          : []),
+        : scope.kind === "tag"
+          ? [shared("tag:" + scope.id)]
+          : scope.kind === "group"
+            ? [shared(instanceGroupKey(scope.id))]
+            : []),
   ],
   run: ({ input, context: { scope } }) =>
     Effect.gen(function* () {
@@ -610,9 +643,13 @@ export const changeVariable = operation<Change>()<
           })
         yield* db.transaction("variable_create", (tx) =>
           Effect.gen(function* () {
-            if (scope.kind === "group" || scope.kind === "relay") {
+            if (
+              scope.kind === "tag" ||
+              scope.kind === "group" ||
+              scope.kind === "relay"
+            ) {
               const parent = databaseTable(
-                scope.kind === "group" ? "instance_group" : "relay"
+                scope.kind === "group" ? "instance_group" : scope.kind
               )
               const rows = yield* tx.queryRows<RowDataPacket>(
                 `SELECT 1 FROM ${parent} WHERE id=? FOR UPDATE`,

@@ -44,7 +44,7 @@ when this copy differs.
 - [bricks](references/bricks.md) — recipe inputs and GitHub source access
 - [servers](references/servers.md) — game servers, versions and startup
 - [databases](references/databases.md) — connections, imports and SQL
-- [instances](references/instances.md) — IDs, power, limits, readiness, deletion and groups
+- [instances](references/instances.md) — IDs, power, limits, readiness, deletion, groups and tags
 - [relays](references/relays.md) — pairing, host access and activity
 - [networking](references/networking.md) — domains, DNS, ports and tunnels
 - [storage](references/storage.md) — volumes and App mounts

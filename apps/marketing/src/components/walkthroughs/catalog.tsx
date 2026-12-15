@@ -1,4 +1,5 @@
 import {
+  Tag,
   Check,
   Search,
   ChevronDown,
@@ -448,6 +449,123 @@ function sceneFor(example: Example): Scene<{ step: number }> {
 const scenes = new Map(
   Object.entries(examples).map(([name, example]) => [name, sceneFor(example)])
 )
+const tagScene: Scene<{ step: number }> = {
+  width,
+  height,
+  label: "Include a game server in Nightly",
+  steps: [
+    "Choose Add tag on Survival.",
+    "Select production.",
+    "Check the schedule and apply the tag.",
+    "Check the matching game server in Nightly.",
+  ],
+  initial: { step: 0 },
+  views: ["panel"],
+  frames: [
+    {
+      step: 0,
+      scene: "panel",
+      duration: 1400,
+      camera: { scale: 1 },
+      cursor: { x: 320, y: 370 },
+    },
+    ...["add", "tag", "apply"].flatMap((target, step) =>
+      [false, true].map((click) => ({
+        step,
+        scene: "panel",
+        duration: click ? 450 : 2100,
+        camera: { scale: 1.32, focus: { target } },
+        cursor: { target, click },
+        state: { step },
+      }))
+    ),
+    {
+      step: 3,
+      scene: "panel",
+      duration: 3200,
+      camera: { scale: 1 },
+      state: { step: 3 },
+    },
+  ],
+  render: ({ state: { step } }) => (
+    <HearthFrame width={width} height={height}>
+      <div className="mx-auto mt-24 grid w-[660px] gap-4">
+        <p className="type-technical-label text-muted-foreground">
+          {step === 3
+            ? "Automations / Schedules"
+            : "Infrastructure / Instances"}
+        </p>
+        <h2 className="text-2xl font-semibold">
+          {step === 3 ? "Nightly" : "Instances"}
+        </h2>
+        <div className="rounded-xl border bg-card">
+          {step === 3 ? (
+            <div className="grid gap-4 p-6">
+              <div className="flex items-center gap-2">
+                <BackupIcon className="size-5" />
+                Full backup · Daily at 03:00
+              </div>
+              <Button variant="outline" className="justify-start">
+                <Tag />
+                production
+              </Button>
+              <p className="flex items-center gap-2 text-muted-foreground">
+                <Check className="size-4 text-primary-ink" />
+                Matched by tag · Survival
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 border-b p-4 text-sm text-muted-foreground">
+                <span className="flex-1">Name</span>
+                <span className="w-56">Tags</span>
+              </div>
+              <div className="flex items-center gap-3 p-4">
+                <ServerKindIcon className="size-6" />
+                <span className="flex-1 font-medium">Survival</span>
+                <Button
+                  className="w-56 justify-start"
+                  data-target="add"
+                  variant="ghost"
+                >
+                  <Tag />
+                  Add tag
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+        {step === 1 || step === 2 ? (
+          <div className="ml-auto w-80 rounded-xl border bg-popover p-3 shadow-lg">
+            <Input readOnly placeholder="Find or create a tag" />
+            <div
+              data-target="tag"
+              className="flex items-center gap-3 rounded-md p-3"
+            >
+              <span className="grid size-5 place-items-center rounded border">
+                {step === 2 ? (
+                  <Check className="size-4 text-primary-ink" />
+                ) : null}
+              </span>
+              <div>
+                production
+                <p className="text-xs text-muted-foreground">Nightly</p>
+              </div>
+            </div>
+            {step === 2 ? (
+              <div className="grid gap-3 border-t pt-3">
+                <p className="text-sm">Will join Nightly</p>
+                <Button data-target="apply">Apply production</Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </HearthFrame>
+  ),
+}
+scenes.set("tags", tagScene)
+
 export default function CatalogWalkthrough({ name }: { name: string }) {
   const scene = scenes.get(name)
   return scene ? <Walkthrough scene={scene} /> : null
