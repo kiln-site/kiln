@@ -138,8 +138,8 @@ function S3Fields({
   const [regionOverride, setRegionOverride] = React.useState<string>()
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="sm:col-span-2">
+      <div className="grid grid-cols-2 gap-3">
+        <label className="col-span-2">
           <FieldName>Name</FieldName>
           <Input
             {...notALoginField}
@@ -151,7 +151,7 @@ function S3Fields({
           />
         </label>
         {app && <TrustedRelays relays={relays} admin={admin} />}
-        <div className="min-w-0 sm:col-span-2">
+        <div className="col-span-2 min-w-0">
           <EndpointField
             backups={backups}
             value={address.endpoint}
@@ -181,7 +181,7 @@ function S3Fields({
           />
         </label>
         {!app && (
-          <label className="sm:col-span-2">
+          <label className="col-span-2">
             <FieldName>Object prefix</FieldName>
             <Input
               name="objectPrefix"

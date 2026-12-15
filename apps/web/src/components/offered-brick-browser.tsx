@@ -8,9 +8,8 @@ import {
   type BrickSelection,
 } from "@/components/brick-selector"
 
-// A kind whose Bricks Hearth offers as a list of its own, as a database's
-// and an App's are: those Bricks to pick from, over whatever is asked of the
-// one chosen.
+// Hearth offers a separate catalog for each kind. Open its setup form only
+// after someone has chosen a Brick.
 
 export function OfferedBrickBrowser({
   bricks,
@@ -25,12 +24,13 @@ export function OfferedBrickBrowser({
   kinds,
   onKindChange,
   pending,
+  resumeSource,
 }: {
   /** The Bricks offered, once they have loaded. */
   bricks: Array<Brick> | undefined
   /** Whether this person may save a Brick from a link of their own. */
   canAddCustomBrick?: boolean
-  /** What's asked of the Brick chosen, under its details. */
+  /** Setup for the chosen Brick. */
   children: (brick: Brick | null) => React.ReactNode
   /** The ones they saved that way, for a kind that takes them. */
   customBricks?: Array<Brick> | undefined
@@ -44,6 +44,8 @@ export function OfferedBrickBrowser({
   kinds?: ReadonlyArray<AddableKind> | undefined
   onKindChange?: ((kind: AddableKind) => void) | undefined
   pending: boolean
+  /** Reopen a saved draft only if its Brick is still the initial selection. */
+  resumeSource?: string | undefined
 }) {
   if (!bricks) {
     return (
@@ -64,6 +66,7 @@ export function OfferedBrickBrowser({
       disabled={disabled}
       emptyMessage={emptyMessage}
       initial={initial}
+      resumeSource={resumeSource}
       kind={kind}
       kinds={kinds}
       onKindChange={onKindChange}
@@ -84,6 +87,7 @@ function LoadedBrickBrowser({
   kind,
   kinds,
   onKindChange,
+  resumeSource,
 }: {
   bricks: Array<Brick>
   canAddCustomBrick: boolean
@@ -95,6 +99,7 @@ function LoadedBrickBrowser({
   kind: PickableBrickKind
   kinds: ReadonlyArray<AddableKind> | undefined
   onKindChange: ((kind: AddableKind) => void) | undefined
+  resumeSource: string | undefined
 }) {
   const [selection, setSelection] = React.useState<BrickSelection | null>(
     () => {
@@ -112,6 +117,9 @@ function LoadedBrickBrowser({
       canAddCustomBrick={canAddCustomBrick}
       customBricks={customBricks}
       selection={selection}
+      initialSetup={
+        selection?.kind === "catalog" && selection.brick.source === resumeSource
+      }
       onSelectionChange={setSelection}
       disabled={disabled}
       className="h-full rounded-none border-0 bg-transparent"

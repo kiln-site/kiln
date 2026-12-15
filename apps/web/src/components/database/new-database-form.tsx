@@ -1,9 +1,13 @@
+import {
+  BrickSetup,
+  editableBrickOptions,
+  BrickOptions,
+} from "@/components/brick-setup"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
-  brickInputs,
   databaseEngineHasNamedDatabase,
   databaseNameIssue,
   databaseUsernameIssue,
@@ -11,18 +15,14 @@ import {
   type BrickVariableValue,
   type DatabaseEngine,
 } from "@workspace/contracts"
-import { CircleAlert, LoaderCircle, Plus } from "lucide-react"
+import { LoaderCircle, Plus } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
 
 import type { AddableKind } from "@/components/brick-kinds"
-import { BrickVariableField } from "@/components/brick-variable-fields"
 import { OfferedBrickBrowser } from "@/components/offered-brick-browser"
-import {
-  defaultBrickVariables,
-  updateBrickVariable,
-} from "@/lib/brick-variables"
+import { defaultBrickVariables } from "@/lib/brick-variables"
 import { databaseBricksQueryOptions } from "@/lib/query-options"
 
 // Every way to create a database picks its Brick from the same browser and
@@ -50,12 +50,6 @@ export function newDatabaseInput({
 }: NewDatabaseValues) {
   return input
 }
-
-// The inputs someone answers: not a secret Kiln makes.
-const answered = (brick: Brick) =>
-  brickInputs(brick).filter(
-    (input) => !(input.type === "secret" && input.generate)
-  )
 
 /** The database Bricks to pick from, over whatever `children` asks of one. */
 export const DatabaseBrickBrowser = React.memo(function DatabaseBrickBrowser({
@@ -87,6 +81,7 @@ export const DatabaseBrickBrowser = React.memo(function DatabaseBrickBrowser({
       emptyMessage="No database Bricks are in your catalogs."
       error={bricksQuery.error?.message}
       initial={initial}
+      resumeSource={initialBrick}
       kind="database"
       kinds={kinds}
       pending={bricksQuery.isPending}
@@ -130,22 +125,17 @@ export function NewDatabaseForm({
   const engine = (brick?.type ??
     initial?.engine ??
     "postgres") as DatabaseEngine
-  // Answers given for the Brick shown; another Brick starts from its own.
-  const [given, setGiven] = React.useState<{
-    brick: string
-    variables: Record<string, BrickVariableValue>
-  } | null>(
-    initial ? { brick: initial.brick, variables: initial.variables } : null
+  // The browser mounts a fresh form when the chosen Brick changes.
+  const [variables, setVariables] = React.useState<
+    Record<string, BrickVariableValue>
+  >(() =>
+    brick && initial?.brick === brick.source
+      ? initial.variables
+      : brick
+        ? defaultBrickVariables(brick)
+        : {}
   )
-  const variables = React.useMemo(
-    () =>
-      brick
-        ? given?.brick === brick.source
-          ? given.variables
-          : defaultBrickVariables(brick)
-        : {},
-    [brick, given]
-  )
+  const options = React.useMemo(() => editableBrickOptions(brick), [brick])
   const [databaseName, setDatabaseName] = React.useState(
     initial?.databaseName ?? ""
   )
@@ -167,9 +157,27 @@ export function NewDatabaseForm({
     (nameFallback === undefined && !name.trim()) ||
     Boolean(databaseNameProblem || usernameProblem)
 
+  const questions = (
+    <BrickOptions
+      fields={options}
+      variables={variables}
+      disabled={pending}
+      setVariables={setVariables}
+    />
+  )
+
   return (
-    <form
-      className="space-y-3"
+    <BrickSetup
+      brick={brick}
+      options={options}
+      error={error}
+      onClose={onClose}
+      submit={
+        <Button disabled={blocked} type="submit">
+          {pending ? <LoaderCircle className="animate-spin" /> : <Plus />}
+          {submitLabel}
+        </Button>
+      }
       onSubmit={(event) => {
         event.preventDefault()
         // A dialog over another form's mustn't submit that one too.
@@ -186,9 +194,6 @@ export function NewDatabaseForm({
         })
       }}
     >
-      <p className="type-technical-label text-muted-foreground">
-        Database details
-      </p>
       <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
         <span>Name</span>
         <Input
@@ -205,60 +210,40 @@ export function NewDatabaseForm({
         disabled={pending}
         name={brick?.alias || name || nameFallback || "database"}
       />
-      {brick
-        ? answered(brick).map((input) => (
-            <BrickVariableField
-              key={`${brick.source}:${input.key}`}
-              definition={input}
+      <div className="min-w-0 space-y-2">{children}</div>
+      {options.length === 1 && questions}
+      <div className="col-span-full min-w-0 space-y-2 border-t border-border/60 pt-3 md:pt-4">
+        <p className="type-technical-label text-muted-foreground">
+          Database settings
+        </p>
+        <div className={named ? "grid grid-cols-2 gap-3 md:gap-6" : undefined}>
+          {named ? (
+            <DatabaseIdentifierField
               disabled={pending}
-              name={input.key}
-              value={variables[input.key]}
-              onChange={(value) =>
-                setGiven({
-                  brick: brick.source,
-                  variables: updateBrickVariable(variables, input.key, value),
-                })
-              }
+              issue={databaseNameProblem}
+              label="Database name"
+              maxLength={48}
+              value={databaseName}
+              onChange={setDatabaseName}
             />
-          ))
-        : null}
-      <div className={named ? "grid grid-cols-2 gap-2" : undefined}>
-        {named ? (
+          ) : null}
           <DatabaseIdentifierField
             disabled={pending}
-            issue={databaseNameProblem}
-            label="Database name"
-            maxLength={48}
-            value={databaseName}
-            onChange={setDatabaseName}
+            issue={usernameProblem}
+            label="Username"
+            maxLength={32}
+            value={username}
+            onChange={setUsername}
           />
-        ) : null}
-        <DatabaseIdentifierField
-          disabled={pending}
-          issue={usernameProblem}
-          label="Username"
-          maxLength={32}
-          value={username}
-          onChange={setUsername}
-        />
-      </div>
-      {children}
-      {error ? (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive light:bg-destructive/16">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          {error}
         </div>
-      ) : null}
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button disabled={blocked} type="submit">
-          {pending ? <LoaderCircle className="animate-spin" /> : <Plus />}
-          {submitLabel}
-        </Button>
+        <p className="text-xs text-muted-foreground">
+          {named
+            ? "Leave either field blank to have Kiln generate it."
+            : "Kiln generates a username if left blank."}
+        </p>
       </div>
-    </form>
+      {options.length > 1 && questions}
+    </BrickSetup>
   )
 }
 

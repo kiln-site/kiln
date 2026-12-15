@@ -24,7 +24,7 @@ export function CatalogDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="h-[min(40rem,calc(100dvh-2rem))] max-h-none gap-0 overflow-hidden p-0 sm:max-w-[calc(100%-2rem)] xl:max-w-5xl"
+        className="h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 has-[[data-configuring]]:h-auto sm:max-w-[calc(100%-2rem)] md:max-h-[min(40rem,calc(100dvh-2rem))] xl:max-w-5xl"
         // Without a description, the title says all there is.
         {...(description === undefined && { "aria-describedby": undefined })}
       >
@@ -56,6 +56,14 @@ export function CatalogLayout({
     >
       {children}
     </div>
+  )
+}
+
+export function CatalogActions({ children }: { children: ReactNode }) {
+  return (
+    <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border/60 bg-background/35 p-3 md:p-4">
+      {children}
+    </footer>
   )
 }
 
