@@ -6,6 +6,7 @@ import type { RowDataPacket } from "mysql2/promise"
 import { instanceKind, type ResourceKind } from "@workspace/contracts"
 import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
 import { Database, type DatabaseTransaction } from "@/effect/database"
+import { isDeadlock } from "@/effect/database-deadlocks"
 import { databaseTable as t } from "@/lib/database-config"
 import { backupKey } from "@/lib/backup-lanes"
 import {
@@ -256,7 +257,7 @@ export const changeTags = operation<Change>()({
     Effect.gen(function* () {
       const db = yield* Database
       let id = ids[0]!
-      const relays = yield* db.transaction("tags.change", (tx) =>
+      const change = db.transaction("tags.change", (tx) =>
         Effect.gen(function* () {
           if (input.action === "create" || input.action === "edit") {
             const taken = yield* tx.queryRows(
@@ -341,6 +342,11 @@ export const changeTags = operation<Change>()({
             ? yield* syncTaggedSchedules(tx, schedules, targets)
             : []
         })
+      )
+      // A Relay acknowledgement can change a deployment after MariaDB
+      // took our snapshot. Retry the whole change with a fresh snapshot.
+      const relays = yield* change.pipe(
+        Effect.retry({ times: 3, while: isDeadlock })
       )
       yield* publishTagChanges(relays)
       return { id }
