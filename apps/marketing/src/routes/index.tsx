@@ -15,10 +15,12 @@ import {
   UserCog,
 } from "lucide-react"
 
+import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts"
 import { Button } from "@workspace/ui/components/button"
 
 import { socialLinks } from "@/lib/social-links"
 
+import { KilnFileExample } from "~/components/kiln-file-example"
 import { CyclingWord } from "~/components/cycling-word"
 import { ComingSoon } from "~/components/coming-soon"
 import { InstallCommand, useInstallCommand } from "~/components/install-command"
@@ -68,6 +70,7 @@ function HomePage() {
       <Kinds />
       <Editor />
       <Relays />
+      <KilnFile />
       <Features />
       <SelfHost />
     </>
@@ -208,8 +211,8 @@ const editorFeatures: Array<{
 
 function Editor() {
   return (
-    <section id="editor" className="scroll-mt-16 border-t border-border">
-      <div className="site-container py-20 sm:py-28">
+    <section className="border-t border-border py-20 sm:py-28">
+      <div id="editor" className="site-container">
         <SectionHeading title="A file editor in your browser">
           Browse, edit, and share every file on your servers.
         </SectionHeading>
@@ -291,6 +294,40 @@ function Relays() {
             how it connects, or drag to look around.
           </figcaption>
         </figure>
+      </div>
+    </section>
+  )
+}
+
+function KilnFile() {
+  return (
+    <section className="border-t border-border py-16 sm:py-20">
+      <div
+        id="kiln-file"
+        className="site-container grid gap-10 lg:grid-cols-12 lg:items-center lg:gap-16"
+      >
+        <div className="lg:col-span-5">
+          <SectionHeading title="Host your site with just one file">
+            Add <code className="font-mono">kiln.yaml</code> beside your
+            Dockerfile. Kiln builds your site, serves it on your domain, and
+            connects MySQL and Redis.
+          </SectionHeading>
+          <p className="site-copy mt-5 text-muted-foreground">
+            Push to GitHub and choose{" "}
+            <strong className="font-medium text-foreground">Follow</strong> when
+            you add the App. Kiln reads the file on every deploy.
+          </p>
+          <a
+            href={`${DEFAULT_KILN_GIT_REPO}/blob/main/docs/kiln-file.md`}
+            {...newTab}
+            className="mt-6 inline-block font-medium underline underline-offset-4 hover:text-primary-ink"
+          >
+            Kiln file reference
+          </a>
+        </div>
+        <div className="min-w-0 lg:col-span-7">
+          <KilnFileExample />
+        </div>
       </div>
     </section>
   )

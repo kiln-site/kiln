@@ -1,0 +1,21 @@
+format: kiln.file/v1
+alias: scores
+
+build: # Build from the repo root
+  type: dockerfile
+  path: ./Dockerfile
+
+routes: # Set your domain and app port
+  - hostname: scores.example.com
+    targetPort: 3000
+    primary: true
+
+databases: # Create MySQL and Redis
+  main:
+    brick: mysql
+  cache:
+    brick: redis
+
+environment: # Keep credentials out of Git
+  MYSQL_URL: "{{ main.url }}"
+  REDIS_URL: "{{ cache.url }}"

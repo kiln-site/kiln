@@ -1,14 +1,6 @@
-import * as React from "react"
-import { Check, Copy } from "lucide-react"
-
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@workspace/ui/components/tooltip"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { CopyButton } from "~/components/copy-button"
 import { installCommand, type InstallFlag } from "~/lib/site-origin"
 import { useSiteConfig } from "~/lib/use-site-config"
 
@@ -45,13 +37,6 @@ export function InstallCommand({
   className?: string
   command: string
 }) {
-  const [copied, setCopied] = React.useState(false)
-  React.useEffect(() => {
-    if (!copied) return
-    const timer = window.setTimeout(() => setCopied(false), 1_800)
-    return () => window.clearTimeout(timer)
-  }, [copied])
-
   return (
     <div
       className={cn(
@@ -65,37 +50,11 @@ export function InstallCommand({
         </span>
         {command}
       </code>
-      <TooltipProvider delayDuration={250}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={copied ? "Command copied" : "Copy command"}
-              className={cn(
-                "grid size-8 shrink-0 place-items-center border border-border bg-background/60 transition-colors",
-                copied
-                  ? "text-emerald-400"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-              onClick={() => {
-                void navigator.clipboard?.writeText(command).then(() => {
-                  setCopied(true)
-                  trackCopy(command)
-                })
-              }}
-            >
-              {copied ? (
-                <Check className="size-3.5" />
-              ) : (
-                <Copy className="size-3.5" />
-              )}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" sideOffset={6}>
-            {copied ? "Copied" : "Copy command"}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <CopyButton
+        text={command}
+        label="Copy command"
+        onCopy={() => trackCopy(command)}
+      />
     </div>
   )
 }

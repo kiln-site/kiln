@@ -44,7 +44,16 @@ export function KindsSection() {
           title="Apps"
           visual={<DeployFlow />}
         >
-          Kiln builds and deploys on every push with zero downtime.
+          Deploy on every push with zero downtime. See a{" "}
+          <Link
+            to="."
+            hash="kiln-file"
+            resetScroll={false}
+            className="text-foreground underline underline-offset-4"
+          >
+            Kiln file
+          </Link>
+          .
         </Card>
         <Card
           icon={<DatabaseKindIcon className="size-6" />}
