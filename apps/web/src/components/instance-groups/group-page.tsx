@@ -44,7 +44,11 @@ import {
   RenameGroupDialog,
   SplitGroupDialog,
 } from "@/components/instance-groups/group-dialogs"
-import { GroupIconEditor } from "@/components/instance-groups/group-icon"
+import { EditableIcon } from "@/components/icon-editor-dialog"
+import {
+  GroupFallback,
+  groupIconSubject,
+} from "@/components/instance-groups/group-icon"
 import {
   GroupMembersPopover,
   GroupPickerPopover,
@@ -235,12 +239,23 @@ function GroupHeader({
   onRename: () => void
   onSplit: () => void
 }) {
+  const editor = React.useMemo(
+    () => ({
+      fallback: <GroupFallback groupId={group.id} />,
+      members: group.members,
+      fit: "contain" as const,
+      noun: "group",
+      subject: groupIconSubject(group.id),
+      title: "Group icon",
+    }),
+    [group.id, group.members]
+  )
   return (
     <header className="flex shrink-0 items-center gap-4 border-b px-6 py-5 pr-14">
-      <GroupIconEditor
+      <EditableIcon
         canEdit={group.canRename}
         className="size-16 [&_svg]:size-8"
-        groupId={group.id}
+        editor={editor}
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">

@@ -9,19 +9,27 @@ import {
   iconOriginSchema,
   iconSubjectKey,
   type IconDetails,
-  type IconIndex,
   type IconOrigin,
   type IconSubject,
+  type InstanceIconSubject,
 } from "@/lib/icons"
 
 type IconSource = "custom" | "detected"
 
 interface IconIndexRow extends RowDataPacket {
-  digest: string
+  digest: string | null
+  member_origin: unknown
   relay_id: string
   source: IconSource
   subject_id: string
   subject_kind: IconSubject["kind"]
+}
+
+interface IconMemberRow extends RowDataPacket {
+  group_id: string
+  instance_id: string
+  instance_kind: InstanceIconSubject["kind"]
+  relay_id: string
 }
 
 interface IconImageRow extends RowDataPacket {
@@ -88,24 +96,67 @@ function safeJson(value: string): unknown {
  * `include` decides which subjects the reader may see.
  */
 export const listIconIndexEffect = Effect.fn("icons.index")(function* (
-  include: (subject: IconSubject) => boolean
+  include: (subject: Exclude<IconSubject, { kind: "group" }>) => boolean
 ) {
   const database = yield* Database
-  const rows = yield* database.queryRows<IconIndexRow>(
-    "icons.index",
-    `SELECT subject_kind, relay_id, subject_id, source, digest
-       FROM ${table()}
-      WHERE digest IS NOT NULL`
+  const [rows, members] = yield* Effect.all(
+    [
+      database.queryRows<IconIndexRow>(
+        "icons.index",
+        `SELECT subject_kind, relay_id, subject_id, source, digest,
+                IF(subject_kind = 'group' AND digest IS NULL, origin, NULL) AS member_origin
+           FROM ${table()}
+          WHERE digest IS NOT NULL OR subject_kind = 'group'`
+      ),
+      database.queryRows<IconMemberRow>(
+        "icons.members",
+        `SELECT group_id, instance_id, instance_kind, relay_id
+           FROM ${databaseTable("instance_group_member")}
+          ORDER BY created_at, instance_id`
+      ),
+    ],
+    { concurrency: 2 }
   )
-  const index: Record<string, string> = {}
+  const digests: Record<string, string> = {}
+  const chosen = new Map<string, string>()
+  const groups = new Map<string, string>()
   for (const row of rows) {
     const subject = subjectFromRow(row)
+    if (subject.kind === "group") {
+      if (row.digest) groups.set(subject.id, row.digest)
+      else {
+        const origin = parsedOrigin(row.member_origin)
+        if (origin?.type === "member") chosen.set(subject.id, origin.instanceId)
+      }
+      continue
+    }
     const key = iconSubjectKey(subject)
-    if (row.source === "detected" && index[key]) continue
-    if (!include(subject)) continue
-    index[key] = row.digest
+    if (!row.digest || (row.source === "detected" && digests[key])) continue
+    if (include(subject)) digests[key] = row.digest
   }
-  return index satisfies IconIndex["digests"]
+  // Seeing one member grants access to the group's own image, never to
+  // another member's icon. Resolve both automatic and explicit choices here.
+  const groupMembers: Record<string, InstanceIconSubject> = {}
+  for (const row of members) {
+    const id = row.group_id
+    const member = {
+      kind: row.instance_kind,
+      id: row.instance_id,
+      relayId: row.relay_id,
+    }
+    if (!include(member)) continue
+    const custom = groups.get(id)
+    if (custom) digests[iconSubjectKey({ kind: "group", id })] = custom
+    if (
+      chosen.get(id) === member.id ||
+      (!groupMembers[id] &&
+        member.kind === "app" &&
+        digests[iconSubjectKey(member)])
+    ) {
+      groupMembers[id] = member
+    }
+  }
+  return { digests, groupMembers }
 })
 
 /** The image shown for a subject, or null when it has none. */
@@ -210,6 +261,15 @@ export const saveIconEffect = Effect.fn("icons.save")(function* (
       WHERE subject_kind = ? AND relay_id = ? AND subject_id = ? AND source = ?`,
     [...subjectKeys(subject), source]
   )
+  // Member choices have no digest of their own. A different member is
+  // still a change, even when neither has an image yet.
+  const previousOrigin =
+    input.origin?.type === "member" ? parsedOrigin(previous?.origin) : null
+  const changed =
+    (previous?.digest ?? null) !== digest ||
+    (input.origin?.type === "member" &&
+      (previousOrigin?.type !== "member" ||
+        previousOrigin.instanceId !== input.origin.instanceId))
   yield* database.execute(
     "icons.save",
     `INSERT INTO ${table()}
@@ -217,8 +277,7 @@ export const saveIconEffect = Effect.fn("icons.save")(function* (
         digest, origin, origin_version, checked_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
-       -- Before digest changes, which later assignments would see.
-       updated_at = IF(digest <=> VALUES(digest), updated_at, VALUES(updated_at)),
+       updated_at = IF(?, VALUES(updated_at), updated_at),
        content_type = VALUES(content_type),
        image = VALUES(image),
        digest = VALUES(digest),
@@ -235,9 +294,10 @@ export const saveIconEffect = Effect.fn("icons.save")(function* (
       input.originVersion ?? null,
       now,
       now,
+      changed,
     ]
   )
-  return (previous?.digest ?? null) !== digest
+  return changed
 })
 
 /** Marks a detected icon checked, unchanged, without rewriting its image. */

@@ -3,6 +3,7 @@ import {
   appFileRootId,
   appServiceNameSchema,
   fileRootIdSchema,
+  instanceIdSchema,
   relayIdSchema,
   sniffIconImage,
   scopeType,
@@ -110,24 +111,60 @@ export const getIconIndex = createServerFn({ method: "GET" }).handler(
 export const getIconDetails = createServerFn({ method: "GET" })
   .validator(subjectInput)
   .handler(async ({ data }) => {
-    await authorizedIconSubject(data.subject, "read")
-    return runAppEffect("icons.details", getIconDetailsEffect(data.subject))
+    const { group } = await authorizedIconSubject(data.subject, "read")
+    const details = await runAppEffect(
+      "icons.details",
+      getIconDetailsEffect(data.subject)
+    )
+    const origin = details.custom?.origin
+    if (
+      origin?.type === "member" &&
+      !group?.members.some((member) => member.instanceId === origin.instanceId)
+    ) {
+      return { ...details, custom: null }
+    }
+    return details
   })
 
-const saveCustomInputSchema = subjectInput.extend({
-  // A prepared icon is at most 256 KiB.
-  contentBase64: z.base64().max(Math.ceil((256 * 1024) / 3) * 4),
-  // Files are linked with linkIconFile instead; sites are only found.
-  origin: iconOriginSchema.refine(
-    (origin) => origin.type !== "site" && origin.type !== "file",
-    { message: "Choose where the icon came from" }
-  ),
-})
+const saveCustomInputSchema = z.union([
+  z.strictObject({
+    subject: z.strictObject({ kind: z.literal("group"), id: instanceIdSchema }),
+    memberId: instanceIdSchema,
+  }),
+  subjectInput.extend({
+    // A prepared icon is at most 256 KiB.
+    contentBase64: z.base64().max(Math.ceil((256 * 1024) / 3) * 4),
+    // Files are linked with linkIconFile instead; sites are only found.
+    origin: iconOriginSchema.refine(
+      (origin) =>
+        origin.type !== "site" &&
+        origin.type !== "file" &&
+        origin.type !== "member",
+      { message: "Choose where the icon came from" }
+    ),
+  }),
+])
 
 const saveCustom = iconOperation({
   name: "icon.save",
   doing: "Changing this icon",
-  run: async (_context, data: z.infer<typeof saveCustomInputSchema>) => {
+  run: async ({ group }, data: z.infer<typeof saveCustomInputSchema>) => {
+    if ("memberId" in data) {
+      if (
+        !group?.members.some((member) => member.instanceId === data.memberId)
+      ) {
+        throw new Error("Choose a member of this group")
+      }
+      const digest = await runAppEffect(
+        "icons.saveMember",
+        saveCustomIconEffect(data.subject, {
+          contentType: null,
+          image: null,
+          origin: { type: "member", instanceId: data.memberId },
+        })
+      )
+      return { digest }
+    }
     const image = Buffer.from(data.contentBase64, "base64")
     const contentType = validateUploadedIcon(image)
     const digest = await runAppEffect(

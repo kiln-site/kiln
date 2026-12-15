@@ -1,10 +1,12 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Result } from "effect"
+import { instanceNouns, nounLabel } from "@workspace/contracts"
 import {
   Check,
   FolderOpen,
   ImageUp,
+  Layers,
   Link2,
   LoaderCircle,
   Pencil,
@@ -34,10 +36,15 @@ import {
 import { showToast } from "@workspace/ui/components/sonner"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { instanceKindIcons } from "@/components/instance-kind-icon"
+import { InstancePickerContent } from "@/components/instance-picker"
 import {
-  IconImage,
-  useIconUrl,
-} from "@/components/icon-image"
+  InstancePickerField,
+  PickerCard,
+  PickerPlaceholder,
+} from "@/components/instance-picker-field"
+import { IconImage, useIconUrl } from "@/components/icon-image"
+import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
 import { ensuringPromise, recoverPromise } from "@/effect/promise"
 import {
   base64ToBlob,
@@ -73,10 +80,11 @@ import {
 // files, which Kiln keeps copying as it changes, and show what Kiln found
 // for them, which their custom icon takes the place of.
 
-type SourceKind = "files" | "link" | "minecraft" | "upload"
+type SourceKind = "files" | "link" | "minecraft" | "upload" | "members"
 
 // What Save would keep: a picture the browser prepared, or a file to follow.
 type Candidate =
+  | { kind: "member"; member: NamedInstanceGroupMember }
   | { kind: "copy"; icon: PreparedIcon; origin: IconOrigin }
   | {
       kind: "link"
@@ -98,6 +106,7 @@ export interface IconEditorProps {
   readonly fallback: React.ReactNode
   readonly files?: IconFileSource
   readonly fit: IconFit
+  readonly members?: ReadonlyArray<NamedInstanceGroupMember>
   /** For an account, the name the Minecraft tab starts with. */
   readonly minecraftUsername?: string
   /** Lowercase, as "game server" or "picture". */
@@ -166,6 +175,7 @@ function IconEditorDialog({
   fallback,
   files,
   fit,
+  members,
   minecraftUsername,
   noun,
   onOpenChange,
@@ -175,14 +185,17 @@ function IconEditorDialog({
   const queryClient = useQueryClient()
   const currentUrl = useIconUrl(subject)
   const details = useQuery(iconDetailsQueryOptions(subject))
-  const [source, setSource] = React.useState<SourceKind>("upload")
+  const [source, setSource] = React.useState<SourceKind>(
+    members ? "members" : "upload"
+  )
   const [candidate, setCandidate] = React.useState<Candidate | null>(null)
   const [preparing, setPreparing] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
   React.useEffect(
     () => () => {
-      if (candidate) URL.revokeObjectURL(candidatePreview(candidate))
+      const url = candidate && candidatePreview(candidate)
+      if (url) URL.revokeObjectURL(url)
     },
     [candidate]
   )
@@ -204,7 +217,9 @@ function IconEditorDialog({
         () =>
           recoverPromise(
             async () => ({ icon: await prepareIconImage(await load(), fit) }),
-            (cause) => ({ error: errorMessage(cause, "Could not use that image") })
+            (cause) => ({
+              error: errorMessage(cause, "Could not use that image"),
+            })
           ),
         () => setPreparing(false)
       )
@@ -228,7 +243,9 @@ function IconEditorDialog({
             async () => ({
               blob: await readSourceFile(subject, files, path, service),
             }),
-            (cause) => ({ error: errorMessage(cause, "Could not read that file") })
+            (cause) => ({
+              error: errorMessage(cause, "Could not read that file"),
+            })
           ),
         () => setPreparing(false)
       )
@@ -250,6 +267,16 @@ function IconEditorDialog({
     mutationFn: async () => {
       if (!candidate) return
       const chosen = candidate
+      if (chosen.kind === "member") {
+        if (subject.kind !== "group") throw new Error("Choose a group")
+        const { instanceId: id, kind, relayId } = chosen.member
+        return changeIcon(queryClient, subject, async () => {
+          const { digest } = await saveCustomIcon({
+            data: { subject, memberId: id },
+          })
+          return { digest, member: { id, kind, relayId } }
+        })
+      }
       await changeIcon(queryClient, subject, async () =>
         chosen.kind === "link"
           ? linkIconFile({
@@ -294,6 +321,15 @@ function IconEditorDialog({
 
   const busy = preparing || save.isPending || remove.isPending
   const previewUrl = candidate ? candidatePreview(candidate) : currentUrl
+  const previewFallback =
+    candidate?.kind === "member" ? (
+      <MemberIcon member={candidate.member} />
+    ) : (
+      fallback
+    )
+  const origin = details.data?.custom?.origin
+  const chosenId = origin?.type === "member" ? origin.instanceId : null
+  const chosenMember = members?.find((member) => member.instanceId === chosenId)
   const hasCustom = Boolean(details.data?.custom)
   const detectable = subject.kind === "server" || subject.kind === "app"
 
@@ -332,7 +368,7 @@ function IconEditorDialog({
                   src={previewUrl}
                 />
               ) : (
-                fallback
+                previewFallback
               )}
               {preparing ? (
                 <span className="absolute inset-0 grid place-items-center bg-background/60">
@@ -340,17 +376,26 @@ function IconEditorDialog({
                 </span>
               ) : null}
             </div>
-            <ListPreview fallback={fallback} fit={fit} url={previewUrl} />
-            <p className="type-meta text-center text-muted-foreground sm:text-left">
+            <ListPreview
+              fallback={previewFallback}
+              fit={fit}
+              url={previewUrl}
+            />
+            <p className="type-meta text-center wrap-anywhere text-muted-foreground sm:text-left">
               {candidate
                 ? "Not saved yet"
-                : currentSourceLabel(details.data, noun)}
+                : chosenMember
+                  ? `Following ${chosenMember.name ?? chosenMember.instanceId}`
+                  : members && details.data && !hasCustom
+                    ? "Automatic icon"
+                    : currentSourceLabel(details.data, noun)}
             </p>
           </div>
 
           <div className="flex min-w-0 flex-col gap-3">
             <SourceTabs
               files={Boolean(files)}
+              members={Boolean(members)}
               minecraft={subject.kind === "user"}
               onChange={(next) => {
                 setSource(next)
@@ -361,6 +406,29 @@ function IconEditorDialog({
             {/* Every source shares one cell, so switching between them never
                 resizes the dialog; the tallest sets the height. */}
             <div className="grid flex-1 *:col-start-1 *:row-start-1">
+              {members ? (
+                <SourcePanel active={source === "members"}>
+                  <MemberSource
+                    disabled={busy}
+                    members={members}
+                    selected={
+                      candidate
+                        ? candidate.kind === "member"
+                          ? candidate.member.instanceId
+                          : null
+                        : chosenId
+                    }
+                    onChoose={(member) => {
+                      setCandidate(
+                        member.instanceId === chosenId
+                          ? null
+                          : { kind: "member", member }
+                      )
+                      setError(null)
+                    }}
+                  />
+                </SourcePanel>
+              ) : null}
               <SourcePanel active={source === "upload"}>
                 <UploadSource
                   disabled={busy}
@@ -461,9 +529,11 @@ function IconEditorDialog({
               )}
               {noun === "picture"
                 ? "Remove picture"
-                : detectable
-                  ? "Use detected icon"
-                  : "Use default icon"}
+                : members
+                  ? "Use automatic icon"
+                  : detectable
+                    ? "Use detected icon"
+                    : "Use default icon"}
             </Button>
           ) : (
             <span />
@@ -537,11 +607,13 @@ function ListPreview({
 
 function SourceTabs({
   files,
+  members,
   minecraft,
   onChange,
   value,
 }: {
   files: boolean
+  members: boolean
   minecraft: boolean
   onChange: (value: SourceKind) => void
   value: SourceKind
@@ -551,6 +623,9 @@ function SourceTabs({
     label: string
     value: SourceKind
   }> = [
+    ...(members
+      ? [{ icon: Layers, label: "Instances", value: "members" as const }]
+      : []),
     { icon: ImageUp, label: "Upload", value: "upload" },
     { icon: Link2, label: "Link", value: "link" },
     ...(files
@@ -602,6 +677,104 @@ function SourcePanel({
       inert={!active}
     >
       {children}
+    </div>
+  )
+}
+
+const MemberIcon = React.memo(function MemberIcon({
+  member,
+  className,
+}: {
+  member: NamedInstanceGroupMember
+  className?: string
+}) {
+  const { instanceId: id, kind, relayId } = member
+  const Icon = instanceKindIcons[kind]
+  return (
+    <IconImage
+      key={id}
+      fallback={<Icon className={className} />}
+      url={useIconUrl({ id, kind, relayId })}
+    />
+  )
+})
+
+function MemberSource({
+  members,
+  selected,
+  disabled,
+  onChoose,
+}: {
+  members: ReadonlyArray<NamedInstanceGroupMember>
+  selected: string | null
+  disabled: boolean
+  onChoose: (member: NamedInstanceGroupMember) => void
+}) {
+  const items = React.useMemo(
+    () =>
+      members.map((member) => ({
+        member,
+        identity: {
+          id: member.instanceId,
+          kind: member.kind,
+          relayId: member.relayId,
+        },
+        key: member.instanceId,
+        name: member.name ?? member.instanceId,
+        meta: `${nounLabel(instanceNouns[member.kind])} · ${member.instanceId}`,
+        searchText: member.relayId,
+      })),
+    [members]
+  )
+  const current = items.find((item) => item.key === selected)
+  const selectedKeys = React.useMemo(
+    () => new Set(selected ? [selected] : []),
+    [selected]
+  )
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <InstancePickerField
+        disabled={disabled}
+        label="Follow an instance icon"
+        title="Group members"
+        value={
+          current ? (
+            <PickerCard
+              icon={<MemberIcon member={current.member} className="size-4" />}
+              name={current.name}
+              meta={current.meta}
+            />
+          ) : (
+            <PickerPlaceholder
+              icon={<Layers className="size-4" />}
+              name="Choose an instance"
+              meta={
+                members.length === 1
+                  ? "1 group member"
+                  : `${members.length} group members`
+              }
+            />
+          )
+        }
+      >
+        {(close) => (
+          <div className="flex max-h-[calc(var(--radix-popover-content-available-height,75dvh)-0.75rem)] min-h-0 flex-col">
+            <InstancePickerContent
+              ariaLabel="Group members"
+              filters="local"
+              items={items}
+              selectedKeys={selectedKeys}
+              onSelect={(item) => {
+                onChoose(item.member)
+                close()
+              }}
+            />
+          </div>
+        )}
+      </InstancePickerField>
+      <p className="type-meta text-muted-foreground">
+        By default, the group uses the first App with an icon in join order.
+      </p>
     </div>
   )
 }
@@ -941,7 +1114,9 @@ function DetectionStatus({
         variant="ghost"
         className="shrink-0"
         disabled={detect.isPending}
-        title={found && details?.custom ? "Your own icon is shown instead" : looksFor}
+        title={
+          found && details?.custom ? "Your own icon is shown instead" : looksFor
+        }
         onClick={() => detect.mutate()}
       >
         <RefreshCw className={cn(detect.isPending && "animate-spin")} />
@@ -974,6 +1149,8 @@ function currentSourceLabel(details: IconDetails | undefined, noun: string) {
 
 function originLabel(origin: IconOrigin): string {
   switch (origin.type) {
+    case "member":
+      return "an instance"
     case "upload":
       return "an upload"
     case "url":
@@ -990,7 +1167,8 @@ function fileLabel(origin: Extract<IconOrigin, { type: "file" }>): string {
   return origin.service ? `${origin.service}: ${origin.path}` : origin.path
 }
 
-function candidatePreview(candidate: Candidate): string {
+function candidatePreview(candidate: Candidate) {
+  if (candidate.kind === "member") return null
   return candidate.kind === "link"
     ? candidate.previewUrl
     : candidate.icon.previewUrl

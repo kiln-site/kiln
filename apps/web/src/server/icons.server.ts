@@ -1,7 +1,4 @@
-import { Effect } from "effect"
-
 import { listIconIndexEffect } from "@/effect/icons"
-import { listInstanceGroupsEffect } from "@/effect/instance-groups"
 import { runAppEffect } from "@/effect/runtime"
 import {
   isPlatformAdmin,
@@ -78,7 +75,7 @@ export async function iconSubjectFor(
     if (access === "edit" && !group.canRename) {
       throw new Error("Changing a group's icon takes changing every member")
     }
-    return { relay: null, user }
+    return { relay: null, user, group }
   }
   const relay = await activeRelay(subject.relayId)
   await requireRelayPermission({
@@ -112,32 +109,19 @@ export async function requireIconFileAccess(
 export async function iconIndexFor(user: AuthenticatedUser) {
   const admin = isPlatformAdmin(user)
   // What reads a group's member reads the instance's own icon too.
-  const [groups, can] = admin
-    ? [[], () => true]
-    : await runAppEffect(
-        "icons.index.access",
-        Effect.all([listInstanceGroupsEffect(), memberAccessEffect(user)], {
-          concurrency: 2,
-        })
-      )
+  const can = await runAppEffect("icons.index.access", memberAccessEffect(user))
   const readable = (subject: InstanceIconSubject) =>
     can(
       { instanceId: subject.id, kind: subject.kind, relayId: subject.relayId },
       "read"
     )
-  const visibleGroups = new Set(
-    groups
-      .filter((group) => group.members.some((member) => can(member, "read")))
-      .map((group) => group.id)
-  )
-  const digests = await runAppEffect(
+  const index = await runAppEffect(
     "icons.index",
     listIconIndexEffect((subject) => {
       if (admin) return true
       if (subject.kind === "user") return subject.id === user.id
-      if (subject.kind === "group") return visibleGroups.has(subject.id)
       return readable(subject)
     })
   )
-  return { digests, everyone: admin, selfId: user.id } satisfies IconIndex
+  return { ...index, everyone: admin, selfId: user.id } satisfies IconIndex
 }
