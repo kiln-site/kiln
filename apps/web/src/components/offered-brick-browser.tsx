@@ -8,9 +8,8 @@ import {
   type BrickSelection,
 } from "@/components/brick-selector"
 
-// A kind whose Bricks Hearth offers as a list of its own, as a database's
-// and an App's are: those Bricks to pick from, over whatever is asked of the
-// one chosen.
+// Hearth offers a separate catalog for each kind. Open its setup form only
+// after someone has chosen a Brick.
 
 export function OfferedBrickBrowser({
   bricks,
@@ -30,7 +29,7 @@ export function OfferedBrickBrowser({
   bricks: Array<Brick> | undefined
   /** Whether this person may save a Brick from a link of their own. */
   canAddCustomBrick?: boolean
-  /** What's asked of the Brick chosen, under its details. */
+  /** Setup for the chosen Brick. */
   children: (brick: Brick | null) => React.ReactNode
   /** The ones they saved that way, for a kind that takes them. */
   customBricks?: Array<Brick> | undefined

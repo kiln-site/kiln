@@ -1,10 +1,11 @@
+import { CatalogForm } from "@/components/catalog-picker"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { Effect } from "effect"
-import { CircleAlert, LoaderCircle, Rocket } from "lucide-react"
+import { LoaderCircle, Rocket } from "lucide-react"
 import {
   DEFAULT_INSTANCE_DISK_LIMIT_BYTES,
   MAXIMUM_INSTANCE_NAME_LENGTH,
@@ -278,52 +279,56 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
     !pending
 
   return (
-    <form className="space-y-3" onSubmit={provision}>
-      <p className="type-technical-label text-muted-foreground">
-        Server details
-      </p>
-      <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
-        <span>Server name</span>
-        <Input
-          key={selectionIdentity}
-          name="name"
-          defaultValue={selectionName}
-          maxLength={MAXIMUM_INSTANCE_NAME_LENGTH}
-          placeholder="Server name"
-          disabled={pending}
-          required
-        />
-      </label>
-      <AliasInput
-        value={alias}
-        onChange={setAlias}
-        disabled={pending}
-        name={brick?.alias || selectionName || "server"}
-      />
-      <BrickRelayField
-        brick={brick}
-        disabled={pending}
-        relays={relays}
-        value={relayId}
-        onChange={onRelayIdChange}
-      />
-
-      {error ? (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive light:bg-destructive/16">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          {error}
-        </div>
-      ) : null}
-
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
+    <CatalogForm
+      error={error}
+      onClose={onClose}
+      submit={
         <Button type="submit" disabled={!canProvision}>
           {pending ? <LoaderCircle className="animate-spin" /> : <Rocket />}
           Provision
         </Button>
+      }
+      onSubmit={provision}
+    >
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          Server details
+        </p>
+        <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+          <span>Server name</span>
+          <Input
+            key={selectionIdentity}
+            name="name"
+            defaultValue={selectionName}
+            maxLength={MAXIMUM_INSTANCE_NAME_LENGTH}
+            placeholder="Server name"
+            disabled={pending}
+            required
+          />
+        </label>
+        <BrickRelayField
+          brick={brick}
+          disabled={pending}
+          relays={relays}
+          value={relayId}
+          onChange={onRelayIdChange}
+        />
       </div>
-    </form>
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          Server settings
+        </p>
+        <AliasInput
+          value={alias}
+          onChange={setAlias}
+          disabled={pending}
+          name={brick?.alias || selectionName || "server"}
+        />
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          After provisioning, review this Brick’s options on Startup before
+          starting the server.
+        </p>
+      </div>
+    </CatalogForm>
   )
 })

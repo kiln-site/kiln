@@ -12,6 +12,8 @@ import {
   BadgeCheck,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CircleAlert,
   ExternalLink,
   FileCode2,
@@ -30,6 +32,7 @@ import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -45,9 +48,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@workspace/ui/components/select"
+import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 import { cn } from "@workspace/ui/lib/utils"
 
 import {
+  CatalogActions,
   CatalogChoice,
   CatalogDialog as BrickBrowserDialog,
   CatalogLayout,
@@ -55,6 +60,7 @@ import {
 export { BrickBrowserDialog }
 import { BrickIcon } from "@/components/brick-icon"
 import {
+  addableKindNames,
   brickKindPresentations,
   type BrickKindPresentation,
   type AddableKind,
@@ -275,8 +281,57 @@ const BrickTabSidebar = React.memo(function BrickTabSidebar({
     () => [{ id: ALL_CATEGORY, label: "All" }, ...categories],
     [categories]
   )
+  if (useIsMobile()) {
+    return (
+      <aside className="flex min-w-0 gap-2 border-b border-border/60 p-3 pr-12">
+        {kinds.length > 1 && onKindChange && (
+          <Select
+            value={kind}
+            disabled={disabled}
+            onValueChange={(value) => {
+              const next = kinds.find((candidate) => candidate === value)
+              if (next) onKindChange(next)
+            }}
+          >
+            <SelectTrigger
+              className="min-w-0 flex-1 text-xs"
+              aria-label="Kind of instance"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {kinds.map((id) => (
+                <SelectItem key={id} value={id}>
+                  {addableKindNames[id].name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        <Select value={tab} disabled={disabled} onValueChange={onTabChange}>
+          <SelectTrigger
+            className="min-w-0 flex-1 text-xs"
+            aria-label="Brick category"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {items.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.id === ALL_CATEGORY ? "All Bricks" : item.label}
+              </SelectItem>
+            ))}
+            <SelectItem value={CATALOGS_TAB}>Catalogs</SelectItem>
+            {canAddCustomBrick && (
+              <SelectItem value={CUSTOM_TAB}>Custom Brick</SelectItem>
+            )}
+          </SelectContent>
+        </Select>
+      </aside>
+    )
+  }
   return (
-    <aside className="flex min-h-0 flex-col border-b border-border/60 max-md:min-h-max md:border-r md:border-b-0">
+    <aside className="flex min-h-0 flex-col border-r border-border/60">
       <AddKindNavigation
         disabled={disabled}
         kind={kind}
@@ -286,7 +341,7 @@ const BrickTabSidebar = React.memo(function BrickTabSidebar({
       <p className="type-technical-label px-3 pt-3 pb-2 text-muted-foreground">
         Categories
       </p>
-      <nav className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:overflow-y-auto md:pb-3">
+      <nav className="flex flex-col gap-1 overflow-y-auto px-2 pb-3">
         {items.map((item) => {
           const active = tab === item.id
           return (
@@ -392,8 +447,7 @@ function useSaveCustomBrick(
 }
 
 // Browsing the Bricks of one kind of instance: its categories, a search, the
-// list, and the chosen Brick's details over whatever `configuration` asks
-// before creating from it. Given more `kinds` than its own, it also offers
+// list, then setup for the chosen Brick. Given more `kinds` than its own, it also offers
 // the others, and whoever renders it shows that kind's Bricks instead.
 export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   kind,
@@ -408,6 +462,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   disabled = false,
   className,
   configuration,
+  actions,
   emptyMessage = "No bricks match these filters.",
   unavailable,
 }: {
@@ -425,6 +480,8 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   disabled?: boolean
   className?: string
   configuration?: React.ReactNode
+  /** Selection-only dialogs confirm directly from the preview. */
+  actions?: React.ReactNode
   emptyMessage?: string
 }) {
   const gitRepositorySlug = useKilnGitRepositorySlug()
@@ -481,15 +538,36 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   )
 
   const selectedCatalog = selection?.kind === "catalog" ? selection.brick : null
+  // Keep the draft when returning to the list, without mounting a form
+  // (and its queries) for every Brick someone browses.
+  const [setup, setSetup] = React.useState<"open" | "hidden" | null>(null)
+  const configuring = setup === "open"
+  const configureButton = React.useRef<HTMLButtonElement>(null)
+  const backButton = React.useRef<HTMLButtonElement>(null)
+  React.useLayoutEffect(() => {
+    if (setup === "open") backButton.current?.focus()
+    if (setup === "hidden") configureButton.current?.focus()
+  }, [setup])
+  // Filtering can hide the selected row. Keep its draft but don't offer
+  // to configure or confirm a Brick outside the results.
+  const preview =
+    selectedCatalog &&
+    !visibleBricks.some((brick) => brick.source === selectedCatalog.source)
+      ? null
+      : selection
   const customOpen = tab === CUSTOM_TAB
   const selectTab = React.useCallback(
     (nextTab: BrickTabId) => {
+      if (nextTab === tab) {
+        if (configuring) setSetup("hidden")
+        return
+      }
+      setSetup(null)
       if (nextTab === CATALOGS_TAB) {
         setTab(nextTab)
         onSelectionChange(null)
         return
       }
-      if (nextTab === CUSTOM_TAB && tab === CUSTOM_TAB) return
       setTab(nextTab)
       if (nextTab === CUSTOM_TAB) {
         const next = customBricks[0]
@@ -518,6 +596,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
     },
     [
       catalogBricks,
+      configuring,
       customBricks,
       gitRepositorySlug,
       onSelectionChange,
@@ -532,7 +611,15 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   )
 
   return (
-    <CatalogLayout className={className}>
+    <CatalogLayout
+      className={cn(
+        className,
+        configuring
+          ? "max-md:grid-rows-[minmax(0,1fr)] max-md:overflow-hidden max-md:[&>aside]:hidden"
+          : tab !== CATALOGS_TAB &&
+              "max-md:grid-rows-[auto_minmax(0,1fr)_auto] max-md:overflow-hidden"
+      )}
+    >
       <BrickTabSidebar
         canAddCustomBrick={canAddCustomBrick}
         categories={presentation.categories}
@@ -552,178 +639,231 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
         <BrickCatalogManager disabled={disabled} />
       ) : (
         <>
-          <section className="flex min-h-80 min-w-0 flex-col border-b border-border/60 md:min-h-0 md:border-r md:border-b-0">
-            <div className="space-y-2 border-b border-border/60 p-3">
-              <label className="relative block">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={query}
-                  disabled={disabled}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder={
-                    customOpen ? "Search custom bricks…" : "Search bricks…"
-                  }
-                  className="h-9 pl-8 text-base md:text-sm"
-                />
-              </label>
-              {customOpen ? (
-                <div className="flex h-8 items-center justify-between gap-2">
-                  <span className="type-technical-label text-muted-foreground">
-                    {customBricks.length} saved
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-8"
-                    disabled={disabled || saveMutation.isPending}
-                    onClick={() =>
-                      onSelectionChange({ kind: "custom", source: "" })
+          <React.Activity mode={configuring ? "hidden" : "visible"}>
+            <section className="flex min-h-0 min-w-0 flex-col border-b border-border/60 md:border-r md:border-b-0">
+              <div className="space-y-2 border-b border-border/60 p-3">
+                <label className="relative block">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={query}
+                    disabled={disabled}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={
+                      customOpen ? "Search custom bricks…" : "Search bricks…"
                     }
-                  >
-                    <PackagePlus />
-                    Add Brick
-                  </Button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <Select
-                    value={sourceFilter}
-                    disabled={disabled || customOpen}
-                    onValueChange={(value) => {
-                      const next = SOURCE_FILTERS.find(
-                        (option) => option.id === value
-                      )
-                      if (next) setSourceFilter(next.id)
-                    }}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-full text-xs [&_[data-slot=select-value]]:whitespace-nowrap"
-                      aria-label="Filter by source"
+                    className="h-9 pl-8 text-base md:text-sm"
+                  />
+                </label>
+                {customOpen ? (
+                  <div className="flex h-8 items-center justify-between gap-2">
+                    <span className="type-technical-label text-muted-foreground">
+                      {customBricks.length} saved
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8"
+                      disabled={disabled || saveMutation.isPending}
+                      onClick={() => {
+                        setSetup(null)
+                        onSelectionChange({ kind: "custom", source: "" })
+                      }}
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {SOURCE_FILTERS.map((option) => (
-                        <SelectItem
-                          key={option.id}
-                          value={option.id}
-                          className="whitespace-nowrap"
-                        >
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={sort}
-                    disabled={disabled || customOpen}
-                    onValueChange={(value) => {
-                      const next = SORT_OPTIONS.find(
-                        (option) => option.id === value
-                      )
-                      if (next) setSort(next.id)
-                    }}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-full text-xs [&_[data-slot=select-value]]:whitespace-nowrap"
-                      aria-label="Sort bricks"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {SORT_OPTIONS.map((option) => (
-                        <SelectItem
-                          key={option.id}
-                          value={option.id}
-                          className="whitespace-nowrap"
-                        >
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-              {visibleBricks.length === 0 ? (
-                <div className="grid h-full place-items-center px-4 py-8 text-center">
-                  <div className="max-w-xs">
-                    {customOpen ? (
-                      <PackagePlus className="mx-auto size-5 text-primary-ink" />
-                    ) : null}
-                    <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                      {customOpen
-                        ? query.trim()
-                          ? "No custom Bricks match your search."
-                          : "Add a recipe URL to save your first custom Brick."
-                        : emptyMessage}
-                    </p>
+                      <PackagePlus />
+                      Add Brick
+                    </Button>
                   </div>
-                </div>
-              ) : (
-                <ul className="flex flex-col gap-0.5">
-                  {visibleBricks.map((brick) => {
-                    const selected = selectedCatalog?.source === brick.source
-                    const custom = customBrickSources.has(brick.source)
-                    const verified = isVerifiedBrick(brick, gitRepositorySlug)
-                    return (
-                      <li key={brick.source}>
-                        <CatalogChoice
-                          disabled={disabled}
-                          selected={selected}
-                          onClick={() =>
-                            onSelectionChange({ kind: "catalog", brick })
-                          }
-                          icon={
-                            <BrickIcon
-                              id={brick.metadata.id}
-                              color={brick.metadata.color}
-                              iconSvg={brick.iconSvg}
-                              className="size-[30px]"
-                            />
-                          }
-                          title={brick.metadata.name}
-                          detail={`${custom ? "Custom" : sourceLabel(brick, gitRepositorySlug, own)} · ${presentation.label(brick)}`}
-                        >
-                          {custom ? (
-                            <Badge
-                              variant="outline"
-                              className="type-meta h-6 shrink-0 px-1.5 font-mono text-muted-foreground"
-                            >
-                              Custom
-                            </Badge>
-                          ) : verified ? (
-                            <Badge
-                              variant="outline"
-                              className="type-meta h-6 shrink-0 gap-1 border-primary/35 bg-primary/10 px-1.5 font-mono text-primary-ink"
-                            >
-                              <BadgeCheck className="size-3" />
-                              Verified
-                            </Badge>
-                          ) : null}
-                        </CatalogChoice>
-                      </li>
-                    )
-                  })}
-                </ul>
-              )}
-            </div>
-          </section>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <Select
+                      value={sourceFilter}
+                      disabled={disabled || customOpen}
+                      onValueChange={(value) => {
+                        const next = SOURCE_FILTERS.find(
+                          (option) => option.id === value
+                        )
+                        if (next) setSourceFilter(next.id)
+                      }}
+                    >
+                      <SelectTrigger
+                        className="h-8 w-full text-xs [&_[data-slot=select-value]]:whitespace-nowrap"
+                        aria-label="Filter by source"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SOURCE_FILTERS.map((option) => (
+                          <SelectItem
+                            key={option.id}
+                            value={option.id}
+                            className="whitespace-nowrap"
+                          >
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={sort}
+                      disabled={disabled || customOpen}
+                      onValueChange={(value) => {
+                        const next = SORT_OPTIONS.find(
+                          (option) => option.id === value
+                        )
+                        if (next) setSort(next.id)
+                      }}
+                    >
+                      <SelectTrigger
+                        className="h-8 w-full text-xs [&_[data-slot=select-value]]:whitespace-nowrap"
+                        aria-label="Sort bricks"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SORT_OPTIONS.map((option) => (
+                          <SelectItem
+                            key={option.id}
+                            value={option.id}
+                            className="whitespace-nowrap"
+                          >
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
 
-          <BrickDetailsPanel
-            selection={selection}
-            disabled={disabled}
-            gitRepositorySlug={gitRepositorySlug}
-            customBrickSources={customBrickSources}
-            onSelectionChange={onSelectionChange}
-            onSaveCustomBrick={(source) => saveMutation.mutate(source)}
-            saveCustomBrickDisabled={readOnRelay && !relayId}
-            savingCustomBrick={saveMutation.isPending}
-            configuration={configuration}
-          />
+              <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                {visibleBricks.length === 0 ? (
+                  <div className="grid h-full place-items-center px-4 py-8 text-center">
+                    <div className="max-w-xs">
+                      {customOpen ? (
+                        <PackagePlus className="mx-auto size-5 text-primary-ink" />
+                      ) : null}
+                      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                        {customOpen
+                          ? query.trim()
+                            ? "No custom Bricks match your search."
+                            : "Add a recipe URL to save your first custom Brick."
+                          : emptyMessage}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <ul className="flex flex-col gap-0.5">
+                    {visibleBricks.map((brick) => {
+                      const selected = selectedCatalog?.source === brick.source
+                      const custom = customBrickSources.has(brick.source)
+                      const verified = isVerifiedBrick(brick, gitRepositorySlug)
+                      return (
+                        <li key={brick.source}>
+                          <CatalogChoice
+                            disabled={disabled}
+                            selected={selected}
+                            onClick={() => {
+                              if (selected) return
+                              setSetup(null)
+                              onSelectionChange({ kind: "catalog", brick })
+                            }}
+                            icon={
+                              <BrickIcon
+                                id={brick.metadata.id}
+                                color={brick.metadata.color}
+                                iconSvg={brick.iconSvg}
+                                className="size-[30px]"
+                              />
+                            }
+                            title={brick.metadata.name}
+                            detail={`${custom ? "Custom" : sourceLabel(brick, gitRepositorySlug, own)} · ${presentation.label(brick)}`}
+                          >
+                            {custom ? (
+                              <Badge
+                                variant="outline"
+                                className="type-meta h-6 shrink-0 px-1.5 font-mono text-muted-foreground"
+                              >
+                                Custom
+                              </Badge>
+                            ) : verified ? (
+                              <Badge
+                                variant="outline"
+                                className="type-meta h-6 shrink-0 gap-1 border-primary/35 bg-primary/10 px-1.5 font-mono text-primary-ink"
+                              >
+                                <BadgeCheck className="size-3" />
+                                Verified
+                              </Badge>
+                            ) : null}
+                          </CatalogChoice>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            </section>
+
+            <BrickDetailsPanel
+              selection={preview}
+              disabled={disabled}
+              gitRepositorySlug={gitRepositorySlug}
+              customBrickSources={customBrickSources}
+              onSelectionChange={onSelectionChange}
+              onSaveCustomBrick={(source) => saveMutation.mutate(source)}
+              saveCustomBrickDisabled={readOnRelay && !relayId}
+              savingCustomBrick={saveMutation.isPending}
+              actions={
+                actions ??
+                (selectedCatalog && configuration ? (
+                  <>
+                    <DialogClose
+                      render={<Button type="button" variant="outline" />}
+                    >
+                      Cancel
+                    </DialogClose>
+                    <Button
+                      ref={configureButton}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setSetup("open")}
+                    >
+                      Configure <ChevronRight />
+                    </Button>
+                  </>
+                ) : null)
+              }
+            />
+          </React.Activity>
+          {setup && selectedCatalog && (
+            <React.Activity mode={configuring ? "visible" : "hidden"}>
+              <section className="flex min-h-0 min-w-0 flex-col md:col-span-2">
+                <header className="flex shrink-0 items-center gap-2 border-b border-border/60 p-2 pr-11 md:gap-3 md:p-4 md:pr-12">
+                  <Button
+                    ref={backButton}
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() => setSetup("hidden")}
+                  >
+                    <ChevronLeft /> Change Brick
+                  </Button>
+                  <div className="flex min-w-0 items-center gap-3 border-l pl-3 max-md:[&>span]:hidden">
+                    <BrickHeading
+                      brick={selectedCatalog}
+                      custom={customBrickSources.has(selectedCatalog.source)}
+                      verified={isVerifiedBrick(
+                        selectedCatalog,
+                        gitRepositorySlug
+                      )}
+                    />
+                  </div>
+                </header>
+                {configuration}
+              </section>
+            </React.Activity>
+          )}
         </>
       )}
     </CatalogLayout>
@@ -1269,6 +1409,56 @@ function catalogVisibilityLabel(
   return "Personal"
 }
 
+function BrickHeading({
+  brick,
+  custom,
+  verified,
+}: {
+  brick: Brick
+  custom: boolean
+  verified: boolean
+}) {
+  return (
+    <>
+      <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
+        <BrickIcon
+          id={brick.metadata.id}
+          color={brick.metadata.color}
+          iconSvg={brick.iconSvg}
+          className="size-[30px]"
+        />
+      </span>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h3 className="truncate font-heading text-base font-semibold tracking-[-0.03em] md:text-lg">
+            {brick.metadata.name}
+          </h3>
+          {custom ? (
+            <Badge
+              variant="outline"
+              className="type-meta h-6 px-1.5 text-muted-foreground"
+            >
+              Custom
+            </Badge>
+          ) : verified ? (
+            <Badge
+              variant="outline"
+              className="type-meta h-6 gap-1 border-primary/35 bg-primary/10 px-1.5 text-primary-ink"
+            >
+              <BadgeCheck className="size-3" />
+              Verified
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="type-meta h-6 px-1.5">
+              Community
+            </Badge>
+          )}
+        </div>
+      </div>
+    </>
+  )
+}
+
 const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   selection,
   disabled,
@@ -1278,7 +1468,7 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   onSaveCustomBrick,
   saveCustomBrickDisabled,
   savingCustomBrick,
-  configuration,
+  actions,
 }: {
   selection: BrickSelection | null
   disabled: boolean
@@ -1288,14 +1478,15 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   onSaveCustomBrick: (source: string) => void
   saveCustomBrickDisabled: boolean
   savingCustomBrick: boolean
-  configuration?: React.ReactNode
+  actions?: React.ReactNode
 }) {
   const own = useKilnBrickNamespace()
+  const [expanded, setExpanded] = React.useState(false)
   if (selection?.kind === "custom") {
     return (
-      <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
+      <aside className="flex min-h-0 min-w-0 flex-col max-md:max-h-[46dvh]">
         <form
-          className="shrink-0 grow p-4 pr-11"
+          className="min-h-0 overflow-y-auto overscroll-contain p-4 md:flex-1 md:pr-11"
           onSubmit={(event) => {
             event.preventDefault()
             const source = selection.source.trim()
@@ -1348,28 +1539,18 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
             Save Brick
           </Button>
         </form>
-        {configuration ? (
-          <div className="shrink-0 border-t border-border/60 p-4">
-            {configuration}
-          </div>
-        ) : null}
       </aside>
     )
   }
 
   if (!selection) {
     return (
-      <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
+      <aside className="flex min-h-0 flex-col max-md:hidden">
         <div className="grid min-h-48 flex-1 place-items-center p-6 text-center">
           <p className="text-xs text-muted-foreground">
             Select a Brick to inspect its details.
           </p>
         </div>
-        {configuration ? (
-          <div className="shrink-0 border-t border-border/60 p-4">
-            {configuration}
-          </div>
-        ) : null}
       </aside>
     )
   }
@@ -1386,43 +1567,26 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   const tags = brick.metadata.tags ?? []
 
   return (
-    <aside className="flex min-h-96 flex-col md:min-h-0 md:overflow-y-auto">
-      <div className="shrink-0 grow p-4 pr-11">
-        <div className="flex items-start gap-3">
-          <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
-            <BrickIcon
-              id={brick.metadata.id}
-              color={brick.metadata.color}
-              iconSvg={brick.iconSvg}
-              className="size-[30px]"
-            />
-          </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <h3 className="truncate font-heading text-lg font-semibold tracking-[-0.03em]">
-                {brick.metadata.name}
-              </h3>
-              {custom ? (
-                <Badge
-                  variant="outline"
-                  className="type-meta h-6 px-1.5 text-muted-foreground"
-                >
-                  Custom
-                </Badge>
-              ) : verified ? (
-                <Badge
-                  variant="outline"
-                  className="type-meta h-6 gap-1 border-primary/35 bg-primary/10 px-1.5 text-primary-ink"
-                >
-                  <BadgeCheck className="size-3" />
-                  Verified
-                </Badge>
-              ) : (
-                <Badge variant="outline" className="type-meta h-6 px-1.5">
-                  Community
-                </Badge>
-              )}
-            </div>
+    <aside className="flex min-h-0 min-w-0 flex-col max-md:max-h-[46dvh]">
+      <div
+        key={brick.source}
+        className="min-h-0 overflow-y-auto overscroll-contain p-3 md:flex-1 md:p-4 md:pr-11"
+      >
+        <div className="flex items-center gap-3">
+          <BrickHeading brick={brick} custom={custom} verified={verified} />
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="ml-auto md:hidden"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            Details <ChevronRight className={cn(expanded && "rotate-90")} />
+          </Button>
+        </div>
+        <div className={cn("mt-2", !expanded && "max-md:hidden")}>
+          <div>
             <p
               className="type-meta mt-0.5 truncate font-mono text-muted-foreground"
               title={reference}
@@ -1439,52 +1603,48 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
               ))}
             </div>
           </div>
-        </div>
 
-        <p className="type-support mt-4 text-foreground">
-          {brick.metadata.summary}
-        </p>
+          <p className="type-support mt-4 text-foreground">
+            {brick.metadata.summary}
+          </p>
 
-        {tags.length > 0 ? (
-          <div className="mt-4 flex flex-wrap gap-1.5">
-            {tags.map((tag) => (
-              <Badge
-                key={tag}
-                variant="outline"
-                className="type-meta h-6 px-1.5 font-mono text-muted-foreground"
-              >
-                {tag}
-              </Badge>
-            ))}
-          </div>
-        ) : null}
+          {tags.length > 0 ? (
+            <div className="mt-4 flex flex-wrap gap-1.5">
+              {tags.map((tag) => (
+                <Badge
+                  key={tag}
+                  variant="outline"
+                  className="type-meta h-6 px-1.5 font-mono text-muted-foreground"
+                >
+                  {tag}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
 
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button asChild size="sm" variant="outline">
-            <a href={brick.source} target="_blank" rel="noreferrer">
-              <FileCode2 />
-              View raw Brick
-            </a>
-          </Button>
-          {brick.metadata.links?.docs ? (
-            <Button asChild size="sm" variant="ghost">
-              <a
-                href={brick.metadata.links.docs}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <BookOpen />
-                Docs
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button asChild size="sm" variant="outline">
+              <a href={brick.source} target="_blank" rel="noreferrer">
+                <FileCode2 />
+                View raw Brick
               </a>
             </Button>
-          ) : null}
+            {brick.metadata.links?.docs ? (
+              <Button asChild size="sm" variant="ghost">
+                <a
+                  href={brick.metadata.links.docs}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <BookOpen />
+                  Docs
+                </a>
+              </Button>
+            ) : null}
+          </div>
         </div>
       </div>
-      {configuration ? (
-        <div className="shrink-0 border-t border-border/60 p-4">
-          {configuration}
-        </div>
-      ) : null}
+      {actions && <CatalogActions>{actions}</CatalogActions>}
     </aside>
   )
 })
@@ -1576,7 +1736,7 @@ export const BrickSelectDialog = React.memo(function BrickSelectDialog({
   const canConfirm = selection?.kind === "catalog"
   const actions = React.useMemo(
     () => (
-      <div className="grid grid-cols-2 gap-2">
+      <>
         <Button
           type="button"
           variant="outline"
@@ -1595,7 +1755,7 @@ export const BrickSelectDialog = React.memo(function BrickSelectDialog({
         >
           {confirmLabel}
         </Button>
-      </div>
+      </>
     ),
     [canConfirm, confirmLabel, onConfirm, onOpenChange, selection]
   )
@@ -1619,7 +1779,7 @@ export const BrickSelectDialog = React.memo(function BrickSelectDialog({
         emptyMessage={
           bricks.length === 0 ? description : "No bricks match these filters."
         }
-        configuration={actions}
+        actions={actions}
       />
     </BrickBrowserDialog>
   )

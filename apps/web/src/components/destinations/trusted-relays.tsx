@@ -40,7 +40,7 @@ export function TrustedRelays({
   }
   const { name, meta, platform } = scopeDescription(scope, selected)
   return (
-    <div className="min-w-0 sm:col-span-2">
+    <div className="col-span-2 min-w-0">
       <InstancePickerField
         label="Relay access"
         title="Relay access"

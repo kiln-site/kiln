@@ -91,9 +91,9 @@ export function DestinationEditor({
         if (!open && !pending) onClose()
       }}
     >
-      <CatalogLayout className="max-md:grid-rows-[auto_auto] md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[18rem_minmax(0,1fr)]">
-        <section className="min-h-0 min-w-0 overflow-y-auto border-b border-border/60 p-2 max-md:max-h-52 md:border-r md:border-b-0">
-          <p className="type-technical-label px-2 pt-1 pb-2 text-muted-foreground">
+      <CatalogLayout className="max-md:grid-rows-[auto_minmax(0,1fr)] max-md:overflow-hidden md:grid-cols-[15rem_minmax(0,1fr)] lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <section className="min-h-0 min-w-0 overflow-y-auto border-b border-border/60 p-2 max-md:max-h-40 max-md:pr-12 md:border-r md:border-b-0">
+          <p className="type-technical-label px-2 pt-1 pb-2 text-muted-foreground max-md:sr-only">
             Destination type
           </p>
           {types
@@ -115,43 +115,45 @@ export function DestinationEditor({
                 />
               )
             })}
-          <h3 className="type-technical-label mt-3 border-t px-2 pt-3 pb-1 text-muted-foreground">
-            Coming soon
-          </h3>
-          {upcoming.map((item) => (
-            <CatalogChoice
-              key={item.name}
-              title={item.name}
-              disabled
-              selected={false}
-              icon={
-                "icon" in item ? (
-                  <item.icon className="size-5" />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="size-5 bg-current"
-                    style={{
-                      mask:
-                        "url(/icons/" +
-                        item.logo +
-                        ".svg) center/contain no-repeat",
-                    }}
-                  />
-                )
-              }
-            />
-          ))}
+          <div className="hidden md:block">
+            <h3 className="type-technical-label mt-3 border-t px-2 pt-3 pb-1 text-muted-foreground">
+              Coming soon
+            </h3>
+            {upcoming.map((item) => (
+              <CatalogChoice
+                key={item.name}
+                title={item.name}
+                disabled
+                selected={false}
+                icon={
+                  "icon" in item ? (
+                    <item.icon className="size-5" />
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="size-5 bg-current"
+                      style={{
+                        mask:
+                          "url(/icons/" +
+                          item.logo +
+                          ".svg) center/contain no-repeat",
+                      }}
+                    />
+                  )
+                }
+              />
+            ))}
+          </div>
         </section>
         <CredentialForm
           key={purpose + ":" + type}
-          className="flex min-w-0 flex-col max-md:min-h-max md:min-h-0"
+          className="flex min-h-0 min-w-0 flex-col"
           onSave={(data) => {
             if (!pending) mutation.mutate(data)
           }}
         >
-          <div className="space-y-4 p-5 max-md:shrink-0 md:min-h-0 md:flex-1 md:overflow-y-auto">
-            <div className="flex flex-wrap items-center justify-between gap-2 pr-7">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3 md:space-y-4 md:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 md:pr-7">
               <h2 className="truncate font-heading text-base font-semibold">
                 {title}
               </h2>
@@ -177,7 +179,10 @@ export function DestinationEditor({
                 </p>
               )}
             </div>
-            <fieldset disabled={pending} className="min-w-0 space-y-4">
+            <fieldset
+              disabled={pending}
+              className="min-w-0 space-y-3 md:space-y-4"
+            >
               <Fields
                 existing={existing}
                 purpose={purpose}

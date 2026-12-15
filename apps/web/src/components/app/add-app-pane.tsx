@@ -1,3 +1,4 @@
+import { CatalogForm } from "@/components/catalog-picker"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
 import { ReferencePicker } from "@/components/reference-picker"
@@ -18,7 +19,7 @@ import {
   type Brick,
   type BrickVariableValue,
 } from "@workspace/contracts"
-import { CircleAlert, LoaderCircle, Plus, Rocket } from "lucide-react"
+import { LoaderCircle, Plus, Rocket } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -359,58 +360,59 @@ function NewGroupForm({
     [installed]
   )
   const blocked =
-    pending ||
-    !name.trim() ||
-    !relayId ||
-    !compatible ||
-    !connected ||
-    refused
+    pending || !name.trim() || !relayId || !compatible || !connected || refused
 
   return (
-    <form
-      className="space-y-3"
+    <CatalogForm
+      error={error}
+      onClose={onClose}
+      submit={
+        <Button disabled={blocked} type="submit">
+          {pending ? <LoaderCircle className="animate-spin" /> : <Rocket />}
+          Deploy
+        </Button>
+      }
       onSubmit={(event) => {
         event.preventDefault()
         if (blocked) return
         onSubmit({ brick: brick.source, name: name.trim(), relayId, variables })
       }}
     >
-      <p className="type-technical-label text-muted-foreground">App details</p>
-      <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
-        <span>Name</span>
-        <Input
-          maxLength={120}
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          App details
+        </p>
+        <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+          <span>Name</span>
+          <Input
+            maxLength={120}
+            disabled={pending}
+            value={name}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+        </label>
+        <BrickRelayField
+          brick={brick}
           disabled={pending}
-          value={name}
-          onChange={(event) => setName(event.currentTarget.value)}
+          relays={relays}
+          value={relayId}
+          onChange={setRelayId}
         />
-      </label>
-      <InstallFields
-        relayId={relayId}
-        brick={brick}
-        pending={pending}
-        variables={variables}
-        setVariables={setVariables}
-      />
-      <BrickRelayField
-        brick={brick}
-        disabled={pending}
-        relays={relays}
-        value={relayId}
-        onChange={setRelayId}
-      />
-      <PublishedPorts ports={published} />
-      <FormError error={error} />
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button disabled={blocked} type="submit">
-          {pending ? <LoaderCircle className="animate-spin" /> : <Rocket />}
-          Deploy
-        </Button>
       </div>
-    </form>
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          Deployment settings
+        </p>
+        <InstallFields
+          relayId={relayId}
+          brick={brick}
+          pending={pending}
+          variables={variables}
+          setVariables={setVariables}
+        />
+        <PublishedPorts ports={published} />
+      </div>
+    </CatalogForm>
   )
 }
 
@@ -434,15 +436,6 @@ function PublishedPorts({
         .join(", ")}
     </p>
   )
-}
-
-function FormError({ error }: { error: string | undefined }) {
-  return error ? (
-    <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive light:bg-destructive/16">
-      <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-      {error}
-    </div>
-  ) : null
 }
 
 function creatableRelays({
@@ -594,8 +587,21 @@ function NewAppForm({
   const deploys = builds === null || fromRepository
 
   return (
-    <form
-      className="space-y-3"
+    <CatalogForm
+      error={error}
+      onClose={onClose}
+      submit={
+        <Button disabled={blocked} type="submit">
+          {pending ? (
+            <LoaderCircle className="animate-spin" />
+          ) : deploys ? (
+            <Rocket />
+          ) : (
+            <Plus />
+          )}
+          {deploys ? "Deploy" : "Create"}
+        </Button>
+      }
       onSubmit={(event) => {
         event.preventDefault()
         // A dialog over this form's mustn't submit this one too.
@@ -622,173 +628,166 @@ function NewAppForm({
         })
       }}
     >
-      <p className="type-technical-label text-muted-foreground">App details</p>
-      <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
-        <span>Name</span>
-        <Input
-          maxLength={120}
-          placeholder="Website"
-          disabled={pending}
-          value={name}
-          onChange={(event) => setName(event.currentTarget.value)}
-        />
-      </label>
-      <AliasInput
-        value={alias}
-        onChange={setAlias}
-        disabled={pending}
-        name={(kiln ? preview?.reads?.alias : brick?.alias) || name}
-      />
-      {/* Its Kiln file says its settings, in place of its Brick's answers. */}
-      {brick && !kiln && (
-        <InstallFields
-          relayId={relayId}
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          App details
+        </p>
+        <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+          <span>Name</span>
+          <Input
+            maxLength={120}
+            placeholder="Website"
+            disabled={pending}
+            value={name}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+        </label>
+        <BrickRelayField
           brick={brick}
-          pending={pending}
-          variables={variables}
-          setVariables={setVariables}
-        />
-      )}
-      {builds ? (
-        <fieldset disabled={pending}>
-          <legend className="mb-1.5 text-xs font-medium text-muted-foreground">
-            {fileNames[builds]}
-          </legend>
-          <div className="grid grid-cols-2 gap-2">
-            {fileSources.map((option) => (
-              <button
-                key={option.id}
-                aria-pressed={fileSource === option.id}
-                className={cn(
-                  "flex flex-col gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                  fileSource === option.id
-                    ? "border-primary/60 bg-primary/10"
-                    : "border-border/70 hover:bg-muted/40"
-                )}
-                type="button"
-                onClick={() => setFileSource(option.id)}
-              >
-                <span className="text-[0.8125rem] font-medium">
-                  {option.label}
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {option.description}
-                </span>
-              </button>
-            ))}
-          </div>
-        </fieldset>
-      ) : null}
-      {fromRepository ? (
-        <GitHubSourceFields
-          draft={repository}
-          fixedBuild
-          fixedPath={kiln}
+          disabled={pending}
+          relays={relays}
+          value={relayId}
           onChange={(next) => {
-            if (
-              next.branch !== repository.branch ||
-              next.repository !== repository.repository ||
-              next.connectionId !== repository.connectionId
-            ) {
-              setKilnVariables([])
-              setReferences([])
-            }
-            setRepository(next)
+            setRelayId(next)
+            // What's on one Relay, or allowed there, isn't on another.
+            setDatabase(noAppDatabase)
+            setKilnDatabases({})
+            setReferences([])
+            setKilnVariables([])
           }}
-        >
-          {preview ? (
-            <AddAppKilnFile
-              choice={choice}
-              disabled={pending}
-              preview={preview}
-              onChoice={setKilnChoice}
-            />
-          ) : null}
-        </GitHubSourceFields>
-      ) : null}
-      <BrickRelayField
-        brick={brick}
-        disabled={pending}
-        relays={relays}
-        value={relayId}
-        onChange={(next) => {
-          setRelayId(next)
-          // What's on one Relay, or allowed there, isn't on another.
-          setDatabase(noAppDatabase)
-          setKilnDatabases({})
-          setReferences([])
-          setKilnVariables([])
-        }}
-      />
-      {requests.map((request) => (
-        <ReferencePicker
-          key={request.name}
-          target={{ relayId }}
-          request={request}
-          selected={references.find((r) => r.name === request.name)?.sourceId}
-          select={(source) =>
-            setReferences((prev) => [
-              ...prev.filter((r) => r.alias !== request.alias),
-              ...requests
-                .filter((r) => r.alias === request.alias)
-                .map((r) => ({ ...r, sourceId: source.id })),
-            ])
+        />
+        <AliasInput
+          value={alias}
+          onChange={setAlias}
+          disabled={pending}
+          name={(kiln ? preview?.reads?.alias : brick?.alias) || name}
+        />
+        {/* An App made from its Kiln file starts with what the file sets,
+          which its panel lists, its ports among them. */}
+        {relayId && !kiln ? (
+          <AppDatabaseFields
+            appName={name.trim()}
+            draft={database}
+            relayId={relayId}
+            onChange={setDatabase}
+          />
+        ) : null}
+      </div>
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          Deployment settings
+        </p>
+        {/* Its Kiln file says its settings, in place of its Brick's answers. */}
+        {brick && !kiln && (
+          <InstallFields
+            relayId={relayId}
+            brick={brick}
+            pending={pending}
+            variables={variables}
+            setVariables={setVariables}
+          />
+        )}
+        {builds ? (
+          <fieldset disabled={pending}>
+            <legend className="mb-1.5 text-xs font-medium text-muted-foreground">
+              {fileNames[builds]}
+            </legend>
+            <div className="grid grid-cols-2 gap-2">
+              {fileSources.map((option) => (
+                <button
+                  key={option.id}
+                  aria-pressed={fileSource === option.id}
+                  className={cn(
+                    "flex flex-col gap-0.5 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    fileSource === option.id
+                      ? "border-primary/60 bg-primary/10"
+                      : "border-border/70 hover:bg-muted/40"
+                  )}
+                  type="button"
+                  onClick={() => setFileSource(option.id)}
+                >
+                  <span className="text-[0.8125rem] font-medium">
+                    {option.label}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {option.description}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        ) : null}
+        {fromRepository ? (
+          <GitHubSourceFields
+            draft={repository}
+            fixedBuild
+            fixedPath={kiln}
+            onChange={(next) => {
+              if (
+                next.branch !== repository.branch ||
+                next.repository !== repository.repository ||
+                next.connectionId !== repository.connectionId
+              ) {
+                setKilnVariables([])
+                setReferences([])
+              }
+              setRepository(next)
+            }}
+          >
+            {preview ? (
+              <AddAppKilnFile
+                choice={choice}
+                disabled={pending}
+                preview={preview}
+                onChoice={setKilnChoice}
+              />
+            ) : null}
+          </GitHubSourceFields>
+        ) : null}
+        {requests.map((request) => (
+          <ReferencePicker
+            key={request.name}
+            target={{ relayId }}
+            request={request}
+            selected={references.find((r) => r.name === request.name)?.sourceId}
+            select={(source) =>
+              setReferences((prev) => [
+                ...prev.filter((r) => r.alias !== request.alias),
+                ...requests
+                  .filter((r) => r.alias === request.alias)
+                  .map((r) => ({ ...r, sourceId: source.id })),
+              ])
+            }
+          />
+        ))}
+        {relayId && (kiln || inputs.length > 0) ? (
+          <InitialVariables
+            missing={missingVariables}
+            links={kilnVariables}
+            onChange={setKilnVariables}
+          />
+        ) : null}
+        {relayId && kilnFileDatabases.length > 0 ? (
+          <AddAppKilnDatabases
+            appName={name.trim()}
+            chosen={kilnDatabases}
+            databases={kilnFileDatabases}
+            disabled={pending}
+            group={kilnGroup}
+            relayId={relayId}
+            onChoose={chooseKilnDatabase}
+            onGroup={setKilnGroup}
+          />
+        ) : null}
+        <PublishedPorts
+          ports={
+            !kiln && installed && "deploy" in installed
+              ? (installed.deploy.ports ?? noPorts)
+              : noPorts
           }
         />
-      ))}
-      {relayId && (kiln || inputs.length > 0) ? (
-        <InitialVariables
-          missing={missingVariables}
-          links={kilnVariables}
-          onChange={setKilnVariables}
-        />
-      ) : null}
-      {relayId && kilnFileDatabases.length > 0 ? (
-        <AddAppKilnDatabases
-          appName={name.trim()}
-          chosen={kilnDatabases}
-          databases={kilnFileDatabases}
-          disabled={pending}
-          group={kilnGroup}
-          relayId={relayId}
-          onChoose={chooseKilnDatabase}
-          onGroup={setKilnGroup}
-        />
-      ) : null}
-      {/* An App made from its Kiln file starts with what the file sets,
-          which its panel lists, its ports among them. */}
-      {relayId && !kiln ? (
-        <AppDatabaseFields
-          appName={name.trim()}
-          draft={database}
-          relayId={relayId}
-          onChange={setDatabase}
-        />
-      ) : null}
-      <PublishedPorts
-        ports={
-          !kiln && installed && "deploy" in installed
-            ? (installed.deploy.ports ?? noPorts)
-            : noPorts
-        }
-      />
-      <FormError error={error} />
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button disabled={blocked} type="submit">
-          {pending ? (
-            <LoaderCircle className="animate-spin" />
-          ) : deploys ? (
-            <Rocket />
-          ) : (
-            <Plus />
-          )}
-          {deploys ? "Deploy" : "Create"}
-        </Button>
       </div>
-    </form>
+    </CatalogForm>
   )
 }
 
@@ -808,6 +807,18 @@ function InstallFields({
   >
 }) {
   const fields = asked(brick)
+  if (
+    !fields.length &&
+    (!brick.deploy ||
+      brick.deploy.type === "image" ||
+      brick.deploy.path === undefined)
+  ) {
+    return (
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {brick.metadata.summary}
+      </p>
+    )
+  }
   const storage = fields.filter((input) => input.destination)
 
   return (

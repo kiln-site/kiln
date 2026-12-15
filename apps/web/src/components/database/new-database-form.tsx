@@ -1,3 +1,4 @@
+import { CatalogForm } from "@/components/catalog-picker"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
@@ -11,7 +12,7 @@ import {
   type BrickVariableValue,
   type DatabaseEngine,
 } from "@workspace/contracts"
-import { CircleAlert, LoaderCircle, Plus } from "lucide-react"
+import { LoaderCircle, Plus } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
 import { Input } from "@workspace/ui/components/input"
@@ -168,8 +169,15 @@ export function NewDatabaseForm({
     Boolean(databaseNameProblem || usernameProblem)
 
   return (
-    <form
-      className="space-y-3"
+    <CatalogForm
+      error={error}
+      onClose={onClose}
+      submit={
+        <Button disabled={blocked} type="submit">
+          {pending ? <LoaderCircle className="animate-spin" /> : <Plus />}
+          {submitLabel}
+        </Button>
+      }
       onSubmit={(event) => {
         event.preventDefault()
         // A dialog over another form's mustn't submit that one too.
@@ -186,79 +194,74 @@ export function NewDatabaseForm({
         })
       }}
     >
-      <p className="type-technical-label text-muted-foreground">
-        Database details
-      </p>
-      <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
-        <span>Name</span>
-        <Input
-          maxLength={120}
-          placeholder={nameFallback || "Production data"}
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">Setup</p>
+        <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+          <span>Name</span>
+          <Input
+            maxLength={120}
+            placeholder={nameFallback || "Production data"}
+            disabled={pending}
+            value={name}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+        </label>
+        {children}
+        {brick
+          ? answered(brick).map((input) => (
+              <BrickVariableField
+                key={`${brick.source}:${input.key}`}
+                definition={input}
+                disabled={pending}
+                name={input.key}
+                value={variables[input.key]}
+                onChange={(value) =>
+                  setGiven({
+                    brick: brick.source,
+                    variables: updateBrickVariable(variables, input.key, value),
+                  })
+                }
+              />
+            ))
+          : null}
+      </div>
+      <div className="min-w-0 space-y-3">
+        <p className="type-technical-label text-muted-foreground">
+          Database settings
+        </p>
+        <AliasInput
+          value={alias}
+          onChange={setAlias}
           disabled={pending}
-          value={name}
-          onChange={(event) => setName(event.currentTarget.value)}
+          name={brick?.alias || name || nameFallback || "database"}
         />
-      </label>
-      <AliasInput
-        value={alias}
-        onChange={setAlias}
-        disabled={pending}
-        name={brick?.alias || name || nameFallback || "database"}
-      />
-      {brick
-        ? answered(brick).map((input) => (
-            <BrickVariableField
-              key={`${brick.source}:${input.key}`}
-              definition={input}
+        <div className={named ? "grid gap-3 max-md:grid-cols-2" : undefined}>
+          {named ? (
+            <DatabaseIdentifierField
               disabled={pending}
-              name={input.key}
-              value={variables[input.key]}
-              onChange={(value) =>
-                setGiven({
-                  brick: brick.source,
-                  variables: updateBrickVariable(variables, input.key, value),
-                })
-              }
+              issue={databaseNameProblem}
+              label="Database name"
+              maxLength={48}
+              value={databaseName}
+              onChange={setDatabaseName}
             />
-          ))
-        : null}
-      <div className={named ? "grid grid-cols-2 gap-2" : undefined}>
-        {named ? (
+          ) : null}
           <DatabaseIdentifierField
             disabled={pending}
-            issue={databaseNameProblem}
-            label="Database name"
-            maxLength={48}
-            value={databaseName}
-            onChange={setDatabaseName}
+            issue={usernameProblem}
+            label="Username"
+            maxLength={32}
+            value={username}
+            onChange={setUsername}
           />
-        ) : null}
-        <DatabaseIdentifierField
-          disabled={pending}
-          issue={usernameProblem}
-          label="Username"
-          maxLength={32}
-          value={username}
-          onChange={setUsername}
-        />
-      </div>
-      {children}
-      {error ? (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive light:bg-destructive/16">
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          {error}
         </div>
-      ) : null}
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button disabled={blocked} type="submit">
-          {pending ? <LoaderCircle className="animate-spin" /> : <Plus />}
-          {submitLabel}
-        </Button>
+        <p className="text-xs text-muted-foreground">
+          {named
+            ? "Leave either field blank to have Kiln generate it."
+            : "Kiln generates a username if left blank."}
+        </p>
       </div>
-    </form>
+    </CatalogForm>
   )
 }
 
