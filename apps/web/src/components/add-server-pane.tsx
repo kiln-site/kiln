@@ -1,4 +1,4 @@
-import { CatalogForm } from "@/components/catalog-picker"
+import { BrickSetup } from "@/components/brick-setup"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
 import * as React from "react"
@@ -279,7 +279,8 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
     !pending
 
   return (
-    <CatalogForm
+    <BrickSetup
+      brick={brick}
       error={error}
       onClose={onClose}
       submit={
@@ -329,6 +330,6 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
           starting the server.
         </p>
       </div>
-    </CatalogForm>
+    </BrickSetup>
   )
 })

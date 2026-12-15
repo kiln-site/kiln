@@ -11,7 +11,6 @@ import { Result } from "effect"
 import {
   BadgeCheck,
   BookOpen,
-  Check,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
@@ -25,7 +24,6 @@ import {
   PackagePlus,
   Search,
   Trash2,
-  X,
 } from "lucide-react"
 
 import { Badge } from "@workspace/ui/components/badge"
@@ -68,7 +66,7 @@ import {
 } from "@/components/brick-kinds"
 import { AddKindNavigation } from "@/components/add-kind-navigation"
 import { isVerifiedBrick } from "@/components/brick-trust"
-import { normalizeArchitecture } from "@/lib/architecture"
+import { BrickMetadata } from "@/components/brick-setup"
 import {
   useKilnBrickNamespace,
   useKilnGitRepositorySlug,
@@ -133,34 +131,6 @@ function brickSearchText(
     .join(" ")
     .toLowerCase()
 }
-
-const PLATFORM_ARCHITECTURES = ["amd64", "arm64"] as const
-
-const ArchitectureTag = React.memo(function ArchitectureTag({
-  architecture,
-  supported,
-}: {
-  architecture: string
-  supported: boolean
-}) {
-  return (
-    <span
-      className={cn(
-        "type-meta inline-flex h-5 items-center gap-0.5 rounded-md border px-1 font-mono font-semibold",
-        supported
-          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 light:bg-emerald-500/20"
-          : "border-destructive/30 bg-destructive/10 text-destructive light:bg-destructive/20"
-      )}
-    >
-      {supported ? (
-        <Check className="size-2.5 shrink-0" />
-      ) : (
-        <X className="size-2.5 shrink-0" />
-      )}
-      {architecture}
-    </span>
-  )
-})
 
 // Where a row says its Brick is from: whose it is, for one that isn't
 // Kiln's own.
@@ -837,20 +807,27 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
           </React.Activity>
           {setup && selectedCatalog && (
             <React.Activity mode={configuring ? "visible" : "hidden"}>
-              <section className="flex min-h-0 min-w-0 flex-col md:col-span-2">
-                <header className="flex shrink-0 items-center gap-2 border-b border-border/60 p-2 pr-11 md:gap-3 md:p-4 md:pr-12">
+              <section
+                data-configuring={configuring ? "" : undefined}
+                className="flex min-h-0 min-w-0 flex-col md:col-span-2"
+              >
+                <header className="flex shrink-0 items-center gap-2 border-b border-border/60 px-2 py-3 pr-12 md:gap-3 md:px-4 md:pr-12">
                   <Button
                     ref={backButton}
+                    aria-label="Change Brick"
+                    className="max-md:size-8 max-md:px-0"
                     type="button"
                     variant="ghost"
                     size="sm"
                     disabled={disabled}
                     onClick={() => setSetup("hidden")}
                   >
-                    <ChevronLeft /> Change Brick
+                    <ChevronLeft />
+                    <span className="max-md:sr-only">Change Brick</span>
                   </Button>
-                  <div className="flex min-w-0 items-center gap-3 border-l pl-3 max-md:[&>span]:hidden">
+                  <div className="flex min-w-0 flex-1 items-center gap-2 md:gap-3 md:border-l md:pl-3">
                     <BrickHeading
+                      compact
                       brick={selectedCatalog}
                       custom={customBrickSources.has(selectedCatalog.source)}
                       verified={isVerifiedBrick(
@@ -1410,27 +1387,32 @@ function catalogVisibilityLabel(
 }
 
 function BrickHeading({
+  compact = false,
   brick,
   custom,
   verified,
 }: {
+  compact?: boolean
   brick: Brick
   custom: boolean
   verified: boolean
 }) {
   return (
     <>
-      <span className="grid size-[40px] shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground">
+      <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-border/70 bg-background/70 text-muted-foreground md:size-[40px]">
         <BrickIcon
           id={brick.metadata.id}
           color={brick.metadata.color}
           iconSvg={brick.iconSvg}
-          className="size-[30px]"
+          className="size-6 md:size-[30px]"
         />
       </span>
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <h3 className="truncate font-heading text-base font-semibold tracking-[-0.03em] md:text-lg">
+        <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
+          <h3
+            title={brick.metadata.name}
+            className="min-w-0 truncate font-heading text-base font-semibold tracking-[-0.03em] md:text-lg"
+          >
             {brick.metadata.name}
           </h3>
           {custom ? (
@@ -1559,13 +1541,6 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
   const custom = customBrickSources.has(brick.source)
   const verified = isVerifiedBrick(brick, gitRepositorySlug)
   const reference = brickShownReference(brick, own)
-  const supportedArchitectures = new Set(
-    (brick.metadata.platforms ?? PLATFORM_ARCHITECTURES).map(
-      normalizeArchitecture
-    )
-  )
-  const tags = brick.metadata.tags ?? []
-
   return (
     <aside className="flex min-h-0 min-w-0 flex-col max-md:max-h-[46dvh]">
       <div
@@ -1588,39 +1563,17 @@ const BrickDetailsPanel = React.memo(function BrickDetailsPanel({
         <div className={cn("mt-2", !expanded && "max-md:hidden")}>
           <div>
             <p
-              className="type-meta mt-0.5 truncate font-mono text-muted-foreground"
+              className="type-meta mt-0.5 mb-1.5 truncate font-mono text-muted-foreground"
               title={reference}
             >
               {reference}
             </p>
-            <div className="mt-1.5 flex flex-wrap gap-1">
-              {PLATFORM_ARCHITECTURES.map((architecture) => (
-                <ArchitectureTag
-                  key={architecture}
-                  architecture={architecture}
-                  supported={supportedArchitectures.has(architecture)}
-                />
-              ))}
-            </div>
+            <BrickMetadata brick={brick} />
           </div>
 
           <p className="type-support mt-4 text-foreground">
             {brick.metadata.summary}
           </p>
-
-          {tags.length > 0 ? (
-            <div className="mt-4 flex flex-wrap gap-1.5">
-              {tags.map((tag) => (
-                <Badge
-                  key={tag}
-                  variant="outline"
-                  className="type-meta h-6 px-1.5 font-mono text-muted-foreground"
-                >
-                  {tag}
-                </Badge>
-              ))}
-            </div>
-          ) : null}
 
           <div className="mt-4 flex flex-wrap gap-2">
             <Button asChild size="sm" variant="outline">

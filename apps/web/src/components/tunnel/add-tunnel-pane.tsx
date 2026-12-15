@@ -1,4 +1,4 @@
-import { CatalogForm } from "@/components/catalog-picker"
+import { BrickSetup } from "@/components/brick-setup"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -106,7 +106,8 @@ function NewTunnelForm({
     loginComplete(login, true)
 
   return (
-    <CatalogForm
+    <BrickSetup
+      brick={brick}
       error={add.error ? errorMessage(add.error) : null}
       onClose={onClose}
       submit={
@@ -184,7 +185,7 @@ function NewTunnelForm({
           </p>
         ) : null}
       </div>
-    </CatalogForm>
+    </BrickSetup>
   )
 }
 

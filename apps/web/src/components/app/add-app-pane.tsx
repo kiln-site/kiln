@@ -1,4 +1,8 @@
-import { CatalogForm } from "@/components/catalog-picker"
+import {
+  BrickSetup,
+  editableBrickOptions,
+  BrickOptions,
+} from "@/components/brick-setup"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
 import { ReferencePicker } from "@/components/reference-picker"
@@ -54,12 +58,8 @@ import {
   useBrickRelayReady,
   type BrickRelayOption,
 } from "@/components/brick-relay-field"
-import { BrickVariableField } from "@/components/brick-variable-fields"
 import { OfferedBrickBrowser } from "@/components/offered-brick-browser"
-import {
-  defaultBrickVariables,
-  updateBrickVariable,
-} from "@/lib/brick-variables"
+import { defaultBrickVariables } from "@/lib/brick-variables"
 import { infraRelayOptionsQueryOptions } from "@/lib/infra-directory"
 import {
   appBricksQueryOptions,
@@ -72,12 +72,6 @@ import { createInstanceGroup } from "@/server/instance-groups"
 import { createKilnFileApp } from "@/server/kiln-file"
 
 const NO_RELAYS: ReadonlyArray<BrickRelayOption> = []
-
-// The inputs someone answers: not a secret Kiln makes.
-const asked = (brick: Brick) =>
-  brickInputs(brick).filter(
-    (input) => !(input.type === "secret" && input.generate)
-  )
 
 // A Brick's answers as they are checked here, before Kiln has made its
 // secrets: each stands in for the one it will make.
@@ -351,6 +345,7 @@ function NewGroupForm({
     () => groupBrickInstall(brick, withSecretsToCome(brick, variables)),
     [brick, variables]
   )
+  const options = React.useMemo(() => editableBrickOptions(brick), [brick])
   const refused = "problem" in installed
   const published = React.useMemo(
     () =>
@@ -363,7 +358,9 @@ function NewGroupForm({
     pending || !name.trim() || !relayId || !compatible || !connected || refused
 
   return (
-    <CatalogForm
+    <BrickSetup
+      brick={brick}
+      options={options}
       error={error}
       onClose={onClose}
       submit={
@@ -378,19 +375,16 @@ function NewGroupForm({
         onSubmit({ brick: brick.source, name: name.trim(), relayId, variables })
       }}
     >
-      <div className="min-w-0 space-y-3">
-        <p className="type-technical-label text-muted-foreground">
-          App details
-        </p>
-        <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
-          <span>Name</span>
-          <Input
-            maxLength={120}
-            disabled={pending}
-            value={name}
-            onChange={(event) => setName(event.currentTarget.value)}
-          />
-        </label>
+      <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
+        <span>Name</span>
+        <Input
+          maxLength={120}
+          disabled={pending}
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
+        />
+      </label>
+      <div className="min-w-0 space-y-2">
         <BrickRelayField
           brick={brick}
           disabled={pending}
@@ -399,20 +393,21 @@ function NewGroupForm({
           onChange={setRelayId}
         />
       </div>
-      <div className="min-w-0 space-y-3">
-        <p className="type-technical-label text-muted-foreground">
-          Deployment settings
-        </p>
-        <InstallFields
-          relayId={relayId}
-          brick={brick}
-          pending={pending}
-          variables={variables}
-          setVariables={setVariables}
-        />
-        <PublishedPorts ports={published} />
-      </div>
-    </CatalogForm>
+      <StorageFields
+        relayId={relayId}
+        brick={brick}
+        pending={pending}
+        variables={variables}
+        setVariables={setVariables}
+      />
+      <BrickOptions
+        fields={options}
+        variables={variables}
+        disabled={pending}
+        setVariables={setVariables}
+      />
+      <PublishedPorts ports={published} />
+    </BrickSetup>
   )
 }
 
@@ -585,9 +580,15 @@ function NewAppForm({
         (fromRepository && !githubSourceDraftReady(repository))))
   // Something goes out at once when its Brick has all it needs to deploy.
   const deploys = builds === null || fromRepository
+  const options = React.useMemo(
+    () => editableBrickOptions(kiln ? null : brick),
+    [brick, kiln]
+  )
 
   return (
-    <CatalogForm
+    <BrickSetup
+      brick={brick}
+      options={options}
       error={error}
       onClose={onClose}
       submit={
@@ -629,9 +630,6 @@ function NewAppForm({
       }}
     >
       <div className="min-w-0 space-y-3">
-        <p className="type-technical-label text-muted-foreground">
-          App details
-        </p>
         <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
           <span>Name</span>
           <Input
@@ -656,6 +654,8 @@ function NewAppForm({
             setKilnVariables([])
           }}
         />
+      </div>
+      <div className="min-w-0 space-y-3">
         <AliasInput
           value={alias}
           onChange={setAlias}
@@ -673,20 +673,28 @@ function NewAppForm({
           />
         ) : null}
       </div>
-      <div className="min-w-0 space-y-3">
-        <p className="type-technical-label text-muted-foreground">
-          Deployment settings
-        </p>
-        {/* Its Kiln file says its settings, in place of its Brick's answers. */}
-        {brick && !kiln && (
-          <InstallFields
-            relayId={relayId}
-            brick={brick}
-            pending={pending}
-            variables={variables}
-            setVariables={setVariables}
-          />
+      {/* Its Kiln file says its settings, in place of its Brick's answers. */}
+      {brick && !kiln && (
+        <StorageFields
+          relayId={relayId}
+          brick={brick}
+          pending={pending}
+          variables={variables}
+          setVariables={setVariables}
+        />
+      )}
+      <BrickOptions
+        fields={options}
+        variables={variables}
+        disabled={pending}
+        setVariables={setVariables}
+      />
+      <div
+        className={cn(
+          "min-w-0 space-y-3 empty:hidden",
+          options.length !== 1 && "col-span-full"
         )}
+      >
         {builds ? (
           <fieldset disabled={pending}>
             <legend className="mb-1.5 text-xs font-medium text-muted-foreground">
@@ -787,11 +795,11 @@ function NewAppForm({
           }
         />
       </div>
-    </CatalogForm>
+    </BrickSetup>
   )
 }
 
-function InstallFields({
+function StorageFields({
   relayId,
   brick,
   pending,
@@ -806,50 +814,21 @@ function InstallFields({
     React.SetStateAction<Record<string, BrickVariableValue>>
   >
 }) {
-  const fields = asked(brick)
-  if (
-    !fields.length &&
-    (!brick.deploy ||
-      brick.deploy.type === "image" ||
-      brick.deploy.path === undefined)
-  ) {
-    return (
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        {brick.metadata.summary}
-      </p>
-    )
-  }
-  const storage = fields.filter((input) => input.destination)
-
+  const storage = brickInputs(brick).filter(
+    (input) => input.destination && !(input.type === "secret" && input.generate)
+  )
+  if (!storage.length) return null
   return (
-    <>
-      {storage.length > 0 && (
-        <GatewayFields
-          relayId={relayId}
-          inputs={storage}
-          variables={variables}
-          disabled={pending}
-          onChange={(answers) =>
-            setVariables((current) => ({ ...current, ...answers }))
-          }
-        />
-      )}
-      {fields.map((input) =>
-        input.destination ? null : (
-          <BrickVariableField
-            key={input.key}
-            definition={input}
-            disabled={pending}
-            name={input.key}
-            value={variables[input.key]}
-            onChange={(value) =>
-              setVariables((current) =>
-                updateBrickVariable(current, input.key, value)
-              )
-            }
-          />
-        )
-      )}
-    </>
+    <div className="col-span-full min-w-0">
+      <GatewayFields
+        relayId={relayId}
+        inputs={storage}
+        variables={variables}
+        disabled={pending}
+        onChange={(answers) =>
+          setVariables((current) => ({ ...current, ...answers }))
+        }
+      />
+    </div>
   )
 }

@@ -1,6 +1,4 @@
-import type { ComponentType, FormEventHandler, ReactNode } from "react"
-import { CircleAlert } from "lucide-react"
-import { Button } from "@workspace/ui/components/button"
+import type { ComponentType, ReactNode } from "react"
 import {
   Dialog,
   DialogContent,
@@ -26,7 +24,7 @@ export function CatalogDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="h-[min(40rem,calc(100dvh-2rem))] max-h-none gap-0 overflow-hidden p-0 max-md:h-[calc(100dvh-2rem)] sm:max-w-[calc(100%-2rem)] xl:max-w-5xl"
+        className="h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 has-[[data-configuring]]:h-auto sm:max-w-[calc(100%-2rem)] md:max-h-[min(40rem,calc(100dvh-2rem))] xl:max-w-5xl"
         // Without a description, the title says all there is.
         {...(description === undefined && { "aria-describedby": undefined })}
       >
@@ -58,44 +56,6 @@ export function CatalogLayout({
     >
       {children}
     </div>
-  )
-}
-
-/** Only the fields scroll when a recipe needs more space than the dialog. */
-export function CatalogForm({
-  children,
-  error,
-  onClose,
-  submit,
-  onSubmit,
-}: {
-  children: ReactNode
-  error: string | null | undefined
-  onClose: () => void
-  submit: ReactNode
-  onSubmit: FormEventHandler<HTMLFormElement>
-}) {
-  return (
-    <form className="flex min-h-0 flex-1 flex-col" onSubmit={onSubmit}>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:p-5">
-        <div className="grid gap-5 md:grid-cols-2 md:gap-7">{children}</div>
-      </div>
-      {error && (
-        <div
-          role="alert"
-          className="flex max-h-24 shrink-0 items-start gap-2 overflow-y-auto border-t border-destructive/30 bg-destructive/8 px-4 py-2 text-xs break-words text-destructive light:bg-destructive/16"
-        >
-          <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
-          {error}
-        </div>
-      )}
-      <CatalogActions>
-        <Button type="button" variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        {submit}
-      </CatalogActions>
-    </form>
   )
 }
 
