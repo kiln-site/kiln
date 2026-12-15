@@ -1,3 +1,4 @@
+import { tunnelProxyConfig } from "./tunnel-https.js"
 import { createHash, randomBytes } from "node:crypto"
 import {
   access,
@@ -43,6 +44,7 @@ import type {
   TunnelApply,
   TunnelConfig,
   TunnelDns,
+  TunnelDnsResult,
   TunnelState,
   RelayUpdateInstanceStartup,
   ProvisioningWorkPhase,
@@ -166,7 +168,7 @@ const TUNNEL_COMPONENT_LABEL = "kiln.tunnel.component"
 
 function tunnelLabels(
   id: string,
-  component: "dns" | "tailscale"
+  component: "dns" | "tailscale" | "https"
 ): Record<string, string> {
   return {
     [TUNNEL_ID_LABEL]: physicalKey(id),
@@ -221,7 +223,8 @@ function tunnelBasis(config: TunnelConfig | null): string {
   return createHash("sha256")
     .update(
       JSON.stringify(
-        (config?.bindings ?? []).map(({ enabled, memberId }) => [
+        (config?.bindings ?? []).map(({ enabled, memberId, httpsPort }) => [
+          httpsPort,
           memberId,
           enabled,
         ])
@@ -722,7 +725,11 @@ export class LifecycleDriver {
    */
   async tunnelPlan(stackId: string): Promise<{
     basis: string
-    bindings: ReadonlyArray<{ enabled: boolean; memberId: string }>
+    bindings: ReadonlyArray<{
+      enabled: boolean
+      memberId: string
+      httpsPort?: number
+    }>
   }> {
     const config = await this.#readTunnelConfig(stackId)
     return {
@@ -762,6 +769,8 @@ export class LifecycleDriver {
     const instances = await this.#docker.inspectInstances()
     for (const binding of input.bindings) {
       const app = appTailscaleMember(binding.memberId)
+      if (binding.httpsPort && !app)
+        throw new Error("Private HTTPS needs an App service")
       if (app) {
         // Throws for an app that isn't on this Relay. One not deployed yet
         // joins when it deploys.
@@ -876,10 +885,14 @@ export class LifecycleDriver {
     )
   }
 
-  async syncTunnelDns(input: TunnelDns): Promise<Tunnel> {
+  async syncTunnelDns(
+    input: TunnelDns,
+    planned?: string
+  ): Promise<TunnelDnsResult> {
     await this.#assertTunnelRemovalNotPending(input.id, "synchronize DNS for")
     const config = await this.#readTunnelConfig(input.id)
     if (!config) throw new Error("Tailscale stack not found")
+    this.#assertTunnelPlanned(config, planned)
     const duplicate = input.records.find(
       (record, index, records) =>
         records.findIndex((candidate) => candidate.name === record.name) !==
@@ -887,7 +900,19 @@ export class LifecycleDriver {
     )
     if (duplicate) throw new Error(`Duplicate name ${duplicate.name}`)
     await this.#ensureTunnelDns(config, input.records)
-    return this.#tunnel(config)
+    // A failed proxy must not block direct DNS or other services. Report
+    // errors only once every binding had its chance so Hearth retries.
+    const failures: string[] = []
+    for (const binding of config.bindings) {
+      if (!binding.httpsPort) continue
+      await recoverPromise(
+        () => this.#syncPrivateProxy(config.id, binding, input),
+        (cause) => {
+          failures.push(cause instanceof Error ? cause.message : String(cause))
+        }
+      )
+    }
+    return { httpsError: failures.length ? failures.join("; ") : null }
   }
 
   async removeTunnel(
@@ -928,6 +953,10 @@ export class LifecycleDriver {
     await runLifecycle(
       lifecycleOperation(async () => {
         for (const binding of config.bindings) {
+          if (binding.httpsPort) {
+            await this.#removePrivateProxy(id, binding.memberId)
+            continue
+          }
           const container = await this.#tailscaleMemberContainer(
             binding.memberId
           )
@@ -3937,6 +3966,92 @@ export class LifecycleDriver {
     return instanceId !== null && this.#lanes.isFrozen("instance", instanceId)
   }
 
+  #privateProxy(id: string, memberId: string) {
+    const key = createHash("sha256").update(memberId).digest("hex").slice(0, 24)
+    const relative = join(
+      "infrastructure",
+      "tailscale-stacks",
+      physicalKey(id),
+      "https",
+      key
+    )
+    return {
+      name: this.#resources.tunnelContainer(id) + "-web-" + key,
+      relative,
+      directory: join(this.#config.dataDirectory, relative),
+    }
+  }
+
+  async #removePrivateProxy(id: string, memberId: string) {
+    const proxy = this.#privateProxy(id, memberId)
+    await this.#removeOwnedContainer(proxy.name)
+    await rm(proxy.directory, { force: true, recursive: true })
+  }
+
+  async #syncPrivateProxy(
+    id: string,
+    binding: TunnelConfig["bindings"][number],
+    input: TunnelDns
+  ) {
+    const { memberId, address } = binding
+    const app = appTailscaleMember(memberId)
+    if (!app) throw new Error("Private HTTPS needs an App service")
+    const names = input.records
+      .filter((r) => r.address === address)
+      .map((r) => r.name)
+      .sort()
+    const certificate = input.certificates.find((c) => c.memberId === memberId)
+    if (!binding.enabled || this.#frozenMember(memberId) || !names.length) {
+      await this.#removePrivateProxy(id, memberId)
+      return
+    }
+    if (!certificate) throw new Error("Missing private HTTPS certificate")
+    const { name, directory, relative } = this.#privateProxy(id, memberId)
+    const appNetwork = this.#resources.appNetwork(app.appId)
+    const tunnelNetwork = this.#resources.tunnelNetwork(id)
+    const { configuration, fingerprint, expiresAt } = tunnelProxyConfig(
+      binding,
+      this.#resources.appAlias(app.appId, app.service),
+      names,
+      certificate.chain
+    )
+    const labels = await containerLabels(this.#engine, name)
+    if (
+      labels["kiln.https.config"] === fingerprint &&
+      Number(labels["kiln.https.expiry"]) > Date.now() + 31 * 86400000 &&
+      (await this.#containerRunning(name)) &&
+      (await containerUsesNetwork(this.#engine, name, appNetwork)) &&
+      (await containerUsesNetwork(this.#engine, name, tunnelNetwork))
+    )
+      return
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    await runLifecycle(
+      writeFileAtomic(join(directory, "nginx.conf"), configuration, 0o600)
+    )
+    await runLifecycle(
+      writeFileAtomic(join(directory, "chain.pem"), certificate.chain, 0o600)
+    )
+    await runLifecycle(
+      writeFileAtomic(join(directory, "key.pem"), certificate.key, 0o600)
+    )
+    await this.#replaceContainer(name, {
+      image:
+        "nginx:1.31.9-alpine@sha256:fb4658584bd9a916ffb6f6e365f97c25cfdb2923801f551ea08356e695f14ff7",
+      entrypoint: "nginx",
+      command: ["-c", "/private/nginx.conf", "-g", "daemon off;"],
+      binds: [join(await this.#hostDataDirectory(), relative) + ":/private:ro"],
+      network: { name: appNetwork },
+      labels: {
+        ...tunnelLabels(id, "https"),
+        "kiln.https.config": fingerprint,
+        "kiln.https.expiry": String(expiresAt),
+      },
+      restart: "unless-stopped",
+      securityOpt: ["no-new-privileges"],
+    })
+    await attachTailscaleMember(this.#engine, name, tunnelNetwork, address)
+  }
+
   async #reconcileTunnelBindings(
     stackId: string,
     previous: ReadonlyArray<TunnelConfig["bindings"][number]>,
@@ -3957,7 +4072,15 @@ export class LifecycleDriver {
     )
     for (const binding of previousById.values()) {
       const replacement = desiredById.get(binding.memberId)
-      if (replacement?.address === binding.address) continue
+      if (
+        replacement?.address === binding.address &&
+        replacement.httpsPort === binding.httpsPort
+      )
+        continue
+      if (binding.httpsPort) {
+        await this.#removePrivateProxy(stackId, binding.memberId)
+        continue
+      }
       if (this.#frozenMember(binding.memberId)) continue
       const container = await this.#tailscaleMemberContainer(binding.memberId)
       if (!container) continue
@@ -3968,6 +4091,7 @@ export class LifecycleDriver {
       )
     }
     for (const binding of desiredById.values()) {
+      if (binding.httpsPort) continue
       // A member being deleted keeps its network as it was until it's gone.
       if (this.#frozenMember(binding.memberId)) continue
       const container = await this.#tailscaleMemberContainer(binding.memberId)
@@ -4379,11 +4503,13 @@ export class LifecycleDriver {
     return runLifecycle(
       lifecycleOperation(
         async () =>
-          tunnelDnsSchema.parse(
-            JSON.parse(
-              await readFile(this.#tunnelDnsRecordsPath(config.id), "utf8")
-            )
-          ).records
+          tunnelDnsSchema
+            .omit({ certificates: true })
+            .parse(
+              JSON.parse(
+                await readFile(this.#tunnelDnsRecordsPath(config.id), "utf8")
+              )
+            ).records
       ).pipe(
         Effect.catch((cause) =>
           hasErrorCode(cause, "ENOENT")
@@ -4712,7 +4838,7 @@ export class LifecycleDriver {
   ): Promise<Array<{ address: string; memberId: string; network: string }>> {
     return (await this.#tunnelConfigs()).flatMap((config) =>
       activeTunnelBindings(config.bindings)
-        .filter((binding) => matches(binding.memberId))
+        .filter((binding) => !binding.httpsPort && matches(binding.memberId))
         .map((binding) => ({
           address: binding.address,
           memberId: binding.memberId,

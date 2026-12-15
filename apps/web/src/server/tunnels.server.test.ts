@@ -1,5 +1,9 @@
+import { X509Certificate } from "node:crypto"
+import { tunnelRootEffect } from "@/effect/tunnel-https"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { SqlClient } from "effect/sql"
+import { databaseTableName } from "@/lib/database-config"
 import { afterAll, vi } from "vite-plus/test"
 
 import { disposeAppRuntime } from "@/effect/runtime"
@@ -28,6 +32,8 @@ import {
 // what each connects, and undoes a gateway it couldn't make itself. Tailscale
 // keeps a device for each gateway logged in with a key it made.
 const fake = vi.hoisted(() => ({
+  certificates: new Map<string, Array<{ chain: string; memberId: string }>>(),
+  dns: new Map<string, string[]>(),
   away: new Set<string>(),
   reconnecting: new Set<string>(),
   devices: new Set<string>(),
@@ -170,8 +176,18 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         return { id, removed: payload.mode === "commit" }
       }
       case "tunnel.dns": {
+        fake.dns.set(
+          relay.id,
+          (payload.records as Array<{ name: string }>).map(
+            (record) => record.name
+          )
+        )
+        fake.certificates.set(
+          relay.id,
+          payload.certificates as Array<{ chain: string; memberId: string }>
+        )
         if (fake.failDns) throw new Error("CoreDNS could not be reached")
-        return gateways.get(payload.id as string)
+        return { httpsError: null }
       }
       default:
         throw new Error(`Unexpected Relay request ${operation}`)
@@ -259,6 +275,8 @@ const creative = "d".repeat(12)
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  fake.dns.clear()
+  fake.certificates.clear()
   fake.away.clear()
   fake.reconnecting.clear()
   fake.devices.clear()
@@ -328,6 +346,73 @@ const nameRows = selectRows<{
 
 describeMysql("a tunnel's gateways", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps one root and sends private HTTPS credentials only to the App’s Relay",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          const appId = "e".repeat(12)
+          yield* insertRows("app", {
+            app_id: appId,
+            relay_id: relayTwo,
+            name: "Site",
+            config_ciphertext: "unused",
+            created_by: admin.id,
+            created_at: 1,
+            updated_at: 1,
+          })
+          const memberId = "app:" + appId + ":app"
+          const attach = () =>
+            Effect.promise(() =>
+              runOperationPromise(
+                connectTunnelOperation,
+                {
+                  tunnelId,
+                  relayId: relayTwo,
+                  memberId,
+                  connected: true,
+                  label: "site",
+                  httpsPort: 8080,
+                },
+                { user: admin }
+              )
+            )
+          const result = yield* attach()
+          assert.deepEqual(result.tunnels[0]?.dnsPending, {})
+          assert.deepEqual(fake.certificates.get(relayOne), [])
+          const leaf = fake.certificates.get(relayTwo)?.[0]
+          assert.equal(leaf?.memberId, memberId)
+          assert.equal(
+            new X509Certificate(leaf!.chain).checkHost("site.kiln"),
+            "site.kiln"
+          )
+          const root = yield* tunnelRootEffect(tunnelId)
+          assert.isNotNull(root)
+          yield* attach()
+          assert.equal(yield* tunnelRootEffect(tunnelId), root)
+
+          // Simulate a restore without the signing key. A direct member
+          // must still be able to leave, with its name removed everywhere.
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`UPDATE ${sql(databaseTableName("tunnel"))} SET https_issuer_ciphertext='unreadable' WHERE id=${tunnelId}`
+          const direct = yield* nameRows
+          const name = direct.find(
+            (row) => row.member_id === "instance:" + survival
+          )!
+          const address = name.label + "." + name.domain
+          assert.include(fake.dns.get(relayTwo)!, address)
+          assert.isNull(yield* connect(creative))
+          assert.isNull(yield* connect(survival, false))
+          for (const relayId of [relayOne, relayTwo]) {
+            assert.notInclude(fake.dns.get(relayId)!, address)
+            assert.include(fake.dns.get(relayId)!, "site.kiln")
+          }
+          const view = yield* Effect.promise(() => readTunnels(admin))
+          assert.lengthOf(Object.keys(view.tunnels[0]!.dnsPending), 1)
+        })
+    )
+
     it.effect(
       "lets a Relay Creator make a private tunnel and connect its first member while another Relay is away",
       () =>

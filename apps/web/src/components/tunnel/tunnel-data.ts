@@ -196,11 +196,14 @@ export function tunnelSaveInput(
   change: TunnelChange = {}
 ): SaveTunnelInput {
   return {
-    bindings: tunnel.bindings.map(({ enabled, memberId, relayId }) => ({
-      enabled,
-      memberId,
-      relayId,
-    })),
+    bindings: tunnel.bindings.map(
+      ({ enabled, memberId, relayId, httpsPort }) => ({
+        ...(httpsPort && { httpsPort }),
+        enabled,
+        memberId,
+        relayId,
+      })
+    ),
     domains: [...(change.domains ?? tunnel.domains)],
     id: tunnel.id,
     name: change.name ?? tunnel.name,
@@ -392,11 +395,13 @@ export function useTunnelConnection() {
   return useMutation({
     mutationFn: async ({
       connected,
+      httpsPort,
       label,
       member,
       tunnel,
     }: {
       connected: boolean
+      httpsPort?: number
       /** Its name there as it connects, in place of one made from its own. */
       label?: string
       member: TunnelMemberRef
@@ -407,6 +412,7 @@ export function useTunnelConnection() {
           result: await connectToTunnel({
             data: {
               connected,
+              ...(httpsPort && { httpsPort }),
               ...(label ? { label } : {}),
               memberId: member.memberId,
               relayId: member.relayId,
@@ -424,7 +430,8 @@ export function useTunnelConnection() {
       const bound = selectTunnel(now, tunnel.id)?.bindings.some(
         (binding) =>
           binding.memberId === member.memberId &&
-          binding.relayId === member.relayId
+          binding.relayId === member.relayId &&
+          (!connected || binding.httpsPort === httpsPort)
       )
       if (bound === connected) return now
       throw outcome.cause

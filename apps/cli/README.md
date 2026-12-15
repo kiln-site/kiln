@@ -516,6 +516,29 @@ answer in time, and 130 when interrupted. `relays list` shows no count of
 game servers (`kiln list --relay <id>` does), and `activity list` names the
 `TARGET` of any kind.
 
+## Private HTTPS for Apps
+
+For an authenticated Tailscale tunnel, use the first suffix shown by
+`kiln info`. Deploy the App without a public web route or published port.
+Use its internal HTTP port and add `--service web` for a Compose service
+named web. Disconnect an existing all-ports membership in Hearth first.
+
+```sh
+kiln tunnels list
+kiln info <tunnel-id>
+kiln tunnel connect <tunnel-id> <app-id> --https notes.kiln --port 3000
+kiln tunnel trust <tunnel-id>
+kiln tunnel check notes.kiln
+```
+
+Run the last two commands on the client device. Verify the root fingerprint
+with the administrator and follow the printed installation steps once per
+tunnel before checking. For one request without installing a root, use
+`kiln tunnel trust <tunnel-id> --pem > tunnel.crt`, then
+`curl --cacert tunnel.crt https://notes.kiln`. Verify the response body.
+Check existing public routes and ports separately. Connecting a tunnel
+leaves them unchanged.
+
 ## Moving an existing App
 
 ### Prepare the database

@@ -1667,6 +1667,8 @@ export const MAXIMUM_TUNNEL_BINDINGS = 245
 
 export const tunnelBindingInputSchema = z
   .object({
+    // Absent means direct membership. Only an App service may use a proxy.
+    httpsPort: z.number().int().min(1).max(65535).optional(),
     enabled: z.boolean().default(true),
     // A game server, an App's service, or a database (see
     // `tailscaleMemberIdSchema`).
@@ -1722,8 +1724,25 @@ export const tunnelDnsRecordSchema = z
   })
   .strict()
 
+// DNS has been applied. Proxy failures need a retry but must not roll
+// back unrelated membership changes.
+export const tunnelDnsResultSchema = z.strictObject({
+  httpsError: z.string().nullable(),
+})
+export type TunnelDnsResult = z.infer<typeof tunnelDnsResultSchema>
+
 export const tunnelDnsSchema = z
   .object({
+    // Only the receiving gateway's HTTPS members. Never part of a snapshot.
+    certificates: z
+      .array(
+        z.strictObject({
+          memberId: tailscaleMemberIdSchema,
+          chain: z.string().max(128_000),
+          key: z.string().max(4096),
+        })
+      )
+      .max(MAXIMUM_TUNNEL_BINDINGS),
     id: tunnelIdSchema,
     records: z.array(tunnelDnsRecordSchema).max(4_096),
   })

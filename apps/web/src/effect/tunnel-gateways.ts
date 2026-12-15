@@ -461,7 +461,10 @@ export const markTunnelDnsPendingEffect = Effect.fn("tunnelDns.markPending")(
 export const recordTunnelDnsEffect = Effect.fn("tunnelDns.record")(function* (
   tunnelId: string,
   outcome:
-    | { failed: ReadonlyArray<{ error: string; id: string }> }
+    | {
+        failed: ReadonlyArray<{ error: string; id: string }>
+        renewAt?: number | null
+      }
     /** None could be written, as when a Relay's state couldn't be read. */
     | { everyFailed: string }
 ) {
@@ -488,9 +491,9 @@ export const recordTunnelDnsEffect = Effect.fn("tunnelDns.record")(function* (
           yield* transaction.execute(
             `UPDATE ${databaseTable("tunnel_gateway")}
                 SET dns_pending = 0, dns_attempts = 0,
-                    dns_next_attempt_at = NULL, dns_last_error = NULL
+                    dns_next_attempt_at = ?, dns_last_error = NULL
               WHERE id = ?`,
-            [row.id]
+            [("failed" in outcome && outcome.renewAt) || null, row.id]
           )
           continue
         }
@@ -522,7 +525,7 @@ export const nextTunnelDnsAttemptEffect = Effect.fn("tunnelDns.next")(
       "tunnelDns.next",
       `SELECT MIN(dns_next_attempt_at) AS next
          FROM ${databaseTable("tunnel_gateway")}
-        WHERE dns_pending = 1`
+        WHERE dns_next_attempt_at IS NOT NULL`
     )
     return row?.next == null ? null : Number(row.next)
   }
@@ -539,7 +542,7 @@ export const dueTunnelDnsEffect = Effect.fn("tunnelDns.due")(function* (
     "tunnelDns.due",
     `SELECT tunnel_id, MIN(dns_next_attempt_at) AS due
        FROM ${databaseTable("tunnel_gateway")}
-      WHERE dns_pending = 1 AND dns_next_attempt_at <= ?
+      WHERE dns_next_attempt_at <= ?
       GROUP BY tunnel_id`,
     [now]
   )

@@ -305,7 +305,7 @@ export const deletionRelayConnection = {
           name.replace(/\.test$/u, "")
         )
       )
-      return {}
+      return { httpsError: null }
     }
     // Backups are queued and followed by Hearth's own records here.
     if (operation === "backup.task.list") return relayBackupTaskPage([])

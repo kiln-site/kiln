@@ -1,3 +1,5 @@
+import { tunnelIdSchema } from "@workspace/contracts"
+import { requireTunnelVisible } from "@/server/tunnel-access.server"
 import { applyInstallTags } from "@/server/tags.server"
 // The tunnels' server functions; what they run is in `tunnels.server.ts`.
 
@@ -21,6 +23,7 @@ import {
   loadTunnelCredential,
   loadTunnels,
   previewTailscaleIntegrationSchema,
+  readTunnelRoot,
   readTunnels,
   primaryTunnelNameSchema,
   removeTunnelAliasOperation,
@@ -47,6 +50,16 @@ export type {
   TunnelOverview,
   TunnelsResult,
 } from "@/server/tunnels.server"
+
+export const getTunnelRoot = createServerFn({ method: "GET" })
+  .validator(tunnelIdSchema)
+  .handler(async ({ data: id }) => {
+    await requireTunnelVisible(await requireEligibleResourceUser(), {
+      id,
+      kind: "tunnel",
+    })
+    return readTunnelRoot(id)
+  })
 
 export const getTunnels = createServerFn({ method: "GET" }).handler(async () =>
   readTunnels(await requireEligibleResourceUser())

@@ -5,6 +5,7 @@ import type { TunnelApply as GatewayApply } from "@workspace/contracts"
 import { TailscaleOrchestrationError } from "@/effect/errors"
 
 interface TailscaleBindingState {
+  httpsPort?: number
   address: string
   enabled: boolean
   memberId: string
@@ -24,6 +25,7 @@ export interface GatewayPlanState {
 
 export interface DesiredGateway {
   bindings: Array<{
+    httpsPort?: number
     enabled: boolean
     memberId: string
   }>
@@ -256,10 +258,13 @@ const rollbackGatewayPlanEffect = Effect.fn(
       const rollback = previous
         ? promiseOperation("rollback", () =>
             operations.apply(deploymentTarget(previous), {
-              bindings: previous.bindings.map(({ enabled, memberId }) => ({
-                enabled,
-                memberId,
-              })),
+              bindings: previous.bindings.map(
+                ({ enabled, memberId, httpsPort }) => ({
+                  ...(httpsPort && { httpsPort }),
+                  enabled,
+                  memberId,
+                })
+              ),
               domains: previous.domains,
               hostname: previous.hostname,
               id: previous.id,
@@ -328,7 +333,8 @@ function orchestrationFailure(
 
 function deploymentTarget(deployment: GatewayPlanState): DesiredGateway {
   return {
-    bindings: deployment.bindings.map(({ enabled, memberId }) => ({
+    bindings: deployment.bindings.map(({ enabled, memberId, httpsPort }) => ({
+      ...(httpsPort && { httpsPort }),
       enabled,
       memberId,
     })),

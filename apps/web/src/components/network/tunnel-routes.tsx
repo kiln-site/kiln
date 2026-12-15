@@ -17,6 +17,10 @@ import {
 } from "@/components/instance-picker"
 import { PickerCard } from "@/components/instance-picker-field"
 import {
+  Field,
+  Toggle,
+  PortInput,
+  validPort,
   completeDomain,
   DomainField,
   normalizeHostname,
@@ -144,15 +148,21 @@ export function useTunnelRoutes({
   const rows = React.useMemo(
     (): Array<RouteRow> =>
       routes.map(({ member, name, tunnel }) => {
-        const address = wholeName(name)
+        const port = tunnel.bindings.find(
+          (binding) => binding.memberId === member.memberId
+        )?.httpsPort
+        const address = (port ? "https://" : "") + wholeName(name)
         const gateway = gatewayOf(tunnel, member.relayId)
         const { configure, manage } = tunnel.access
         return {
           address,
           busy: false,
           checks: false,
-          destination:
-            several && member.service
+          destination: port
+            ? [several ? member.service : null, "HTTPS → " + port]
+                .filter(Boolean)
+                .join(", ")
+            : several && member.service
               ? `${member.service}, every port`
               : "Every port",
           destinationCopy: null,
@@ -297,6 +307,11 @@ export function TunnelPane({
     members[0]
   const tunnels = editing ? [editing.tunnel] : routes.manageable
   const parsed = parseTunnelName(name, tunnels)
+  const [https, setHttps] = React.useState(false)
+  const [port, setPort] = React.useState("80")
+  const canProxy =
+    !editing && member?.service && !(parsed && bound(parsed.tunnel, member))
+  const privateWeb = canProxy && https
   const fallback = tunnelLabel(instance.name, member?.service ?? null)
   const suggestions = React.useMemo(() => {
     const suffixes: Array<DomainSuffix> = tunnels.flatMap((tunnel) =>
@@ -323,6 +338,10 @@ export function TunnelPane({
           ? "There's no tunnel you can add names to."
           : `Enter a name under a tunnel's domain, such as ${example}.`
       )
+      return
+    }
+    if (privateWeb && !validPort(Number(port))) {
+      setError("Enter the App’s HTTP port from 1 to 65535.")
       return
     }
     const { domain, label, tunnel } = parsed
@@ -354,6 +373,7 @@ export function TunnelPane({
       // follows as an alias.
       await connection.mutateAsync({
         connected: true,
+        ...(privateWeb ? { httpsPort: Number(port) } : {}),
         ...(plain ? { label } : {}),
         member,
         tunnel,
@@ -397,6 +417,36 @@ export function TunnelPane({
             service={member?.service ?? null}
             onService={setService}
           />
+        ) : null}
+        {canProxy ? (
+          <div className="grid gap-2">
+            <Toggle
+              label="Private HTTPS only"
+              checked={https}
+              onCheckedChange={setHttps}
+            />
+            {https ? (
+              <>
+                <Field label="Internal HTTP port">
+                  <PortInput value={port} onChange={setPort} />
+                </Field>
+                <p className="text-sm text-muted-foreground">
+                  Trust the tunnel CA once on each device
+                  {parsed ? (
+                    <>
+                      {" "}
+                      with <code>kiln tunnel trust {parsed.tunnel.id}</code>
+                    </>
+                  ) : null}
+                  .
+                </p>
+              </>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                This connects every port to the tunnel.
+              </p>
+            )}
+          </div>
         ) : null}
       </div>
     </RoutePane>

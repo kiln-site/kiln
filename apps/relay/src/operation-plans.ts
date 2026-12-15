@@ -343,10 +343,12 @@ export function transferInstallLocks(rootId: string): Array<LaneLock> {
  * A Tailscale stack's members as saved now, for planning a change to it.
  * The change checks, once it runs, that they're still what it planned for.
  */
-export type TunnelReader = (
-  stackId: string
-) => Promise<
-  ReadonlyArray<{ readonly enabled: boolean; readonly memberId: string }>
+export type TunnelReader = (stackId: string) => Promise<
+  ReadonlyArray<{
+    readonly enabled: boolean
+    readonly memberId: string
+    readonly httpsPort?: number
+  }>
 >
 
 /** Whether a resource is frozen for its deletion. */
@@ -697,9 +699,20 @@ export function controlRequestLocks(
         )
       )
     }
-    // DNS records change nothing of a stack's members.
-    case "tunnel.dns":
-      return instance((id) => instanceReplaceLocks(id), "id")
+    // Serving names also maintains private proxies on the Apps' networks.
+    case "tunnel.dns": {
+      const reference = stringField(payload, "id")
+      if (reference === null) return null
+      return Promise.resolve(resolveInstance(reference)).then(async (id) => {
+        const saved = ((await readTunnel?.(id)) ?? []).filter(
+          (binding) => binding.httpsPort
+        )
+        return [
+          ...instanceReplaceLocks(id),
+          ...tailscaleMemberLocks(saved, saved, isFrozen),
+        ]
+      })
+    }
     // Applying a stack joins and leaves members, and removing one leaves
     // them all, so each waits for those members' power changes, as theirs
     // wait for it. A stack runs as a game server of its own.

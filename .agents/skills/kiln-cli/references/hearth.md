@@ -39,7 +39,9 @@ published ports and Cloudflare proxying.
    the credentials needed for new gateways.
 3. Creating a tunnel alone starts no gateway. Use **Connected → Connect** for
    game servers or databases. Connect an App **service** from the App's
-   **Network** page. Check generated names and aliases. Kiln creates a gateway
+   **Network** page. For a web App, add a Tunnel route, choose **Private
+   HTTPS only** and set the internal HTTP port. See
+   [client trust](networking.md#private-https-for-apps). Kiln creates a gateway
    on each participating Relay and removes it when its last member leaves.
 4. Check `kiln tunnels list` and `kiln info <tunnel-id>`. Inspect gateway
    logs and state by gateway ID. From an authorized tailnet device, verify
@@ -49,7 +51,7 @@ published ports and Cloudflare proxying.
 
 Use the tunnel's **Info** page to manage domains and its Tailscale login.
 Its **Connected**, **Logs** and **Terminal** pages help inspect members and
-gateways. Use Hearth for creation, login changes and membership.
+gateways. Use Hearth for creation, login changes and disconnection.
 
 ## Where else to look
 

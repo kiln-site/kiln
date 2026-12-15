@@ -1,3 +1,5 @@
+import { loadConfig } from "./config.js"
+import { loadRelayTls } from "./effect/tls.js"
 import { access, mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -288,4 +290,69 @@ describe("Tailscale forwarding repair", () => {
       ]
     )
   })
+})
+
+it("gives only the HTTPS proxy the tunnel address and withdraws it with its names", async () => {
+  const harness = await relayHarness()
+  const appId = "a".repeat(12)
+  const id = "b".repeat(12)
+  const address = "10.165.55.10"
+  const memberId = "app:" + appId + ":app"
+  const binding = { memberId, enabled: true, address, httpsPort: 8080 }
+  const config = stackConfig(id, { bindings: [binding] })
+  await savedStack(harness, config, [])
+  stackContainer(harness, id, true)
+  const network = harness.resources.tunnelNetwork(id)
+  const appNetwork = harness.resources.appNetwork(appId)
+  fakeDocker.addNetwork({ labels: owner, name: network })
+  fakeDocker.addNetwork({ labels: owner, name: appNetwork })
+  const material = await Effect.runPromise(
+    loadRelayTls(
+      loadConfig({
+        KILN_RELAY_DATA_DIR: harness.config.dataDirectory,
+        KILN_RELAY_HOST: "site.test",
+        KILN_RELAY_TLS_MODE: "managed",
+        NODE_ENV: "production",
+      })
+    )
+  )
+  if (!material) throw new Error("No test certificate")
+  const certificates = [
+    { memberId, chain: material.certificatePem, key: material.keyPem },
+  ]
+  const sync = (name: string) =>
+    harness.lifecycle.syncTunnelDns({
+      id,
+      records: [{ address, name }],
+      certificates,
+    })
+  expect((await sync("different.test")).httpsError).toMatch(/certificate/)
+  await sync("site.test")
+  const proxies = () =>
+    [...fakeDocker.containers.values()].filter(
+      (c) =>
+        c.state.running && c.networks.has(appNetwork) && c.networks.has(network)
+    )
+  // An issuer failure leaves the healthy proxy running and still updates
+  // direct members on this gateway.
+  const partial = await harness.lifecycle.syncTunnelDns({
+    id,
+    certificates: [],
+    records: [
+      { address, name: "site.test" },
+      { address: "10.165.55.11", name: "direct.test" },
+    ],
+  })
+  expect(partial.httpsError).toMatch(/certificate/)
+  const hosts = await readFile(
+    join(harness.config.rootDirectory, id, "dns", "hosts"),
+    "utf8"
+  )
+  expect(hosts).toContain("direct.test")
+  expect(proxies()).toHaveLength(1)
+  expect(
+    await harness.lifecycle.tailscaleMemberships((m) => m === memberId)
+  ).toEqual([])
+  await harness.lifecycle.syncTunnelDns({ id, records: [], certificates: [] })
+  expect(proxies()).toHaveLength(0)
 })

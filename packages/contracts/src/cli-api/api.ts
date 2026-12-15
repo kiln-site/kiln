@@ -204,6 +204,23 @@ export class CliInstancesApi extends HttpApiGroup.make("instances").add(
     },
     success: CliInstances,
   }),
+  HttpApiEndpoint.get("tunnelCa", "/instances/:id/tunnel-ca", {
+    params: instance,
+    success: Schema.Struct({ certificate: Schema.String }),
+  }),
+  HttpApiEndpoint.post("tunnelHttps", "/instances/:id/tunnel-https", {
+    params: instance,
+    payload: Schema.Struct({
+      appId: InstanceId,
+      hostname: CliDomainHostname,
+      port: CliDomainRequest.fields.port.schema,
+      service: CliDomainRequest.fields.service,
+    }),
+    success: Schema.Struct({
+      hostname: Schema.String,
+      pending: Schema.Boolean,
+    }),
+  }).middleware(CliChanges),
   HttpApiEndpoint.get("tags", "/tags", {
     success: Schema.Struct({
       tags: Schema.Array(
