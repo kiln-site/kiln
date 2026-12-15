@@ -59,6 +59,8 @@ export type InstanceIconSubject = Exclude<
  * container), so replacing the file replaces the icon.
  */
 export const iconOriginSchema = z.discriminatedUnion("type", [
+  // A group follows a member's icon without copying its image.
+  z.strictObject({ type: z.literal("member"), instanceId: instanceIdSchema }),
   z.strictObject({ type: z.literal("upload") }),
   z.strictObject({ type: z.literal("url"), url: z.string().max(2_048) }),
   z.strictObject({
@@ -106,6 +108,8 @@ export function iconUrl(subject: IconSubject, digest: string): string {
 export interface IconIndex {
   /** Each subject's shown icon, by `iconSubjectKey`, as its digest. */
   readonly digests: Readonly<Record<string, string>>
+  /** A group's chosen member, or its first readable App with an icon. */
+  readonly groupMembers: Readonly<Record<string, InstanceIconSubject>>
   /**
    * Whether every user's picture is listed, as for platform administrators.
    * Otherwise only the reader's own is, and others' load by user ID.
@@ -121,7 +125,7 @@ export function userPictureUrl(userId: string): string {
 
 export interface IconDetails {
   readonly custom: {
-    /** Null for a linked file that's gone, so the icon falls back. */
+    /** Null for a member reference or a missing linked file. */
     readonly digest: string | null
     readonly origin: IconOrigin | null
     readonly updatedAt: number

@@ -227,6 +227,7 @@ export const addInstanceGroupMemberEffect = Effect.fn(
        (instance_id, group_id, instance_kind, relay_id, member, created_at)
      VALUES (?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
+       created_at = IF(group_id = VALUES(group_id), created_at, VALUES(created_at)),
        group_id = VALUES(group_id),
        instance_kind = VALUES(instance_kind),
        relay_id = VALUES(relay_id),

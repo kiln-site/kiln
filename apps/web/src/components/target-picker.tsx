@@ -272,7 +272,13 @@ function targetPickerGroupItem(group: PickerGroup): AnyInstancePickerItem {
       }
     : {
         ...row,
-        card: <GroupPickerCard meta={group.description} name={group.name} />,
+        card: (
+          <GroupPickerCard
+            groupId={group.id}
+            meta={group.description}
+            name={group.name}
+          />
+        ),
         identity: { id: group.id, kind: "group" },
       }
 }

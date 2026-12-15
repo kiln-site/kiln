@@ -1067,7 +1067,11 @@ const InstancePickerRowButton = React.memo(function InstancePickerRowButton({
       {multiple ? <InstancePickerCheckbox state={checked} /> : null}
       {item.card ??
         (identity.kind === "group" ? (
-          <GroupPickerCard meta={item.meta} name={item.name} />
+          <GroupPickerCard
+            groupId={identity.id}
+            meta={item.meta}
+            name={item.name}
+          />
         ) : !plain ? null : (
           <InstanceCard
             className="min-w-0 flex-1 gap-2"

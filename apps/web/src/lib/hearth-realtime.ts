@@ -37,6 +37,9 @@ const appBackupsKey = ["backups", "app"]
 
 const hearthRealtimeQueryScopes = {
   access: [
+    exact(queryKeys.icons.index),
+    prefix(queryKeys.icons.details),
+    prefix(queryKeys.instanceGroups.all),
     exact(queryKeys.relay.reachability),
     exact(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
@@ -58,6 +61,7 @@ const hearthRealtimeQueryScopes = {
   "app-deployments": [prefix(["app-deployments"])],
   "app-directory": [
     exact(queryKeys.apps.directory),
+    exact(queryKeys.icons.index),
     // A deleted App leaves its group.
     prefix(queryKeys.instanceGroups.all),
   ],
@@ -82,6 +86,7 @@ const hearthRealtimeQueryScopes = {
   "database-directory": [
     exact(queryKeys.databases.directory),
     exact(queryKeys.schedules.options),
+    exact(queryKeys.icons.index),
     // A deleted database leaves its group.
     prefix(queryKeys.instanceGroups.all),
   ],
@@ -100,11 +105,16 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
     exact(queryKeys.schedules.options),
+    exact(queryKeys.icons.index),
     // A deleted game server leaves its group.
     prefix(queryKeys.instanceGroups.all),
   ],
   // Which group an instance is in, on the pages of its members.
-  "instance-groups": [prefix(queryKeys.instanceGroups.all)],
+  "instance-groups": [
+    prefix(queryKeys.instanceGroups.all),
+    exact(queryKeys.icons.index),
+    prefix(queryKeys.icons.details),
+  ],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
   "kiln-settings": [prefix(queryKeys.kilnSettings.all)],
   notifications: [exact(queryKeys.notifications)],

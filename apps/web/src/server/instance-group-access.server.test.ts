@@ -2,17 +2,21 @@ import { randomUUID } from "node:crypto"
 
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { afterAll, vi } from "vite-plus/test"
 
+import { listIconIndexEffect, saveIconEffect } from "@/effect/icons"
 import {
   addInstanceGroupMemberEffect,
   createInstanceGroupEffect,
   instanceGroupOfEffect,
+  moveInstanceGroupMembersEffect,
 } from "@/effect/instance-groups"
 import { createAppRecordEffect } from "@/effect/managed-apps"
 import { createManagedDatabaseRecordEffect } from "@/effect/managed-databases"
 import { disposeAppRuntime } from "@/effect/runtime"
 import type { AuthenticatedUser } from "@/lib/auth-session"
+import { iconSubjectKey } from "@/lib/icons"
 import type { AccessPermission } from "@/lib/permissions"
 import { runOperation } from "@/operations/operation"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
@@ -45,6 +49,7 @@ import {
   deleteInstanceGroup,
   getInstanceGroupEffect,
   listInstanceGroupsForEffect,
+  memberAccessEffect,
 } from "./instance-group-access.server"
 
 const relayId = "1".repeat(12)
@@ -154,6 +159,72 @@ const members = Effect.map(instanceGroupOfEffect(app), (found) =>
 
 describeMysql("An instance group, to someone", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "follows only readable icons of current members in join order",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["database.read"])
+          const first = { kind: "app", id: app, relayId } as const
+          const second = { ...first, id: "2".repeat(12) }
+          const subject = { kind: "group", id: group } as const
+          const image = {
+            image: Buffer.from("image"),
+            contentType: "image/png",
+            origin: { type: "upload" as const },
+          }
+          const index = listIconIndexEffect(() => true)
+          const can = yield* memberAccessEffect(person("alice"))
+          const limited = listIconIndexEffect(
+            (item) =>
+              item.kind !== "user" &&
+              can(
+                { kind: item.kind, instanceId: item.id, relayId: item.relayId },
+                "read"
+              )
+          )
+          yield* TestClock.adjust("1 second")
+          yield* addInstanceGroupMemberEffect(group, {
+            instanceId: second.id,
+            kind: second.kind,
+            relayId,
+          })
+          yield* saveIconEffect(second, "custom", image)
+          assert.deepStrictEqual((yield* index).groupMembers[group], second)
+          yield* saveIconEffect(first, "detected", {
+            ...image,
+            origin: { type: "site", url: "https://stats.example.test" },
+          })
+          assert.deepStrictEqual((yield* index).groupMembers[group], first)
+          assert.isUndefined((yield* limited).groupMembers[group])
+
+          yield* saveIconEffect(subject, "custom", {
+            image: null,
+            contentType: null,
+            origin: { type: "member", instanceId: second.id },
+          })
+          assert.deepStrictEqual((yield* index).groupMembers[group], second)
+          assert.isUndefined((yield* limited).groupMembers[group])
+          yield* saveIconEffect(subject, "custom", image)
+          assert.isDefined((yield* limited).digests[iconSubjectKey(subject)])
+          assert.isUndefined((yield* limited).digests[iconSubjectKey(second)])
+          yield* saveIconEffect(subject, "custom", {
+            image: null,
+            contentType: null,
+            origin: { type: "member", instanceId: second.id },
+          })
+          const other = "3".repeat(12)
+          yield* createInstanceGroupEffect({
+            id: other,
+            name: "Other",
+            createdBy: "bob",
+          })
+          yield* moveInstanceGroupMembersEffect(other, [
+            { instanceId: second.id, kind: second.kind, relayId },
+          ])
+          assert.deepStrictEqual((yield* index).groupMembers[group], first)
+        })
+    )
+
     it.effect("shows the members they may read, and no more", () =>
       Effect.gen(function* () {
         yield* seed(["app.read"])

@@ -228,10 +228,12 @@ A Brick or a person makes one:
   address, so `?group=<id>` lists one group's members. Its + adds an instance
   of the kind filtered to. Checking rows floats their actions over the
   table's foot: power, Add to group, and Remove from group.
-- A group's icon is kept as every instance's is (`kiln_icon`, subject kind
-  `group`, with an empty Relay ID, as a person's picture has) and changed
-  with the same icon editor; without one, a group shows the group icon. Its
-  icon is seen by whoever sees a member and goes with the group.
+- By default a group shows the first readable App with an icon, in order of
+  joining, then the group symbol. The icon editor can follow a specific
+  member or set an image. Both choices use `kiln_icon` with subject kind
+  `group` and an empty Relay ID. A member choice stores only a reference.
+  The icon index resolves it only while that instance belongs to the group
+  and the viewer can read it. Otherwise the automatic choice applies.
 - Infrastructure → Groups (`/infra/groups`) lists the groups: each one's
   icon, a count of its members by kind, and who made it (its owner). New
   group makes one from a name and the instances checked for it. A group

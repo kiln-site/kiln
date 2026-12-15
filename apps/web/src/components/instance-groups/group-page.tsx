@@ -241,6 +241,7 @@ function GroupHeader({
         canEdit={group.canRename}
         className="size-16 [&_svg]:size-8"
         groupId={group.id}
+        members={group.members}
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">

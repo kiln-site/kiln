@@ -1,14 +1,33 @@
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 
 import { cn } from "@workspace/ui/lib/utils"
 
 import { EditableIcon } from "@/components/icon-editor-dialog"
 import { SubjectIcon } from "@/components/icon-image"
-import { GroupKindIcon } from "@/components/instance-kind-icon"
+import {
+  GroupKindIcon,
+  instanceKindIcons,
+} from "@/components/instance-kind-icon"
+import type { NamedInstanceGroupMember } from "@/effect/instance-groups"
 import type { IconSubject } from "@/lib/icons"
+import { iconIndexQueryOptions } from "@/lib/query-options"
 
-// A group's icon is an icon like any instance's: someone's own choice, made
-// with the same editor, or else the group icon.
+function GroupFallback({
+  groupId,
+  className,
+}: {
+  groupId: string
+  className?: string
+}) {
+  const { data: kind } = useQuery({
+    ...iconIndexQueryOptions(),
+    select: (index) => index.groupMembers[groupId]?.kind ?? null,
+    notifyOnChangeProps: ["data"],
+  })
+  const Icon = kind ? instanceKindIcons[kind] : GroupKindIcon
+  return <Icon className={className} />
+}
 
 export const groupIconSubject = (groupId: string) =>
   ({ kind: "group", id: groupId }) as const satisfies IconSubject
@@ -24,7 +43,9 @@ export function GroupIcon({
 }) {
   return (
     <SubjectIcon
-      fallback={<GroupKindIcon className={cn("size-4", className)} />}
+      fallback={
+        <GroupFallback groupId={groupId} className={cn("size-4", className)} />
+      }
       subject={groupIconSubject(groupId)}
     />
   )
@@ -35,20 +56,23 @@ export function GroupIconEditor({
   canEdit,
   className,
   groupId,
+  members,
 }: {
   canEdit: boolean
   className?: string
   groupId: string
+  members: ReadonlyArray<NamedInstanceGroupMember>
 }) {
   const editor = React.useMemo(
     () => ({
-      fallback: <GroupKindIcon />,
+      fallback: <GroupFallback groupId={groupId} />,
+      members,
       fit: "contain" as const,
       noun: "group",
       subject: groupIconSubject(groupId),
       title: "Group icon",
     }),
-    [groupId]
+    [groupId, members]
   )
   return (
     <EditableIcon canEdit={canEdit} className={className} editor={editor} />

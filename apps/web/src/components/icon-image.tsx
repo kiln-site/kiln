@@ -19,18 +19,26 @@ import { iconIndexQueryOptions } from "@/lib/query-options"
  * doesn't render it.
  */
 export function useIconUrl(subject: IconSubject | null): string | null {
-  const key = subject ? iconSubjectKey(subject) : null
   const select = React.useCallback(
-    (index: IconIndex) => (key ? (index.digests[key] ?? null) : null),
-    [key]
+    (index: IconIndex) => {
+      if (!subject) return null
+      const digest = index.digests[iconSubjectKey(subject)]
+      if (digest) return iconUrl(subject, digest)
+      if (subject.kind !== "group") return null
+      // Reuse the member's permission-checked URL and cached image.
+      const member = index.groupMembers[subject.id]
+      const inherited = member && index.digests[iconSubjectKey(member)]
+      return inherited ? iconUrl(member, inherited) : null
+    },
+    [subject]
   )
-  const { data: digest } = useQuery({
+  const { data } = useQuery({
     ...iconIndexQueryOptions(),
-    enabled: key !== null,
+    enabled: subject !== null,
     notifyOnChangeProps: ["data"],
     select,
   })
-  return subject && digest ? iconUrl(subject, digest) : null
+  return data ?? null
 }
 
 /**
