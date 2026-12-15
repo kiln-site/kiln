@@ -356,17 +356,30 @@ export const dropEmptyGroup = (
           )`,
       [groupId, groupId, groupId]
     )
-    .pipe(Effect.andThen(forgetIconIfGone(transaction, groupId)))
+    .pipe(Effect.andThen(forgetDetachedGroupIcon(transaction, groupId)))
 
-// A group's icon goes with it.
-const forgetIconIfGone = (transaction: DatabaseTransaction, groupId: string) =>
+// A group's own image goes with it. Following a member ends when it leaves,
+// even if it joins the group again later.
+const forgetDetachedGroupIcon = (
+  transaction: DatabaseTransaction,
+  groupId: string
+) =>
   transaction.execute(
     `DELETE FROM ${databaseTable("icon")}
       WHERE subject_kind = 'group' AND relay_id = '' AND subject_id = ?
-        AND NOT EXISTS (
-          SELECT 1 FROM ${databaseTable("instance_group")} WHERE id = ?
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM ${databaseTable("instance_group")} WHERE id = ?
+          ) OR (
+            JSON_UNQUOTE(JSON_EXTRACT(origin, '$.type')) = 'member'
+            AND NOT EXISTS (
+              SELECT 1 FROM ${databaseTable("instance_group_member")}
+               WHERE group_id = ?
+                 AND instance_id = JSON_UNQUOTE(JSON_EXTRACT(origin, '$.instanceId'))
+            )
+          )
         )`,
-    [groupId, groupId]
+    [groupId, groupId, groupId]
   )
 
 /** Gives a group another name. */
@@ -541,7 +554,7 @@ export const deleteInstanceGroupEffect = Effect.fn("instanceGroups.delete")(
           `DELETE FROM ${databaseTable("instance_group")} WHERE id = ?`,
           [groupId]
         )
-        yield* forgetIconIfGone(transaction, groupId)
+        yield* forgetDetachedGroupIcon(transaction, groupId)
       })
     )
   }

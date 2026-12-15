@@ -35,11 +35,16 @@ const manualWebHostnamesKey = [...queryKeys.domains.settings, "manual"]
 // Every App's backup settings, under `queryKeys.backups.app`.
 const appBackupsKey = ["backups", "app"]
 
+// Membership and read access determine which icon a group can show.
+const groupQueries = [
+  prefix(queryKeys.instanceGroups.all),
+  exact(queryKeys.icons.index),
+  prefix(queryKeys.icons.details),
+]
+
 const hearthRealtimeQueryScopes = {
   access: [
-    exact(queryKeys.icons.index),
-    prefix(queryKeys.icons.details),
-    prefix(queryKeys.instanceGroups.all),
+    ...groupQueries,
     exact(queryKeys.relay.reachability),
     exact(queryKeys.servers.directory),
     prefix(queryKeys.servers.navigation),
@@ -110,11 +115,7 @@ const hearthRealtimeQueryScopes = {
     prefix(queryKeys.instanceGroups.all),
   ],
   // Which group an instance is in, on the pages of its members.
-  "instance-groups": [
-    prefix(queryKeys.instanceGroups.all),
-    exact(queryKeys.icons.index),
-    prefix(queryKeys.icons.details),
-  ],
+  "instance-groups": groupQueries,
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
   "kiln-settings": [prefix(queryKeys.kilnSettings.all)],
   notifications: [exact(queryKeys.notifications)],
@@ -134,6 +135,8 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.schedules.volumeOptions),
   ],
   relays: [
+    // Removing a Relay takes its instances out of their groups.
+    ...groupQueries,
     prefix(["infra-directory"]),
     prefix(["instance-inventory"]),
     exact(queryKeys.access.capabilities),
@@ -172,6 +175,7 @@ function queryScopes(
     // One Relay's access edit: refresh that Relay's records and what the
     // viewer can reach, never the platform user or invitation lists.
     return [
+      ...groupQueries,
       exact(queryKeys.relay.reachability),
       exact(queryKeys.servers.directory),
       prefix(queryKeys.servers.navigation),

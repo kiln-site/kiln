@@ -232,8 +232,8 @@ A Brick or a person makes one:
   joining, then the group symbol. The icon editor can follow a specific
   member or set an image. Both choices use `kiln_icon` with subject kind
   `group` and an empty Relay ID. A member choice stores only a reference.
-  The icon index resolves it only while that instance belongs to the group
-  and the viewer can read it. Otherwise the automatic choice applies.
+  The icon index uses the automatic choice for viewers who can't read that
+  member. Leaving the group clears the choice, even if the member rejoins.
 - Infrastructure → Groups (`/infra/groups`) lists the groups: each one's
   icon, a count of its members by kind, and who made it (its owner). New
   group makes one from a name and the instances checked for it. A group

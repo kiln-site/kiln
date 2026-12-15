@@ -269,11 +269,13 @@ function IconEditorDialog({
       const chosen = candidate
       if (chosen.kind === "member") {
         if (subject.kind !== "group") throw new Error("Choose a group")
-        return changeIcon(queryClient, subject, () =>
-          saveCustomIcon({
-            data: { subject, memberId: chosen.member.instanceId },
+        const { instanceId: id, kind, relayId } = chosen.member
+        return changeIcon(queryClient, subject, async () => {
+          const { digest } = await saveCustomIcon({
+            data: { subject, memberId: id },
           })
-        )
+          return { digest, member: { id, kind, relayId } }
+        })
       }
       await changeIcon(queryClient, subject, async () =>
         chosen.kind === "link"
@@ -679,7 +681,7 @@ function SourcePanel({
   )
 }
 
-function MemberIcon({
+const MemberIcon = React.memo(function MemberIcon({
   member,
   className,
 }: {
@@ -695,7 +697,7 @@ function MemberIcon({
       url={useIconUrl({ id, kind, relayId })}
     />
   )
-}
+})
 
 function MemberSource({
   members,

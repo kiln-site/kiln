@@ -1,3 +1,4 @@
+import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 
 import { cn } from "@workspace/ui/lib/utils"
@@ -30,7 +31,7 @@ export const groupIconSubject = (groupId: string) =>
   ({ kind: "group", id: groupId }) as const satisfies IconSubject
 
 /** A group's icon, filling its box, or the group icon without one. */
-export function GroupIcon({
+export const GroupIcon = React.memo(function GroupIcon({
   className,
   groupId,
 }: {
@@ -46,4 +47,4 @@ export function GroupIcon({
       subject={groupIconSubject(groupId)}
     />
   )
-}
+})

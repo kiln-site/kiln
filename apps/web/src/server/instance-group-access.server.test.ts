@@ -218,9 +218,11 @@ describeMysql("An instance group, to someone", () => {
             name: "Other",
             createdBy: "bob",
           })
-          yield* moveInstanceGroupMembersEffect(other, [
-            { instanceId: second.id, kind: second.kind, relayId },
-          ])
+          const moving = [{ instanceId: second.id, kind: second.kind, relayId }]
+          yield* moveInstanceGroupMembersEffect(other, moving)
+          assert.deepStrictEqual((yield* index).groupMembers[group], first)
+          // Coming back must not revive the old override.
+          yield* moveInstanceGroupMembersEffect(group, moving)
           assert.deepStrictEqual((yield* index).groupMembers[group], first)
         })
     )

@@ -3,30 +3,52 @@ import { Effect } from "effect"
 
 import { promiseEffect } from "@/effect/promise"
 import { runBrowserEffect } from "@/lib/browser-telemetry"
-import { iconSubjectKey, type IconIndex, type IconSubject } from "@/lib/icons"
+import {
+  iconSubjectKey,
+  type IconIndex,
+  type IconSubject,
+  type InstanceIconSubject,
+} from "@/lib/icons"
 import { iconIndexQueryOptions, queryKeys } from "@/lib/query-options"
 
-// Changing an icon answers the digest it shows next, so the page shows the
-// change at once instead of asking for the index again. Realtime tells
-// everyone else.
+// Apply the saved image or member choice in one cache update, before the
+// full index refresh. Realtime tells everyone else.
+type IconChange = () => Promise<{
+  readonly digest: string | null
+  readonly member?: InstanceIconSubject
+}>
 
 const changeIconEffect = Effect.fn("Icons.change")(function* (
   queryClient: QueryClient,
   subject: IconSubject,
-  change: () => Promise<{ readonly digest: string | null }>
+  change: IconChange
 ) {
   yield* Effect.annotateCurrentSpan("kiln.icon.kind", subject.kind)
-  const { digest } = yield* promiseEffect(change)
+  const { digest, member } = yield* promiseEffect(change)
   const { queryKey } = iconIndexQueryOptions()
   // A refetch that started before the change would put the old icon back.
   yield* promiseEffect(() => queryClient.cancelQueries({ queryKey }))
   const key = iconSubjectKey(subject)
   queryClient.setQueryData(queryKey, (index: IconIndex | undefined) => {
-    if (!index || (index.digests[key] ?? null) === digest) return index
+    if (!index) return index
+    if (member && subject.kind === "group") {
+      const { [key]: _previous, ...digests } = index.digests
+      return {
+        ...index,
+        digests,
+        groupMembers: { ...index.groupMembers, [subject.id]: member },
+      }
+    }
+    if ((index.digests[key] ?? null) === digest) return index
+    if (digest)
+      return { ...index, digests: { ...index.digests, [key]: digest } }
     const { [key]: _previous, ...digests } = index.digests
-    return { ...index, digests: digest ? { ...digests, [key]: digest } : digests }
+    return { ...index, digests }
   })
-  yield* Effect.annotateCurrentSpan("kiln.icon.shown", digest !== null)
+  yield* Effect.annotateCurrentSpan(
+    "kiln.icon.shown",
+    digest !== null || !!member
+  )
   // Then the whole index again, for any other change the cancel set aside.
   void queryClient.invalidateQueries({ queryKey })
   void queryClient.invalidateQueries({
@@ -38,7 +60,7 @@ const changeIconEffect = Effect.fn("Icons.change")(function* (
 export function changeIcon(
   queryClient: QueryClient,
   subject: IconSubject,
-  change: () => Promise<{ readonly digest: string | null }>
+  change: IconChange
 ): Promise<void> {
   return runBrowserEffect(changeIconEffect(queryClient, subject, change))
 }
