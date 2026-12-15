@@ -93,7 +93,7 @@ interface InstancePickerContentProps<Item extends AnyPickerItem> {
   /** Form choices shouldn't inherit filters from navigation or change them. */
   filters?: "shared" | "local" | "none"
   /** Stays below the list, whatever it's searched for or filtered by. */
-  footer?: React.ReactNode | ((search: string) => React.ReactNode)
+  footer?: React.ReactNode
   /** Off when another field above the picker should take focus first. */
   focusSearch?: boolean
   /** Stays above the list, whatever it's searched for or filtered by. */
@@ -124,6 +124,8 @@ interface InstancePickerContentProps<Item extends AnyPickerItem> {
    * after the matches so Enter reaches it once none are left.
    */
   searchItem?: (search: string) => Item | null
+  /** Shown before any typing. Choosing it focuses search without committing a value. */
+  searchPrompt?: Item
   /** In place of "Search <ariaLabel>". */
   searchPlaceholder?: string
   selectedGroups?: ReadonlySet<InstancePickerGroup>
@@ -185,11 +187,12 @@ function InstancePickerContentView<
   multiple = false,
   onNavigate,
   onSearchPaste,
-  onSelect,
+  onSelect: selectItem,
   onSelectGroup,
   onSelectMany,
   pendingKey,
   searchItem,
+  searchPrompt,
   searchPlaceholder,
   selectedGroups = emptyGroups,
   selectedKeys,
@@ -197,6 +200,16 @@ function InstancePickerContentView<
 }: InstancePickerContentProps<Item>) {
   const listId = React.useId()
   const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const onSelect = React.useCallback(
+    (item: Item) => {
+      if (item === searchPrompt) {
+        searchInputRef.current?.focus()
+        return
+      }
+      selectItem(item)
+    },
+    [searchPrompt, selectItem]
+  )
   const [search, setSearch] = React.useState("")
   const [activeIndex, setActiveIndex] = React.useState(-1)
   const sharedFilters = useInstancePickerFilterIds()
@@ -245,13 +258,16 @@ function InstancePickerContentView<
     !items.some((item) => item.favorite === true)
   const typedSearch = search.trim()
   const visibleItems = React.useMemo(() => {
-    if (!query) return filterInstancePickerItems(items, activeFilters)
+    if (!query) {
+      const filtered = filterInstancePickerItems(items, activeFilters)
+      return searchPrompt ? [searchPrompt, ...filtered] : filtered
+    }
     const matches = items.filter((item) =>
       matchesInstancePickerSearch(item, query)
     )
     const typed = searchItem?.(typedSearch)
     return typed ? [...matches, typed] : matches
-  }, [activeFilters, items, query, searchItem, typedSearch])
+  }, [activeFilters, items, query, searchItem, searchPrompt, typedSearch])
   const selectableIndexes = React.useMemo(
     () => visibleItems.flatMap((item, index) => (item.disabled ? [] : [index])),
     [visibleItems]
@@ -565,7 +581,7 @@ function InstancePickerContentView<
           onNavigate={onNavigate}
         />
       ) : null}
-      {typeof footer === "function" ? footer(typedSearch) : footer}
+      {footer}
       {searchAtBottom ? filterBar : null}
       {searchAtBottom ? searchBar : null}
     </>

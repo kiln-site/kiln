@@ -7,7 +7,7 @@ import {
   useQueryClient,
   queryOptions,
 } from "@tanstack/react-query"
-import { Plus, Tag } from "lucide-react"
+import { Tag } from "lucide-react"
 import {
   Tooltip,
   TooltipContent,
@@ -15,7 +15,6 @@ import {
 } from "@workspace/ui/components/tooltip"
 import {
   InstancePickerContent,
-  InstancePickerFooterAction,
   type InstancePickerItem,
 } from "@/components/instance-picker"
 import {
@@ -224,81 +223,13 @@ function TagSettings({
     </div>
   )
 }
-function NewTag({
-  initialName,
-  tags,
-  pending,
-  cancel,
-  create,
-}: {
-  initialName: string
-  tags: Entry[]
-  pending: boolean
-  cancel: () => void
-  create: (name: string) => void
-}) {
-  const [value, setValue] = React.useState(initialName)
-  const name = value.trim()
-  const valid = tagName.safeParse(name)
-  const duplicate = tags.some(
-    (t) => t.name.toLowerCase() === name.toLowerCase()
-  )
-  const error = duplicate
-    ? "That tag already exists."
-    : name && !valid.success
-      ? valid.error.issues[0]?.message
-      : null
-  const disabled = pending || !valid.success || duplicate
-  return (
-    <div className="flex min-h-0 grow flex-col gap-3 overflow-auto p-4">
-      <label className="grid gap-2 text-sm font-medium">
-        New tag
-        <Input
-          autoFocus
-          placeholder="Tag name"
-          maxLength={48}
-          autoCapitalize="none"
-          value={value}
-          disabled={pending}
-          aria-invalid={!!error}
-          onChange={(event) => setValue(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.nativeEvent.isComposing) return
-            event.preventDefault()
-            event.stopPropagation()
-            if (!disabled) create(name)
-          }}
-        />
-      </label>
-      {error ? (
-        <p role="alert" className="type-support text-destructive">
-          {error}
-        </p>
-      ) : null}
-      <div className="mt-auto flex justify-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={pending}
-          onClick={cancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={disabled}
-          onClick={() => create(name)}
-        >
-          Create tag
-        </Button>
-      </div>
-    </div>
-  )
-}
-
 type TagItem = InstancePickerItem<{ kind: "tag"; id: string }>
+const newTagPrompt: TagItem = pickerCreateItem({
+  identity: { kind: "tag", id: "new" },
+  name: "a tag",
+  meta: "New tag",
+})
+
 function Choices({
   tags,
   checked,
@@ -315,30 +246,7 @@ function Choices({
   matching?: boolean
 }) {
   const [edit, setEdit] = React.useState<Entry>()
-  const [newName, setNewName] = React.useState<string>()
   const create = useTagChange()
-  function createTag(name: string) {
-    if (create.isPending) return
-    create.mutate(
-      { action: "create", name },
-      {
-        onSuccess: ({ id }) => {
-          setNewName(undefined)
-          toggle?.(id)
-        },
-      }
-    )
-  }
-  if (newName !== undefined)
-    return (
-      <NewTag
-        initialName={newName}
-        tags={tags}
-        pending={create.isPending}
-        cancel={() => setNewName(undefined)}
-        create={createTag}
-      />
-    )
   if (edit && mode)
     return (
       <TagSettings tag={edit} mode={mode} back={() => setEdit(undefined)} />
@@ -390,7 +298,7 @@ function Choices({
         multiple={!mode}
         ariaLabel="Tags"
         searchPlaceholder="Find or create a tag"
-        emptyMessage="No tags yet"
+        searchPrompt={newTagPrompt}
         {...(create.isPending ? { pendingKey: "new" } : {})}
         searchItem={(name) =>
           !tagName.safeParse(name).success ||
@@ -404,24 +312,14 @@ function Choices({
         }
         onSelect={(item) => {
           if (item.key === "new") {
-            createTag(item.name)
+            create.mutate(
+              { action: "create", name: item.name },
+              { onSuccess: ({ id }) => toggle?.(id) }
+            )
           } else if (mode) setEdit(tags.find((t) => t.id === item.key))
           else toggle?.(item.key)
         }}
-        footer={(search) => (
-          <>
-            <div className="mt-auto shrink-0">
-              <InstancePickerFooterAction
-                icon={Plus}
-                label="New tag"
-                onClick={() => {
-                  if (!create.isPending) setNewName(search)
-                }}
-              />
-            </div>
-            {footer}
-          </>
-        )}
+        footer={<div className="mt-auto shrink-0">{footer}</div>}
       />
     </div>
   )

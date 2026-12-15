@@ -538,6 +538,14 @@ const tagScene: Scene<{ step: number }> = {
         {step === 1 || step === 2 ? (
           <div className="ml-auto w-80 rounded-xl border bg-popover p-3 shadow-lg">
             <Input readOnly placeholder="Find or create a tag" />
+            <div className="flex items-center gap-3 rounded-md border-b p-3">
+              <span className="size-5 rounded border" />
+              <Plus className="size-4 text-primary-ink" />
+              <div>
+                Create a tag
+                <p className="text-xs text-muted-foreground">New tag</p>
+              </div>
+            </div>
             <div
               data-target="tag"
               className="flex items-center gap-3 rounded-md p-3"
@@ -552,9 +560,6 @@ const tagScene: Scene<{ step: number }> = {
                 <p className="text-xs text-muted-foreground">0 instances</p>
               </div>
             </div>
-            <Button variant="ghost" size="sm" className="w-full justify-start">
-              <Plus /> New tag
-            </Button>
             {step === 2 ? (
               <div className="grid gap-3 border-t pt-3">
                 <p className="text-sm">Will join Nightly</p>

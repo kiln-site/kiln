@@ -19,7 +19,7 @@ Tag schedules support live backups on the Relay, start, stop, restart and wait s
 
 ## Find and edit tags
 
-Tap the tag icon in a row or beside the page title. Pick an existing tag or choose **New tag**. You can also type a new name directly in search and choose **Create**. A dot on the icon shows that tags are attached.
+Tap the tag icon in a row or beside the page title. Pick an existing tag or tap **Create a tag** to start typing. Choose **Create** followed by the new name. A dot on the icon shows that tags are attached.
 
 Search **Instances** by tag name or choose a tag in the filter. Select multiple rows and use **Tags** to change them together. You can also add tags while creating an instance. A copied instance starts with its own selection.
 
