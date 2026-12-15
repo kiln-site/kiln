@@ -14,6 +14,12 @@ import {
   markTunnelDnsPendingEffect,
   recordTunnelDnsEffect,
 } from "@/effect/tunnel-gateways"
+import { tunnelIssuerEffect } from "@/effect/tunnel-https"
+import { listAppRecordsEffect } from "@/effect/managed-apps"
+import {
+  issueTunnelCertificate,
+  renewAfter,
+} from "@/lib/tunnel-certificates.server"
 import { tunnelRelaysEffect } from "@/effect/tunnels"
 import { runAppEffect } from "@/effect/runtime"
 import { listTunnelNamesEffect, tunnelNameOf } from "@/effect/tunnel-names"
@@ -122,10 +128,53 @@ export async function writeTunnelDns(
         : []
     )
   )
+  // The active gateway gets just its own site's key. Never sign a name
+  // supplied by a Relay, or send a key to a Relay that doesn't own the App.
+  const https = nodes.some(({ stack }) =>
+    stack.bindings.some((b) => b.httpsPort && b.enabled && !b.frozen)
+  )
+  const now = Date.now()
+  const signing = https
+    ? await runAppEffect(
+        "tunnelDns.issuer",
+        Effect.all({
+          issuer: tunnelIssuerEffect(network.id),
+          apps: listAppRecordsEffect(),
+        })
+      )
+    : null
   const written = await Promise.allSettled(
-    nodes.map(({ relay, stack }) =>
-      relayRpc(relay, "tunnel.dns", { id: stack.id, records }, 60_000, subject)
-    )
+    nodes.map(async ({ relay, stack }) => {
+      const certificates = []
+      for (const binding of stack.bindings) {
+        if (!binding.httpsPort || !binding.enabled || binding.frozen) continue
+        const memberId = binding.memberId
+        const hostnames = namesOf(memberId).map(tunnelNameOf)
+        // A newly connected member gets its names after the gateway plan commits.
+        if (!hostnames.length) continue
+        const app = appTailscaleMember(memberId)
+        if (
+          !signing ||
+          !app ||
+          !signing.apps.some(
+            (a) => a.relayId === relay.id && a.appId === app.appId
+          )
+        ) {
+          throw new Error("Cannot verify the private HTTPS target")
+        }
+        certificates.push({
+          memberId,
+          ...(await issueTunnelCertificate(signing.issuer, hostnames, now)),
+        })
+      }
+      return relayRpc(
+        relay,
+        "tunnel.dns",
+        { id: stack.id, records, certificates },
+        certificates.length ? 240_000 : 60_000,
+        subject
+      )
+    })
   )
   const failed = written.flatMap((result, index) =>
     result.status === "rejected"
@@ -140,10 +189,13 @@ export async function writeTunnelDns(
   )
   await runAppEffect(
     "tunnelDns.record",
-    recordTunnelDnsEffect(network.id, { failed })
+    recordTunnelDnsEffect(network.id, {
+      failed,
+      renewAt: https ? now + renewAfter : null,
+    })
   )
+  if (https || failed.length > 0) wakePollingWorker("Domains.dns")
   if (failed.length > 0) {
-    wakePollingWorker("Domains.dns")
     throw new RecordedTunnelDnsError(
       failed.map(({ error, relayName }) => `${relayName}: ${error}`).join("; ")
     )

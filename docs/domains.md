@@ -411,7 +411,7 @@ both a name under a domain. What differs is the domain's provider:
 | -------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------ |
 | A DNS service (Cloudflare today) | Kiln, through the service's API                                           | the Relay (web routes, through its proxy) or a game server's public port | across every Relay |
 | Managed elsewhere                | the domain's owner, by hand                                               | the Relay or a public port, like a DNS service's                         | across every Relay |
-| A tunnel                         | Kiln, in its gateways' CoreDNS, with split DNS sending the domain to them | the member's own address on its gateway, every port, no proxy            | within the tunnel  |
+| A tunnel                         | Kiln, in its gateways' CoreDNS, with split DNS sending the domain to them | every port directly, or [private HTTPS](private-https.md) for Apps       | within the tunnel  |
 
 - One `domain` table replaces `domain_zone` and `tunnel_domain`. A row has
   the domain, its provider, the connection (with its zone) or tunnel behind
@@ -499,7 +499,7 @@ change.
    stopgap goes. Done.
 6. One Domains list: an instance's Network page lists its public and tunnel
    names together, marked by where they live. Done: a tunnel name is a row
-   of the Routes table, reached on every port, and a game server's or an
+   of the Routes table, reached directly or over private HTTPS, and a game server's or an
    App's can be its primary there. Add route's Tunnel form connects and
    names them.
 
@@ -515,5 +515,5 @@ SELECT t.domain FROM kiln_tunnel_domain t JOIN kiln_domain_zone d USING (domain)
 Renaming the tunnel's TLD or removing the vanity domain, then starting Hearth
 again, finishes it; the migration picks up where it stopped.
 
-Not in this: HTTPS for tunnel names, Hearth owning web routes, DNS
+Still to come are Hearth owning web routes, DNS
 following a Relay's proxy mode, and tunnel domains shared per tailnet.

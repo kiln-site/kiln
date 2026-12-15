@@ -48,6 +48,7 @@ import {
   type TailscaleOAuthCredential,
 } from "@/effect/tunnels"
 import { reserveInstanceId } from "@/lib/instance-ids.server"
+import { tunnelRootEffect, tunnelIssuerEffect } from "@/effect/tunnel-https"
 import { tunnelDomainConflictEffect } from "@/effect/domains"
 import { recoverPromise } from "@/effect/promise"
 import {
@@ -104,6 +105,7 @@ import {
 import type { RelaySnapshot, Tunnel as Gateway } from "@workspace/contracts"
 
 const stackBindingInputSchema = z.strictObject({
+  httpsPort: z.number().int().min(1).max(65535).optional(),
   enabled: z.boolean().default(true),
   // Renames its generated name. One connecting without it is named from
   // what it's called (`generateTunnelNamesEffect`); one connected keeps its.
@@ -207,6 +209,7 @@ export interface TunnelOverview {
   }
   /** Everything it connects, each through the gateway on its Relay. */
   bindings: Array<{
+    httpsPort?: number
     address: string
     enabled: boolean
     /** Its generated name's label, under the tunnel's first TLD. */
@@ -438,6 +441,8 @@ export const saveTunnelOperation = operation<
 })
 
 export const tunnelConnectionSchema = z.strictObject({
+  httpsPort: stackBindingInputSchema.shape.httpsPort,
+  domain: relayTailscaleDomainSchema.optional(),
   // Connecting, or disconnecting.
   connected: z.boolean(),
   // Renames its generated name as it connects; left out, one connecting is
@@ -499,7 +504,12 @@ function connectionChange(
   input: z.infer<typeof tunnelConnectionSchema>
 ): z.infer<typeof saveTunnelSchema> {
   const bindings = gateways.flatMap(({ relayId, bindings }) =>
-    bindings.map(({ enabled, memberId }) => ({ enabled, memberId, relayId }))
+    bindings.map(({ enabled, memberId, httpsPort }) => ({
+      enabled,
+      memberId,
+      relayId,
+      httpsPort,
+    }))
   )
   // The permission was checked on the requested Relay, never on another
   // Relay where the member might actually be connected.
@@ -511,6 +521,8 @@ function connectionChange(
   ) {
     throw new Error("This member is connected on another Relay")
   }
+  if (input.domain && input.domain !== tunnel.domains[0])
+    throw new Error("Choose a name under ." + tunnel.domains[0])
   const others = bindings.filter(({ memberId }) => memberId !== input.memberId)
   return {
     bindings: input.connected
@@ -518,6 +530,7 @@ function connectionChange(
           ...others,
           {
             enabled: true,
+            httpsPort: input.httpsPort,
             memberId: input.memberId,
             relayId: input.relayId,
             ...(input.label === undefined ? {} : { label: input.label }),
@@ -673,7 +686,31 @@ async function saveTunnelHandler(
     "connection" in change
       ? connectionChange(definition, currentForStack, change.connection)
       : change
+  if (
+    data.domains.some((domain) => !definition.domains.includes(domain)) &&
+    (await runAppEffect("tunnel.root", tunnelRootEffect(id)))
+  ) {
+    const issuer = await runAppEffect("tunnel.issuer", tunnelIssuerEffect(id))
+    if (data.domains.some((domain) => !issuer.domains.includes(domain)))
+      throw new Error(
+        "This tunnel’s HTTPS authority is limited to its original domains. Create a separate tunnel for a new suffix."
+      )
+  }
   const firstDomain = data.domains[0]!
+  const existingById = new Map(
+    currentForStack.flatMap((g) =>
+      g.bindings.map((b) => [b.memberId, b] as const)
+    )
+  )
+  for (const binding of data.bindings) {
+    if (binding.httpsPort && !appTailscaleMember(binding.memberId))
+      throw new Error("Private HTTPS needs an App service")
+    const existing = existingById.get(binding.memberId)
+    if (existing && existing.httpsPort !== binding.httpsPort)
+      throw new Error(
+        "Disconnect this service before changing its tunnel ports."
+      )
+  }
   const duplicateMember = data.bindings.find(
     (binding, index, bindings) =>
       bindings.findIndex(
@@ -849,7 +886,8 @@ async function saveTunnelHandler(
           )
         }
         return {
-          bindings: bindings.map(({ enabled, memberId }) => ({
+          bindings: bindings.map(({ enabled, memberId, httpsPort }) => ({
+            ...(httpsPort && { httpsPort }),
             enabled,
             memberId,
           })),
@@ -1111,11 +1149,14 @@ export async function pruneEmptyGateways(tunnelId: string, subject: string) {
   )
   if (!empty) return
   await saveTunnelHandler(subject, {
-    bindings: tunnel.bindings.map(({ enabled, memberId, relayId }) => ({
-      enabled,
-      memberId,
-      relayId,
-    })),
+    bindings: tunnel.bindings.map(
+      ({ enabled, memberId, relayId, httpsPort }) => ({
+        ...(httpsPort && { httpsPort }),
+        enabled,
+        memberId,
+        relayId,
+      })
+    ),
     domains: tunnel.domains,
     id: tunnel.id,
     name: tunnel.name,

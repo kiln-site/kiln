@@ -1,3 +1,5 @@
+import { X509Certificate } from "node:crypto"
+import { tunnelRootEffect } from "@/effect/tunnel-https"
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 import { afterAll, vi } from "vite-plus/test"
@@ -28,6 +30,7 @@ import {
 // what each connects, and undoes a gateway it couldn't make itself. Tailscale
 // keeps a device for each gateway logged in with a key it made.
 const fake = vi.hoisted(() => ({
+  certificates: new Map<string, Array<{ chain: string; memberId: string }>>(),
   away: new Set<string>(),
   reconnecting: new Set<string>(),
   devices: new Set<string>(),
@@ -170,6 +173,10 @@ vi.mock("@/lib/relay-connection", async (importOriginal) => ({
         return { id, removed: payload.mode === "commit" }
       }
       case "tunnel.dns": {
+        fake.certificates.set(
+          relay.id,
+          payload.certificates as Array<{ chain: string; memberId: string }>
+        )
         if (fake.failDns) throw new Error("CoreDNS could not be reached")
         return gateways.get(payload.id as string)
       }
@@ -259,6 +266,7 @@ const creative = "d".repeat(12)
 
 const seed = Effect.gen(function* () {
   yield* resetDatabase
+  fake.certificates.clear()
   fake.away.clear()
   fake.reconnecting.clear()
   fake.devices.clear()
@@ -328,6 +336,54 @@ const nameRows = selectRows<{
 
 describeMysql("a tunnel's gateways", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "keeps one root and sends private HTTPS credentials only to the App’s Relay",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          assert.isNull(yield* connect(survival))
+          const appId = "e".repeat(12)
+          yield* insertRows("app", {
+            app_id: appId,
+            relay_id: relayTwo,
+            name: "Site",
+            config_ciphertext: "unused",
+            created_by: admin.id,
+            created_at: 1,
+            updated_at: 1,
+          })
+          const memberId = "app:" + appId + ":app"
+          const attach = () =>
+            Effect.promise(() =>
+              runOperationPromise(
+                connectTunnelOperation,
+                {
+                  tunnelId,
+                  relayId: relayTwo,
+                  memberId,
+                  connected: true,
+                  label: "site",
+                  httpsPort: 8080,
+                },
+                { user: admin }
+              )
+            )
+          const result = yield* attach()
+          assert.deepEqual(result.tunnels[0]?.dnsPending, {})
+          assert.deepEqual(fake.certificates.get(relayOne), [])
+          const leaf = fake.certificates.get(relayTwo)?.[0]
+          assert.equal(leaf?.memberId, memberId)
+          assert.equal(
+            new X509Certificate(leaf!.chain).checkHost("site.kiln"),
+            "site.kiln"
+          )
+          const root = yield* tunnelRootEffect(tunnelId)
+          assert.isNotNull(root)
+          yield* attach()
+          assert.equal(yield* tunnelRootEffect(tunnelId), root)
+        })
+    )
+
     it.effect(
       "lets a Relay Creator make a private tunnel and connect its first member while another Relay is away",
       () =>

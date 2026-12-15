@@ -8,6 +8,29 @@ DNS, proxy state, certificate and errors. An `unrouted` generated name
 is not a working web address. Verify the target service and listening port.
 `kiln ports list <id>` shows published ports for game servers and Apps.
 
+## Private HTTPS for Apps
+
+For an authenticated Tailscale tunnel, use the first suffix shown by
+`kiln info`. Deploy the App without a public web route or published port.
+Use its internal HTTP port and add `--service web` for a Compose service
+named web. Disconnect an existing all-ports membership in Hearth first.
+
+```sh
+kiln tunnels list
+kiln info <tunnel-id>
+kiln tunnel connect <tunnel-id> <app-id> --https notes.kiln --port 3000
+kiln tunnel trust <tunnel-id>
+kiln tunnel check notes.kiln
+```
+
+Run the last two commands on the client device. Verify the root fingerprint
+with the administrator and follow the printed installation steps once per
+tunnel before checking. For one request without installing a root, use
+`kiln tunnel trust <tunnel-id> --pem > tunnel.crt`, then
+`curl --cacert tunnel.crt https://notes.kiln`. Verify the response body.
+Check existing public routes and ports separately. Connecting a tunnel
+leaves them unchanged.
+
 ## HTTP and DNS
 
 ```sh
@@ -38,10 +61,10 @@ kiln domains primary <app-id> shop.example.com
 - Game servers use `kiln domains add <server-id>` for a generated join
   address or supply a permitted vanity name. Adding `--port` routes HTTP,
   for example a game map. Use `kiln ports add <server-id> --name Voice
-  --internal 24454 --protocol udp` for a game port. The Relay can pick
+--internal 24454 --protocol udp` for a game port. The Relay can pick
   the public port. A running server can restart. Remove only custom ports.
 - Apps publish raw TCP or UDP with `kiln ports add <app-id> --internal 80
-  --public 8080`. Publish protocols separately. Apply at deployment.
+--public 8080`. Publish protocols separately. Apply at deployment.
   Use the Compose or Kiln file for ports it owns.
 - Target `kiln ports update` or `kiln ports remove` by instance ID then
   port ID from the list, e.g. `8080-tcp` for an App.
@@ -50,4 +73,4 @@ kiln domains primary <app-id> shop.example.com
   [private database connection](databases.md) where possible.
 - For private tunnels, use `kiln tunnels list` and `kiln info <tunnel-id>`.
   A tunnel can have gateways on multiple Relays. Inspect each gateway
-  separately for health and logs. Manage membership in Hearth.
+  separately for health and logs.

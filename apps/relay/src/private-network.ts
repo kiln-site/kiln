@@ -95,6 +95,7 @@ export function assignTailscaleBindingAddresses(
     memberId: string
   }>,
   desired: ReadonlyArray<{
+    httpsPort?: number
     enabled?: boolean
     memberId: string
   }>
@@ -102,6 +103,7 @@ export function assignTailscaleBindingAddresses(
   address: string
   enabled: boolean
   memberId: string
+  httpsPort?: number
 }> {
   const desiredMemberIds = new Set(desired.map(({ memberId }) => memberId))
   const previousByMember = new Map(

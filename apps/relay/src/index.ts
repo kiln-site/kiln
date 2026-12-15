@@ -2799,7 +2799,7 @@ async function executeControlRequest(
     }
     case "tunnel.dns": {
       const input = tunnelDnsSchema.parse(request.payload)
-      return lifecycle.syncTunnelDns(input)
+      return lifecycle.syncTunnelDns(input, tunnelPlans.get(request))
     }
     case "tunnel.remove": {
       const { controlPlaneDeviceRemoved, id, mode } = tunnelRemoveSchema.parse(

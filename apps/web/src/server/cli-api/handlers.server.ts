@@ -1,3 +1,8 @@
+import { tunnelRootEffect } from "@/effect/tunnel-https"
+import {
+  connectTunnelOperation,
+  tunnelConnectionSchema,
+} from "@/server/tunnels.server"
 import { changeTags, listTags } from "@/server/tags.server"
 import { invalidTag } from "@/server/tag-membership.server"
 import { tagChange } from "@/lib/tags"
@@ -6,6 +11,7 @@ import { createHash, randomUUID } from "node:crypto"
 
 import {
   CliApi,
+  appTailscaleMemberId,
   CliBrickId,
   CliConflict,
   CliForbidden,
@@ -777,6 +783,47 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         )
         const ids = new Set(tag ? tag.members.map((m) => m.instanceId) : [])
         return { instances: rows.filter((r) => ids.has(r.id)) }
+      }).pipe(refusals)
+    )
+    .handle("tunnelCa", ({ params }) =>
+      Effect.gen(function* () {
+        const target = yield* located(params.id)
+        if (target.kind !== "tunnel")
+          return yield* lacks(target, (s) => s + " has no tunnel CA")
+        const certificate = yield* tunnelRootEffect(target.id)
+        if (!certificate)
+          return yield* new CliInvalid({
+            message: "Connect a private HTTPS App to this tunnel first.",
+            retryable: false,
+          })
+        return { certificate }
+      }).pipe(refusals)
+    )
+    .handle("tunnelHttps", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const target = yield* located(params.id)
+        if (target.kind !== "tunnel")
+          return yield* lacks(target, (s) => s + " cannot act as a tunnel")
+        const app = yield* anApp(
+          payload.appId,
+          (s) => s + " cannot serve private HTTPS"
+        )
+        const [label, ...suffix] = payload.hostname.toLowerCase().split(".")
+        const input = yield* validated(tunnelConnectionSchema, {
+          tunnelId: target.id,
+          relayId: app.relayId,
+          connected: true,
+          memberId: appTailscaleMemberId(app.appId, payload.service ?? "app"),
+          httpsPort: payload.port,
+          label,
+          domain: suffix.join("."),
+        })
+        const view = yield* operationFor(connectTunnelOperation, input)
+        const tunnel = view.tunnels.find((t) => t.id === target.id)
+        return {
+          hostname: payload.hostname.toLowerCase(),
+          pending: !tunnel || Object.keys(tunnel.dnsPending).length > 0,
+        }
       }).pipe(refusals)
     )
     .handle("info", ({ params, query }) =>

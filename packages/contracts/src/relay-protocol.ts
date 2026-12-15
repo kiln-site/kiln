@@ -515,7 +515,8 @@ export function relayControlDeadlineMs(
   if (operation === "relay.host.restart") return 120_000
   if (operation === "tunnel.apply") return 240_000
   if (operation === "tunnel.remove") return 120_000
-  if (operation === "tunnel.dns") return 60_000
+  // A private HTTPS proxy can pull its image during a DNS write.
+  if (operation === "tunnel.dns") return 240_000
   // Proxy writes can pull and start edge containers.
   if (operation === "relay.proxy.write") return 240_000
   if (operation === "relay.proxy.trial") return 240_000

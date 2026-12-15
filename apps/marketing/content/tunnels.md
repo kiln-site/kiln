@@ -18,6 +18,12 @@ Use **Connected → Connect** for a database or game server. For an App, open **
 
 Kiln runs one gateway per participating Relay. Disconnecting its last member removes that gateway. In **Terminal**, choose a running gateway by Relay name and run `tailscale status` to inspect its connection.
 
+## Use private HTTPS for a web App
+
+On **Network**, add a **Tunnel** route such as `notes.lab.internal`. Choose **Private HTTPS only** and enter the service's internal HTTP port. The tunnel accepts HTTPS on port 443. With the switch off, the service connects directly on all its listening ports.
+
+On each client device, run `kiln tunnel trust <tunnel-id>`. Verify the fingerprint with your administrator and follow the instructions to trust that tunnel's root once. Run `kiln tunnel check notes.lab.internal`, then open `https://notes.lab.internal`. For a browser with its own certificate store, import the same root there.
+
 ## Test privately
 
 ```sh

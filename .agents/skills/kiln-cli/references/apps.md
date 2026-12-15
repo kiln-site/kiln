@@ -5,6 +5,9 @@ at the root, a Dockerfile or Compose file, the actual listening port and
 interface, required variables, data stores and a health endpoint. Distinguish
 a web process from a worker. Never invent a registry image or credentials.
 
+For a private web App use [tunnel HTTPS](networking.md#private-https-for-apps)
+and its internal HTTP port. Skip public domain and port setup.
+
 ## GitHub to Dockerfile
 
 For a rehearsal, keep unknown IDs as placeholders. Before a real create,
