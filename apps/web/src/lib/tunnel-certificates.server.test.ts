@@ -6,6 +6,23 @@ import {
   issueTunnelCertificate,
 } from "./tunnel-certificates.server"
 
+it.each([
+  "dev",
+  "app",
+  "com",
+  "co.uk",
+  "corp.example.com",
+  "github.io",
+  "127.0.0.1",
+])(
+  "refuses an issuer covering a second, non-private suffix %s",
+  async (domain) => {
+    await expect(
+      createTunnelIssuer("0123456789ab", ["kiln", domain], Date.now())
+    ).rejects.toThrow(/private suffixes/)
+  }
+)
+
 it("trusts rotations under the original tunnel CA and enforces its DNS constraints", async () => {
   const now = Date.now()
   const { issuer, root } = await createTunnelIssuer(

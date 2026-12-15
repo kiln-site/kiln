@@ -29,7 +29,8 @@ calling an existing App private. Remove unwanted public exposure separately.
 ## Trust once on each client
 
 Run `kiln tunnel trust <tunnel-id>` on the device that will open the page.
-It displays the root fingerprint and commands to install or remove the
+You can also download the public root from the tunnel’s **Info → Private HTTPS** section in Hearth.
+The CLI displays the root fingerprint and commands to install or remove the
 public certificate. It changes no trust settings itself. Compare the
 SHA-256 fingerprint with the tunnel administrator's copy before installing.
 Trusting a root gives it authority on that device. Only install roots
@@ -54,9 +55,15 @@ wrong. The service must listen on the container network interface.
 Each tunnel gets one root on first HTTPS use. Hearth discards the root
 private key and keeps an encrypted signing key for a constrained
 intermediate. That intermediate can sign for names under the tunnel's
-original suffixes. Choose all suffixes before enabling HTTPS. A new
+original suffixes. Choose all suffixes before enabling HTTPS. Use private suffixes such as
+`lab.internal`, `home.arpa` or `kiln`. Kiln checks the public suffix list and
+refuses publicly delegated domains, including `.dev` and `.app`. For a
+registered domain you own, a public certificate obtained with DNS validation
+can avoid installing a CA on each device. A new
 suffix outside that set needs another tunnel. The authority lasts ten
 years. Plan to replace the tunnel and distribute its new root before then.
+Back up Hearth's encryption secrets alongside its database. Without them a
+restore cannot recover the signing key, so clients need a new tunnel root.
 Remove the old root from client devices when retiring a tunnel.
 
 The gateway's Relay gets a separate 90-day certificate and key for each

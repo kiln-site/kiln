@@ -22,6 +22,7 @@ import {
   X509CertificateGenerator,
 } from "@peculiar/x509"
 import { tunnelNameSchema } from "@workspace/contracts"
+import { parse } from "tldts"
 import { z } from "zod"
 
 const day = 86400000
@@ -49,6 +50,31 @@ export const tunnelIssuerSchema = z.strictObject({
 })
 type Issuer = z.infer<typeof tunnelIssuerSchema>
 
+// Test a child name so wildcard public suffixes are included too. Check
+// every suffix, since a single authority serves all names of the tunnel.
+export function requirePrivateSuffixes(domains: readonly string[]) {
+  if (!domains.length) throw new Error("Private HTTPS needs a tunnel domain")
+  for (const domain of domains) {
+    const parsed = parse("site." + domain, { allowPrivateDomains: true })
+    const home = domain === "home.arpa" || domain.endsWith(".home.arpa")
+    if (
+      !parsed.hostname ||
+      parsed.hostname !== "site." + domain ||
+      parsed.isIp ||
+      (parsed.isIcann && !home) ||
+      parsed.isPrivate ||
+      /^\d+$/u.test(domain.split(".").at(-1)!) ||
+      domain.split(".").some((label) => label.length > 63)
+    ) {
+      throw new Error(
+        "Private HTTPS needs private suffixes on the whole tunnel. Choose a name under .internal, .kiln or home.arpa instead of " +
+          domain +
+          "."
+      )
+    }
+  }
+}
+
 // Only the restricted intermediate survives setup. The non-exportable
 // root key cannot later be used to widen the tunnel's DNS authority.
 export async function createTunnelIssuer(
@@ -56,23 +82,7 @@ export async function createTunnelIssuer(
   domains: string[],
   now: number
 ) {
-  const root = await pair(false)
-  const issuer = await pair()
-  const validity = {
-    notBefore: new Date(now - 300000),
-    notAfter: new Date(now + 3650 * day),
-  }
-  const certificate = await X509CertificateGenerator.createSelfSigned(
-    {
-      keys: root,
-      name: "CN=Kiln tunnel " + id,
-      serialNumber: serial(),
-      signingAlgorithm,
-      extensions: await ca(root.publicKey, 1),
-      ...validity,
-    },
-    globalThis.crypto
-  )
+  requirePrivateSuffixes(domains)
   const constraints = new NameConstraints({
     permittedSubtrees: new GeneralSubtrees(
       domains.map(
@@ -89,6 +99,29 @@ export async function createTunnelIssuer(
       )
     ),
   })
+  const restriction = () =>
+    new Extension(
+      id_ce_nameConstraints,
+      true,
+      AsnConvert.serialize(constraints)
+    )
+  const root = await pair(false)
+  const issuer = await pair()
+  const validity = {
+    notBefore: new Date(now - 300000),
+    notAfter: new Date(now + 3650 * day),
+  }
+  const certificate = await X509CertificateGenerator.createSelfSigned(
+    {
+      keys: root,
+      name: "CN=Kiln tunnel " + id,
+      serialNumber: serial(),
+      signingAlgorithm,
+      extensions: [...(await ca(root.publicKey, 1)), restriction()],
+      ...validity,
+    },
+    globalThis.crypto
+  )
   const intermediate = await X509CertificateGenerator.create(
     {
       subject: "CN=Kiln HTTPS " + id,
@@ -98,14 +131,7 @@ export async function createTunnelIssuer(
       signingKey: root.privateKey,
       signingAlgorithm,
       ...validity,
-      extensions: [
-        ...(await ca(issuer.publicKey, 0)),
-        new Extension(
-          id_ce_nameConstraints,
-          true,
-          AsnConvert.serialize(constraints)
-        ),
-      ],
+      extensions: [...(await ca(issuer.publicKey, 0)), restriction()],
     },
     globalThis.crypto
   )

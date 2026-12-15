@@ -48,6 +48,7 @@ import {
   type TailscaleOAuthCredential,
 } from "@/effect/tunnels"
 import { reserveInstanceId } from "@/lib/instance-ids.server"
+import { requirePrivateSuffixes } from "@/lib/tunnel-certificates.server"
 import { tunnelRootEffect, tunnelIssuerEffect } from "@/effect/tunnel-https"
 import { tunnelDomainConflictEffect } from "@/effect/domains"
 import { recoverPromise } from "@/effect/promise"
@@ -686,6 +687,8 @@ async function saveTunnelHandler(
     "connection" in change
       ? connectionChange(definition, currentForStack, change.connection)
       : change
+  if (data.bindings.some((binding) => binding.httpsPort))
+    requirePrivateSuffixes(data.domains)
   if (
     data.domains.some((domain) => !definition.domains.includes(domain)) &&
     (await runAppEffect("tunnel.root", tunnelRootEffect(id)))

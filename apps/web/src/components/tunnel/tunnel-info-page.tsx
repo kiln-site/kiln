@@ -1,10 +1,10 @@
 import * as React from "react"
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { CircleAlert, LoaderCircle, Network, Trash2 } from "lucide-react"
 import { MAXIMUM_INSTANCE_NAME_LENGTH } from "@workspace/contracts"
 
-import { Button } from "@workspace/ui/components/button"
+import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Dialog,
   DialogContent,
@@ -39,7 +39,7 @@ import {
 } from "@/components/tunnel/tunnel-data"
 import { TunnelTldsSection } from "@/components/tunnel/tunnel-settings"
 import { useTunnelWorkspace } from "@/components/tunnel/tunnel-workspace-context"
-import { removeTunnel, saveTunnel } from "@/server/tunnels"
+import { getTunnelRoot, removeTunnel, saveTunnel } from "@/server/tunnels"
 
 // What a tunnel is, on the Info page every instance has: its profile, its
 // gateways, its TLDs with its Tailscale login behind Configure, and deleting
@@ -70,6 +70,9 @@ export function TunnelInfoPage() {
       />
       <TunnelGatewaysSection tunnel={tunnel} />
       <TunnelTldsSection canManage={canManage} tunnel={tunnel} />
+      {tunnel.bindings.some((binding) => binding.httpsPort) ? (
+        <TunnelTrust id={tunnel.id} />
+      ) : null}
       {canManage ? (
         <InfoDangerZone>
           <InfoDangerAction
@@ -82,6 +85,52 @@ export function TunnelInfoPage() {
         </InfoDangerZone>
       ) : null}
     </InfoPage>
+  )
+}
+
+function TunnelTrust({ id }: { id: string }) {
+  const root = useQuery({
+    queryKey: ["tunnel-root", id],
+    queryFn: () => getTunnelRoot({ data: id }),
+  })
+  return (
+    <InfoSection
+      title="Private HTTPS"
+      content
+      action={
+        root.data ? (
+          <a
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+            download={"kiln-" + id + ".crt"}
+            href={
+              "data:application/x-x509-ca-cert;charset=utf-8," +
+              encodeURIComponent(root.data.certificate)
+            }
+          >
+            Download root certificate
+          </a>
+        ) : null
+      }
+    >
+      <div className="grid gap-2 text-sm">
+        {root.data ? (
+          <>
+            <p>
+              Verify this SHA-256 fingerprint before trusting the root on each
+              device. Only install it if you trust this Hearth.
+            </p>
+            <code className="text-xs break-all">{root.data.fingerprint}</code>
+            <p>
+              For setup instructions, run <code>kiln tunnel trust {id}</code>.
+            </p>
+          </>
+        ) : root.isPending ? (
+          "Loading certificate…"
+        ) : (
+          "The tunnel certificate is unavailable. Check its gateways and try again."
+        )}
+      </div>
+    </InfoSection>
   )
 }
 

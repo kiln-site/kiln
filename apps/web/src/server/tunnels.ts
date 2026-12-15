@@ -1,3 +1,7 @@
+import { X509Certificate } from "node:crypto"
+import { tunnelIdSchema } from "@workspace/contracts"
+import { tunnelRootEffect } from "@/effect/tunnel-https"
+import { requireTunnelVisible } from "@/server/tunnel-access.server"
 import { applyInstallTags } from "@/server/tags.server"
 // The tunnels' server functions; what they run is in `tunnels.server.ts`.
 
@@ -47,6 +51,22 @@ export type {
   TunnelOverview,
   TunnelsResult,
 } from "@/server/tunnels.server"
+
+export const getTunnelRoot = createServerFn({ method: "GET" })
+  .validator(tunnelIdSchema)
+  .handler(async ({ data: id }) => {
+    await requireTunnelVisible(await requireEligibleResourceUser(), {
+      id,
+      kind: "tunnel",
+    })
+    const certificate = await runAppEffect("tunnel.root", tunnelRootEffect(id))
+    return certificate
+      ? {
+          certificate,
+          fingerprint: new X509Certificate(certificate).fingerprint256,
+        }
+      : null
+  })
 
 export const getTunnels = createServerFn({ method: "GET" }).handler(async () =>
   readTunnels(await requireEligibleResourceUser())
