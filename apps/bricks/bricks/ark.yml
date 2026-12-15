@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/ark.svg
   color: "#5bb3a8"
-  tags: [steam, survival, direct]
+  keywords: [steam, survival, direct]
   platforms: [amd64]
   links:
     source: https://github.com/pterodactyl/yolks/tree/master/steamcmd/debian

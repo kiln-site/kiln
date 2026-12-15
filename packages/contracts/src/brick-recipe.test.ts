@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test"
 import { z } from "zod"
 
 import {
+  brickKeywords,
   brickNamespace,
   brickReference,
   brickShownReference,
@@ -100,6 +101,23 @@ describe("kiln.brick/v2", () => {
 })
 
 describe("showing a recipe", () => {
+  it("keeps stored catalog terms out of instance membership", () => {
+    const before = {
+      ...gameServer,
+      metadata: { ...gameServer.metadata, tags: ["steam"] },
+    }
+    const stored = brickRecipeSchema.parse(before)
+    expect(stored).toEqual(before)
+    expect(brickKeywords(stored)).toEqual(["steam"])
+    expect(stored.tags).toBeUndefined()
+    const current = brickRecipeSchema.parse({
+      ...gameServer,
+      metadata: { ...gameServer.metadata, keywords: ["java"] },
+      tags: ["Nightly"],
+    })
+    expect(brickKeywords(current)).toEqual(["java"])
+    expect(current.tags).toEqual(["Nightly"])
+  })
   it("leaves out what a sensitive input holds, whatever its type", () => {
     const shown = redactedBrickInputs([
       {

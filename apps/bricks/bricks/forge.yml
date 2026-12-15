@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/forge.svg
   color: "#959eef"
-  tags: [minecraft, java, mods]
+  keywords: [minecraft, java, mods]
   platforms: [amd64, arm64]
 inputs:
   - key: version

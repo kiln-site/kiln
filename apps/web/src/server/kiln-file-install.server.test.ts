@@ -7,6 +7,7 @@ import { SqlClient } from "effect/sql"
 import { afterAll, beforeAll, vi } from "vite-plus/test"
 
 import { instanceAliases } from "@/effect/instance-aliases"
+import { changeTags, listTags } from "@/server/tags.server"
 import { runOperation } from "@/operations/operation"
 import { changeVariable } from "@/server/value-catalog.server"
 import { changeLink, deploymentValues } from "@/server/shared-values.server"
@@ -221,6 +222,13 @@ vi.mock("@/server/brick-catalogs.server", async () => {
       source: `https://bricks.test/${id}.yml`,
     })
   )
+  const mysql = bricks.find((brick) => brick.metadata.id === "mysql")!
+  bricks.push({
+    ...mysql,
+    metadata: { ...mysql.metadata, id: "tagged-mysql" },
+    source: "https://bricks.test/tagged-mysql.yml",
+    tags: ["Storage", "Shared"],
+  })
   return { defaultBrickCatalog: async () => ({ bricks }) }
 })
 vi.mock(
@@ -434,6 +442,55 @@ const databases = selectRows<{
 
 describeMysql("Creating an App from a Kiln file with databases", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "reuses tags by name and combines file and Brick defaults only for authorized installs",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+          kilnFile = `format: kiln.file/v1
+tags: [production, Shared, shared]
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: tagged-mysql, tags: [shared, Nightly] }
+`
+          const admin: AuthenticatedUser = { ...person("alice"), role: "admin" }
+          const { id } = yield* runOperation(
+            changeTags,
+            { action: "create", name: "Production" },
+            { user: admin }
+          )
+          const denied = yield* create()
+          assert.include(denied.refused!, "administrators")
+          assert.deepStrictEqual(yield* apps, [])
+          assert.deepStrictEqual(yield* databases, [])
+          const made = yield* Effect.promise(() =>
+            createAppFromKilnFile(
+              { user: admin },
+              {
+                connectionId,
+                idempotencyKey: randomUUID(),
+                mode: "init",
+                name: "Shop",
+                relayId,
+                repository: "octo/site",
+                deploy: false,
+              }
+            )
+          )
+          const { tags } = yield* listTags(admin)
+          const dbId = made.databases[0]!.id
+          assert.equal(tags.length, 4)
+          assert.equal(tags.find((t) => t.name === "Production")?.id, id)
+          const members = (name: string) =>
+            tags
+              .find((t) => t.name === name)
+              ?.members.map((m) => m.instanceId) ?? []
+          assert.sameMembers(members("Production"), [made.id])
+          assert.sameMembers(members("Shared"), [made.id, dbId])
+          assert.sameMembers(members("Storage"), [dbId])
+          assert.sameMembers(members("Nightly"), [dbId])
+        })
+    )
     it.effect(
       "resolves the current primary hostname and URL at deploy time and requires a grant for an App named domain",
       () =>

@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/observability.svg
   color: "#a78bfa"
-  tags: [monitoring, observability]
+  keywords: [monitoring, observability]
 # Inputs and carried files come from the App recipes in this snapshot.
 # Bump this group's revision whenever a referenced recipe changes.
 group:

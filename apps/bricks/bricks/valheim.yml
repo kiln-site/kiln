@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/valheim.svg
   color: "#c9a45c"
-  tags: [steam, survival, direct]
+  keywords: [steam, survival, direct]
   platforms: [amd64]
   links:
     source: https://github.com/pterodactyl/yolks/tree/master/games/valheim

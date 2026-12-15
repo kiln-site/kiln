@@ -181,7 +181,7 @@ function convertedFromV1(recipe: BrickRecipeV1): unknown {
       author: metadata.author,
       ...(metadata.icon ? { icon: metadata.icon } : {}),
       ...(metadata.color ? { color: metadata.color } : {}),
-      ...(metadata.tags ? { tags: metadata.tags } : {}),
+      ...(metadata.tags ? { keywords: metadata.tags } : {}),
       ...(metadata.documentation
         ? { links: { docs: metadata.documentation } }
         : {}),

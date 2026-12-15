@@ -1,3 +1,4 @@
+import { installTags } from "@/server/tags.server"
 import { createHash } from "node:crypto"
 
 import {
@@ -289,7 +290,8 @@ async function createTunnelHandler(
     isPlatformAdmin(user)
   )
   // Checked now, so a tunnel never names a Brick it can't run.
-  await requiredTunnelBrick(data.brick)
+  const { definition } = await requiredTunnelBrick(data.brick)
+  const tags = installTags(user, definition.tags)
   const verified = await runAppEffect(
     "tailscale.oauth.verify",
     verifyTailscaleOAuthCredentialEffect(data.clientId, data.clientSecret, [
@@ -311,7 +313,7 @@ async function createTunnelHandler(
     )
   )
   publishTailscaleChange()
-  return readTunnels(user)
+  return { ...(await readTunnels(user)), tags }
 }
 
 export const configureTailscaleIntegrationOperation = operation<

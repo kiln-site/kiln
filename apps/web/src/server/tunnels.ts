@@ -1,3 +1,4 @@
+import { applyInstallTags } from "@/server/tags.server"
 // The tunnels' server functions; what they run is in `tunnels.server.ts`.
 
 import { reserveInstanceId } from "@/lib/instance-ids.server"
@@ -63,11 +64,14 @@ export const createTunnel = createServerFn({ method: "POST" })
   .validator(createTunnelSchema)
   .handler(async ({ data }) => {
     const user = requireTunnelCreator(await requireEligibleResourceUser())
-    return runOperationPromise(
+    const id = await reserveInstanceId("tunnel")
+    const { tags, ...created } = await runOperationPromise(
       createTunnelOperation,
-      { ...data, id: await reserveInstanceId("tunnel") },
+      { ...data, id },
       { user }
     )
+    await applyInstallTags({ user }, [{ id, tags }])
+    return created
   })
 
 export const configureTailscaleIntegration = createServerFn({ method: "POST" })

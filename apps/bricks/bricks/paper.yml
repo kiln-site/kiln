@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/paper.svg
   color: "#e67e7e"
-  tags: [minecraft, java, plugins]
+  keywords: [minecraft, java, plugins]
   platforms: [amd64, arm64]
 inputs:
   - key: version

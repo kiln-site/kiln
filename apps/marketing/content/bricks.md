@@ -33,6 +33,14 @@ In the Brick picker, open **Catalogs** to add a catalog or **Custom Brick** to s
 
 For a new recipe, start with the [Brick format](https://github.com/kiln-site/kiln/blob/main/apps/bricks/docs/brick-v2.md) and compare a [built-in Brick](https://github.com/kiln-site/kiln/tree/main/apps/bricks). Test on a disposable instance.
 
+## Set default tags
+
+Use `metadata.keywords` for search terms like `minecraft` or `java`. Older Bricks’ `metadata.tags` still work as keywords.
+
+Put `tags: [production]` at the top level to tag a new instance. On a group Brick this applies to every member. Add `tags: [nightly]` under a member to give it both tags. A referenced Brick also contributes its defaults.
+
+Only platform administrators can install Bricks with default [tags](/tags). Check the names before installing. A tag can put an instance on an existing schedule immediately. Brick updates leave membership unchanged.
+
 ## Update a recipe
 
 Inspect **Info → Updates** for followed Brick changes. Compare inputs and back up persistent files before choosing **Update Brick**. For one repository's deploy settings, use a [Kiln file](/kiln-file).

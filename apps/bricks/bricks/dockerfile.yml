@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/dockerfile.svg
   color: "#4a9be8"
-  tags: [docker]
+  keywords: [docker]
 inputs:
   - key: port
     label: Web port

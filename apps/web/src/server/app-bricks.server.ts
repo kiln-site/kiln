@@ -1,3 +1,4 @@
+import { installTags } from "@/server/tags.server"
 import { randomBytes } from "node:crypto"
 
 import {
@@ -123,6 +124,7 @@ export async function installedAppBrick(
   user: AuthenticatedUser
 ): Promise<{
   alias: string | undefined
+  tags: string[]
   deploys: AppBrickDeploy
   follows: AppBrickRecord | undefined
 }> {
@@ -135,6 +137,7 @@ export async function installedAppBrick(
   }
   return {
     alias: recipe.alias,
+    tags: installTags(user, recipe.tags),
     deploys: installed.deploy,
     // By its ID in Kiln's own catalog: another catalog's Brick by that ID
     // is someone's Brick, followed like any other.

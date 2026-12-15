@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/umami.svg
   color: "#8a8f98"
-  tags: [analytics]
+  keywords: [analytics]
   links:
     homepage: "https://umami.is"
     source: "https://github.com/umami-software/umami"

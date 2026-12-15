@@ -1,10 +1,11 @@
 import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { recoverPromise } from "@/effect/promise"
 import { randomUUID } from "node:crypto"
 import { Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 import { instanceKind, type ResourceKind } from "@workspace/contracts"
 import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
-import { Database } from "@/effect/database"
+import { Database, type DatabaseTransaction } from "@/effect/database"
 import { databaseTable as t } from "@/lib/database-config"
 import { backupKey } from "@/lib/backup-lanes"
 import {
@@ -15,7 +16,13 @@ import {
 import type { AuthenticatedUser } from "@/lib/auth-session"
 import type { TagChange } from "@/lib/tags"
 import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
-import { operation, platformAdministrator } from "@/operations/operation"
+import { PermissionDeniedError, StateConflictError } from "@/effect/errors"
+import {
+  operation,
+  platformAdministrator,
+  runOperationPromise,
+  type PersonCaller,
+} from "@/operations/operation"
 import { memberAccessEffect } from "@/server/instance-group-access.server"
 import { scheduleSettingsKey } from "@/lib/schedule-lanes"
 import {
@@ -116,9 +123,14 @@ export const listTags = Effect.fn("Tags.list")(function* (
   }
 })
 
-const affected = Effect.fnUntraced(function* (input: TagChange) {
+// Only installs supply names. Manual edits still target a stable tag ID.
+type Change =
+  | TagChange
+  | { action: "apply"; names: string[]; subjects: string[] }
+
+const affected = Effect.fnUntraced(function* (input: Change) {
   const db = yield* Database
-  if (input.action !== "assign")
+  if (input.action !== "assign" && input.action !== "apply")
     return {
       ids: [input.action === "create" ? randomUUID() : input.id],
       targets: [],
@@ -126,8 +138,18 @@ const affected = Effect.fnUntraced(function* (input: TagChange) {
       tunnelIds: [],
       schedules: [],
     }
-  const ids = [...new Set([...input.add, ...input.remove])]
-  if (!ids.length || input.remove.some((id) => input.add.includes(id)))
+  const ids =
+    input.action === "apply"
+      ? (yield* db.queryRows<RowDataPacket & { id: string }>(
+          "tags.byName",
+          `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
+          input.names
+        )).map(({ id }) => id)
+      : [...new Set([...input.add, ...input.remove])]
+  if (
+    input.action === "assign" &&
+    (!ids.length || input.remove.some((id) => input.add.includes(id)))
+  )
     return yield* invalidTag("Choose the tags to add or remove.")
   const subjects = [...new Set(input.subjects)]
   const instances = yield* db.queryRows<InstanceRow>(
@@ -145,13 +167,14 @@ const affected = Effect.fnUntraced(function* (input: TagChange) {
   const backups = subjects.filter((id) => id.length === 36)
   if (instances.length + backups.length !== subjects.length)
     return yield* invalidTag("One of these instances is no longer available.")
-  const schedules = targets.length
-    ? yield* db.queryRows<RowDataPacket & { schedule_id: string }>(
-        "tags_schedules",
-        `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")} WHERE tag_id IN (${marks(ids)}) ORDER BY schedule_id`,
-        ids
-      )
-    : []
+  const schedules =
+    targets.length && ids.length
+      ? yield* db.queryRows<RowDataPacket & { schedule_id: string }>(
+          "tags_schedules",
+          `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")} WHERE tag_id IN (${marks(ids)}) ORDER BY schedule_id`,
+          ids
+        )
+      : []
   return {
     ids,
     targets,
@@ -161,7 +184,42 @@ const affected = Effect.fnUntraced(function* (input: TagChange) {
   }
 })
 
-export const changeTags = operation<TagChange>()({
+// Resolve under the name lane and the unique key's collation. A new name
+// and its first membership commit together. An existing tag must be one
+// whose lane we took before entering the transaction.
+const lockTags = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  ids: string[],
+  input: Change
+) {
+  if (input.action !== "apply") {
+    const rows = yield* tx.queryRows(
+      `SELECT id FROM ${t("tag")} WHERE id IN (${marks(ids)}) FOR UPDATE`,
+      ids
+    )
+    if (rows.length !== ids.length)
+      return yield* invalidTag("A tag has been removed. Refresh and try again.")
+    return ids
+  }
+  const proposed: string[] = input.names.map(() => randomUUID())
+  yield* tx.execute(
+    `INSERT INTO ${t("tag")} (id,name) VALUES ${input.names.map(() => "(?,?)").join(",")} ON DUPLICATE KEY UPDATE id=id`,
+    input.names.flatMap((name, i) => [proposed[i]!, name])
+  )
+  const rows = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)}) FOR UPDATE`,
+    input.names
+  )
+  const resolved = rows.map((row) => row.id)
+  if (
+    resolved.some((key) => !ids.includes(key) && !proposed.includes(key)) ||
+    ids.some((key) => !resolved.includes(key))
+  )
+    return yield* invalidTag("Tag names changed. Try again.")
+  return resolved
+})
+
+export const changeTags = operation<Change>()({
   name: "tag.change",
   doing: "Updating tags",
   authorize: ({ user, input }) =>
@@ -188,7 +246,7 @@ export const changeTags = operation<TagChange>()({
   run: ({ input, context: { ids, targets, relayIds, tunnelIds, schedules } }) =>
     Effect.gen(function* () {
       const db = yield* Database
-      const id = ids[0]!
+      let id = ids[0]!
       const relays = yield* db.transaction("tags.change", (tx) =>
         Effect.gen(function* () {
           if (input.action === "create" || input.action === "edit") {
@@ -206,14 +264,8 @@ export const changeTags = operation<TagChange>()({
               return []
             }
           }
-          const rows = yield* tx.queryRows(
-            `SELECT id FROM ${t("tag")} WHERE id IN (${marks(ids)}) FOR UPDATE`,
-            ids
-          )
-          if (rows.length !== ids.length)
-            return yield* invalidTag(
-              "A tag has been removed. Refresh and try again."
-            )
+          const locked = yield* lockTags(tx, ids, input)
+          if (input.action === "apply") id = locked[0]!
           if (input.action === "edit") {
             yield* tx.execute(`UPDATE ${t("tag")} SET name=? WHERE id=?`, [
               input.name,
@@ -258,20 +310,20 @@ export const changeTags = operation<TagChange>()({
             const bound = yield* tx.queryRows<
               RowDataPacket & { schedule_id: string }
             >(
-              `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")} WHERE tag_id IN (${marks(ids)})`,
-              ids
+              `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")} WHERE tag_id IN (${marks(locked)})`,
+              locked
             )
             if (bound.some((row) => !schedules.includes(row.schedule_id)))
               return yield* invalidTag(
                 "The schedules using these tags changed. Try again."
               )
           }
-          for (const tag of input.remove)
+          for (const tag of input.action === "assign" ? input.remove : [])
             yield* tx.execute(
               `DELETE FROM ${t("tag_member")} WHERE tag_id=? AND subject_id IN (${marks(input.subjects)})`,
               [tag, ...input.subjects]
             )
-          for (const tag of input.add)
+          for (const tag of input.action === "assign" ? input.add : locked)
             yield* tx.execute(
               `INSERT INTO ${t("tag_member")} (tag_id,subject_id) VALUES ${input.subjects.map(() => "(?,?)").join(",")} ON DUPLICATE KEY UPDATE tag_id=VALUES(tag_id)`,
               input.subjects.flatMap((s) => [tag, s])
@@ -293,5 +345,52 @@ export const changeTags = operation<TagChange>()({
       topics: ["instance-tags"],
       type: "hearth.invalidate",
     }),
-  audit: ({ context }) => ({ id: context.ids[0]!, kind: "tag" }),
+  audit: ({ context, input }) =>
+    input.action === "apply"
+      ? {
+          id: input.subjects[0]!,
+          kind:
+            context.targets[0]?.kind ??
+            (context.tunnelIds.length ? "tunnel" : "relay"),
+        }
+      : { id: context.ids[0]!, kind: "tag" },
 })
+
+// Check before provisioning. A recipe or repository can't grant its
+// installer the ability to assign a tag.
+export function installTags(
+  user: AuthenticatedUser,
+  ...sources: (readonly string[] | undefined)[]
+) {
+  const names = [...new Set(sources.flatMap((source) => source ?? []))]
+  if (names.length && user.role !== "admin") {
+    throw new PermissionDeniedError({
+      message: "Only platform administrators can install instances with tags.",
+    })
+  }
+  return names
+}
+
+// Creation holds each new instance whole. Once it releases those lanes,
+// take the normal membership and schedule lanes before the first deploy.
+export async function applyInstallTags(
+  caller: PersonCaller,
+  instances: readonly { id: string; tags: string[] }[]
+) {
+  for (const { id, tags } of instances) {
+    if (!tags.length) continue
+    await recoverPromise(
+      () =>
+        runOperationPromise(
+          changeTags,
+          { action: "apply", names: tags, subjects: [id] },
+          caller
+        ),
+      (cause) => {
+        throw new StateConflictError({
+          message: `Instance ${id} exists, but its tags couldn't be applied. Check Tags on Info. ${cause instanceof Error ? cause.message : ""}`,
+        })
+      }
+    )
+  }
+}

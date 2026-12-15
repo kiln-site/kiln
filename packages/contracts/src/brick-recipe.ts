@@ -1,3 +1,4 @@
+import { instanceTagsSchema } from "./instance-tags.js"
 import { appVariableReference } from "./app-environment.js"
 import { sourceReference, instanceAliasSchema } from "./instance-alias.js"
 import { Result } from "effect"
@@ -242,6 +243,11 @@ export const brickDeploySchema = z.discriminatedUnion("type", [
 ])
 export type BrickDeploy = z.infer<typeof brickDeploySchema>
 
+const keywords = z
+  .array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/u))
+  .max(12)
+  .optional()
+
 export const brickMetadataSchema = z.strictObject({
   id: brickIdSchema,
   name: z.string().min(1).max(80),
@@ -263,10 +269,12 @@ export const brickMetadataSchema = z.strictObject({
     .string()
     .regex(/^#[\da-f]{6}$/iu, "Brick colors must use #rrggbb")
     .optional(),
-  tags: z
-    .array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/u))
-    .max(12)
-    .optional(),
+  keywords,
+  // Preserve the spelling and field order in stored v2 snapshots for their checksum.
+  tags: keywords.meta({
+    deprecated: true,
+    description: "Use metadata.keywords for search.",
+  }),
   links: z
     .strictObject({
       homepage: z.url().max(2_048),
@@ -283,6 +291,9 @@ export const brickMetadataSchema = z.strictObject({
     .optional(),
 })
 export type BrickMetadata = z.infer<typeof brickMetadataSchema>
+
+export const brickKeywords = ({ metadata }: Pick<Brick, "metadata">) =>
+  metadata.keywords ?? metadata.tags ?? []
 
 /**
  * What stays the same about where a Brick comes from, from one revision of
@@ -413,6 +424,7 @@ const inputsSchema = z.array(brickInputSchema)
 
 const instanceShape = {
   alias: instanceAliasSchema.optional(),
+  tags: instanceTagsSchema.optional(),
   type: z.string().regex(namePattern).optional(),
   deploy: brickDeploySchema.optional(),
   "game-server": brickGameServerSchema.optional(),
@@ -433,6 +445,7 @@ const connectSchema = z.record(
 export const brickGroupMemberSchema = z.union([
   z.strictObject({
     alias: instanceAliasSchema.optional(),
+    tags: instanceTagsSchema.optional(),
     brick: z.union([brickIdSchema, z.url().max(2_048)]),
     /** App references inherit their inputs from a sibling catalog recipe. */
     kind: z.literal("app").optional(),

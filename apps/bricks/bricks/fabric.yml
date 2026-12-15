@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/fabric.svg
   color: "#8a7b71"
-  tags: [minecraft, java, mods]
+  keywords: [minecraft, java, mods]
   platforms: [amd64, arm64]
 inputs:
   - key: version

@@ -27,6 +27,10 @@ Search **Relays**, **Tunnels** and **Schedules** by tag name. Tagging a Relay le
 
 Platform administrators manage tags. Choose **Tags** above the table to rename or delete a tag. Disconnect its schedules and variables and clear any retention before deleting it. Tag names have no special prefixes. In [Access](/access), pick a tag to prepare grants for current matches. Changing membership later leaves those grants in place.
 
+## Start with tags
+
+In a [Kiln file](/kiln-file#add-tags-at-setup), put `tags: [production]` at the top level for the App or under a database for that database. [Bricks](/bricks#set-default-tags) can give every new instance default tags. Kiln creates missing names and reuses existing tags. Catalog keywords only help you find a Brick.
+
 ## Protect a backup
 
 In [New Backup](/backups), pick **production** to select current matches for this run. An App selects the volumes it uses. To label the resulting backup, tap the tag icon on the completed run.

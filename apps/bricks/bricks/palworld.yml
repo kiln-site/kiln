@@ -9,7 +9,7 @@ metadata:
   author: Kiln
   icon: ../icons/palworld.svg
   color: "#55b9d1"
-  tags: [steam, survival, direct]
+  keywords: [steam, survival, direct]
   platforms: [amd64]
 inputs:
   - key: version

@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/redis.svg
   color: "#d82c20"
-  tags: [key-value]
+  keywords: [key-value]
 inputs:
   - key: version
     label: Version

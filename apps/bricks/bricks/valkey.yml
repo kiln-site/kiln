@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/valkey.svg
   color: "#6983ff"
-  tags: [key-value]
+  keywords: [key-value]
 inputs:
   - key: version
     label: Version

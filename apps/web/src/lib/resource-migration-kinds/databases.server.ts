@@ -154,7 +154,7 @@ export const databases: MigratedKind = {
             username: record.username,
             variables: running.variables,
           },
-          migration.destination.id
+          "copy"
         )
       )
     })

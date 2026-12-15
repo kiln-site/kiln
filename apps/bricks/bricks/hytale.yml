@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/hytale.svg
   color: "#5b9bd5"
-  tags: [sandbox, java, direct]
+  keywords: [sandbox, java, direct]
   platforms: [amd64]
   links:
     source: https://github.com/pterodactyl/yolks/tree/master/games/hytale

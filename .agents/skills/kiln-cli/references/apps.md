@@ -49,6 +49,11 @@ When asked to write one, put `kiln.yaml` at the repository root. See
 Review the build, secrets, mounts, databases and routes. Include only what
 the project needs.
 
+Platform administrators can set `tags: [production]` at the top level for
+the App and under each database for that database. Kiln creates or reuses
+tags at setup. Review membership before applying to an existing database.
+Later commits leave tags alone. Check with `kiln list --tag production`.
+
 This example uses PostgreSQL, a saved API key and a web route. Replace
 the hostname and port with the approved domain and actual listening port.
 

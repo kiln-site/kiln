@@ -1,4 +1,5 @@
 import {
+  brickKeywords,
   brickGame,
   type Brick,
   type BrickKind,
@@ -29,11 +30,11 @@ export interface BrickKindPresentation {
 }
 
 function gameServerCategory(brick: Brick): string {
-  const tags = new Set(
-    (brick.metadata.tags ?? []).map((tag) => tag.toLowerCase())
+  const keywords = new Set(
+    brickKeywords(brick).map((keyword) => keyword.toLowerCase())
   )
   const image = brick.deploy?.type === "image" ? brick.deploy.image : ""
-  if (tags.has("steam") || image.toLowerCase().includes("steam")) {
+  if (keywords.has("steam") || image.toLowerCase().includes("steam")) {
     return "steam"
   }
   if (brick.type === "minecraft") return "minecraft"
@@ -41,10 +42,10 @@ function gameServerCategory(brick: Brick): string {
 }
 
 function gameLabel(brick: Brick): string {
-  const tags = new Set(brick.metadata.tags ?? [])
+  const keywords = new Set(brickKeywords(brick))
   const game = brickGame(brick)
-  if (tags.has("java")) return `${game} - Java`
-  if (tags.has("bedrock")) return `${game} - Bedrock`
+  if (keywords.has("java")) return `${game} - Java`
+  if (keywords.has("bedrock")) return `${game} - Bedrock`
   return game
 }
 

@@ -27,7 +27,8 @@ a fresh npm bootstrap can download the executable.
 
 Give new Apps, databases and game servers meaningful aliases. Use
 `--alias` on create or set `alias` for Apps and databases in a Kiln file.
-Keep using full IDs for CLI targets.
+Review default `tags` in Kiln files and Bricks before installation. Only
+platform administrators can assign tags. Keep using full IDs for CLI targets.
 Prefer whole-value references in an App's `environment` for changing values
 and secrets. Use `{{ main.password }}` for a database declared as `main`,
 `{{ velocity.host }}` for an approved instance and `{{ var.API_KEY }}` for

@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  brickKeywords,
   RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH,
   brickNamespace,
   brickReference,
@@ -126,7 +127,7 @@ function brickSearchText(
     brickReference(brick, own),
     brick.metadata.author,
     brick.metadata.summary,
-    ...(brick.metadata.tags ?? []),
+    ...brickKeywords(brick),
   ]
     .join(" ")
     .toLowerCase()

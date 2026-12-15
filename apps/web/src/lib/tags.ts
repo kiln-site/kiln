@@ -1,15 +1,7 @@
-import { instanceIdSchema } from "@workspace/contracts"
+import { instanceIdSchema, tagName } from "@workspace/contracts"
 import { z } from "zod"
 
-export const tagName = z
-  .string()
-  .trim()
-  .min(1)
-  .max(48)
-  .regex(
-    /^[\p{L}\p{N}][\p{L}\p{N} ._:-]*$/u,
-    "Use letters, numbers, spaces, dots, dashes, underscores or colons."
-  )
+export { tagName }
 export const tagIds = z.array(z.uuid()).max(64)
 const subjects = z
   .array(z.union([instanceIdSchema, z.uuid()]))

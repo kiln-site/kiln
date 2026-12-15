@@ -594,6 +594,7 @@ function NewAppForm({
   return (
     <BrickSetup
       brick={brick}
+      showDefaults={!kiln}
       options={options}
       error={error}
       onClose={onClose}

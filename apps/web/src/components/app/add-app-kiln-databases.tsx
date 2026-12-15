@@ -131,6 +131,9 @@ function KilnDatabaseField({
   relayId: string
 }) {
   const { engine, key } = database
+  const tags = chosen
+    ? database.tags
+    : [...new Set([...database.tags, ...database.brickTags])]
   // Only one of the engine the file says can stand in for it.
   const same = React.useMemo(
     () => (connectable ?? []).filter((other) => other.engine === engine),
@@ -192,6 +195,12 @@ function KilnDatabaseField({
           />
         )}
       </InstancePickerField>
+      {tags.length > 0 && (
+        <p className="type-meta mt-2 break-words text-muted-foreground">
+          {chosen ? "Add tags" : "Tags"}{" "}
+          <span className="font-mono">{tags.join(", ")}</span>
+        </p>
+      )}
       {database.connect.length > 0 ? (
         <p className="type-meta mt-2 text-muted-foreground">
           Reached by{" "}

@@ -170,14 +170,29 @@ vi.mock("@/server/brick-catalogs.server", async () => {
     },
     source: "https://bricks.test/analytics.yml",
   })
+  const tagged = brickSchema.parse({
+    ...analytics,
+    metadata: { ...analytics.metadata, id: "tagged", keywords: ["reporting"] },
+    source: "https://bricks.test/tagged.yml",
+    tags: ["production"],
+    group: {
+      members: {
+        ...analytics.group!.members,
+        database: { brick: "postgres", tags: ["nightly"] },
+      },
+    },
+  })
   return {
-    defaultBrickCatalog: async () => ({ bricks: [postgres, analytics] }),
+    defaultBrickCatalog: async () => ({
+      bricks: [postgres, analytics, tagged],
+    }),
   }
 })
 vi.mock("@/server/web-hostname-access.server", () => ({
   generateAppHostnameBestEffort: () => Promise.resolve(),
 }))
 
+import { listTags } from "./tags.server"
 import { createInstanceGroupFor } from "./instance-group-create.server"
 
 const relayId = "1".repeat(12)
@@ -246,6 +261,43 @@ const databases = selectRows<{ database_id: string; name: string }>("database")
 
 describeMysql("Installing a group Brick", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "combines group and member tags without assigning catalog keywords",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "database.create"])
+          const user: AuthenticatedUser = { ...person("alice"), role: "admin" }
+          const group = yield* Effect.promise(() =>
+            createInstanceGroupFor(
+              { user },
+              {
+                brick: "https://bricks.test/tagged.yml",
+                idempotencyKey: crypto.randomUUID(),
+                name: "Stats",
+                relayId,
+              }
+            )
+          )
+          const { tags } = yield* listTags(user)
+          const dbId = group.databases[0]!.id
+          assert.sameMembers(
+            tags.map((t) => t.name),
+            ["production", "nightly"]
+          )
+          assert.sameMembers(
+            tags
+              .find((t) => t.name === "production")!
+              .members.map((m) => m.instanceId),
+            [group.apps[0]!.id, dbId]
+          )
+          assert.sameMembers(
+            tags
+              .find((t) => t.name === "nightly")!
+              .members.map((m) => m.instanceId),
+            [dbId]
+          )
+        })
+    )
     // What an App writes there has to outlast its containers from its
     // first deployment on, and go on doing so while it follows the Brick.
     it.effect(

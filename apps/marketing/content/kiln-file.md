@@ -27,6 +27,24 @@ environment:
 
 Only `format` and `build` are required. Omit `routes` for a worker. Keep `main` stable so the App keeps its database binding.
 
+## Add tags at setup
+
+Platform administrators can put [tags](/tags) at the top level for the App and under each database for that database.
+
+```yaml
+format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+tags: [production]
+databases:
+  main:
+    brick: postgres
+    tags: [production, nightly]
+```
+
+Kiln creates missing tags and reuses existing ones, ignoring case. Here both instances get `production` and only the database gets `nightly`. Selecting an existing database adds the listed tags to it. A new database also gets its Brick’s defaults.
+
+Tags apply at creation in both modes. Later commits leave membership alone. Edit it on **Info**.
+
 ## Follow or initialize
 
 Push to `main`. Under **Instances → + → App → Dockerfile**, select your [GitHub repository and branch](/apps). Choose **Follow** to reapply the file on deploy. Choose **Initialize** to import once and edit in Hearth.

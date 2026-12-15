@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/mariadb.svg
   color: "#c0765a"
-  tags: [sql]
+  keywords: [sql]
 inputs:
   - key: version
     label: Version
