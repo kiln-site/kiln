@@ -158,7 +158,7 @@ export async function writeTunnelDns(
   const written = await Promise.allSettled(
     nodes.map(async ({ relay, stack }) => {
       const certificates: TunnelDns["certificates"] = []
-      let problem: string | undefined
+      const problems = new Set<string>()
       for (const binding of stack.bindings) {
         if (!binding.httpsPort || !binding.enabled || binding.frozen) continue
         const { memberId } = binding
@@ -166,8 +166,9 @@ export async function writeTunnelDns(
         if (!hostnames.length) continue
         const app = appTailscaleMember(memberId)
         if (!signing) {
-          problem =
-            "Could not open the tunnel signing key. Check Hearth’s encryption secrets."
+          problems.add(
+            "Could not prepare private HTTPS certificates. Check Hearth’s database and signing key."
+          )
           continue
         }
         if (
@@ -176,7 +177,9 @@ export async function writeTunnelDns(
             (a) => a.relayId === relay.id && a.appId === app.appId
           )
         ) {
-          problem = "Cannot verify the private HTTPS target"
+          problems.add(
+            "Cannot verify the private HTTPS target for " + hostnames[0]
+          )
           continue
         }
         const issued = await recoverPromise(
@@ -185,8 +188,9 @@ export async function writeTunnelDns(
         )
         if (issued) certificates.push({ memberId, ...issued })
         else
-          problem =
+          problems.add(
             "Could not issue the private HTTPS certificate for " + hostnames[0]
+          )
       }
       const result = tunnelDnsResultSchema.parse(
         await relayRpc(
@@ -197,7 +201,8 @@ export async function writeTunnelDns(
           subject
         )
       )
-      return problem ?? result.httpsError
+      if (result.httpsError) problems.add(result.httpsError)
+      return problems.size ? [...problems].join("; ") : null
     })
   )
   const failed = written.flatMap((result, index) => {
