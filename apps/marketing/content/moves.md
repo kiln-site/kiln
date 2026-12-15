@@ -31,6 +31,10 @@ kiln database move '<database-id>' '<target-relay-id>' --writers-stopped
 > [!WARNING]
 > Redis and Valkey moves create an empty destination and require `--allow-empty` in the CLI. The original may be the only copy.
 
+## Copy a volume
+
+On the Relay’s **Volumes** page, choose **Move or duplicate** on the volume row. Stop writers first. Both modes leave the original volume and its consumers in place. Verify the copy, then [mount it](/volumes) in the destination App.
+
 ## Switch over
 
 Verify files, domains, permissions, schedules and backups. Schedules you can’t edit can still target the original. Volume schedules stay with the volume. An App may need another deploy. Update external DNS and clients, then test from outside. Keep the stopped original until the new copy is proven.

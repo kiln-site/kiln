@@ -18,7 +18,7 @@ Take a [backup](/backups). Check the target and preview affected rows first. Use
 
 ## Import a dump
 
-Export from Hearth or prepare a single-database SQL dump. PostgreSQL also accepts `pg_dump -Fc`. Stop writers, check database selectors and roles, and inspect the dump for destructive statements.
+Prefer an empty destination. Import runs against existing data without clearing it, so rows can merge or conflict. Export from Hearth or prepare a single-database SQL dump. PostgreSQL also accepts `pg_dump -Fc`. Stop writers, check database selectors and roles, and inspect the dump for destructive statements.
 
 ```sh
 kiln database import '<database-id>' ./scores.sql

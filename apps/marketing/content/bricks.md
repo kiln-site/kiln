@@ -2,7 +2,20 @@
 
 A Brick is an installation recipe with inputs, defaults and versions.
 
+## Official catalog
+
+| Kind | Bricks |
+| --- | --- |
+| Minecraft | Paper, Folia, Forge, Fabric, Velocity |
+| Other game servers | Palworld, Rust, Valheim, ARK: Survival Evolved, Terraria, Hytale, Factorio, Satisfactory, Core Keeper |
+| Apps | Docker image, Dockerfile, Docker Compose, Umami, WordPress, Beszel, Beszel Agent |
+| Monitoring | [Observability](/observability), Grafana, Loki, Tempo, Prometheus, OpenTelemetry Collector |
+| Databases | PostgreSQL, MySQL, MariaDB, Redis, Valkey |
+| Tunnels | [Tailscale](/tunnels) |
+
 ## Pick a recipe
+
+Check available recipes and their inputs on your installation.
 
 ```sh
 kiln bricks list --kind server
@@ -14,10 +27,10 @@ Use the exact Brick ID and declared inputs. For example, the Dockerfile App Bric
 
 ## Use a custom Brick
 
-Review the source, image, startup commands, filesystem needs and network access before adding a community catalog or HTTPS recipe. A custom recipe used during creation can be saved to your account.
+In the Brick picker, open **Catalogs** to add a catalog or **Custom Brick** to save a recipe from an HTTPS URL. Review its source, image, startup commands, file access and network access first.
 
 For a new recipe, start with the [Brick format](https://github.com/kiln-site/kiln/blob/main/apps/bricks/docs/brick-v2.md) and compare a [built-in Brick](https://github.com/kiln-site/kiln/tree/main/apps/bricks). Test on a disposable instance.
 
 ## Update a recipe
 
-Inspect **Info → Updates** for followed Brick changes. Compare inputs and back up persistent files before changing recipes. For one repository's deploy settings, use a [Kiln file](/kiln-file).
+Inspect **Info → Updates** for followed Brick changes. Compare inputs and back up persistent files before choosing **Update Brick**. For one repository's deploy settings, use a [Kiln file](/kiln-file).

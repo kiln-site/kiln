@@ -2,8 +2,8 @@
 
 A schedule runs an ordered list of steps on a cron timetable, on any number
 of game servers, databases, and Apps, on Kiln volumes, which it backs up,
-and on Kiln itself for its own backups. People make and edit them under **Automations → Schedules**;
-**Calendar** shows when they'll run and **History** what they did. Hearth
+and on Kiln itself for its own backups. People make and edit them under **Automations → Schedules**.
+Each row shows the next run and **History** shows past results. Hearth
 keeps each schedule and sends every Relay the part that runs there; the
 Relay runs it on its own clock, so schedules keep running while Hearth is
 away.

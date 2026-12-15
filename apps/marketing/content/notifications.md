@@ -10,8 +10,8 @@ For example, choose **In Kiln** for **Deployments** and enable **Push** for **Vu
 
 ## Read the inbox
 
-Open the bell for recent events. Expand grouped updates to act on individual instances. A successful deployment can clear an earlier failure. Look in **Deployments** or **Activity** for the full history.
+Open the bell for recent events. Expand grouped updates to act on individual instances. A successful deployment can clear an earlier failure. Look in **Deployments** or **Activity** for the full history. Invitations and results of moves or copies always reach the inbox.
 
-## Review platform alerts
+## Platform notifications
 
-Platform administrators can review **Kiln → Info → Alerts**. Check the affected resource and its [activity](/monitoring) before repeating work. Invitations and moves or copies always reach the inbox.
+Platform admins can enable **Update available** and **Kiln backup overdue** under **Settings → Notifications → Kiln**. For an overdue backup, check **Backups → Runs** for a recent offsite copy.

@@ -34,3 +34,7 @@ kiln server info '<server-id>'
 ```
 
 Switching [Bricks](/bricks) resets inputs to the new recipe's defaults plus your overrides.
+
+## Other games
+
+Choose another [Brick](/bricks) and review its **Startup** inputs before starting. For Factorio, match **Factorio version** to your players’ version and enter **Save name** without `.zip`.

@@ -16,7 +16,7 @@ tunnel
 
 Use **Connected → Connect** for a database or game server. For an App, open **Network** and choose a service. Check its generated name and aliases.
 
-Kiln runs one gateway per participating Relay. Disconnecting its last member removes that gateway.
+Kiln runs one gateway per participating Relay. Disconnecting its last member removes that gateway. In **Terminal**, choose a running gateway by Relay name and run `tailscale status` to inspect its connection.
 
 ## Test privately
 

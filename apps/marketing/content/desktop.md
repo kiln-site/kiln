@@ -4,7 +4,7 @@ Open a Relay's graphical desktop from Hearth.
 
 ## Linux
 
-Use an X11 session or X11 login screen with Relay host access enabled. Open **Relay → Desktop**. The first session downloads the streamer image. Use a browser with H.264 WebCodecs support.
+Use an X11 session or X11 login screen with Relay host access enabled. Open Hearth over HTTPS and choose **Relay → Desktop**. The first session downloads the streamer image. Use a browser with H.264 WebCodecs support.
 
 A Wayland-only session or headless machine has no supported desktop to display. Use **Terminal** instead.
 

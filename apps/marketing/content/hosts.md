@@ -14,7 +14,7 @@ Compare CPU, memory and disk use with **Infrastructure → Overview**. A Relay r
 
 ## Host access
 
-A Relay's **Terminal** controls the host. Use the [instance terminal](/terminal) for work inside a container. **Files** can expose the host filesystem. Grant it sparingly.
+A Relay's **Terminal** controls the host. Use the [instance terminal](/terminal) for work inside a container. **Files** can expose the host filesystem. Grant it sparingly. With host file access, **Info → Database** opens the Relay’s own SQLite file in **Files**.
 
 `kiln relay mount-host-files <relay-id>` restarts the Relay with host files mounted. Check access first. Use **Volumes** for named storage or [Desktop](/desktop) for a graphical session.
 
