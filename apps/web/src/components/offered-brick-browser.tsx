@@ -24,6 +24,7 @@ export function OfferedBrickBrowser({
   kinds,
   onKindChange,
   pending,
+  resumeSource,
 }: {
   /** The Bricks offered, once they have loaded. */
   bricks: Array<Brick> | undefined
@@ -43,6 +44,8 @@ export function OfferedBrickBrowser({
   kinds?: ReadonlyArray<AddableKind> | undefined
   onKindChange?: ((kind: AddableKind) => void) | undefined
   pending: boolean
+  /** Reopen a saved draft only if its Brick is still the initial selection. */
+  resumeSource?: string | undefined
 }) {
   if (!bricks) {
     return (
@@ -63,6 +66,7 @@ export function OfferedBrickBrowser({
       disabled={disabled}
       emptyMessage={emptyMessage}
       initial={initial}
+      resumeSource={resumeSource}
       kind={kind}
       kinds={kinds}
       onKindChange={onKindChange}
@@ -83,6 +87,7 @@ function LoadedBrickBrowser({
   kind,
   kinds,
   onKindChange,
+  resumeSource,
 }: {
   bricks: Array<Brick>
   canAddCustomBrick: boolean
@@ -94,6 +99,7 @@ function LoadedBrickBrowser({
   kind: PickableBrickKind
   kinds: ReadonlyArray<AddableKind> | undefined
   onKindChange: ((kind: AddableKind) => void) | undefined
+  resumeSource: string | undefined
 }) {
   const [selection, setSelection] = React.useState<BrickSelection | null>(
     () => {
@@ -111,6 +117,9 @@ function LoadedBrickBrowser({
       canAddCustomBrick={canAddCustomBrick}
       customBricks={customBricks}
       selection={selection}
+      initialSetup={
+        selection?.kind === "catalog" && selection.brick.source === resumeSource
+      }
       onSelectionChange={setSelection}
       disabled={disabled}
       className="h-full rounded-none border-0 bg-transparent"

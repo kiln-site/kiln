@@ -432,6 +432,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   disabled = false,
   className,
   configuration,
+  initialSetup = false,
   actions,
   emptyMessage = "No bricks match these filters.",
   unavailable,
@@ -450,6 +451,7 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   disabled?: boolean
   className?: string
   configuration?: React.ReactNode
+  initialSetup?: boolean
   /** Selection-only dialogs confirm directly from the preview. */
   actions?: React.ReactNode
   emptyMessage?: string
@@ -510,7 +512,9 @@ export const BrickCatalogBrowser = React.memo(function BrickCatalogBrowser({
   const selectedCatalog = selection?.kind === "catalog" ? selection.brick : null
   // Keep the draft when returning to the list, without mounting a form
   // (and its queries) for every Brick someone browses.
-  const [setup, setSetup] = React.useState<"open" | "hidden" | null>(null)
+  const [setup, setSetup] = React.useState<"open" | "hidden" | null>(
+    initialSetup ? "open" : null
+  )
   const configuring = setup === "open"
   const configureButton = React.useRef<HTMLButtonElement>(null)
   const backButton = React.useRef<HTMLButtonElement>(null)

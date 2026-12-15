@@ -81,6 +81,7 @@ export const DatabaseBrickBrowser = React.memo(function DatabaseBrickBrowser({
       emptyMessage="No database Bricks are in your catalogs."
       error={bricksQuery.error?.message}
       initial={initial}
+      resumeSource={initialBrick}
       kind="database"
       kinds={kinds}
       pending={bricksQuery.isPending}
