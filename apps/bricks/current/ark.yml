@@ -1,0 +1,102 @@
+format: kiln.brick/v2
+kind: game-server
+alias: ark
+metadata:
+  id: ark
+  name: "ARK: Survival Evolved"
+  summary: Native Linux ARK with Steam discovery and a local admin console for saving on shutdown.
+  author: Kiln
+  icon: ../icons/ark.svg
+  color: "#5bb3a8"
+  keywords: [steam, survival, direct]
+  platforms: [amd64]
+  links:
+    source: https://github.com/pterodactyl/yolks/tree/master/steamcmd/debian
+inputs:
+  - key: map
+    label: Map
+    type: text
+    default: TheIsland
+    pattern: '^[A-Za-z0-9_]+$'
+    max: 64
+  - key: session_name
+    label: Session name
+    type: text
+    default: ARK
+    pattern: '^[A-Za-z0-9][A-Za-z0-9 _.-]*$'
+    max: 64
+  - key: max_players
+    label: Maximum players
+    type: number
+    default: 12
+    min: 1
+    max: 100
+  - key: password
+    label: Join password
+    type: secret
+    optional: true
+    default: ""
+    pattern: '^[A-Za-z0-9_-]*$'
+    max: 100
+  - key: admin_password
+    label: Admin password
+    type: secret
+    generate: true
+    pattern: '^[A-Za-z0-9_-]+$'
+    min: 12
+    max: 100
+deploy:
+  type: image
+  image: ghcr.io/pterodactyl/steamcmd:debian
+  runtime: SteamCMD
+  user: "1000:1000"
+  env:
+    MAP: "{{ map }}"
+    SESSION_NAME: "{{ session_name }}"
+    MAX_PLAYERS: "{{ max_players }}"
+    PASSWORD: "{{ password }}"
+    ADMIN_PASSWORD: "{{ admin_password }}"
+  # Send TERM to the shell alone so it can save before stopping the game.
+  entrypoint: ["/usr/bin/tini", "--"]
+  command:
+    - bash
+    - -euc
+    - |
+      set -o pipefail
+      mkdir -p steamcmd steamapps .steam/sdk64
+      if [ ! -x steamcmd/steamcmd.sh ]; then
+        curl -fsSL --retry 3 https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xz -C steamcmd
+      fi
+      steamcmd/steamcmd.sh +force_install_dir "$PWD" +login anonymous +app_update 376030 +quit
+      cp steamcmd/linux64/steamclient.so .steam/sdk64/
+      cd ShooterGame/Binaries/Linux || exit 1
+      session="$MAP?listen?SessionName=$SESSION_NAME?ServerPassword=$PASSWORD?ServerAdminPassword=$ADMIN_PASSWORD"
+      ./ShooterGameServer "$session?Port=7779?QueryPort=27015?RCONEnabled=True?RCONPort=27020?MaxPlayers=$MAX_PLAYERS" -server -log &
+      pid=$!
+      console() { rcon -a 127.0.0.1:27020 -p "$ADMIN_PASSWORD" "$@"; }
+      stop() {
+        console saveworld || true
+        console DoExit || kill -TERM "$pid"
+        wait "$pid"
+        exit
+      }
+      trap stop TERM
+      until console listplayers >/dev/null 2>&1; do
+        if ! kill -0 "$pid" 2>/dev/null; then wait "$pid"; exit 1; fi
+        sleep 5
+      done
+      echo "ARK admin console ready"
+      wait "$pid"
+  memory: 12G
+  pids: 2048
+  volumes: [/home/container]
+  stopSignal: SIGTERM
+  ports:
+    # Leave 7777 free for Satisfactory. ARK takes a pair of consecutive ports.
+    - { name: game, port: 7779, protocol: udp, host: 7779 }
+    - { name: raw, port: 7780, protocol: udp, host: 7780 }
+    - { name: query, port: 27015, protocol: udp, host: 27015 }
+  ready:
+    log: ["ARK admin console ready"]
+game-server:
+  game: "ARK: Survival Evolved"

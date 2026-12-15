@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/folia.svg
   color: "#6aa54f"
-  keywords: [minecraft, java, plugins]
+  tags: [minecraft, java, plugins]
   platforms: [amd64, arm64]
 inputs:
   - key: version

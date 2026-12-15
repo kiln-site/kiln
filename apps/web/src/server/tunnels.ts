@@ -70,8 +70,12 @@ export const createTunnel = createServerFn({ method: "POST" })
       { ...data, id },
       { user }
     )
-    await applyInstallTags({ user }, [{ id, tags }])
-    return created
+    return {
+      ...created,
+      ...(await applyInstallTags({ user }, [
+        { id, tags, tagIds: data.tagIds },
+      ])),
+    }
   })
 
 export const configureTailscaleIntegration = createServerFn({ method: "POST" })

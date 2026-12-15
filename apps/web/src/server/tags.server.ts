@@ -126,11 +126,16 @@ export const listTags = Effect.fn("Tags.list")(function* (
 // Only installs supply names. Manual edits still target a stable tag ID.
 type Change =
   | TagChange
+  | { action: "move"; ids: readonly string[]; subjects: [string, string] }
   | { action: "apply"; names: string[]; subjects: string[] }
 
 const affected = Effect.fnUntraced(function* (input: Change) {
   const db = yield* Database
-  if (input.action !== "assign" && input.action !== "apply")
+  if (
+    input.action !== "assign" &&
+    input.action !== "apply" &&
+    input.action !== "move"
+  )
     return {
       ids: [input.action === "create" ? randomUUID() : input.id],
       targets: [],
@@ -145,7 +150,9 @@ const affected = Effect.fnUntraced(function* (input: Change) {
           `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
           input.names
         )).map(({ id }) => id)
-      : [...new Set([...input.add, ...input.remove])]
+      : input.action === "move"
+        ? [...input.ids]
+        : [...new Set([...input.add, ...input.remove])]
   if (
     input.action === "assign" &&
     (!ids.length || input.remove.some((id) => input.add.includes(id)))
@@ -215,7 +222,9 @@ const lockTags = Effect.fnUntraced(function* (
     resolved.some((key) => !ids.includes(key) && !proposed.includes(key)) ||
     ids.some((key) => !resolved.includes(key))
   )
-    return yield* invalidTag("Tag names changed. Try again.")
+    return yield* new StateConflictError({
+      message: "Tag names changed. Try again.",
+    })
   return resolved
 })
 
@@ -237,7 +246,7 @@ export const changeTags = operation<Change>()({
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
     ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
-    ...(input.action === "assign"
+    ...(input.action === "assign" || input.action === "move"
       ? input.subjects
           .filter((id) => id.length === 36)
           .map((id) => exclusive(backupKey(id)))
@@ -318,6 +327,14 @@ export const changeTags = operation<Change>()({
                 "The schedules using these tags changed. Try again."
               )
           }
+          if (input.action === "move") {
+            const [source, destination] = input.subjects
+            yield* tx.execute(
+              `UPDATE ${t("tag_member")} SET subject_id=? WHERE subject_id=? AND tag_id IN (${marks(locked)})`,
+              [destination, source, ...locked]
+            )
+            return yield* syncTaggedSchedules(tx, schedules, targets)
+          }
           for (const tag of input.action === "assign" ? input.remove : [])
             yield* tx.execute(
               `DELETE FROM ${t("tag_member")} WHERE tag_id=? AND subject_id IN (${marks(input.subjects)})`,
@@ -346,7 +363,7 @@ export const changeTags = operation<Change>()({
       type: "hearth.invalidate",
     }),
   audit: ({ context, input }) =>
-    input.action === "apply"
+    input.action === "apply" || input.action === "move"
       ? {
           id: input.subjects[0]!,
           kind:
@@ -356,41 +373,68 @@ export const changeTags = operation<Change>()({
       : { id: context.ids[0]!, kind: "tag" },
 })
 
-// Check before provisioning. A recipe or repository can't grant its
-// installer the ability to assign a tag.
+// Explicit instructions in a Kiln file require authority before provisioning.
+// A Brick's optional defaults can be skipped without blocking the install.
 export function installTags(
   user: AuthenticatedUser,
-  ...sources: (readonly string[] | undefined)[]
+  names: readonly string[] | undefined,
+  defaults?: readonly string[]
 ) {
-  const names = [...new Set(sources.flatMap((source) => source ?? []))]
-  if (names.length && user.role !== "admin") {
+  if (names?.length && !isPlatformAdmin(user)) {
     throw new PermissionDeniedError({
       message: "Only platform administrators can install instances with tags.",
     })
   }
-  return names
+  return [...new Set([...(names ?? []), ...(defaults ?? [])])]
 }
 
-// Creation holds each new instance whole. Once it releases those lanes,
-// take the normal membership and schedule lanes before the first deploy.
+// The resources already exist. Finish their setup even if membership fails,
+// and report which ones need attention without exposing database errors.
 export async function applyInstallTags(
   caller: PersonCaller,
-  instances: readonly { id: string; tags: string[] }[]
-) {
-  for (const { id, tags } of instances) {
-    if (!tags.length) continue
-    await recoverPromise(
-      () =>
-        runOperationPromise(
-          changeTags,
-          { action: "apply", names: tags, subjects: [id] },
-          caller
-        ),
-      (cause) => {
-        throw new StateConflictError({
-          message: `Instance ${id} exists, but its tags couldn't be applied. Check Tags on Info. ${cause instanceof Error ? cause.message : ""}`,
-        })
+  instances: readonly {
+    id: string
+    tags: string[]
+    tagIds?: string[] | undefined
+  }[]
+): Promise<{ tagWarning?: string }> {
+  const failed: string[] = []
+  for (const { id, tags, tagIds = [] } of instances) {
+    if (!tags.length && !tagIds.length) continue
+    if (!isPlatformAdmin(caller.user))
+      return {
+        tagWarning:
+          "Only platform administrators can apply tags. These were skipped.",
       }
+    if (tagIds.length) {
+      const selected = await recoverPromise(
+        () =>
+          runOperationPromise(
+            changeTags,
+            { action: "assign", add: tagIds, remove: [], subjects: [id] },
+            caller
+          ),
+        () => null
+      )
+      if (!selected) failed.push(id)
+    }
+    if (!tags.length) continue
+    const apply = () =>
+      runOperationPromise(
+        changeTags,
+        { action: "apply", names: tags, subjects: [id] },
+        caller
+      )
+    const result = await recoverPromise(apply, (cause) =>
+      cause instanceof StateConflictError
+        ? recoverPromise(apply, () => null)
+        : null
     )
+    if (!result && !failed.includes(id)) failed.push(id)
   }
+  return failed.length
+    ? {
+        tagWarning: `Check Tags on Info for ${failed.join(", ")}. Some tags couldn't be applied.`,
+      }
+    : {}
 }

@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/rust.svg
   color: "#cd5a3c"
-  keywords: [steam, survival, direct]
+  tags: [steam, survival, direct]
   platforms: [amd64]
   links:
     docs: https://wiki.facepunch.com/rust/Creating-a-server

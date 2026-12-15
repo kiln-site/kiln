@@ -170,7 +170,7 @@ const hearthRealtimeQueryScopes = {
   "resource-deletions": [prefix(["resource-deletion"])],
   schedules: [exact(queryKeys.schedules.all)],
   security: [prefix(["security"])],
-  tailscale: [exact(queryKeys.tunnels)],
+  tailscale: [exact(queryKeys.tunnels), exact(queryKeys.instanceTags)],
   // Only the sidebar's button: the updater holds its own reads still while
   // an update runs.
   updates: [exact(queryKeys.updateIndicator)],

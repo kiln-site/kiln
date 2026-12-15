@@ -14,8 +14,8 @@ things:
 The format is defined once, in
 [`packages/contracts/src/brick-recipe.ts`](../../../packages/contracts/src/brick-recipe.ts).
 [`schema/brick-v2.schema.json`](../schema/brick-v2.schema.json) is generated
-from it for editors. The official Bricks are in [`bricks/`](../bricks), listed
-by [`bricks.yml`](../bricks.yml).
+from it for editors. The official Bricks are in [`current/`](../current), listed
+by [`current.yml`](../current.yml).
 
 ## What Kiln runs today
 
@@ -112,7 +112,8 @@ game-server:
 
 ## Instance tags
 
-Platform administrators can install Bricks with default tags. Put `tags` at
+Kiln applies default tags for platform administrators. Other installers
+get a warning and the instances are created without tags. Put `tags` at
 the top level. A group adds those tags to every instance it creates. Each
 member can also specify its own tags, including when it references another
 Brick. Kiln combines those names with the referenced Brick’s defaults.
@@ -731,7 +732,7 @@ format: kiln.catalog/v1
 name: Kiln
 author: QarthO
 recipes:
-  - bricks/paper.yml
+  - current/paper.yml
 ```
 
 Entries are paths relative to the catalog, or `https://` links.

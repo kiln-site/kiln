@@ -1,3 +1,4 @@
+import { isEligibleAccount, type AccountPolicy } from "@/lib/account-policy"
 import { resourceDirectorySql } from "@/lib/instance-directory"
 import { invalidTag, marks, taggedIdsSql } from "@/server/tag-membership.server"
 import { Clock, Effect } from "effect"
@@ -27,12 +28,12 @@ export const requireTagOwner = Effect.fnUntraced(function* (
   id: string | null
 ) {
   if (id === developmentBypassUserId && developmentBypassEnabled()) return
-  const [owner] = yield* tx.queryRows(
-    `SELECT 1 FROM ${t("user")} WHERE id=? AND role='admin' AND status='enabled'
- AND (emailVerifiedAt IS NOT NULL OR manuallyVerifiedAt IS NOT NULL OR legacyVerificationRecordedAt IS NOT NULL) LOCK IN SHARE MODE`,
+  const [owner] = yield* tx.queryRows<RowDataPacket & AccountPolicy>(
+    `SELECT status,statusExpiresAt,emailVerifiedAt,manuallyVerifiedAt,legacyVerificationRecordedAt
+       FROM ${t("user")} WHERE id=? AND role='admin' LOCK IN SHARE MODE`,
     [id]
   )
-  if (!owner)
+  if (!owner || !isEligibleAccount(owner))
     return yield* invalidTag(
       "The owner of a tag schedule must be an active platform administrator."
     )

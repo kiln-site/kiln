@@ -9,7 +9,7 @@ metadata:
   author: Kiln
   icon: ../icons/grafana.svg
   color: "#ff671d"
-  keywords: [monitoring, observability]
+  tags: [monitoring, observability]
 inputs:
   - key: grafana_password
     label: Initial Grafana admin password

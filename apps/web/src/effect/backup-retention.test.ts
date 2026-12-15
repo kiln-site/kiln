@@ -1,6 +1,8 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 
+import { TestClock } from "effect/testing"
+import { reserveBackupDeleteEffect } from "@/effect/backups"
 import { expiredBackupsEffect } from "@/effect/backup-retention"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertBackup, insertRows } from "@/test/seed"
@@ -74,6 +76,7 @@ describeMysql("backup retention", () => {
             ["limit", 21],
           ] as const)
             yield* insertAged(id, age, 100)
+          const before = yield* expiredBackupsEffect(now)
           yield* insertRows("tag", {
             id: "weekly",
             name: "weekly",
@@ -100,6 +103,21 @@ describeMysql("backup retention", () => {
               subject_id: id,
             })
           assert.deepStrictEqual(yield* expired, ["limit", "expired"])
+          yield* TestClock.setTime(now)
+          for (const id of ["special", "recent"]) {
+            const candidate = before.find((b) => b.backupId === id)!
+            const refusal = yield* Effect.flip(
+              reserveBackupDeleteEffect({
+                backupId: id,
+                adminLimit: candidate.adminLimit,
+                requestedBy: null,
+                taskId: "retention",
+              })
+            )
+            assert.isTrue(
+              "code" in refusal && refusal.code === "backup_unavailable"
+            )
+          }
         })
     )
     it.effect("keeps every backup of a target without retention", () =>

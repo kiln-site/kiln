@@ -9,7 +9,7 @@ metadata:
   author: Kiln
   icon: ../icons/opentelemetry.svg
   color: "#f5a800"
-  keywords: [monitoring, observability]
+  tags: [monitoring, observability]
 inputs:
   - key: loki_host
     label: Loki host

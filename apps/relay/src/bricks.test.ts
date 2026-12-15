@@ -140,7 +140,7 @@ describe("the official Bricks", () => {
   })
 
   it("load and resolve with only required answers", async () => {
-    const { bricks } = await catalogAt("bricks.yml").catalog()
+    const { bricks } = await catalogAt("current.yml").catalog()
     const ids = (kind: string) =>
       bricks
         .filter((brick) => brick.kind === kind)
@@ -191,7 +191,7 @@ describe("the official Bricks", () => {
   // image's tools, on the port they reach, so a Brick from any catalog
   // can't run something else under that type.
   it("refuse a database that doesn't run as its type does", async () => {
-    const { bricks } = await catalogAt("bricks.yml").catalog()
+    const { bricks } = await catalogAt("current.yml").catalog()
     const { source: _source, ...postgres } = bricks.find(
       (brick) => brick.metadata.id === "postgres"
     )!
@@ -313,7 +313,7 @@ describe("the official Bricks", () => {
   it("run the same thing read from their kiln.brick/v1 recipes", async () => {
     const [v1, v2] = await Promise.all([
       catalogAt("catalog.yml").catalog(),
-      catalogAt("bricks.yml").catalog(),
+      catalogAt("current.yml").catalog(),
     ])
     // The v1 catalog is frozen: a Brick added since has no recipe there.
     for (const stored of v1.bricks) {

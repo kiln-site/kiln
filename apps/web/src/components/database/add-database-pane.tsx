@@ -1,4 +1,4 @@
-import { useNewInstanceTags } from "@/components/tags"
+import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
@@ -51,13 +51,13 @@ export const AddDatabasePane = React.memo(function AddDatabasePane({
   const idempotencyKeyFor = useIdempotencyKey()
   const create = useMutation({
     mutationFn: (values: NewDatabaseValues) => {
-      const input = { ...newDatabaseInput(values), relayId }
+      const input = { ...newDatabaseInput(values), tagIds: tags.ids, relayId }
       return createManagedDatabase({
         data: { ...input, idempotencyKey: idempotencyKeyFor(input) },
       })
     },
     onSuccess: async (created, { name }) => {
-      await tags.assign(created.id)
+      showTagWarning(created)
       await queryClient.invalidateQueries({
         queryKey: queryKeys.databases.all,
       })

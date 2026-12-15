@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/velocity.svg
   color: "#4b98b0"
-  keywords: [minecraft, java]
+  tags: [minecraft, java]
   platforms: [amd64, arm64]
 inputs:
   - key: version

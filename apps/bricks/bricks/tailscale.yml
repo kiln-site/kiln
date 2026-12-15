@@ -9,7 +9,7 @@ metadata:
   author: Kiln
   icon: ../icons/tailscale.svg
   color: "#6b7280"
-  keywords: [vpn, dns]
+  tags: [vpn, dns]
   links:
     homepage: "https://tailscale.com"
     docs: "https://tailscale.com/kb/1019/subnets"

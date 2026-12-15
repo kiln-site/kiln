@@ -400,7 +400,7 @@ export async function updateAppConfigHandler(
             data.appId
           )
           if (
-            source.scope?.kind==="app"||
+            source.scope?.kind === "app" ||
             source.id === data.appId ||
             !!grant.alias !== !!source.alias ||
             (!grant.alias && !source.scope)

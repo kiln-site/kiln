@@ -83,6 +83,7 @@ import {
 } from "@/server/managed-database-access"
 
 export interface CreateAppInput {
+  tagIds?: string[] | undefined
   references?: SourceSelections | undefined
   sharedVariables?: Array<{ name: string; sourceId: string }> | undefined
   alias?: string | undefined
@@ -271,7 +272,7 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
       await withNewAppIds({ ...data, source }, caller.user),
       caller
     )
-  await applyInstallTags(caller, tagged)
+  const notice = await applyInstallTags(caller, tagged)
   await addressNewApp(caller, { ...created, web })
   const sourceFailure =
     source && builds
@@ -295,7 +296,7 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
         )
       )
     : null
-  return { ...created, deployFailure, sourceFailure }
+  return { ...created, ...notice, deployFailure, sourceFailure }
 }
 
 // The connection a repository is read through, and that it can deploy the
@@ -519,7 +520,7 @@ async function createAppHandler(
     : undefined
   // The database comes first: one that can't be made leaves no App, and
   // the App's first deployment already has the variables it's connected by.
-  const tagged = [{ id, tags }]
+  const tagged = [{ id, tags, tagIds: data.tagIds }]
   if (data.database?.kind === "new" && databaseId !== null) {
     const database = await runOperationPromise(
       createDatabase,
@@ -535,7 +536,7 @@ async function createAppHandler(
       },
       caller
     )
-    tagged.push({ id: databaseId, tags: database.tags })
+    tagged.push({ id: databaseId, tags: database.tags, tagIds: undefined })
   }
   const connected =
     databaseId === null

@@ -21,7 +21,7 @@ Tag schedules support live backups on the Relay, start, stop, restart and wait s
 
 Tap the tag icon on a row or just left of the favorite star on **Info**. Pick an existing tag or tap **Create a tag** to start typing. Choose **Create** followed by the new name. A dot on the icon shows that tags are attached.
 
-Search **Instances** by tag name or choose a tag in the filter. Select multiple rows and use **Tags** to change them together. You can also add tags while creating an instance. A copied instance starts with its own selection.
+Search **Instances** by tag name or choose a tag in the filter. Select multiple rows and use **Tags** to change them together. You can also add tags while creating an instance. A duplicate starts untagged. Only a platform administrator can move a tagged instance. The tags and their schedules move to the new instance once it is ready.
 
 Search **Relays**, **Tunnels** and **Schedules** by tag name. Tagging a Relay leaves the instances it hosts unchanged. Tagging a tunnel leaves its gateways unchanged.
 
@@ -29,7 +29,7 @@ Platform administrators manage tags. Choose **Tags** above the table to rename o
 
 ## Start with tags
 
-In a [Kiln file](/kiln-file#add-tags-at-setup), put `tags: [production]` at the top level for the App or under a database for that database. [Bricks](/bricks#set-default-tags) can give every new instance default tags. Kiln creates missing names and reuses existing tags. Catalog keywords only help you find a Brick.
+In a [Kiln file](/kiln-file#add-tags-at-setup), put `tags: [production]` at the top level for the App or under a database for that database. [Bricks](/bricks#set-default-tags) can give every new instance default tags. Kiln creates missing names and reuses existing tags. When someone other than a platform administrator installs a Brick, Kiln skips its default tags and shows a warning. Catalog keywords only help you find a Brick.
 
 ## Protect a backup
 

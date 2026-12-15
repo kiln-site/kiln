@@ -1,6 +1,5 @@
 import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
 import type { InstanceKind } from "@workspace/contracts"
-import { recoverPromise } from "@/effect/promise"
 import * as React from "react"
 import {
   useMutation,
@@ -517,28 +516,14 @@ export function TagField({
   )
 }
 
+export function showTagWarning({ tagWarning }: { tagWarning?: string }) {
+  if (tagWarning) showToast({ type: "warning", message: tagWarning })
+}
+
 export function useNewInstanceTags() {
   const [ids, setIds] = React.useState<string[]>([])
-  const change = useTagChange()
-  const assign = async (id: string) => {
-    if (ids.length)
-      await recoverPromise(
-        () =>
-          change.mutateAsync({
-            action: "assign",
-            subjects: [id],
-            add: ids,
-            remove: [],
-          }),
-        () =>
-          showToast({
-            type: "warning",
-            message: "Instance created. Add the tags again on its Info page.",
-          })
-      )
-  }
   return {
     field: <TagField value={ids} onChange={setIds} />,
-    assign,
+    ids,
   }
 }

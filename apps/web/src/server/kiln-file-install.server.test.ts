@@ -54,6 +54,7 @@ const relay = vi.hoisted(() => ({
 }))
 
 vi.mock("@/lib/relay-connection", () => ({
+  relayConnected: () => true,
   relayConnectionSnapshot: () => null,
   relayRpc: async (
     _relay: unknown,
@@ -215,7 +216,7 @@ vi.mock("@/server/brick-catalogs.server", async () => {
     brickSchema.parse({
       ...parse(
         readFileSync(
-          new URL(`../../../bricks/bricks/${id}.yml`, import.meta.url),
+          new URL(`../../../bricks/current/${id}.yml`, import.meta.url),
           "utf8"
         )
       ),
@@ -443,6 +444,90 @@ const databases = selectRows<{
 describeMysql("Creating an App from a Kiln file with databases", () => {
   layer(TestDatabase)((it) => {
     it.effect(
+      "skips privileged Brick defaults while finishing a non-admin install",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+          kilnFile = `format: kiln.file/v1
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: tagged-mysql }
+`
+          const created = yield* Effect.promise(() =>
+            createAppFromKilnFile(
+              { user: person("alice") },
+              {
+                connectionId,
+                idempotencyKey: randomUUID(),
+                mode: "init",
+                name: "Shop",
+                relayId,
+                repository: "octo/site",
+                deploy: false,
+              }
+            )
+          )
+          assert.isString(created.tagWarning)
+          assert.isNotNull(created?.groupId)
+          assert.isNull(created?.sourceFailure)
+          assert.deepStrictEqual(yield* selectRows("tag_member"), [])
+          assert.deepStrictEqual(yield* selectRows("tag"), [])
+        })
+    )
+    it.effect(
+      "keeps the group and source when a tag schedule no longer has an eligible owner",
+      () =>
+        Effect.gen(function* () {
+          yield* seed(["app.create", "app.manage", "database.create"])
+          kilnFile = `format: kiln.file/v1
+tags: [Nightly]
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: tagged-mysql }
+`
+          const tag = randomUUID()
+          const schedule = randomUUID()
+          yield* insertRows("tag", { id: tag, name: "Nightly" })
+          yield* insertRows("schedule", {
+            created_at: 1,
+            updated_at: 1,
+            id: schedule,
+            created_by: "bob",
+            name: "Nightly",
+            cron_expression: "0 4 * * *",
+            revision: 1,
+          })
+          yield* insertRows("schedule_tag", {
+            schedule_id: schedule,
+            tag_id: tag,
+          })
+          const user: AuthenticatedUser = { ...person("alice"), role: "admin" }
+          const made = yield* Effect.promise(() =>
+            createAppFromKilnFile(
+              { user },
+              {
+                connectionId,
+                idempotencyKey: randomUUID(),
+                mode: "init",
+                name: "Shop",
+                relayId,
+                repository: "octo/site",
+                deploy: false,
+              }
+            )
+          )
+          assert.include(made.tagWarning!, made.id)
+          assert.isNull(made.sourceFailure)
+          assert.isNotNull(made.groupId)
+          const { tags } = yield* listTags(user)
+          assert.isEmpty(tags.find((t) => t.id === tag)!.members)
+          assert.strictEqual(
+            tags.find((t) => t.name === "Storage")!.members[0]?.instanceId,
+            made.databases[0]!.id
+          )
+        })
+    )
+    it.effect(
       "reuses tags by name and combines file and Brick defaults only for authorized installs",
       () =>
         Effect.gen(function* () {
@@ -459,6 +544,11 @@ databases:
             { action: "create", name: "Production" },
             { user: admin }
           )
+          const selected = yield* runOperation(
+            changeTags,
+            { action: "create", name: "Form" },
+            { user: admin }
+          )
           const denied = yield* create()
           assert.include(denied.refused!, "administrators")
           assert.deepStrictEqual(yield* apps, [])
@@ -467,6 +557,7 @@ databases:
             createAppFromKilnFile(
               { user: admin },
               {
+                tagIds: [selected.id],
                 connectionId,
                 idempotencyKey: randomUUID(),
                 mode: "init",
@@ -479,12 +570,13 @@ databases:
           )
           const { tags } = yield* listTags(admin)
           const dbId = made.databases[0]!.id
-          assert.equal(tags.length, 4)
+          assert.equal(tags.length, 5)
           assert.equal(tags.find((t) => t.name === "Production")?.id, id)
           const members = (name: string) =>
             tags
               .find((t) => t.name === name)
               ?.members.map((m) => m.instanceId) ?? []
+          assert.sameMembers(members("Form"), [made.id])
           assert.sameMembers(members("Production"), [made.id])
           assert.sameMembers(members("Shared"), [made.id, dbId])
           assert.sameMembers(members("Storage"), [dbId])

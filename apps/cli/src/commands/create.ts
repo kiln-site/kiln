@@ -87,6 +87,7 @@ const created = (
       lines(
         [
           made.aliasWarning ?? null,
+          made.tagWarning ?? null,
           made.sourceError,
           made.routeError,
           made.groupError,
@@ -443,7 +444,11 @@ export const createDatabase = Command.make(
         (database) => line(`Created ${database.name} (${database.id}).`),
         undefined,
         (database) =>
-          database.aliasWarning ? line("Warning: " + database.aliasWarning) : ""
+          lines(
+            [database.aliasWarning, database.tagWarning].flatMap((message) =>
+              message ? ["Warning: " + message] : []
+            )
+          )
       )
     })
   )

@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/satisfactory.svg
   color: "#e0b43c"
-  keywords: [steam, automation, factory, direct]
+  tags: [steam, automation, factory, direct]
   platforms: [amd64]
   links:
     docs: https://satisfactory.wiki.gg/wiki/Dedicated_servers

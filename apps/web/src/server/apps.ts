@@ -1,3 +1,4 @@
+import { tagIds } from "@/lib/tags"
 import { environmentEditsSchema } from "@/lib/shared-values"
 import { sourceSelections, variableName } from "@/lib/shared-values"
 import { instanceAliasSchema } from "@workspace/contracts"
@@ -70,6 +71,7 @@ export const createAppInputSchema = z.strictObject({
       z.strictObject({ id: databaseIdSchema, kind: z.literal("existing") }),
     ])
     .optional(),
+  tagIds: tagIds.optional(),
   idempotencyKey: z.uuid(),
   name: appNameSchema,
   relayId: relayIdSchema,

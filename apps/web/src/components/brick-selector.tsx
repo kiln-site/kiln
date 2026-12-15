@@ -1011,7 +1011,7 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
             <p className="type-support mt-2 text-muted-foreground">
               Example catalog can be found{" "}
               <a
-                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/bricks.yml"
+                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/current.yml"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="View the example catalog on GitHub"

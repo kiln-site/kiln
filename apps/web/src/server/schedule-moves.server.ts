@@ -11,6 +11,7 @@ import { logException } from "@workspace/telemetry"
 import { Clock, Effect, Schema } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
+import { saveTagSelection } from "@/server/schedule-tags.server"
 import { Database } from "@/effect/database"
 import { promiseEffect, recoverPromise } from "@/effect/promise"
 import {
@@ -213,6 +214,18 @@ const repoint = Effect.fnUntraced(function* (
       yield* insertScheduleParts(transaction, moved, now, {
         keepTargetsBeingDeleted: true,
       })
+      if (schedule.tagIds.length) {
+        const direct = schedule.directKeys.map((key) =>
+          key === scheduleTargetKey(from) ? scheduleTargetKey(copy) : key
+        )
+        yield* saveTagSelection(
+          transaction,
+          moved,
+          schedule.tagIds,
+          direct,
+          schedule.createdBy
+        )
+      }
       yield* oweSchedule(transaction, {
         now,
         relayIds,
@@ -281,8 +294,8 @@ async function whyItStays(input: {
   readonly user: AuthenticatedUser
 }): Promise<string | null> {
   const { copy, grants, schedule, user } = input
-  if (schedule.tagIds.length)
-    return "This schedule follows tags. Tag the copy to include it."
+  if (schedule.tagIds.length && !isPlatformAdmin(user))
+    return "Only a platform administrator can move a tag schedule."
   const moved = movedSchedule(schedule, input.from, copy)
   for (const { actions, targets } of [schedule, moved]) {
     const failure = scheduleAuthorizationFailure({

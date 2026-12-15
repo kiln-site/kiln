@@ -10,7 +10,7 @@ metadata:
   author: Kiln
   icon: ../icons/mysql.svg
   color: "#2f9ab3"
-  keywords: [sql]
+  tags: [sql]
 inputs:
   - key: version
     label: Version

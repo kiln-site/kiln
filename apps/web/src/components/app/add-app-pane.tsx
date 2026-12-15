@@ -1,4 +1,4 @@
-import { useNewInstanceTags } from "@/components/tags"
+import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import {
   BrickSetup,
   editableBrickOptions,
@@ -146,6 +146,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       // source as the one below is saved.
       if (kilnFile && repository) {
         const made = {
+          tagIds: tags.ids,
           autoDeploy: repository.autoDeploy,
           branch: repository.branch,
           connectionId: repository.connectionId,
@@ -171,6 +172,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
       const input = {
         ...values,
+        tagIds: tags.ids,
         references,
         sharedVariables: kilnVariables,
         database: appDatabaseInput(database, values.name),
@@ -197,7 +199,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
     },
     onSuccess: async ({ created, groupError, routeError, sourceError }) => {
-      await tags.assign(created.id)
+      showTagWarning(created)
       if (sourceError) {
         showToast({
           message: `App created, but its repository wasn't saved: ${sourceError}`,
@@ -237,6 +239,7 @@ export const AddAppPane = React.memo(function AddAppPane({
         data: { ...values, idempotencyKey: idempotencyKeyFor(values) },
       }),
     onSuccess: async (created) => {
+      showTagWarning(created)
       if (created.deployError) {
         showToast({
           message: `Installed, but not deployed: ${created.deployError}`,

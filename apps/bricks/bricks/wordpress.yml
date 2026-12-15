@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/wordpress.svg
   color: "#3858e9"
-  keywords: [website]
+  tags: [website]
   links:
     homepage: "https://wordpress.org"
     source: "https://github.com/WordPress/WordPress"

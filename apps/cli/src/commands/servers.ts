@@ -108,7 +108,11 @@ export const create = Command.make(
         (server) => line(`Created ${server.name} (${server.id}).`),
         undefined,
         (server) =>
-          server.aliasWarning ? line("Warning: " + server.aliasWarning) : ""
+          lines(
+            [server.aliasWarning, server.tagWarning].flatMap((message) =>
+              message ? ["Warning: " + message] : []
+            )
+          )
       )
     })
   )

@@ -248,6 +248,7 @@ export async function previewKilnFile(
 }
 
 export interface CreateKilnAppInput {
+  tagIds?: string[] | undefined
   references?: ReadonlyArray<RequestedField & { sourceId: string }> | undefined
   alias?: string | undefined
   /** Deploys every push to its branch unless false. */
@@ -769,7 +770,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
     throw new KilnFileError({ message: `${path}: ${unsavable}` })
   }
   const tagged = [
-    { id, tags: installTags(user, file.tags) },
+    { id, tags: installTags(user, file.tags), tagIds: data.tagIds },
     ...databases.map(({ id, database, existing, brick }) => ({
       id,
       tags: installTags(user, database.tags, existing ? undefined : brick.tags),
@@ -793,7 +794,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
     },
     caller
   )
-  await applyInstallTags(caller, tagged)
+  const notice = await applyInstallTags(caller, tagged)
   // It and the databases made for it, kept together. A group that couldn't
   // be made is said; everything in it is made either way.
   const newDatabases = databases.filter(({ existing }) => !existing)
@@ -849,6 +850,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       key,
       made: !existing,
     })),
+    ...notice,
     groupFailure: group.failure,
     groupId: group.id,
     routes:

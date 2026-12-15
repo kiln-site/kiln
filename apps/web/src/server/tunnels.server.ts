@@ -1,4 +1,4 @@
-import { installTags } from "@/server/tags.server"
+import { tagIds } from "@/lib/tags"
 import { createHash } from "node:crypto"
 
 import {
@@ -131,6 +131,7 @@ export const saveTunnelSchema = z.strictObject({
 })
 
 export const createTunnelSchema = z.strictObject({
+  tagIds: tagIds.optional(),
   // The Brick its gateways run: one of Kiln's own tunnel Bricks.
   brick: brickSourceSchema,
   clientId: z.string().trim().min(1).max(120),
@@ -291,7 +292,7 @@ async function createTunnelHandler(
   )
   // Checked now, so a tunnel never names a Brick it can't run.
   const { definition } = await requiredTunnelBrick(data.brick)
-  const tags = installTags(user, definition.tags)
+  const tags = definition.tags ?? []
   const verified = await runAppEffect(
     "tailscale.oauth.verify",
     verifyTailscaleOAuthCredentialEffect(data.clientId, data.clientSecret, [

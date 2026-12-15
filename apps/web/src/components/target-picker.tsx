@@ -102,7 +102,10 @@ export const TargetPicker = React.memo(function TargetPicker({
     () =>
       live
         ? tags.map((t) =>
-            tagPickerItem(t, `${resourceMembers(t).length} matching`)
+            tagPickerItem(
+              t,
+              `${resourceMembers(t).length} matching · Follows tag`
+            )
           )
         : [],
     [tags, !!live]
@@ -314,7 +317,7 @@ export function targetPickerItem(target: PickerTarget): AnyInstancePickerItem {
 function targetPickerGroupItem(group: PickerGroup): AnyPickerItem {
   if (group.kind === "tag")
     return {
-      ...tagPickerItem(group, group.description),
+      ...tagPickerItem(group, `Current matches · ${group.description}`),
       key: group.key,
       disabled: group.members.length === 0,
       stands: group.members,

@@ -28,15 +28,15 @@ const validateBrick = ajv.compile(await loadJson("schema/brick-v2.schema.json"))
 const input = (brick, key) => brick.inputs?.find((item) => item.key === key)
 
 test("the official catalog lists every v2 Brick, and each fits the format", async () => {
-  const catalog = await loadYaml("bricks.yml")
+  const catalog = await loadYaml("current.yml")
   assert.equal(
     validateCatalog(catalog),
     true,
     ajv.errorsText(validateCatalog.errors)
   )
-  const files = (await readdir(join(root, "bricks")))
+  const files = (await readdir(join(root, "current")))
     .filter((name) => name.endsWith(".yml"))
-    .map((name) => `bricks/${name}`)
+    .map((name) => `current/${name}`)
     .sort((left, right) => left.localeCompare(right))
   assert.deepEqual(
     [...catalog.recipes].sort((left, right) => left.localeCompare(right)),
@@ -61,7 +61,7 @@ test("the official catalog lists every v2 Brick, and each fits the format", asyn
 // The Java Ember sizes the heap from the container's limit and builds the
 // start command itself, so a Brick must not let an answer override either.
 test("Java Bricks keep heap sizing and the start command to the Ember", async () => {
-  const catalog = await loadYaml("bricks.yml")
+  const catalog = await loadYaml("current.yml")
   for (const path of catalog.recipes) {
     const brick = await loadYaml(path)
     if (!brick.deploy?.image?.includes("bricks-java:")) continue

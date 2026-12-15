@@ -1,4 +1,3 @@
-import { installTags } from "@/server/tags.server"
 import {
   brickInstallAnswers,
   brickRevision,
@@ -84,12 +83,11 @@ export async function installedGroupBrick(
     return {
       ...database,
       alias: recipe.group?.members[database.key]?.alias ?? database.key,
-      tags: installTags(
-        user,
-        recipe.tags,
-        found.tags,
-        recipe.group?.members[database.key]?.tags
-      ),
+      tags: [
+        ...(recipe.tags ?? []),
+        ...(found.tags ?? []),
+        ...(recipe.group?.members[database.key]?.tags ?? []),
+      ],
       brick: found.source,
       brickId: database.brick,
     }
@@ -99,11 +97,10 @@ export async function installedGroupBrick(
     apps: installed.install.apps.map((app) => ({
       ...app,
       alias: recipe.group?.members[app.key]?.alias ?? app.key,
-      tags: installTags(
-        user,
-        recipe.tags,
-        recipe.group?.members[app.key]?.tags
-      ),
+      tags: [
+        ...(recipe.tags ?? []),
+        ...(recipe.group?.members[app.key]?.tags ?? []),
+      ],
     })),
     brick: {
       id: recipe.metadata.id,

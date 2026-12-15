@@ -1,4 +1,4 @@
-import { applyInstallTags, installTags } from "@/server/tags.server"
+import { applyInstallTags } from "@/server/tags.server"
 import { initializeAlias } from "@/effect/instance-aliases"
 import { createHash } from "node:crypto"
 
@@ -122,7 +122,7 @@ const createInstance = operation<
  */
 export async function createGameServerFor(
   caller: PersonCaller,
-  data: z.infer<typeof hearthCreateInstanceInputSchema>
+  { tagIds, ...data }: z.infer<typeof hearthCreateInstanceInputSchema>
 ) {
   const scope = `${caller.user.id}:${data.idempotencyKey}`
   const instanceId = await runAppEffect(
@@ -136,8 +136,10 @@ export async function createGameServerFor(
     { ...data, idempotencyKey: scopedIdempotencyKey(scope), instanceId },
     caller
   )
-  await applyInstallTags(caller, [{ id: instance.id, tags }])
-  return instance
+  return {
+    ...instance,
+    ...(await applyInstallTags(caller, [{ id: instance.id, tags, tagIds }])),
+  }
 }
 
 // A key as the Relay takes one (a UUID), the same for the same scope.
@@ -166,7 +168,7 @@ async function createInstanceHandler(
     user,
     data.recipe
   )
-  const tags = installTags(user, recipeDefinition.tags)
+  const tags = recipeDefinition.tags ?? []
   const {
     idempotencyKey,
     instanceId,

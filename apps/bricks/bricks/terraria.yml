@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/terraria.svg
   color: "#8fbf4a"
-  keywords: [sandbox, survival, direct]
+  tags: [sandbox, survival, direct]
   platforms: [amd64]
   links:
     docs: https://terraria.wiki.gg/wiki/Server

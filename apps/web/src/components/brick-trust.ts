@@ -12,7 +12,7 @@ export function isVerifiedBrick(
 
 /**
  * Where a verified recipe is in Kiln's repository, as
- * `apps/bricks/bricks/paper.yml`, whichever commit its source names: the
+ * `apps/bricks/current/paper.yml`, whichever commit its source names: the
  * same Brick at every revision. Null for any other source.
  */
 export function verifiedBrickPath(

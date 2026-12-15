@@ -720,7 +720,7 @@ export const removeDeletedResourceFromSchedules = createServerOnlyFn(
                 const revision = row.revision + 1
                 // A live selector survives even when the last match goes.
                 const tagged = yield* transaction.queryRows(
-                  `SELECT 1 FROM ${databaseTable("schedule_tag")} WHERE schedule_id=? LIMIT 1`,
+                  `SELECT 1 FROM ${databaseTable("schedule_tag")} WHERE schedule_id=? LIMIT 1 LOCK IN SHARE MODE`,
                   [scheduleId]
                 )
                 if (tagged.length) {

@@ -1,4 +1,4 @@
-import { applyInstallTags, installTags } from "@/server/tags.server"
+import { applyInstallTags } from "@/server/tags.server"
 import { initializeAlias } from "@/effect/instance-aliases"
 import { randomBytes, randomUUID } from "node:crypto"
 
@@ -109,9 +109,11 @@ export async function createDatabaseFor(
   caller: PersonCaller,
   {
     idempotencyKey,
+    tagIds,
     ...data
   }: Omit<CreateDatabaseInput, "id"> & {
     idempotencyKey: string
+    tagIds?: string[] | undefined
   }
 ) {
   const id = await reserveInstanceId(
@@ -123,8 +125,10 @@ export async function createDatabaseFor(
     { ...data, id },
     caller
   )
-  await applyInstallTags(caller, [{ id, tags }])
-  return created
+  return {
+    ...created,
+    ...(await applyInstallTags(caller, [{ id, tags, tagIds }])),
+  }
 }
 
 /**
@@ -140,8 +144,7 @@ export async function createDatabaseHandler(
   const subject = relaySubject(caller)
   const relay = await requiredRelay(data.relayId)
   const { definition, engine, source } = await requiredDatabaseBrick(data.brick)
-  const tags =
-    mode === "install" ? installTags(caller.user, definition.tags) : []
+  const tags = mode === "install" ? (definition.tags ?? []) : []
   await runAppEffect(
     "database.alias",
     initializeAlias(id, data.name, data.alias ?? definition.alias)

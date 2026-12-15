@@ -483,7 +483,10 @@ export async function createInstanceGroupFor(
     { ...data, plan },
     caller
   )
-  await applyInstallTags(caller, [...plan.databases, ...plan.apps])
+  const notice = await applyInstallTags(caller, [
+    ...plan.databases,
+    ...plan.apps,
+  ])
   // Each App gets its address, routed to its website when the Brick says
   // where that answers, before its first deployment.
   await Promise.all(
@@ -509,5 +512,5 @@ export async function createInstanceGroupFor(
     )
     deployError ??= error
   }
-  return { ...created, deployError }
+  return { ...created, ...notice, deployError }
 }

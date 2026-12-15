@@ -1,0 +1,66 @@
+format: kiln.brick/v2
+kind: game-server
+alias: satisfactory
+metadata:
+  id: satisfactory
+  name: Satisfactory
+  summary: Claim the game server and create a world in Satisfactory's Server Manager.
+  author: Kiln
+  icon: ../icons/satisfactory.svg
+  color: "#e0b43c"
+  keywords: [steam, automation, factory, direct]
+  platforms: [amd64]
+  links:
+    docs: https://satisfactory.wiki.gg/wiki/Dedicated_servers
+inputs:
+  - key: version
+    label: Steam release
+    type: select
+    options: [latest]
+    default: latest
+  - key: max_players
+    label: Maximum players
+    type: number
+    default: 4
+    min: 1
+    max: 100
+  - key: autosaves
+    label: Rotating autosaves
+    type: number
+    default: 3
+    min: 1
+    max: 100
+  - key: validate
+    label: Validate files on every start
+    help: Check all installed files against Steam when repairing an installation.
+    type: boolean
+    default: false
+    advanced: true
+deploy:
+  type: image
+  image: ghcr.io/kiln-site/bricks-steamcmd:latest
+  runtime: SteamCMD
+  user: "1000:1000"
+  env:
+    KILN_VERSION: "{{ version }}"
+    KILN_STEAM_APP_ID: "1690800"
+    KILN_STEAM_EXECUTABLE: Engine/Binaries/Linux/FactoryServer-Linux-Shipping
+    KILN_INSTALLATION_MARKER: .kiln-ember-installed
+    KILN_STEAM_VALIDATE: "{{ validate }}"
+    KILN_SERVER_ARGS: >-
+      FactoryGame -Port=7777 -ReliablePort=8888 -ExternalReliablePort=8888 -log
+      -ini:Game:[/Script/Engine.GameSession]:MaxPlayers={{ max_players }}
+      -ini:GameUserSettings:[/Script/Engine.GameSession]:MaxPlayers={{ max_players }}
+      -ini:Engine:[/Script/FactoryGame.FGSaveSession]:mNumRotatingAutosaves={{ autosaves }}
+  memory: 16G
+  pids: 2048
+  volumes: [/server]
+  stopSignal: SIGINT
+  # Server Manager and the reliable messaging handshake advertise these ports.
+  ports:
+    - { name: game, port: 7777, protocol: both, host: 7777 }
+    - { name: reliable, port: 8888, host: 8888 }
+  ready:
+    log: ["Server API listening on", "Engine Initialization"]
+game-server:
+  game: Satisfactory

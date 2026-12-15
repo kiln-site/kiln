@@ -22,6 +22,9 @@ import { Activity } from "effect/workflow"
 import type { RowDataPacket } from "mysql2/promise"
 
 import { getBackupCatalogRecordEffect } from "@/effect/backups"
+import { isPlatformAdmin } from "@/lib/access-control"
+import { scheduleSettingsKey } from "@/lib/schedule-lanes"
+import { tagKey } from "@/server/tag-membership.server"
 import { Database } from "@/effect/database"
 import { DatabaseError } from "@/effect/errors"
 import {
@@ -68,6 +71,7 @@ import {
 } from "@/operations/lanes"
 import {
   operation,
+  runOperation,
   runOperationPromise,
   signedIn,
 } from "@/operations/operation"
@@ -216,6 +220,12 @@ const MigrationInput = Schema.Struct({
   options: Schema.Unknown,
   requestedBy: Schema.String,
   source: Side,
+  tags: Schema.optionalKey(
+    Schema.Struct({
+      ids: Schema.Array(Schema.String),
+      schedules: Schema.Array(Schema.String),
+    })
+  ),
 })
 export type ResourceMigrationInput = typeof MigrationInput.Type
 
@@ -248,6 +258,10 @@ const migrationLocks = (input: ResourceMigrationInput) => {
         ]),
     exclusive(
       resourceKey(kind, input.destination.relayId, input.destination.id)
+    ),
+    ...(input.tags?.ids ?? []).map((id) => exclusive(tagKey(id))),
+    ...(input.tags?.schedules ?? []).map((id) =>
+      exclusive(scheduleSettingsKey(id))
     ),
     shared(relayKey(input.source.relayId)),
     shared(relayKey(input.destination.relayId)),
@@ -286,6 +300,27 @@ export const resourceMigration = durableOperation({
   version: 1,
 })
 
+const moveTags = Effect.fnUntraced(function* (source: string) {
+  const db = yield* Database
+  const rows = yield* db.queryRows<
+    RowDataPacket & { tag_id: string; schedule_id: string | null }
+  >(
+    "resourceMigrations.tags",
+    `SELECT m.tag_id, s.schedule_id FROM ${databaseTable("tag_member")} m
+       LEFT JOIN ${databaseTable("schedule_tag")} s ON s.tag_id=m.tag_id
+      WHERE m.subject_id=? ORDER BY m.tag_id,s.schedule_id`,
+    [source]
+  )
+  return {
+    ids: [...new Set(rows.map((row) => row.tag_id))],
+    schedules: [
+      ...new Set(
+        rows.flatMap((row) => (row.schedule_id ? [row.schedule_id] : []))
+      ),
+    ],
+  }
+})
+
 /**
  * Starts a migration someone confirmed, as a durable operation, and returns
  * its ID. `authorize`, what they may do, is checked first and again if it
@@ -313,7 +348,12 @@ export const startResourceMigrationEffect = Effect.fn(
   // Reserved before the migration starts, so every run of it provisions
   // the same copy.
   const destinationId = yield* kindOf(input).reserveId(createKey)
+  const tags =
+    input.mode === "migrate" && input.kind !== "volume"
+      ? yield* moveTags(input.source.id)
+      : undefined
   const migration: ResourceMigrationInput = {
+    ...(tags && { tags }),
     actor: input.actor,
     ...(input.credentialId ? { credentialId: input.credentialId } : {}),
     backupStorageIds: input.backupStorageIds,
@@ -335,7 +375,22 @@ export const startResourceMigrationEffect = Effect.fn(
     migration,
     {
       actorId: input.actor.id,
-      authorize: promiseEffect(() => mayMigrate(input.actor, migration)),
+      authorize: Effect.gen(function* () {
+        yield* promiseEffect(() => mayMigrate(input.actor, migration))
+        if (!tags) return
+        if (tags.ids.length && !isPlatformAdmin(input.actor))
+          return yield* fail(
+            "Only a platform administrator can move a tagged instance."
+          )
+        const current = yield* moveTags(input.source.id)
+        if (
+          current.ids.join() !== tags.ids.join() ||
+          current.schedules.join() !== tags.schedules.join()
+        )
+          return yield* fail(
+            "The tags or schedules changed. Try the move again."
+          )
+      }),
     }
   )
   // Recorded before its ID is answered, so whoever asked can read it at
@@ -531,6 +586,27 @@ const migrationSteps = (input: ResourceMigrationInput, operationId: string) =>
     const moved = input.mode === "migrate"
     // While the copy still belongs to whoever moved it: pointing a schedule
     // at it takes what they hold on it.
+    // Once the copy works, transfer membership and its derived schedules
+    // together. Direct schedule targets are handed over separately below.
+    const tags = input.tags
+    if (moved && tags?.ids.length) {
+      yield* step(input, "finish/tags", (actor) =>
+        Effect.gen(function* () {
+          const { changeTags } = yield* promiseEffect(
+            () => import("@/server/tags.server")
+          )
+          yield* runOperation(
+            changeTags,
+            {
+              action: "move",
+              ids: tags.ids,
+              subjects: [input.source.id, input.destination.id],
+            },
+            { user: actor }
+          )
+        })
+      )
+    }
     yield* handOver("schedules", moved)
     yield* handOver("owner", moved)
     yield* handOver("access", options.copyAccess)

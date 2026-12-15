@@ -3,7 +3,7 @@ import type { RowDataPacket } from "mysql2/promise"
 
 import type { BackupTargetKind } from "@workspace/contracts"
 
-import { Database } from "@/effect/database"
+import { Database, type DatabaseTransaction } from "@/effect/database"
 import { databaseTable } from "@/lib/database-config"
 
 // A target's backup policy is its retention: it keeps its newest backups,
@@ -40,7 +40,37 @@ interface Retention {
   quantity: number | null
 }
 
+// The sweep may wait for a restore or tag edit. Read the latest protection
+// while reserving deletion, holding membership and rules until commit.
+export const protectedByTag = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  backup: {
+    id: string
+    target_kind: BackupTargetKind
+    target_id: string
+    created_at_ms: number
+  },
+  now: number
+) {
+  const target =
+    backup.target_kind === "instance" || backup.target_kind === "database"
+  const rows = yield* tx.queryRows<
+    RowDataPacket & { retention_days: number | null }
+  >(
+    `SELECT r.retention_days FROM ${databaseTable("tag_member")} m
+       LEFT JOIN ${databaseTable("backup_tag_retention")} r ON r.tag_id=m.tag_id
+      WHERE m.subject_id IN (${target ? "?,?" : "?"}) LOCK IN SHARE MODE`,
+    target ? [backup.id, backup.target_id] : [backup.id]
+  )
+  return rows.some(
+    ({ retention_days }) =>
+      retention_days !== null &&
+      Number(backup.created_at_ms) >= now - retention_days * DAY_MS
+  )
+})
+
 export interface ExpiredBackup {
+  adminLimit: boolean
   backupId: string
   relayId: string
 }
@@ -119,6 +149,7 @@ export const expiredBackupsEffect = Effect.fn("backups.expired")(function* (
       )
         continue
       expired.push({
+        adminLimit: forced.has(backup),
         backupId: backup.id,
         createdAt: Number(backup.created_at),
         relayId: policy.relay_id,
@@ -128,6 +159,7 @@ export const expiredBackupsEffect = Effect.fn("backups.expired")(function* (
   return expired
     .sort((left, right) => left.createdAt - right.createdAt)
     .map((backup): ExpiredBackup => ({
+      adminLimit: backup.adminLimit,
       backupId: backup.backupId,
       relayId: backup.relayId,
     }))

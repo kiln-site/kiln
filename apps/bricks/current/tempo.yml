@@ -1,0 +1,23 @@
+format: kiln.brick/v2
+kind: app
+alias: tempo
+metadata:
+  id: tempo
+  name: Tempo
+  revision: 3
+  summary: Search traces held in an S3-compatible bucket or prefix. The write-ahead log stays local.
+  author: Kiln
+  icon: ../icons/tempo.svg
+  color: "#ff671d"
+  keywords: [monitoring, observability]
+inputs:
+  - { key: trace_store, label: Trace storage, type: text, destination: s3, requiresWrite: true }
+  - { key: trace_hours, label: Trace retention in hours, type: number, min: 1, max: 87600, default: 336 }
+deploy:
+  type: compose
+  file: ./tempo.kiln.compose.yaml
+  destination: trace_store
+  env:
+    TRACE_HOURS: "{{ trace_hours }}"
+  ports:
+    - { name: traces, service: tempo, port: 3200, expose: private }

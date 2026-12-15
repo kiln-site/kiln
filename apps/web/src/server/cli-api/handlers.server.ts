@@ -1058,6 +1058,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
         )
         return {
           ...(yield* aliasNotice(who.user, server.id)),
+          ...(server.tagWarning && { tagWarning: server.tagWarning }),
           id: server.id,
           name: server.name,
           relayId: payload.relayId,
@@ -1387,6 +1388,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         const created = yield* promiseEffect(() => createAppFor(who, input))
         return {
           ...(yield* aliasNotice(who.user, created.id)),
+          ...(created.tagWarning && { tagWarning: created.tagWarning }),
           id: created.id,
           name: input.name,
           relayId: created.relayId,
@@ -1450,6 +1452,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         )
         return {
           ...(yield* aliasNotice(who.user, created.id)),
+          ...(created.tagWarning && { tagWarning: created.tagWarning }),
           id: created.id,
           name: input.name,
           relayId: created.relayId,
@@ -1948,6 +1951,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
         )
         return {
           ...(yield* aliasNotice(who.user, created.id)),
+          ...(created.tagWarning && { tagWarning: created.tagWarning }),
           id: created.id,
           name: created.name,
           relayId: created.relayId,

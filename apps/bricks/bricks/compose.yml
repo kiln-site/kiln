@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/compose.svg
   color: "#4a9be8"
-  keywords: [docker]
+  tags: [docker]
 deploy:
   type: compose
   path: compose.yaml

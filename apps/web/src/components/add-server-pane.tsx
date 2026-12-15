@@ -1,4 +1,4 @@
-import { useNewInstanceTags } from "@/components/tags"
+import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import { BrickSetup } from "@/components/brick-setup"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { AliasInput } from "@/components/instance-alias"
@@ -104,7 +104,7 @@ const AddServerForm = React.memo(function AddServerForm({
   const { isPending: pending, mutateAsync: provisionServer } = useMutation({
     mutationFn: createBrickInstance,
     onSuccess: async (instance, variables) => {
-      await tags.assign(instance.id)
+      showTagWarning(instance)
       const relay = relays.find((item) => item.id === variables.data.relayId)
       if (!relay) throw new Error("Provisioning Relay is no longer available")
 
@@ -146,6 +146,7 @@ const AddServerForm = React.memo(function AddServerForm({
       configuration={
         <AddServerConfiguration
           tagField={tags.field}
+          tagIds={tags.ids}
           selection={selection}
           relays={relays}
           relayId={relayId}
@@ -161,6 +162,7 @@ const AddServerForm = React.memo(function AddServerForm({
 
 const AddServerConfiguration = React.memo(function AddServerConfiguration({
   tagField,
+  tagIds,
   selection,
   relays,
   relayId,
@@ -170,6 +172,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
   pending,
 }: {
   tagField: React.ReactNode
+  tagIds: string[]
   selection: BrickSelection | null
   relays: Array<PersistedRelay>
   relayId: string
@@ -241,6 +244,7 @@ const AddServerConfiguration = React.memo(function AddServerConfiguration({
       name: name || selectionName || "New server",
       recipe,
       relayId,
+      tagIds,
       start: false,
       variables,
     }

@@ -827,6 +827,11 @@ describeMysql("Server migrations", () => {
         Effect.gen(function* () {
           const { service, startHearth } = yield* hearths
           yield* seed
+          yield* insertRows("tag", { id: "move", name: "Production" })
+          yield* insertRows("tag_member", {
+            tag_id: "move",
+            subject_id: survival,
+          })
           relay.provisioningHeld.add("Moved")
           let hearth = yield* startHearth
           const restart = Effect.gen(function* () {
@@ -873,6 +878,12 @@ describeMysql("Server migrations", () => {
             1
           )
           assert.strictEqual((yield* selectRows("backup")).length, 1)
+          assert.deepStrictEqual(
+            (yield* selectRows<{ subject_id: string }>("tag_member")).map(
+              (m) => m.subject_id
+            ),
+            [row.destination_id]
+          )
           // Pulled once, and what was packed for it deleted.
           assert.deepStrictEqual([...relay.pulls.values()], ["pulling"])
           assert.deepStrictEqual([...relay.artifacts], [])
@@ -1130,6 +1141,18 @@ describeMysql("Server migrations", () => {
           const { service, startHearth } = yield* hearths
           yield* seedApp
           yield* scheduled(website)
+          const tagId = "a7bb1e12-fab9-45f3-8f85-ae22d2f074e5"
+          yield* insertRows("tag", { id: tagId, name: "Nightly" })
+          yield* insertRows("tag_member", {
+            tag_id: tagId,
+            subject_id: website,
+          })
+          yield* insertRows("schedule_tag", {
+            tag_id: tagId,
+            schedule_id: "14bb1e12-fab9-45f3-8f85-ae22d2f074e5",
+          })
+          const sql = yield* SqlClient.SqlClient
+          yield* sql`UPDATE ${sql(databaseTableName("schedule_target"))} SET via_tag=TRUE`
           const first = yield* startHearth
 
           const id = yield* moveApp(service)
@@ -1164,6 +1187,17 @@ describeMysql("Server migrations", () => {
           assert.deepStrictEqual(hostnamesOn(newRelay, copy), ["example.test"])
           assert.deepStrictEqual(hostnamesOn(oldRelay, website), [])
           assert.deepStrictEqual(yield* runsOn, [copy])
+          assert.deepStrictEqual(
+            (yield* selectRows<{ subject_id: string }>("tag_member")).map(
+              (m) => m.subject_id
+            ),
+            [copy]
+          )
+          assert.strictEqual(
+            (yield* selectRows<{ via_tag: number }>("schedule_target"))[0]
+              ?.via_tag,
+            1
+          )
           // The very image the old one ran, sent once.
           assert.strictEqual(
             relay.apps.get(serverKey(newRelay, copy))?.deployed?.digest,

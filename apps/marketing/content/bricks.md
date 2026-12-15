@@ -39,7 +39,7 @@ Use `metadata.keywords` for search terms like `minecraft` or `java`. Older Brick
 
 Put `tags: [production]` at the top level to tag a new instance. On a group Brick this applies to every member. Add `tags: [nightly]` under a member to give it both tags. A referenced Brick also contributes its defaults.
 
-Only platform administrators can install Bricks with default [tags](/tags). Check the names before installing. A tag can put an instance on an existing schedule immediately. Brick updates leave membership unchanged.
+Kiln applies default [tags](/tags) when a platform administrator installs a Brick. Other installers see a warning and get the instances without default tags. Check the names before installing. A tag can put an instance on an existing schedule immediately. Brick updates leave membership unchanged.
 
 ## Update a recipe
 

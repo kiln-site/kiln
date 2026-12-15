@@ -3,6 +3,7 @@ import { z } from "zod"
 
 import {
   brickKeywords,
+  brickSourceLineage,
   brickNamespace,
   brickReference,
   brickShownReference,
@@ -222,4 +223,18 @@ it("never lets a Brick choose an App credential on behalf of the installer", () 
       }).success
     ).toBe(false)
   }
+})
+
+it("keeps installed catalog Bricks on their update path across the keyword rename", () => {
+  const repo = "https://raw.githubusercontent.com/kiln-site/kiln"
+  const old = brickSourceLineage(repo + "/old/apps/bricks/bricks/mysql.yml")
+  expect(brickSourceLineage(repo + "/new/apps/bricks/current/mysql.yml")).toBe(
+    old
+  )
+  expect(
+    brickSourceLineage(repo + "-fork/new/apps/bricks/current/mysql.yml")
+  ).not.toBe(old)
+  expect(
+    brickSourceLineage(repo + "/new/apps/bricks/current/redis.yml")
+  ).not.toBe(old)
 })

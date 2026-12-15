@@ -8,7 +8,7 @@ metadata:
   author: Kiln
   icon: ../icons/docker.svg
   color: "#4a9be8"
-  keywords: [docker]
+  tags: [docker]
 inputs:
   - key: image
     label: Image

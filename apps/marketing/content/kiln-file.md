@@ -41,7 +41,7 @@ databases:
     tags: [production, nightly]
 ```
 
-Kiln creates missing tags and reuses existing ones, ignoring case. Here both instances get `production` and only the database gets `nightly`. Selecting an existing database adds the listed tags to it. A new database also gets its Brick’s defaults.
+Kiln creates missing tags and reuses existing ones, ignoring case. Here both instances get `production` and only the database gets `nightly`. Selecting an existing database adds the listed tags to it. A platform administrator creating a new database also gets its Brick’s defaults. Other installers skip Brick defaults with a warning. Explicit tags in a Kiln file require a platform administrator.
 
 Tags apply at creation in both modes. Later commits leave membership alone. Edit it on **Info**.
 

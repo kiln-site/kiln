@@ -1,0 +1,37 @@
+services:
+  prometheus:
+    image: prom/prometheus:v3.13.7
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/kiln.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${METRIC_DAYS:-30}d
+      - --storage.tsdb.retention.size=${METRIC_SIZE:-10}GB
+      - --web.enable-otlp-receiver
+    volumes: [prometheus_data:/prometheus]
+    configs:
+      - { source: prometheus_config, target: /etc/prometheus/kiln.yml }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 15s
+      start_period: 30s
+volumes:
+  prometheus_data:
+configs:
+  prometheus_config:
+    content: |
+      storage:
+        tsdb:
+          out_of_order_time_window: 10m
+      otlp:
+        promote_resource_attributes:
+          - service.name
+          - service.version
+          - deployment.environment.name
+          - kiln.installation_id
+          - kiln.install.method
+          - kiln.relay.name
+      scrape_configs:
+        - job_name: prometheus
+          static_configs:
+            - targets: ["localhost:9090"]
