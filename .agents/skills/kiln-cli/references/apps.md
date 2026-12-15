@@ -23,7 +23,7 @@ kiln bricks list --kind app
 For an HTTP app listening on 0.0.0.0:3000 with a root Dockerfile on main, run
 
 ```sh
-kiln apps create <relay-id> dockerfile --name api --repo owner/api \
+kiln apps create <relay-id> dockerfile --name api --alias api --repo owner/api \
   --source <source-id> --branch main --variable port=3000
 ```
 
@@ -40,11 +40,54 @@ project files needs repository build context. `--file` sends only the file.
 - For a standalone Compose file use `kiln apps create <relay-id> compose --name stack --file ./compose.yaml`.
   For a repository use `--repo` instead of `--file`.
 - For an existing image use `kiln apps create <relay-id> docker-image --name api --variable image=nginx:alpine --variable port=80`.
-- For an existing Kiln file, review its build, secrets, mounts, databases and
-  routes first. Use `kiln apps create <relay-id> --name api --repo owner/api --source <source-id> --branch main --kiln-file follow`.
-  Omit the Brick. `follow` reapplies file-owned settings on deployment.
-  `init` imports them once. A Dockerfile project needs no new Kiln file by
-  default. See `kiln about` for the matching [format](https://github.com/kiln-site/kiln/blob/main/docs/kiln-file.md).
+
+## Kiln files and variable references
+
+Reuse an existing Kiln file. A Dockerfile project can deploy without one.
+When asked to write one, put `kiln.yaml` at the repository root. See
+`kiln about` for the matching [format](https://github.com/kiln-site/kiln/blob/main/docs/kiln-file.md).
+Review the build, secrets, mounts, databases and routes. Include only what
+the project needs.
+
+This example uses PostgreSQL, a saved API key and a web route. Replace
+the hostname and port with the approved domain and actual listening port.
+
+```yaml
+format: kiln.file/v1
+alias: api
+build: { type: dockerfile, path: Dockerfile }
+databases:
+  main: { brick: postgres, alias: api-db }
+environment:
+  DATABASE_URL: "{{ main.url }}"
+  API_KEY: "{{ var.API_KEY }}"
+  APP_URL: "{{ self.url }}"
+routes:
+  - { hostname: api.example.com, targetPort: 3000, primary: true }
+```
+
+Prefer quoted whole-value references in `environment` over `connect` for
+individual fields. Keep existing database keys stable. Here `main` selects
+the database in this file. A new database gets the alias `api-db` for
+other Apps to reference. Use full IDs in CLI commands.
+To reuse a matching database on the same Relay, add
+`--kiln-database main=<database-id>`. It keeps its alias.
+
+Check scope and ID with `kiln variables list --json`. Grant only the
+requested input. Once the file is on the chosen branch, omit the Brick.
+
+```sh
+kiln apps create <relay-id> --name api --repo owner/api --source <source-id> \
+  --branch main --kiln-file follow --shared-variable API_KEY=<variable-id>
+```
+
+- `follow` reapplies file settings on deployment. `init` imports them once.
+  `--no-group` skips grouping.
+- For a separate instance, pair `PROXY: "{{ velocity.host }}"` with
+  `--bind PROXY=velocity.host@<instance-id>`. Verify the source even for
+  a unique alias. Approve new fields in Hearth before redeploying.
+- Use `{{ self.url }}` for the App's primary HTTPS URL when it has a web
+  route. Declare the route in `routes` if needed on the first deploy.
 
 ## Provision and verify
 
@@ -53,12 +96,6 @@ by default. To stage an App for secrets or data, add `--no-deploy` and,
 for a repository, `--no-auto-deploy`. Using only the latter still deploys once.
 
 - With a Brick, use either `--database <id>` or `--new-database <brick>`.
-  A Kiln file can provision its own databases. Reuse a matching one on the
-  same Relay with `--kiln-database key=<id>`. `--no-group` skips grouping.
-- Check `kiln variables list --json` for saved references, IDs and scopes.
-  Approve only requested bindings. Use `--shared-variable NAME=<variable-id>`
-  or `--bind DB_HOST=mysql.host@<instance-id>`. `--alias` names an instance
-  for references. Continue using full IDs in CLI calls.
 - Save the new ID even on partial success. Check warnings and `sourceError`,
   `deployError`, `routeError` and `groupError` in JSON. Repair failed steps
   on the existing App. Do not repeat creation.

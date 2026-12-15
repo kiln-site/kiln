@@ -25,6 +25,14 @@ a fresh npm bootstrap can download the executable.
 4. Verify the outcome. A timeout or interruption can leave accepted work
    running. Read current state before retrying a change.
 
+Give new Apps, databases and game servers meaningful aliases. Use
+`--alias` on create or set `alias` for Apps and databases in a Kiln file.
+Keep using full IDs for CLI targets.
+Prefer whole-value references in an App's `environment` for changing values
+and secrets. Use `{{ main.password }}` for a database declared as `main`,
+`{{ velocity.host }}` for an approved instance and `{{ var.API_KEY }}` for
+a saved input. See [Apps](references/apps.md) for setup and permissions.
+
 ## Task guides
 
 Read only the relevant guide. Offline, use `kiln skill show <topic>`
@@ -32,7 +40,7 @@ with the filename minus `.md`. Prefer the installed CLI's bundled version
 when this copy differs.
 
 - [hearth](references/hearth.md) — panel features, Cloudflare tokens, Tailscale, GitHub access, automation and admin tasks
-- [apps](references/apps.md) — GitHub, Dockerfile, Compose, images, Kiln files, environment and deploys
+- [apps](references/apps.md) — GitHub, Dockerfile, Compose, images, Kiln files, aliases, variable references and deploys
 - [bricks](references/bricks.md) — recipe inputs and GitHub source access
 - [servers](references/servers.md) — game servers, versions and startup
 - [databases](references/databases.md) — connections, imports and SQL

@@ -132,8 +132,10 @@ or following the file. An existing App needs a source in
 **Environment → Variables** for any new input. A repository cannot grant
 itself access to a source.
 
-For installs that connect a database, a whole field like
-`DB_PASS: "{{ password }}"` uses the current password on deployment.
+For a Kiln file that declares a database under `main`, use
+`DB_PASS: "{{ main.password }}"` in `environment` to get the current
+password on deployment. A single-field database template in a Brick's
+`connect` section has the same behavior.
 The installed environment still contains a snapshot. Editing an unlocked
 line replaces that automatic value. A followed recipe controls its own
 lines. Composed expressions retain the recipe's normal evaluation schedule.

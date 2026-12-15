@@ -4,7 +4,7 @@ Check `kiln bricks list --kind database` for versions. Built-in engines
 include MySQL, MariaDB, PostgreSQL, Redis and Valkey.
 
 ```sh
-kiln databases create <relay-id> postgres --name app-db
+kiln databases create <relay-id> postgres --name app-db --alias app-db
 kiln database info <database-id>
 kiln database connections <database-id>
 kiln database connect <database-id> <instance-id>
@@ -20,7 +20,10 @@ Connect a game server, App or another database on the same Relay. You need
 access to both sides. Existing containers join immediately, others at the
 next start or deployment. Check joined state. A list only shows resources
 visible to the account. Connecting the network does not configure the
-application's client. Check its settings and test the connection.
+application's client. For an [App](apps.md), prefer a reference such as
+`DATABASE_URL: "{{ app-db.url }}"` over copying credentials. Use the
+database key in place of `app-db` when the Kiln file declares the database.
+Check the client's settings and test the connection.
 
 `kiln database disconnect <database-id> <instance-id>` removes that connection
 immediately. Check other paths such as a public name or tunnel separately.
