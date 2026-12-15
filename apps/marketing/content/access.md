@@ -1,0 +1,22 @@
+# People and permissions
+
+Invite someone to a specific resource and grant only the actions they need.
+
+## Invite a teammate
+
+1. Open **Access**. Choose one or more Relays, game servers or databases and enter their email.
+2. Start with **Observer** for someone reviewing a game server. Check the effective permissions before sending.
+3. Deliver the invitation privately. It expires in seven days. Anyone with a shared link can set up an unclaimed account. The recipient signs in or chooses **Create account & join**.
+4. Verify they can open the intended resource. Check inherited Relay grants if they can see more than expected.
+
+Apps and tunnels have no direct invitations. Check ownership and Relay permissions. An App owner can read the App and its logs and delete it. Managing, deploying or powering it requires Relay permissions.
+
+## Reuse permissions
+
+Use **Observer**, **Operator** or **Administrator**, or save a custom preset. For example, give a moderator console access without host files or terminal access. Editing a custom preset changes access for everyone assigned to it on that resource.
+
+## Remove access
+
+Revoke outstanding invitations and review direct, preset and inherited grants. Under **Kiln → Info → Users**, platform admins manage verification, status and platform roles. Disabling immediately blocks resource and admin access. Sessions and CLI links survive and regain access if you re-enable the account. Revoke them separately to sign the person out.
+
+Keep at least one enabled, verified platform administrator. See the [permission catalog](https://github.com/kiln-site/kiln/blob/main/docs/access-control.md).

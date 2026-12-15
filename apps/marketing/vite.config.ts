@@ -5,6 +5,7 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite"
 import viteReact from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
+import { docsContent } from "./content-plugin"
 import { stubHearthServer } from "./stub-hearth-server"
 
 const contractsSource = resolve(
@@ -61,6 +62,7 @@ const config = defineConfig(({ command }) => ({
     host: "0.0.0.0",
   },
   plugins: lazyPlugins(() => [
+    docsContent(),
     stubHearthServer(),
     tailwindcss(),
     tanstackStart(),

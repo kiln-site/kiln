@@ -14,7 +14,7 @@ import { newTab } from "~/lib/new-tab"
 import { useSiteConfig } from "~/lib/use-site-config"
 
 export function SiteHeader() {
-  const { docsUrl, hearthUrl } = useSiteConfig()
+  const { hearthUrl } = useSiteConfig()
 
   return (
     <header className="sticky top-0 z-40 border-b border-border/70 bg-background/85 backdrop-blur-md">
@@ -30,11 +30,9 @@ export function SiteHeader() {
         <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
           <HeaderLink to="/pricing">Pricing</HeaderLink>
           <HeaderLink to="/compare">Compare</HeaderLink>
-          <ComingSoon soon={comingSoon.docs} label="Docs">
-            <HeaderAnchor href={docsUrl} {...newTab}>
-              Docs
-            </HeaderAnchor>
-          </ComingSoon>
+
+          <HeaderLink to="/docs">Docs</HeaderLink>
+
           <HeaderAnchor href={socialLinks.github.href} {...newTab}>
             GitHub
           </HeaderAnchor>
@@ -67,7 +65,7 @@ function HeaderLink({
   to,
   children,
 }: {
-  to: "/pricing" | "/compare"
+  to: "/pricing" | "/compare" | "/docs"
   children: React.ReactNode
 }) {
   return (

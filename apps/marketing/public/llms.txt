@@ -18,7 +18,8 @@ Kiln has two parts. Hearth is the web panel. A Relay runs on each machine you ow
 
 ## Kiln CLI for coding agents
 
-- [Quick start](https://kiln.site/docs) is plain text. Run `kiln about` for the installed version and its source.
+- [Guide index](https://kiln.site/docs/llms.txt) and [all guides](https://kiln.site/llms-full.txt). Append .md to a guide URL for Markdown.
+- [Quick start](https://kiln.site/docs.md) and [agent workflow](https://kiln.site/docs/agents.md). Run `kiln about` for the installed version and its source.
 - Read `kiln skill show apps` for offline guidance on deploying a GitHub repository as an App. Check `kiln apps create --help` for supported flags.
 - Read `kiln skill show hearth` for panel features such as Cloudflare DNS and Tailscale tunnels. [Browse the skill and topic guides](https://github.com/kiln-site/kiln/tree/main/.agents/skills/kiln-cli).
 - To install just the skill on Linux or macOS, run `curl -fsSL https://kiln.site/install | sh -s -- --skill` in the project. Add `--cli` to install both.

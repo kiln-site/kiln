@@ -15,14 +15,12 @@ import {
   UserCog,
 } from "lucide-react"
 
-import { DEFAULT_KILN_GIT_REPO } from "@workspace/contracts"
 import { Button } from "@workspace/ui/components/button"
 
 import { socialLinks } from "@/lib/social-links"
 
 import { KilnFileExample } from "~/components/kiln-file-example"
 import { CyclingWord } from "~/components/cycling-word"
-import { ComingSoon } from "~/components/coming-soon"
 import { InstallCommand, useInstallCommand } from "~/components/install-command"
 import { ClientDemo } from "~/components/demos/client-demo"
 import { BrandSvg } from "~/components/brand-svg"
@@ -34,7 +32,6 @@ import {
 import { signUpUrl } from "~/lib/plans"
 import { brandMarks } from "~/lib/brand-marks"
 import { comingSoon } from "~/lib/coming-soon"
-import { newTab } from "~/lib/new-tab"
 import { pageHead, siteName, siteStructuredData, siteUrlOf } from "~/lib/seo"
 import { useSiteConfig } from "~/lib/use-site-config"
 
@@ -87,7 +84,7 @@ const heroWords = [
 ]
 
 function Hero() {
-  const { docsUrl, hearthUrl } = useSiteConfig()
+  const { hearthUrl } = useSiteConfig()
   return (
     <section className="relative overflow-hidden">
       <div
@@ -118,17 +115,14 @@ function Hero() {
                 <Button asChild className="h-11 px-5 text-[0.9375rem]">
                   <a href={signUpUrl(hearthUrl)}>Get started</a>
                 </Button>
-                <ComingSoon soon={comingSoon.docs} label="Read the docs">
-                  <Button
-                    asChild
-                    variant="outline"
-                    className="h-11 px-5 text-[0.9375rem]"
-                  >
-                    <a href={docsUrl} {...newTab}>
-                      Read the docs
-                    </a>
-                  </Button>
-                </ComingSoon>
+
+                <Button
+                  asChild
+                  variant="outline"
+                  className="h-11 px-5 text-[0.9375rem]"
+                >
+                  <Link to="/docs">Read the docs</Link>
+                </Button>
               </div>
             )}
           </div>
@@ -317,13 +311,13 @@ function KilnFile() {
             <strong className="font-medium text-foreground">Follow</strong> when
             you add the App. Kiln reads the file on every deploy.
           </p>
-          <a
-            href={`${DEFAULT_KILN_GIT_REPO}/blob/main/docs/kiln-file.md`}
-            {...newTab}
+          <Link
+            to="/docs/$slug"
+            params={{ slug: "kiln-file" }}
             className="mt-6 inline-block font-medium underline underline-offset-4 hover:text-primary-ink"
           >
             Kiln file reference
-          </a>
+          </Link>
         </div>
         <div className="min-w-0 lg:col-span-7">
           <KilnFileExample />
@@ -416,7 +410,6 @@ function Features() {
 }
 
 function SelfHost() {
-  const { docsUrl } = useSiteConfig()
   const installCommand = useInstallCommand()
   const cliCommand = useInstallCommand("--cli")
   const skillCommand = useInstallCommand("--skill")
@@ -429,13 +422,10 @@ function SelfHost() {
             panel.
           </SectionHeading>
           <div className="mt-8 flex flex-wrap gap-3">
-            <ComingSoon soon={comingSoon.docs} label="Install Kiln">
-              <Button asChild className="h-11 px-5 text-[0.9375rem]">
-                <a href={docsUrl} {...newTab}>
-                  Install Kiln
-                </a>
-              </Button>
-            </ComingSoon>
+            <Button asChild className="h-11 px-5 text-[0.9375rem]">
+              <Link to="/docs">Install Kiln</Link>
+            </Button>
+
             <Button
               asChild
               variant="outline"

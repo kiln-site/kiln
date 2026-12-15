@@ -51,12 +51,15 @@ export function MobileMenu() {
       <DrawerContent className="px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         <DrawerTitle className="sr-only">Menu</DrawerTitle>
 
-        <nav aria-label="Main" className="grid grid-cols-2 gap-3 pt-5">
+        <nav aria-label="Main" className="grid grid-cols-3 gap-3 pt-5">
           <PageLink to="/pricing" onNavigate={close}>
             Pricing
           </PageLink>
           <PageLink to="/compare" onNavigate={close}>
             Compare
+          </PageLink>
+          <PageLink to="/docs" onNavigate={close}>
+            Docs
           </PageLink>
         </nav>
 
@@ -97,7 +100,7 @@ function PageLink({
 }: {
   children: React.ReactNode
   onNavigate: () => void
-  to: "/pricing" | "/compare"
+  to: "/pricing" | "/compare" | "/docs"
 }) {
   return (
     <Link to={to} className={pageLinkClassName} onClick={onNavigate}>

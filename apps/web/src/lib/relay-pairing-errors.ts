@@ -1,4 +1,4 @@
-export const RELAY_PAIRING_DOCS_HREF = "https://docs.kiln.site/"
+export const RELAY_PAIRING_DOCS_HREF = "https://kiln.site/docs/troubleshooting#relay-offline"
 
 export const PAIRING_EDGE_MESSAGES = {
   untrustedTls:

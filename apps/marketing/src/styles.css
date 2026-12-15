@@ -5,6 +5,9 @@
  * name its stylesheet differently from the one the client ships.
  */
 @source not "../dist";
+@source "../../web/src/components/catalog-picker.tsx";
+@source "../../web/src/components/data-table-workspace.tsx";
+@source "../../web/src/components/section-navigation.tsx";
 /* The demos render these Hearth components, so their classes must exist. */
 @source "../../web/src/components/brand-logos.tsx";
 @source "../../web/src/components/console";

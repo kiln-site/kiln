@@ -277,12 +277,35 @@ pnpm --filter marketing dev
 
 It serves `http://localhost:3100`. `KILN_HEARTH_URL` (default
 `https://panel.kiln.site`) is where Log in, Sign up, and plan buttons point.
-Docs links go to `/docs` on this site, a plain-text CLI and agent skill guide
-readable with `curl -fsS https://kiln.site/docs`. Set `KILN_DOCS_URL` to an
-absolute URL to point the links elsewhere. `KILN_SITE_URL` (default
-`https://kiln.site`) is the site's own address for canonical links and link
-previews. All three are read at request time. `robots.txt`, `sitemap.xml`, and `llms.txt` in
-`apps/marketing/public` name `https://kiln.site` directly.
+The site serves its own guides at `/docs`. `KILN_SITE_URL` (default
+`https://kiln.site`) sets the canonical origin for pages and Markdown links.
+Both settings are read at request time. Static files in `apps/marketing/public`
+use `https://kiln.site`.
+
+### Writing guides
+
+When a user-facing feature changes, update its guide and any walkthrough
+in the same PR. Check paths and labels against the rendered Hearth
+components. Watch for redirects and placeholder pages in navigation.
+Verify example flags with `kiln … --help` and Kiln files against the
+current contract.
+
+Add a flat `apps/marketing/content/<slug>.md` file and list it in
+`apps/marketing/src/content/navigation.ts`. Begin with an H1, a blank line,
+a one-line summary and a blank line. Link within the guides as
+`[Add a Relay](/relays)`. The build checks pages and heading fragments,
+highlights code, and indexes sections for search. Keep commands consistent
+with the CLI skill. Use only example values and explain the expected result.
+
+A fenced `walkthrough` block containing the scene name on its own line
+loads a player from `src/components/walkthroughs`. Keep the instructions
+in the article too. Scenes use local values and never need a running Hearth.
+The server strips scene markers from Markdown. Use `/docs.md`,
+`/docs/<slug>.md` or send `Accept: text/markdown`. Plain curl requests
+also get Markdown. `/docs/llms.txt` indexes the guides and `/llms-full.txt`
+combines them.
+
+### Site analytics
 
 Optional Umami tracking uses two runtime environment variables on the marketing
 app (see `.env.marketing.example`):

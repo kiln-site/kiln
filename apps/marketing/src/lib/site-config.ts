@@ -4,7 +4,6 @@ import { safeOrigin } from "~/lib/site-origin"
 
 export interface SiteConfig {
   analytics: { scriptUrl: string; websiteId: string } | null
-  docsUrl: string
   hearthUrl: string
   // Where the shown install command fetches `/install` from: this site's
   // configured address, or else the one this page was requested at, so a
@@ -18,7 +17,6 @@ export interface SiteConfig {
 export const getSiteConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<SiteConfig> => ({
     analytics: analyticsConfig(),
-    docsUrl: baseUrl(process.env.KILN_DOCS_URL, "/docs"),
     hearthUrl: baseUrl(process.env.KILN_HEARTH_URL, "https://panel.kiln.site"),
     installSiteUrl: await installSiteUrl(),
     siteUrl: siteUrl(),

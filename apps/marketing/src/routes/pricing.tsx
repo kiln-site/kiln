@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router"
+import { Link, createFileRoute } from "@tanstack/react-router"
 import { Check } from "lucide-react"
 
 import { Button } from "@workspace/ui/components/button"
@@ -12,7 +12,6 @@ import {
   plans,
 } from "~/lib/plans"
 import { comingSoon } from "~/lib/coming-soon"
-import { newTab } from "~/lib/new-tab"
 import { pageHead } from "~/lib/seo"
 import { useSiteConfig } from "~/lib/use-site-config"
 
@@ -119,7 +118,7 @@ function PlanColumn({
   interval: BillingInterval
   plan: Plan
 }) {
-  const { docsUrl, hearthUrl } = useSiteConfig()
+  const { hearthUrl } = useSiteConfig()
   const recommended = plan.id === recommendedPlan
   const free = plan.monthly === 0
   const price = interval === "year" ? plan.yearly / 12 : plan.monthly
@@ -167,7 +166,7 @@ function PlanColumn({
 
       <div className="mt-6">
         <ComingSoon
-          soon={free ? comingSoon.docs : comingSoon.paidPlans}
+          soon={!free && comingSoon.paidPlans}
           label={free ? "Read the install guide" : `Choose ${plan.name}`}
           className="flex"
         >
@@ -177,9 +176,7 @@ function PlanColumn({
             className="h-11 w-full text-[0.9375rem]"
           >
             {free ? (
-              <a href={docsUrl} {...newTab}>
-                Read the install guide
-              </a>
+              <Link to="/docs">Read the install guide</Link>
             ) : (
               <a href={planSignupUrl(hearthUrl, plan.id, interval)}>
                 {comingSoon.paidPlans ? "Coming soon" : `Choose ${plan.name}`}

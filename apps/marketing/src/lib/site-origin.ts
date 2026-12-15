@@ -27,8 +27,12 @@ export function installCommand(
   installSiteUrl: string,
   flag?: InstallFlag
 ): string {
+  const quoted = installShellUrl(installSiteUrl)
+  return `curl -fsSL ${quoted} | sh${flag ? ` -s -- ${flag}` : ""}`
+}
+
+export function installShellUrl(installSiteUrl: string): string {
   // An IPv6 address's brackets would be a glob to some shells, so quote it.
   const url = `${installSiteUrl}/install`
-  const quoted = url.includes("[") ? `'${url}'` : url
-  return `curl -fsSL ${quoted} | sh${flag ? ` -s -- ${flag}` : ""}`
+  return url.includes("[") ? `'${url}'` : url
 }
