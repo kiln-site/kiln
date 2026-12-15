@@ -265,6 +265,7 @@ import {
 } from "./installation.js"
 import { loadInstallationSettings } from "./installation-settings.js"
 import { LifecycleDriver, newInstanceId } from "./lifecycle.js"
+import { expandFilesystem, inspectFilesystem } from "./filesystem-expansion.js"
 import { nodeSnapshot } from "./node.js"
 import { reportRelayMemoryMetrics } from "./relay-memory.js"
 import { sampleRelayCapacity } from "./relay-capacity.js"
@@ -2806,6 +2807,17 @@ async function executeControlRequest(
       }
       await snapshotHub.refresh()
       return { mode, removed: mode === "commit" }
+    }
+    case "relay.host.filesystem.inspect":
+      return inspectFilesystem(config.rootDirectory, hostShell)
+    case "relay.host.filesystem.expand": {
+      const totalBytes = await expandFilesystem(
+        config.rootDirectory,
+        hostShell,
+        payload.token
+      )
+      await snapshotHub.refresh()
+      return { totalBytes }
     }
     case "relay.host.read":
       return {

@@ -516,6 +516,8 @@ export function activityLabelForAudit(audit: RelayAuditRecord): string {
   if (operation === "relay.docker.policy.write")
     return "Changed Docker cleanup settings"
   if (operation === "relay.docker.cleanup") return "Started Docker cleanup"
+  if (operation === "relay.host.filesystem.expand")
+    return "Expanded the node’s filesystem"
   if (operation === "relay.host.restart") return "Restarted the Relay’s host"
   if (operation === "relay.host.packages.update")
     return "Updated the Relay’s host packages"
@@ -592,6 +594,7 @@ export function activityPermissionForAudit(
     operation === "relay.docker.policy.write"
   )
     return "relay.configure"
+  if (operation === "relay.host.filesystem.expand") return "relay.terminal"
   if (operation === "relay.host.restart") return "relay.terminal"
   if (operation === "relay.host.packages.update") return "relay.terminal"
   if (operation === "relay.rename") return "relay.rename"

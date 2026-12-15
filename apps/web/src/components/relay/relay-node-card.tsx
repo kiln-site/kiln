@@ -1,9 +1,10 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import type { RelayNode } from "@workspace/contracts"
-import { Info, Server } from "lucide-react"
+import { Server } from "lucide-react"
 
 import { InfoCopyValue, InfoFact, InfoRailCard } from "@/components/info-page"
+import { FilesystemExpansion } from "@/components/relay/filesystem-expansion"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { useUptime } from "@/components/resource-meters"
 import { UsageBar } from "@/components/usage-bar"
@@ -69,7 +70,13 @@ export function RelayNodeCard({
     <InfoRailCard
       icon={<Server />}
       title="Node"
-      summary={<RelayNodeUsage connected={connected} relayId={relay.id} />}
+      summary={
+        <RelayNodeUsage
+          connected={connected}
+          relayId={relay.id}
+          relayName={relay.name}
+        />
+      }
     >
       {facts ? (
         <>
@@ -134,9 +141,11 @@ function NodeUptime({
 const RelayNodeUsage = React.memo(function RelayNodeUsage({
   connected,
   relayId,
+  relayName,
 }: {
   connected: boolean
   relayId: string
+  relayName: string
 }) {
   const select = React.useCallback(
     (readings: ReadonlyArray<RelayNodeReading>) =>
@@ -190,21 +199,11 @@ const RelayNodeUsage = React.memo(function RelayNodeUsage({
         indicatorClassName="[&_[data-slot=progress-indicator]]:bg-emerald-400/80"
       />
       {reading?.storage.largerPartitionBytes ? (
-        <p className="flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-          <Info aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            The filesystem is smaller than its{" "}
-            {formatBytes(reading.storage.largerPartitionBytes)} partition.{" "}
-            <a
-              href="https://kiln.site/docs/troubleshooting#disk-size-after-expansion"
-              target="_blank"
-              rel="noreferrer"
-              className="text-foreground underline underline-offset-2"
-            >
-              How to grow the filesystem
-            </a>
-          </span>
-        </p>
+        <FilesystemExpansion
+          relayId={relayId}
+          relayName={relayName}
+          partitionBytes={reading.storage.largerPartitionBytes}
+        />
       ) : null}
     </div>
   )

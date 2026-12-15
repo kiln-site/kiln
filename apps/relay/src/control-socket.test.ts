@@ -139,6 +139,27 @@ describe("Relay control socket", () => {
     })
   })
 
+  it("keeps host disk inspection and expansion behind host terminal access", async () => {
+    const relay = await startRelay()
+    const { inbox, socket } = await relay.connect(
+      await relay.pair({
+        role: "custom",
+        actions: ["relay.read", "relay.update", "instance.terminal"],
+      })
+    )
+    for (const operation of [
+      "relay.host.filesystem.inspect",
+      "relay.host.filesystem.expand",
+    ] as const) {
+      const id = sendRequest(socket, operation, { token: "a".repeat(64) })
+      expect(await inbox.next()).toMatchObject({
+        code: "forbidden",
+        replyTo: id,
+        type: "error",
+      })
+    }
+  })
+
   // A shell in any kind of instance takes one action, and a database's no
   // longer follows from importing a dump into it.
   it("opens an instance's shell only for a client given the terminal action", async () => {

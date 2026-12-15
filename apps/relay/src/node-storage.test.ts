@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vite-plus/test"
 
+import { expandFilesystem, inspectFilesystem } from "./filesystem-expansion.js"
+import { HostShell } from "./host-shell.js"
 import { nodeStorage } from "./node-storage.js"
 
 const disk = vi.hoisted(() => ({
@@ -7,7 +9,8 @@ const disk = vi.hoisted(() => ({
   sectors: (45 * 1024 ** 3) / 512,
 }))
 
-vi.mock("node:fs/promises", () => ({
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
   statfs: async () => ({
     type: 0xef53,
     blocks: disk.blocks,
@@ -57,4 +60,31 @@ it("keeps reporting disk usage without partition metadata", async () => {
     totalBytes: 47_321_268_224,
     usedBytes: 10_000_000 * 4096,
   })
+})
+
+it("refuses expansion without host access, after external growth, or without a verified increase", async () => {
+  const config = { dockerSocket: "/unused", resourceNamespace: null }
+  disk.sectors = 417_331_167
+  const disabled = new HostShell({ ...config, hostAccess: false })
+  const token = "a".repeat(64)
+  await expect(expandFilesystem("/data", disabled, token)).rejects.toThrow(
+    /host access/i
+  )
+
+  const host = new HostShell({ ...config, hostAccess: true })
+  const script = vi
+    .spyOn(host, "runScript")
+    .mockResolvedValue(token + " /dev/sda1 /")
+  await expect(
+    expandFilesystem("/data", host, "a".repeat(63) + '"')
+  ).rejects.toThrow()
+  const plan = await inspectFilesystem("/data", host)
+  script.mockResolvedValue("expanded")
+  await expect(expandFilesystem("/data", host, plan.token)).rejects.toThrow(
+    /verify a larger/
+  )
+  disk.blocks = 50_512_764
+  await expect(expandFilesystem("/data", host, plan.token)).rejects.toThrow(
+    /No larger partition/
+  )
 })

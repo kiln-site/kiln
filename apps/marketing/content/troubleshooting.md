@@ -14,7 +14,9 @@ Check the node can reach `KILN_URL`. For a direct route, verify DNS, TLS and the
 
 The **Node** card shows the filesystem that holds the Relay’s instance data. After you enlarge a partition, the filesystem may still have its old size. On Linux, Kiln checks direct ext and XFS partitions about once a minute and flags large differences. Normal filesystem overhead can leave a small gap.
 
-On the node, run `lsblk -o NAME,SIZE,FSTYPE,FSSIZE,MOUNTPOINTS` and `df -hT`. Match the Relay’s data location to its mount. Check for quotas or an intentional size limit before making changes.
+With **Host terminal** permission and host access enabled, choose **Expand filesystem** on the Node card. Kiln checks for a single writable ext4 or XFS mount and the required tool on the node. Review the device, mount point and sizes, verify your backup, then confirm **Expand filesystem**. Kiln grows the mounted filesystem to fill the existing partition and verifies the new size. It leaves the partition table alone. You can’t undo this in Kiln.
+
+If the action is unavailable or a check fails, inspect the disk before retrying. On the node, run `lsblk -o NAME,SIZE,FSTYPE,FSSIZE,MOUNTPOINTS` and `df -hT`. Match the Relay’s data location to its mount. Check for quotas or an intentional size limit before making changes.
 
 If the partition has grown and you want to use all of it, verify your backup first. For a mounted ext4 filesystem, run `sudo resize2fs /dev/PARTITION` with the verified partition device. For XFS, run `sudo xfs_growfs /MOUNTPOINT` with the verified mount point. If the partition itself is still small or you use layered storage, follow your provider’s instructions for that layout.
 

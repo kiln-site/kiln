@@ -1787,8 +1787,10 @@ function actionForRequest(request: RelayControlRequest): RelayAction | null {
     case "relay.desktop.heartbeat":
     case "relay.desktop.detach":
       return "relay.terminal"
-    // A root shell on the host could reboot it anyway, or update it.
+    // These actions use the same root access as the host terminal.
     case "relay.host.restart":
+    case "relay.host.filesystem.inspect":
+    case "relay.host.filesystem.expand":
     case "relay.host.packages.read":
     case "relay.host.packages.update":
       return "relay.terminal"
