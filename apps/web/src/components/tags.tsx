@@ -1,4 +1,5 @@
-import type { ResourceKind } from "@workspace/contracts"
+import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
+import type { InstanceKind } from "@workspace/contracts"
 import { recoverPromise } from "@/effect/promise"
 import * as React from "react"
 import {
@@ -34,7 +35,7 @@ import { queryKeys } from "@/lib/query-options"
 import { getTags, updateTags } from "@/server/tags"
 
 export const tagsQuery = queryOptions({
-  queryKey: ["instance-tags"],
+  queryKey: queryKeys.instanceTags,
   queryFn: ({ signal }) => getTags({ signal }),
   staleTime: 5000,
 })
@@ -44,17 +45,14 @@ const tagDrawerClassName =
   "min-h-[min(45dvh,24rem,var(--drawer-available-height,75dvh))]"
 // The same query result feeds the whole table. Build the reverse index once.
 const memberships = new WeakMap<Entry, Set<string>>()
-function contains(tag: Entry, id: string) {
+function contains(tag: Entry, subject: Subject) {
+  if (subject.kind === "backup") return subject.tagIds.includes(tag.id)
   let set = memberships.get(tag)
   if (!set) {
-    set = new Set([
-      ...tag.members.map((m) => m.instanceId),
-      ...tag.relays,
-      ...tag.backups,
-    ])
+    set = new Set(tag.members.map((m) => m.instanceId))
     memberships.set(tag, set)
   }
-  return set.has(id)
+  return set.has(subject.id)
 }
 export function useTags() {
   const { data } = useQuery(tagsQuery)
@@ -66,10 +64,7 @@ export function useTagSearch() {
   return React.useMemo(() => {
     const names = new Map<string, string>()
     for (const tag of tags) {
-      for (const id of [
-        ...tag.relays,
-        ...tag.members.map((m) => m.instanceId),
-      ]) {
+      for (const { instanceId: id } of tag.members) {
         const previous = names.get(id)
         names.set(id, previous ? previous + " " + tag.name : tag.name)
       }
@@ -82,113 +77,49 @@ function useTagChange() {
   const client = useQueryClient()
   return useMutation({
     mutationFn: (data: TagChange) => updateTags({ data }),
-    onSuccess: async () => {
-      await Promise.all(
-        [
-          tagsQuery.queryKey,
-          queryKeys.schedules.all,
-          ["shared-values"],
-          ["backups", "runs"],
-        ].map((queryKey) => client.invalidateQueries({ queryKey }))
-      )
-    },
+    onSuccess: () => refreshHearthRealtimeTopics(client, ["instance-tags"]),
     onError: (e) => showToast({ type: "error", message: e.message }),
   })
 }
 
-function scheduleLabel(s: Entry["schedules"][number]) {
-  return s.name + (s.steps.length ? " · " + s.steps.join(", ") : "")
-}
-type Subject = { id: string; kind: ResourceKind | "relay" | "backup" }
-type Manager = "manage" | "retention"
-function TagSettings({
-  tag,
-  back,
-  mode,
-}: {
-  tag: Entry
-  back: () => void
-  mode: Manager
-}) {
+type Subject =
+  | { id: string; kind: InstanceKind }
+  | { id: string; kind: "backup"; tagIds: string[] }
+function TagSettings({ tag, back }: { tag: Entry; back: () => void }) {
   const [name, setName] = React.useState(tag.name)
-  const [days, setDays] = React.useState(tag.days?.toString() ?? "")
   const [deleting, setDeleting] = React.useState(false)
   const change = useTagChange()
-  const uses = [...tag.schedules.map((s) => s.name), ...tag.variables]
-  const retention = mode === "retention"
-  const valid = retention
-    ? !days ||
-      (Number.isInteger(Number(days)) &&
-        Number(days) >= 1 &&
-        Number(days) <= 36500)
-    : tagName.safeParse(name).success
+  const valid = tagName.safeParse(name).success
   return (
     <div className="grid gap-3 overflow-y-auto p-4">
-      {retention ? (
-        <>
-          <h3 className="truncate font-medium">{tag.name}</h3>
-          <label className="grid gap-1 text-sm">
-            Keep backups for at least (days)
-            <Input
-              type="number"
-              min={1}
-              max={36500}
-              value={days}
-              placeholder="Use existing retention"
-              onChange={(e) => setDays(e.target.value)}
-            />
-          </label>
-          <p className="type-support text-muted-foreground">
-            Applies to tagged backups and backups of tagged game servers and
-            databases. Platform limits still apply.
-          </p>
-          {tag.days !== null && Number(days) < tag.days ? (
-            <p className="text-sm text-destructive">
-              Shorter retention can expire older backups on the next cleanup.
-            </p>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <label className="grid gap-1 text-sm">
-            Tag name
-            <Input
-              maxLength={48}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </label>
-          {uses.length ? (
-            <p className="type-support text-muted-foreground">
-              Used by {uses.join(", ")}
-            </p>
-          ) : null}
-          {deleting ? (
-            <p className="text-sm text-destructive">
-              Remove this tag everywhere?
-            </p>
-          ) : null}
-        </>
-      )}
+      <label className="grid gap-1 text-sm">
+        Tag name
+        <Input
+          maxLength={48}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      {deleting ? (
+        <p className="text-sm text-destructive">Remove this tag everywhere?</p>
+      ) : null}
       <div className="flex justify-between gap-2">
-        {!retention && !uses.length ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={change.isPending}
-            onClick={() =>
-              deleting
-                ? change.mutate(
-                    { action: "delete", id: tag.id },
-                    { onSuccess: back }
-                  )
-                : setDeleting(true)
-            }
-          >
-            {deleting ? "Delete everywhere" : "Delete"}
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={change.isPending}
+          onClick={() =>
+            deleting
+              ? change.mutate(
+                  { action: "delete", id: tag.id },
+                  { onSuccess: back }
+                )
+              : setDeleting(true)
+          }
+        >
+          {deleting ? "Delete everywhere" : "Delete"}
+        </Button>
         <Button
           type="button"
           className="ml-auto"
@@ -205,13 +136,7 @@ function TagSettings({
             disabled={change.isPending || !valid}
             onClick={() =>
               change.mutate(
-                retention
-                  ? {
-                      action: "retention",
-                      id: tag.id,
-                      days: days ? Number(days) : null,
-                    }
-                  : { action: "edit", id: tag.id, name },
+                { action: "edit", id: tag.id, name },
                 { onSuccess: back }
               )
             }
@@ -230,62 +155,85 @@ const newTagPrompt: TagItem = pickerCreateItem({
   meta: "New tag",
 })
 
-function Choices({
+export function tagPickerItem(
+  { id, name }: Pick<Entry, "id" | "name">,
+  meta: string,
+  checked = false
+): TagItem {
+  return {
+    identity: { kind: "tag", id },
+    key: id,
+    name,
+    meta: "",
+    card: (
+      <PickerCard
+        name={name}
+        icon={
+          <Tag
+            className={
+              checked
+                ? "size-4 text-primary-ink"
+                : "size-4 text-muted-foreground"
+            }
+          />
+        }
+        meta={meta}
+        metaClassName={undefined}
+      />
+    ),
+  }
+}
+
+export function useTagCreation(tags: Entry[], select?: (id: string) => void) {
+  const create = useTagChange()
+  return {
+    prompt: newTagPrompt,
+    pending: create.isPending,
+    search: (name: string): TagItem | null =>
+      !tagName.safeParse(name).success ||
+      tags.some((t) => t.name.toLowerCase() === name.toLowerCase())
+        ? null
+        : pickerCreateItem({
+            identity: { kind: "tag", id: "new" },
+            name,
+            meta: "New tag",
+          }),
+    create: (name: string) =>
+      create.mutate(
+        { action: "create", name },
+        { onSuccess: ({ id }) => select?.(id) }
+      ),
+  }
+}
+
+export function TagChoices({
   tags,
   checked,
   toggle,
-  mode,
+  editor,
+  describe,
   footer,
-  matching = false,
 }: {
   tags: Entry[]
   checked?: (t: Entry) => boolean | "mixed"
   toggle?: (id: string) => void
-  mode?: Manager
+  editor?: (tag: Entry, back: () => void) => React.ReactNode
+  describe?: (tag: Entry) => string
   footer?: React.ReactNode
-  matching?: boolean
 }) {
   const [edit, setEdit] = React.useState<Entry>()
-  const create = useTagChange()
-  if (edit && mode)
-    return (
-      <TagSettings tag={edit} mode={mode} back={() => setEdit(undefined)} />
-    )
+  const create = useTagCreation(tags, toggle)
+  if (edit && editor) return editor(edit, () => setEdit(undefined))
   const selected = new Set<string>()
   const items: TagItem[] = tags.map((t) => {
     const state = checked?.(t)
     if (state) selected.add(t.id)
-    const count = t.members.length + (matching ? 0 : t.relays.length)
+    const count = t.members.length
     const meta =
-      mode === "retention"
-        ? t.days
-          ? "Keep for at least " + t.days + (t.days === 1 ? " day" : " days")
-          : "Use existing retention"
-        : matching
-          ? count + " matching"
-          : count + (count === 1 ? " instance" : " instances")
+      describe?.(t) ?? count + (count === 1 ? " instance" : " instances")
     return {
-      identity: { kind: "tag", id: t.id },
-      key: t.id,
-      name: t.name,
-      meta: "",
+      ...tagPickerItem(t, meta, !!state),
       ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
-      card: (
-        <PickerCard
-          name={t.name}
-          icon={
-            <Tag
-              className={
-                state
-                  ? "size-4 text-primary-ink"
-                  : "size-4 text-muted-foreground"
-              }
-            />
-          }
-          meta={meta}
-          metaClassName={undefined}
-        />
-      ),
     }
   })
   return (
@@ -295,28 +243,16 @@ function Choices({
         filters="none"
         filterBar={false}
         selectedKeys={selected}
-        multiple={!mode}
+        multiple={!editor}
         ariaLabel="Tags"
         searchPlaceholder="Find or create a tag"
-        searchPrompt={newTagPrompt}
-        {...(create.isPending ? { pendingKey: "new" } : {})}
-        searchItem={(name) =>
-          !tagName.safeParse(name).success ||
-          tags.some((t) => t.name.toLowerCase() === name.toLowerCase())
-            ? null
-            : pickerCreateItem({
-                identity: { kind: "tag", id: "new" },
-                name,
-                meta: "New tag",
-              })
-        }
+        searchPrompt={create.prompt}
+        {...(create.pending ? { pendingKey: "new" } : {})}
+        searchItem={create.search}
         onSelect={(item) => {
           if (item.key === "new") {
-            create.mutate(
-              { action: "create", name: item.name },
-              { onSuccess: ({ id }) => toggle?.(id) }
-            )
-          } else if (mode) setEdit(tags.find((t) => t.id === item.key))
+            create.create(item.name)
+          } else if (editor) setEdit(tags.find((t) => t.id === item.key))
           else toggle?.(item.key)
         }}
         footer={<div className="mt-auto shrink-0">{footer}</div>}
@@ -325,11 +261,34 @@ function Choices({
   )
 }
 
-export function TagManager({ retention = false }: { retention?: boolean }) {
-  const { admin, tags } = useTags()
+export function TagManager() {
+  return (
+    <TagMenu label="Manage tags" button="Tags">
+      <TagChoicesEditor />
+    </TagMenu>
+  )
+}
+function TagChoicesEditor() {
+  const { tags } = useTags()
+  return (
+    <TagChoices
+      tags={tags}
+      editor={(tag, back) => <TagSettings tag={tag} back={back} />}
+    />
+  )
+}
+export function TagMenu({
+  label,
+  button,
+  children,
+}: {
+  label: string
+  button: string
+  children: React.ReactNode
+}) {
+  const { admin } = useTags()
   const [open, setOpen] = React.useState(false)
   if (!admin) return null
-  const label = retention ? "Tag retention" : "Manage tags"
   return (
     <DrawerPopover open={open} onOpenChange={setOpen}>
       <Tooltip>
@@ -342,9 +301,7 @@ export function TagManager({ retention = false }: { retention?: boolean }) {
               className="shrink-0"
             >
               <Tag />
-              <span className="hidden lg:inline">
-                {retention ? label : "Tags"}
-              </span>
+              <span className="hidden lg:inline">{button}</span>
             </Button>
           </DrawerPopoverTrigger>
         </TooltipTrigger>
@@ -356,7 +313,7 @@ export function TagManager({ retention = false }: { retention?: boolean }) {
         align="end"
         className="w-80 overflow-hidden p-0"
       >
-        <Choices mode={retention ? "retention" : "manage"} tags={tags} />
+        {children}
       </DrawerPopoverContent>
     </DrawerPopover>
   )
@@ -365,15 +322,17 @@ export function TagManager({ retention = false }: { retention?: boolean }) {
 export function TagButton({
   subjects,
   compact = false,
+  profile = false,
   done,
 }: {
   subjects: Subject[]
   compact?: boolean
+  profile?: boolean
   done?: () => void
 }) {
   const { tags, admin } = useTags()
   const [open, setOpen] = React.useState(false)
-  const selected = tags.filter((t) => subjects.some((s) => contains(t, s.id)))
+  const selected = tags.filter((t) => subjects.some((s) => contains(t, s)))
   const label = selected.map((t) => t.name).join(", ")
   if (!admin && (!compact || !selected.length)) return null
   return (
@@ -383,11 +342,13 @@ export function TagButton({
           <DrawerPopoverTrigger asChild>
             <Button
               type="button"
-              variant={compact ? "ghost" : "outline"}
+              variant={compact && !profile ? "ghost" : "outline"}
               size={compact ? "icon-sm" : "sm"}
               className={
                 compact
-                  ? "relative shrink-0 max-md:size-10"
+                  ? profile
+                    ? "relative shrink-0"
+                    : "relative shrink-0 max-md:size-10"
                   : "relative shrink-0"
               }
               aria-label={label ? "Tags · " + label : "Tags"}
@@ -450,9 +411,9 @@ function TagEditor({
   if (subjects.length > 256)
     return <p className="p-3 text-sm">Select up to 256 instances at a time.</p>
   const before = (t: Entry) =>
-    subjects.every((id) => contains(t, id))
+    selection.every((subject) => contains(t, subject))
       ? true
-      : subjects.some((id) => contains(t, id))
+      : selection.some((subject) => contains(t, subject))
         ? ("mixed" as const)
         : false
   const checked = (t: Entry) =>
@@ -466,63 +427,17 @@ function TagEditor({
     else if (tag && before(tag) === true) setRemove([...remove, id])
     else setAdd([...add, id])
   }
-  const effects = new Set<string>()
   const changes = tags.filter(
     (t) => add.includes(t.id) || remove.includes(t.id)
   )
-  for (const t of changes) {
-    const adding = add.includes(t.id)
-    const changed = selection.filter((s) => contains(t, s.id) !== adding)
-    if (!changed.some((s) => s.kind !== "backup" && s.kind !== "relay"))
-      continue
-    if (t.variables.length && changed.some((s) => s.kind === "app"))
-      effects.add(
-        (adding
-          ? "Allow App references to "
-          : "App references may stop working for ") + t.variables.join(", ")
-      )
-    for (const schedule of t.schedules) {
-      const related = tags.filter((candidate) =>
-        candidate.schedules.some((s) => s.id === schedule.id)
-      )
-      const affected = subjects.filter(
-        (id) =>
-          !schedule.direct.includes(id) &&
-          related.some((r) => contains(r, id)) !==
-            related.some(
-              (r) =>
-                add.includes(r.id) ||
-                (!remove.includes(r.id) && contains(r, id))
-            )
-      )
-      for (const joining of [true, false]) {
-        const n = affected.filter(
-          (id) => related.some((r) => contains(r, id)) !== joining
-        ).length
-        if (n)
-          effects.add(
-            (subjects.length > 1
-              ? n + (n === 1 ? " instance will " : " instances will ")
-              : "Will ") +
-              (joining ? "join " : "leave ") +
-              scheduleLabel(schedule)
-          )
-      }
-    }
-  }
   return (
-    <Choices
+    <TagChoices
       tags={tags}
       checked={checked}
       toggle={toggle}
       footer={
         add.length + remove.length > 0 ? (
           <div className="grid max-h-48 shrink-0 gap-2 overflow-auto border-t p-3">
-            {[...effects].map((effect) => (
-              <p key={effect} className="type-support break-words">
-                {effect}
-              </p>
-            ))}
             <Button
               size="sm"
               type="button"
@@ -553,26 +468,14 @@ function TagEditor({
 export function TagField({
   value,
   onChange,
-  schedule = false,
-  kind,
 }: {
   value: string[]
   onChange: (ids: string[]) => void
-  schedule?: boolean
-  kind?: ResourceKind
 }) {
   const [open, setOpen] = React.useState(false)
   const { admin, tags } = useTags()
   if (!admin) return null
   const selected = tags.filter((t) => value.includes(t.id))
-  const uses = [
-    ...new Set(
-      selected.flatMap((t) => [
-        ...t.schedules.map(scheduleLabel),
-        ...(kind === "app" ? t.variables : []),
-      ])
-    ),
-  ]
   return (
     <div className="grid min-w-0 gap-1">
       <DrawerPopover open={open} onOpenChange={setOpen}>
@@ -587,9 +490,7 @@ export function TagField({
             <span className="truncate">
               {selected.length
                 ? selected.map((t) => t.name).join(", ")
-                : schedule
-                  ? "Target tags"
-                  : "Add tags"}
+                : "Add tags"}
             </span>
           </Button>
         </DrawerPopoverTrigger>
@@ -599,7 +500,7 @@ export function TagField({
           align="start"
           className="w-80 max-w-[95vw] p-0"
         >
-          <Choices
+          <TagChoices
             tags={tags}
             checked={(t) => value.includes(t.id)}
             toggle={(id) =>
@@ -609,18 +510,14 @@ export function TagField({
                   : [...value, id]
               )
             }
-            matching={schedule}
           />
         </DrawerPopoverContent>
       </DrawerPopover>
-      {!schedule && uses.length ? (
-        <p className="type-meta text-muted-foreground">{uses.join(" · ")}</p>
-      ) : null}
     </div>
   )
 }
 
-export function useNewInstanceTags(kind: ResourceKind) {
+export function useNewInstanceTags() {
   const [ids, setIds] = React.useState<string[]>([])
   const change = useTagChange()
   const assign = async (id: string) => {
@@ -636,12 +533,12 @@ export function useNewInstanceTags(kind: ResourceKind) {
         () =>
           showToast({
             type: "warning",
-            message: "Instance created. Add the tags again in Instances.",
+            message: "Instance created. Add the tags again on its Info page.",
           })
       )
   }
   return {
-    field: <TagField kind={kind} value={ids} onChange={setIds} />,
+    field: <TagField value={ids} onChange={setIds} />,
     assign,
   }
 }

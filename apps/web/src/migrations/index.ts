@@ -122,6 +122,7 @@ import { fixedAppValues } from "./0120_fixed_app_values"
 import { instanceAliases } from "./0121_instance_aliases"
 import { variableNotes } from "./0122_variable_notes"
 import { tags } from "./0123_tags"
+import { tagTargets } from "./0124_tag_targets"
 
 // Append new migrations with the next id. Never edit or reorder applied ones.
 export const migrations: ReadonlyArray<Migration> = [
@@ -246,4 +247,5 @@ export const migrations: ReadonlyArray<Migration> = [
   instanceAliases,
   variableNotes,
   tags,
+  tagTargets,
 ]

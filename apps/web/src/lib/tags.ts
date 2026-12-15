@@ -1,9 +1,4 @@
 import { instanceIdSchema } from "@workspace/contracts"
-import {
-  scheduleDefinitionSchema,
-  scheduleTargetSchema,
-  type ScheduleAction,
-} from "@workspace/contracts/schedules"
 import { z } from "zod"
 
 export const tagName = z
@@ -27,11 +22,6 @@ export const tagChange = z.discriminatedUnion("action", [
     id: z.uuid(),
     name: tagName,
   }),
-  z.strictObject({
-    action: z.literal("retention"),
-    id: z.uuid(),
-    days: z.number().int().min(1).max(36500).nullable(),
-  }),
   z.strictObject({ action: z.literal("delete"), id: z.uuid() }),
   z.strictObject({
     action: z.literal("assign"),
@@ -42,25 +32,12 @@ export const tagChange = z.discriminatedUnion("action", [
 ])
 export type TagChange = z.infer<typeof tagChange>
 
-export function supportsTagTargets(actions: readonly ScheduleAction[]) {
-  return (
-    actions.some((a) => a.type !== "wait") &&
-    actions.every(
-      (a) =>
-        a.type === "wait" ||
-        (a.type === "power" &&
-          a.action !== "kill" &&
-          a.targetKeys === undefined) ||
-        (a.type === "backup" &&
-          a.destination.kind === "local" &&
-          a.consistency !== "stopped" &&
-          a.targetKeys === undefined)
-    )
+// Membership is shared. Each action chooses which kinds it can handle.
+export function resourceMembers<
+  T extends { kind: import("@workspace/contracts").InstanceKind },
+>(tag: { members: T[] }) {
+  return tag.members.filter(
+    (m): m is Exclude<T, { kind: "relay" | "tunnel" }> =>
+      m.kind !== "relay" && m.kind !== "tunnel"
   )
 }
-
-// A saved selector can be waiting for its first match. A Relay still gets
-// an ordinary non-empty schedule or a removal, never an empty projection.
-export const waitingSchedule = scheduleDefinitionSchema.safeExtend({
-  targets: z.array(scheduleTargetSchema).max(2000),
-})

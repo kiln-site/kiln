@@ -222,6 +222,7 @@ function publicBackupRun(item: BackupCatalogPageRecord): BackupRun {
     ),
     orderKey: { id: record.id, value: item.orderValue },
     relayPresent: item.relayPresent,
+    tagIds: item.tagIds,
   }
 }
 

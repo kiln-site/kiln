@@ -121,7 +121,7 @@ export const AddAppPane = React.memo(function AddAppPane({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
-  const tags = useNewInstanceTags("app")
+  const tags = useNewInstanceTags()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const bricksQuery = useQuery(appBricksQueryOptions())

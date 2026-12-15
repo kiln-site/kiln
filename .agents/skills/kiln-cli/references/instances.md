@@ -14,7 +14,8 @@ such as `kiln app info <id>` to check the kind. A wrong kind can look like
 Use `kiln tags list` and `kiln list --tag production` to see visible members.
 A platform administrator can use `kiln tag create production`, then
 `kiln tag add production <instance-id>...` or
-`kiln tag remove production <instance-id>...`. Relay IDs are valid too. A Relay tag does not apply to its hosted instances. Check what uses a tag in
+`kiln tag remove production <instance-id>...`. Relay and tunnel IDs are valid too.
+Membership never spreads to hosted instances or gateways. Check what uses a tag in
 Hearth before changing it. A change can affect schedule targets, retention
 and variable references. Tags grant no user permissions.
 

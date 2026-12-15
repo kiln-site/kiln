@@ -327,7 +327,9 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
                 {backup.status === "available" ? (
                   <TagButton
                     compact
-                    subjects={[{ id: backup.id, kind: "backup" }]}
+                    subjects={[
+                      { id: backup.id, kind: "backup", tagIds: backup.tagIds },
+                    ]}
                   />
                 ) : null}
                 <BackupAvailabilityTags
@@ -769,7 +771,12 @@ const BackupMobileRow = React.memo(function BackupMobileRow({
             name={backup.name}
           />
           {backup.status === "available" ? (
-            <TagButton compact subjects={[{ id: backup.id, kind: "backup" }]} />
+            <TagButton
+              compact
+              subjects={[
+                { id: backup.id, kind: "backup", tagIds: backup.tagIds },
+              ]}
+            />
           ) : null}
         </div>
       </div>

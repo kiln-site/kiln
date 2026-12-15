@@ -91,7 +91,7 @@ export const expiredBackupsEffect = Effect.fn("backups.expired")(function* (
       "backup_retention_backups",
       `SELECT id, created_at, bytes,
               (SELECT MAX(t.retention_days)
-                 FROM ${databaseTable("tag_member")} m JOIN ${databaseTable("tag")} t ON t.id=m.tag_id
+                 FROM ${databaseTable("tag_member")} m JOIN ${databaseTable("backup_tag_retention")} t ON t.tag_id=m.tag_id
                 WHERE m.subject_id=b.id OR (b.target_kind IN ('instance','database') AND m.subject_id=b.target_id)) protected_days
          FROM ${databaseTable("backup")} b
         WHERE relay_id = ? AND target_kind = ? AND target_id = ?

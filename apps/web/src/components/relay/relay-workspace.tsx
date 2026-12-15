@@ -87,7 +87,6 @@ const RelayWorkspaceHeader = React.memo(function RelayWorkspaceHeader({
     <WorkspaceHeader
       identity={
         <WorkspaceIdentity
-          subject={{ id: relay.id, kind: "relay" }}
           name={relay.name}
           title={
             <WorkspaceRouteTitle

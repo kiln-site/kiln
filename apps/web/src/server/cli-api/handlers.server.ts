@@ -1,5 +1,5 @@
 import { changeTags, listTags } from "@/server/tags.server"
-import { invalidTag } from "@/server/tag-targets.server"
+import { invalidTag } from "@/server/tag-membership.server"
 import { tagChange } from "@/lib/tags"
 import { aliasNotice, valueCatalog } from "@/server/value-catalog.server"
 import { createHash, randomUUID } from "node:crypto"
@@ -724,7 +724,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
           tags: tags.map((t) => ({
             id: t.id,
             name: t.name,
-            members: [...t.members.map((m) => m.instanceId), ...t.relays],
+            members: t.members.map((m) => m.instanceId),
           })),
         }
       }).pipe(refusals)
@@ -775,9 +775,7 @@ const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
         const tag = (yield* listTags(user)).tags.find(
           (t) => t.name.toLowerCase() === name
         )
-        const ids = new Set(
-          tag ? [...tag.members.map((m) => m.instanceId), ...tag.relays] : []
-        )
+        const ids = new Set(tag ? tag.members.map((m) => m.instanceId) : [])
         return { instances: rows.filter((r) => ids.has(r.id)) }
       }).pipe(refusals)
     )

@@ -1,3 +1,4 @@
+import { TagButton, useTagSearch } from "@/components/tags"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
@@ -236,6 +237,7 @@ const TunnelTable = React.memo(function TunnelTable({
   searchStore: DataTableSearchStore
   source: DataTableSource<TunnelRow>
 }) {
+  const tagNames = useTagSearch()
   const [initialTableState] = React.useState(() => ({
     sorting: [{ desc: false, id: "tunnel" }],
   }))
@@ -274,7 +276,7 @@ const TunnelTable = React.memo(function TunnelTable({
                 metaClassName="font-mono"
                 name={tunnel.name}
                 nameClassName="transition-colors group-hover/tunnel-link:text-primary-ink"
-                showFavorite={false}
+                iconFavorite
                 status={tunnel.status}
               />
             </Link>
@@ -346,7 +348,7 @@ const TunnelTable = React.memo(function TunnelTable({
         enableSorting: false,
         cell: ({ row }) => <TunnelActions tunnel={row.original} />,
         meta: dataTableColumnMeta(
-          { width: "3rem" },
+          { width: "5.5rem" },
           { cellClassName: "relative z-10 px-0", headerClassName: "px-1" }
         ),
       }),
@@ -356,10 +358,12 @@ const TunnelTable = React.memo(function TunnelTable({
       columns,
       getRowId: (tunnel) => tunnel.id,
       model: { initialState: initialTableState },
-      search: { fields: searchFields },
+      search: {
+        fields: [...searchFields, (row: TunnelRow) => tagNames(row.id)],
+      },
       virtualization: true,
     })
-  }, [initialTableState])
+  }, [initialTableState, tagNames])
 
   return (
     <DataTable
@@ -428,6 +432,7 @@ const TunnelActions = React.memo(function TunnelActions({
   const canToggle = tunnel.running ? power.stop : power.start
   return (
     <DataTableActionGroup>
+      <TagButton compact subjects={[{ id: tunnel.id, kind: "tunnel" }]} />
       <DropdownMenu>
         <Tooltip>
           <TooltipTrigger asChild>

@@ -32,7 +32,6 @@ import {
   InfoSection,
   InfoSectionLink,
 } from "@/components/info-page"
-import { InstanceFavoriteToggle } from "@/components/instance-favorite"
 import {
   InstanceProfile,
   InstanceProfileBrick,
@@ -131,15 +130,8 @@ export function ServerProfile({
           </>
         )
       }
-      favorite={
-        <InstanceFavoriteToggle
-          id={instance.id}
-          kind="server"
-          name={instance.name}
-          relayId={instance.relayId}
-          variant="outline"
-        />
-      }
+      kind="server"
+      relayId={instance.relayId}
       icon={<EditableIcon canEdit={canRename} editor={editor} />}
       id={instance.id}
       idLabel="server ID"

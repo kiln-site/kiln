@@ -77,11 +77,17 @@ describeMysql("backup retention", () => {
           yield* insertRows("tag", {
             id: "weekly",
             name: "weekly",
+          })
+          yield* insertRows("backup_tag_retention", {
+            tag_id: "weekly",
             retention_days: 7,
           })
           yield* insertRows("tag", {
             id: "monthly",
             name: "monthly",
+          })
+          yield* insertRows("backup_tag_retention", {
+            tag_id: "monthly",
             retention_days: 30,
           })
           yield* insertRows("tag_member", {

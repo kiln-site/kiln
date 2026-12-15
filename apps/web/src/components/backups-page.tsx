@@ -1,3 +1,4 @@
+import { resourceMembers } from "@/lib/tags"
 import { useTags } from "@/components/tags"
 import * as React from "react"
 import {
@@ -977,7 +978,13 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
         app: "volumes",
         apps,
         groups: [
-          ...tags.map((t) => ({ ...t, name: "Tag · " + t.name })),
+          ...tags.map((t) => ({
+            id: t.id,
+            hidden: t.hidden,
+            members: resourceMembers(t),
+            name: t.name,
+            kind: "tag" as const,
+          })),
           ...(instanceGroups ?? noInstanceGroups),
         ],
         keyOf: targetKey,

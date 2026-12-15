@@ -1,8 +1,12 @@
+import {
+  listTagRetention,
+  setTagRetention,
+} from "./backup-tag-retention.server"
 import { scheduleTargetKey } from "@workspace/contracts/schedules"
 import { Database } from "@/effect/database"
-import { waitingSchedule } from "@/lib/tags"
+import { waitingSchedule } from "@/lib/schedule-tags"
 import { insertSchedule } from "@/server/schedule-deployment.server"
-import { saveTagSelection } from "@/server/tag-targets.server"
+import { saveTagSelection } from "@/server/schedule-tags.server"
 import { changeTags, listTags } from "@/server/tags.server"
 import { transferResourceOwnershipEffect } from "@/lib/platform-access"
 import { changeAppConfig } from "@/server/app-access"
@@ -147,8 +151,8 @@ describeMysql("Shared values", () => {
             { user: alice }
           )
           yield* runOperation(
-            changeTags,
-            { action: "retention", id, days: 14 },
+            setTagRetention,
+            { id, days: 14 },
             { user: alice }
           )
           yield* runOperation(
@@ -163,11 +167,11 @@ describeMysql("Shared values", () => {
           )
           assert.isTrue(yield* Effect.isFailure(remove))
           const [tag] = (yield* listTags(alice)).tags
-          assert.equal(tag?.days, 14)
+          assert.equal((yield* listTagRetention())[id], 14)
           assert.equal(tag?.name, "Protected")
           yield* runOperation(
-            changeTags,
-            { action: "retention", id, days: null },
+            setTagRetention,
+            { id, days: null },
             { user: alice }
           )
           yield* remove
@@ -242,6 +246,71 @@ describeMysql("Shared values", () => {
     )
 
     it.effect(
+      "only exposes tagged tunnels to people who can see the tunnel",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const tunnelId = "tunnel123456"
+          const at = Date.now()
+          yield* insertRows("tunnel", {
+            created_at: at,
+            id: tunnelId,
+            name: "Home",
+            owner_id: alice.id,
+            updated_at: at,
+          })
+          const { id } = yield* runOperation(
+            changeTags,
+            { action: "create", name: "Home" },
+            { user: alice }
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "assign", subjects: [tunnelId], add: [id], remove: [] },
+            { user: alice }
+          )
+          assert.deepStrictEqual((yield* listTags(bob)).tags, [])
+          assert.deepStrictEqual(
+            (yield* listTags(alice)).tags[0]?.members.map((m) => m.instanceId),
+            [tunnelId]
+          )
+          yield* insertRows("tunnel_gateway", {
+            cleanup_next_attempt_at: at,
+            id: "abc123456789",
+            observed_at: at,
+            owner_id: alice.id,
+            relay_id: relayId,
+            state: "{}",
+            tunnel_id: tunnelId,
+            updated_at: at,
+          })
+          const accessId = crypto.randomUUID()
+          yield* insertGrant({
+            id: accessId,
+            relayId,
+            userId: bob.id,
+            resourceType: "relay",
+            resourceId: relayId,
+          })
+          yield* insertRows("access_selection", {
+            access_id: accessId,
+            selection_kind: "permission",
+            selection_key: "instance.read",
+          })
+          assert.deepStrictEqual(
+            (yield* listTags(bob)).tags[0]?.members.map((m) => m.instanceId),
+            [tunnelId]
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "assign", subjects: [tunnelId], add: [], remove: [id] },
+            { user: alice }
+          )
+          assert.deepStrictEqual((yield* listTags(bob)).tags, [])
+        })
+    )
+
+    it.effect(
       "keeps direct targets and overlapping selectors as schedules gain and lose matches",
       () =>
         Effect.gen(function* () {
@@ -306,13 +375,17 @@ describeMysql("Shared values", () => {
             { user: alice }
           )
           const [tagged] = (yield* listTags(alice)).tags
-          assert.deepStrictEqual(tagged?.relays, [relayId])
-          assert.deepStrictEqual(tagged?.members, [])
+          assert.deepStrictEqual(
+            tagged?.members.map((m) => m.instanceId),
+            [relayId]
+          )
           assert.deepStrictEqual((yield* listTags(bob)).tags, [])
           // A grant scoped to the Relay includes relay.read.
           yield* giveBobAppManagement
           assert.deepStrictEqual(
-            (yield* listTags(bob)).tags.map((t) => t.relays),
+            (yield* listTags(bob)).tags.map((t) =>
+              t.members.map((m) => m.instanceId)
+            ),
             [[relayId]]
           )
           assert.deepStrictEqual(
@@ -337,7 +410,9 @@ describeMysql("Shared values", () => {
           yield* change([], [two])
           assert.deepStrictEqual(yield* ids, [explicit])
           assert.deepStrictEqual(
-            (yield* listTags(alice)).tags.map((t) => t.members.length),
+            (yield* listTags(alice)).tags.map(
+              (t) => t.members.filter((m) => m.kind === "app").length
+            ),
             [0, 0]
           )
           yield* change([two], [])

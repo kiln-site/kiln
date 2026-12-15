@@ -90,7 +90,7 @@ const AddServerForm = React.memo(function AddServerForm({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
-  const tags = useNewInstanceTags("server")
+  const tags = useNewInstanceTags()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [selection, setSelection] = React.useState<BrickSelection | null>(

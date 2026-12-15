@@ -1,5 +1,6 @@
-import { TagField, tagsQuery, useTags } from "@/components/tags"
-import { supportsTagTargets } from "@/lib/tags"
+import { tagsQuery, useTags } from "@/components/tags"
+import { resourceMembers } from "@/lib/tags"
+import { supportsTagTargets } from "@/lib/schedule-tags"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -136,7 +137,11 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { InstancePickerContent } from "@/components/instance-picker"
-import { TargetPicker, targetPickerItem } from "@/components/target-picker"
+import {
+  TargetPicker,
+  targetPickerItem,
+  type LiveTags,
+} from "@/components/target-picker"
 import { ScheduleBackupStep } from "@/components/schedule-backup-step"
 import {
   schedulePickerTarget,
@@ -443,10 +448,6 @@ interface ScheduleTableItem {
 }
 
 const scheduleColumnHelper = createDataTableColumnHelper<ScheduleTableItem>()
-const scheduleSearchFields = [
-  (item: ScheduleTableItem) => scheduleSearchText(item.schedule),
-] as const
-
 const ScheduleTable = React.memo(function ScheduleTable({
   canCreate,
   optionMap,
@@ -476,6 +477,15 @@ const ScheduleTable = React.memo(function ScheduleTable({
     () => new WeakMap<Schedule, ScheduleTableItem>(),
     [optionMap, scope]
   )
+  const { tags } = useTags()
+  const scheduleSearchFields = React.useMemo(() => {
+    const names = new Map(tags.map((tag) => [tag.id, tag.name]))
+    return [
+      (item: ScheduleTableItem) => scheduleSearchText(item.schedule),
+      (item: ScheduleTableItem) =>
+        item.schedule.tagIds.map((id) => names.get(id)).join(" "),
+    ]
+  }, [tags])
   const source = React.useMemo((): DataTableSource<ScheduleTableItem> => {
     const rows = schedules.map((schedule) => {
       let item = itemCache.get(schedule)
@@ -602,7 +612,7 @@ const ScheduleTable = React.memo(function ScheduleTable({
         search: { fields: scheduleSearchFields },
         virtualization: true,
       }),
-    [onDelete, onEdit, onViewHistory, onViewRun]
+    [onDelete, onEdit, onViewHistory, onViewRun, scheduleSearchFields]
   )
   const emptyState = React.useCallback(
     ({ searchActive }: { searchActive: boolean }) => (
@@ -2365,7 +2375,7 @@ function ScheduleEditorDialog({
       new Set(
         tags
           .filter((t) => tagIds.includes(t.id))
-          .flatMap((t) => t.members.map((m) => m.instanceId))
+          .flatMap((t) => resourceMembers(t).map((m) => m.instanceId))
       ),
     [tags, tagIds]
   )
@@ -2549,41 +2559,29 @@ function ScheduleEditorDialog({
           className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-5"
         >
           <ScheduleEditorFields
+            liveTags={{
+              ids: tagIds,
+              onChange: (next) => {
+                if (next.length && !editedTargets.current)
+                  setSelectedTargets(new Set())
+                setTagIds(next)
+              },
+            }}
             tags={
-              <>
-                <TagField
-                  schedule
-                  value={tagIds}
-                  onChange={(next) => {
-                    if (next.length && !editedTargets.current)
-                      setSelectedTargets(new Set())
-                    setTagIds(next)
-                    if (next.length && !actions.length)
-                      setActions([
-                        {
-                          type: "backup",
-                          mode: "full",
-                          id: crypto.randomUUID(),
-                          destination: { kind: "local" },
-                          name: "scheduled-<schedule>-<timestamp>",
-                        },
-                      ])
-                  }}
-                />
-                {tagIds.length ? (
-                  <p className="type-support max-h-14 overflow-auto text-muted-foreground">
-                    {supportsTagTargets(completeActions)
-                      ? taggedIds.size
-                        ? "Matched by tag · " +
-                          selectedOptions
-                            .filter((o) => taggedIds.has(o.id))
-                            .map((o) => o.name)
-                            .join(", ")
-                        : "Waiting for tagged instances"
-                      : "Choose a live local backup, start, stop or restart step for all targets."}
-                  </p>
-                ) : null}
-              </>
+              tagIds.length ? (
+                <p className="type-support max-h-14 overflow-auto text-muted-foreground">
+                  {!completeActions.length ||
+                  supportsTagTargets(completeActions)
+                    ? taggedIds.size
+                      ? "Matched by tag · " +
+                        selectedOptions
+                          .filter((o) => taggedIds.has(o.id))
+                          .map((o) => o.name)
+                          .join(", ")
+                      : "Waiting for tagged instances"
+                    : "Choose a live local backup, start, stop or restart step for all targets."}
+                </p>
+              ) : null
             }
             actionSelectionValid={actionSelectionValid}
             actions={actions}
@@ -2657,6 +2655,7 @@ function ScheduleEditorDialog({
 
 const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
   tags,
+  liveTags,
   actionSelectionValid,
   actions,
   appVolumes,
@@ -2681,6 +2680,7 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
   onTargetToggle,
 }: {
   tags: React.ReactNode
+  liveTags: LiveTags
   actionSelectionValid: boolean
   actions: ReadonlyArray<ScheduleActionDraft>
   appVolumes: AppVolumes
@@ -2721,13 +2721,14 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
         }
         title="Targets"
       >
-        <div className="mb-1 flex flex-wrap items-center gap-2">{tags}</div>
         <ScheduleTargetSelector
+          liveTags={liveTags}
           options={options}
           permissionKey={permissionKey}
           selectedTargets={selectedTargets}
           onToggle={onTargetToggle}
         />
+        {tags}
         {selectedOptions.some((option) => !option.available) ? (
           <p className="type-meta mt-2 text-destructive" role="alert">
             Remove unavailable targets before saving this schedule.
@@ -3036,11 +3037,13 @@ const ScheduleDetailsFields = React.memo(function ScheduleDetailsFields({
 // up as whatever volumes it uses when it runs, so a group's App is one of
 // its members here rather than standing for its volumes.
 const ScheduleTargetSelector = React.memo(function ScheduleTargetSelector({
+  liveTags,
   options,
   permissionKey,
   selectedTargets,
   onToggle,
 }: {
+  liveTags: LiveTags
   options: ReadonlyArray<ScheduleOption>
   permissionKey: "canCreate" | "canUpdate"
   selectedTargets: ReadonlySet<string>
@@ -3070,10 +3073,11 @@ const ScheduleTargetSelector = React.memo(function ScheduleTargetSelector({
   )
   return (
     <TargetPicker
+      liveTags={liveTags}
       ariaLabel="Targets"
       emptyMessage="No accessible schedule targets found."
       groups={groups}
-      placeholder="Choose game servers, Apps, databases, volumes, or Kiln"
+      placeholder="Choose instances, tags, volumes, or Kiln"
       selectedKeys={selectedTargets}
       targets={targets}
       onToggle={onToggle}

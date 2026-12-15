@@ -19,6 +19,7 @@ export const hearthRealtimeTopics = [
   "github-sync",
   "instance-directory",
   "instance-groups",
+  "instance-tags",
   "instance-web-routes",
   "kiln-settings",
   "notifications",

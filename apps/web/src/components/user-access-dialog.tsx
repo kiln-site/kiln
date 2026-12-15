@@ -1,3 +1,4 @@
+import { useTags } from "@/components/tags"
 import {
   memo,
   useCallback,
@@ -435,11 +436,48 @@ function AccessForm({
     () => setOffset((current) => current + 50),
     []
   )
+  // Resolve once for review. The normal per-scope editor and invitation
+  // handlers check capabilities and authority again before saving.
+  const { tags, admin } = useTags()
+  const pickTag = useMutation({
+    mutationFn: ({ tagId }: { tagId: string; role: string }) =>
+      getAccessResources({ data: { tagId, limit: 100 } }),
+    onError: (error) => showToast({ type: "error", message: error.message }),
+    onSuccess: ({ resources: matches, hasMore }, { role }) => {
+      const kept = drafts.filter((d) => d.grant || hasEntries(d))
+      const skip = new Set([
+        ...kept.map((d) => d.key),
+        ...removed.map((g) => scopeKey(g.scope)),
+        ...(access?.owned ?? []).map((o) => scopeKey(o.scope)),
+      ])
+      const fresh = matches
+        .filter((m) => !skip.has(scopeKey(m)))
+        .map((m) => ({ ...emptyDraft(m), builtinKeys: [role] }))
+      if (hasMore || fresh.length + kept.filter((d) => !d.grant).length > 25) {
+        showToast({
+          type: "warning",
+          message: "Too many matches. Select up to 25 new instances at a time.",
+        })
+        return
+      }
+      if (!fresh[0]) {
+        showToast({
+          type: "warning",
+          message: "No new Relays, game servers or databases to add.",
+        })
+        return
+      }
+      setDrafts([...fresh, ...kept])
+      setActiveKey(fresh[0].key)
+    },
+  })
   const contextPicker = (
     <ResourcePicker
       resources={resources.data?.resources ?? EMPTY_RESOURCES}
       selected={null}
       onSelect={pickContext}
+      tags={admin ? tags : undefined}
+      onTag={(tagId, role) => pickTag.mutate({ tagId, role })}
       onSearch={searchResources}
       loading={resources.isFetching}
       error={resources.error?.message}
@@ -449,7 +487,13 @@ function AccessForm({
       onMore={nextResources}
       align="start"
       trigger={
-        <Button type="button" variant="outline" size="sm" className="shrink-0">
+        <Button
+          type="button"
+          disabled={pickTag.isPending}
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+        >
           <Plus />
           Add
         </Button>

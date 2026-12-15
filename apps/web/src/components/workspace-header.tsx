@@ -1,4 +1,3 @@
-import { TagButton } from "@/components/tags"
 import * as React from "react"
 import { Effect } from "effect"
 import { Check, Copy } from "lucide-react"
@@ -39,14 +38,12 @@ export function WorkspaceHeader({
 }
 
 export function WorkspaceIdentity({
-  subject,
   children,
   error,
   name,
   statusConfirmed,
   title,
 }: {
-  subject?: React.ComponentProps<typeof TagButton>["subjects"][number]
   // The meta line under the name; separate items with WorkspaceMetaSeparator.
   children?: React.ReactNode
   error?: string | null
@@ -59,22 +56,19 @@ export function WorkspaceIdentity({
   usePageMilestone("status", statusConfirmed === true)
   return (
     <div className="@container min-w-0 flex-1">
-      <div className="flex items-center gap-1">
-        <h1
-          className="flex min-w-0 items-baseline gap-1.5 font-heading tracking-[-0.03em]"
-          data-page-identity=""
-          title={name}
-        >
-          <span className="min-w-0 truncate text-lg font-semibold text-foreground sm:text-xl">
-            {name}
-          </span>
-          <span className="shrink-0 text-border">/</span>
-          <span className="shrink-0 text-sm font-medium text-muted-foreground sm:text-base">
-            {title}
-          </span>
-        </h1>
-        {subject ? <TagButton compact subjects={[subject]} /> : null}
-      </div>
+      <h1
+        className="flex min-w-0 items-baseline gap-1.5 font-heading tracking-[-0.03em]"
+        data-page-identity=""
+        title={name}
+      >
+        <span className="min-w-0 truncate text-lg font-semibold text-foreground sm:text-xl">
+          {name}
+        </span>
+        <span className="shrink-0 text-border">/</span>
+        <span className="shrink-0 text-sm font-medium text-muted-foreground sm:text-base">
+          {title}
+        </span>
+      </h1>
       <div className="type-meta mt-0.5 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-muted-foreground">
         {children}
       </div>

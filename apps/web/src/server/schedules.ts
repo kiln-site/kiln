@@ -74,8 +74,10 @@ import {
   type ScheduleTargetRow,
 } from "@/server/schedule-deployment.server"
 
-import { tagIds, waitingSchedule } from "@/lib/tags"
-import { saveTagSelection, tagKey } from "@/server/tag-targets.server"
+import { tagIds } from "@/lib/tags"
+import { waitingSchedule } from "@/lib/schedule-tags"
+import { tagKey } from "@/server/tag-membership.server"
+import { saveTagSelection } from "@/server/schedule-tags.server"
 const scheduleWriteSchema = scheduleInputSchema.safeExtend({
   tagIds: tagIds.optional(),
   directKeys: z.array(z.string().max(512)).max(2000).optional(),

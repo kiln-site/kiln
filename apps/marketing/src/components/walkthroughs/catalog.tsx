@@ -457,7 +457,7 @@ const tagScene: Scene<{ step: number }> = {
   steps: [
     "Tap the tag icon on Survival.",
     "Select production.",
-    "Check the schedule and apply the tag.",
+    "Tap Apply production.",
     "Check the matching game server in Nightly.",
   ],
   initial: { step: 0 },
@@ -562,7 +562,6 @@ const tagScene: Scene<{ step: number }> = {
             </div>
             {step === 2 ? (
               <div className="grid gap-3 border-t pt-3">
-                <p className="text-sm">Will join Nightly</p>
                 <Button data-target="apply">Apply production</Button>
               </div>
             ) : null}

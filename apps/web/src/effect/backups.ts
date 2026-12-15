@@ -234,6 +234,7 @@ export interface BackupCatalogPageInput {
 }
 
 export interface BackupCatalogPageRecord {
+  tagIds: string[]
   orderValue: number | string | null
   record: BackupCatalogRecord
   relayPresent: boolean
@@ -2464,9 +2465,24 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
   )
   const pageRows = rows.slice(0, input.limit)
   const backupIds = pageRows.map((row) => row.id)
+  const tagsByBackup = new Map<string, string[]>()
   const artifactsByBackup = new Map<string, Array<BackupArtifactRecord>>()
   if (backupIds.length > 0) {
     const placeholders = backupIds.map(() => "?").join(", ")
+    if (input.isAdmin) {
+      const tags = yield* database.queryRows<
+        RowDataPacket & { tag_id: string; subject_id: string }
+      >(
+        "backup_page_tags",
+        `SELECT tag_id,subject_id FROM ${databaseTable("tag_member")} WHERE subject_id IN (${placeholders})`,
+        backupIds
+      )
+      for (const { subject_id, tag_id } of tags) {
+        const ids = tagsByBackup.get(subject_id) ?? []
+        ids.push(tag_id)
+        tagsByBackup.set(subject_id, ids)
+      }
+    }
     const artifactRows = yield* database.queryRows<BackupCatalogArtifactRow>(
       "backup_artifact_catalog_page",
       `SELECT id, backup_id, storage_id, status, filename, object_key,
@@ -2486,6 +2502,7 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
   return {
     hasMore: rows.length > input.limit,
     items: pageRows.map((row) => ({
+      tagIds: tagsByBackup.get(row.id) ?? [],
       orderValue: backupOrderValue(row.order_value, input.sort),
       record: backupCatalogRecordFromRow(
         row,

@@ -51,6 +51,7 @@ export function targetPickerGroups({
   groups: ReadonlyArray<{
     /** Members whoever is choosing can't see. */
     hidden: number
+    kind?: "tag"
     id: string
     members: ReadonlyArray<GroupMember>
     name: string
@@ -130,8 +131,8 @@ export function targetPickerGroups({
     rows.push({
       description: unavailable ?? nothing ?? named(keys),
       id: group.id,
-      key: `group:${group.id}`,
-      kind: "group",
+      key: `${group.kind ?? "group"}:${group.id}`,
+      kind: group.kind ?? "group",
       members: unavailable ? [] : keys,
       name: group.name,
       relayId: first.relayId,

@@ -53,6 +53,7 @@ const hearthRealtimeQueryScopes = {
     prefix(["infra-directory"]),
     prefix(["instance-inventory"]),
     exact(queryKeys.access.capabilities),
+    exact(queryKeys.instanceTags),
     prefix(["resource-access"]),
     // Who owns an app, and whether the viewer may hand it on.
     prefix(["app-owner"]),
@@ -69,6 +70,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.icons.index),
     // A deleted App leaves its group.
     prefix(queryKeys.instanceGroups.all),
+    exact(queryKeys.instanceTags),
   ],
   apps: [
     prefix(["apps"]),
@@ -78,6 +80,7 @@ const hearthRealtimeQueryScopes = {
     prefix(["app-deployments", "summary"]),
   ],
   "backup-settings": [
+    exact(["backups", "tag-retention"]),
     prefix(["backups", "policy"]),
     prefix(["backups", "usage"]),
   ],
@@ -94,6 +97,7 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.icons.index),
     // A deleted database leaves its group.
     prefix(queryKeys.instanceGroups.all),
+    exact(queryKeys.instanceTags),
   ],
   databases: [prefix(["instance-inventory", "database"])],
   domains: [
@@ -113,9 +117,15 @@ const hearthRealtimeQueryScopes = {
     exact(queryKeys.icons.index),
     // A deleted game server leaves its group.
     prefix(queryKeys.instanceGroups.all),
+    exact(queryKeys.instanceTags),
   ],
   // Which group an instance is in, on the pages of its members.
   "instance-groups": groupQueries,
+  "instance-tags": [
+    exact(queryKeys.instanceTags),
+    prefix(["shared-values"]),
+    prefix(["backups", "runs"]),
+  ],
   "instance-web-routes": [prefix(["web-routes"]), exact(manualWebHostnamesKey)],
   "kiln-settings": [prefix(queryKeys.kilnSettings.all)],
   notifications: [exact(queryKeys.notifications)],
@@ -140,6 +150,7 @@ const hearthRealtimeQueryScopes = {
     prefix(["infra-directory"]),
     prefix(["instance-inventory"]),
     exact(queryKeys.access.capabilities),
+    exact(queryKeys.instanceTags),
     exact(queryKeys.relay.reachability),
     exact(queryKeys.relays),
     exact(queryKeys.databases.directory),
@@ -184,6 +195,7 @@ function queryScopes(
       prefix(["infra-directory"]),
       prefix(["instance-inventory"]),
       exact(queryKeys.access.capabilities),
+      exact(queryKeys.instanceTags),
       prefix(["resource-access", scope.relayId]),
       prefix(["app-owner", scope.relayId]),
       prefix(["access-resources"]),

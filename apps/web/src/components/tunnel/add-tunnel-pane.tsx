@@ -1,3 +1,4 @@
+import { useNewInstanceTags } from "@/components/tags"
 import { BrickSetup } from "@/components/brick-setup"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -98,7 +99,8 @@ function NewTunnelForm({
       : "kiln"
   )
   const [login, setLogin] = React.useState(() => initialLogin())
-  const add = useAddTunnel({ onClose, onPendingChange })
+  const tags = useNewInstanceTags()
+  const add = useAddTunnel({ onClose, onPendingChange, assign: tags.assign })
   const ready =
     brick !== null &&
     name.trim().length > 0 &&
@@ -131,6 +133,7 @@ function NewTunnelForm({
           A tunnel puts what you connect to it on your Tailscale tailnet, by
           name. Kiln adds a gateway on each Relay something connected runs on.
         </p>
+        {tags.field}
         <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
           <span>Name</span>
           <Input
@@ -194,9 +197,11 @@ function NewTunnelForm({
  * checked against what Hearth now has before it reads as a failure.
  */
 function useAddTunnel({
+  assign,
   onClose,
   onPendingChange,
 }: {
+  assign: (id: string) => Promise<void>
   onClose: () => void
   onPendingChange: (pending: boolean) => void
 }) {
@@ -214,6 +219,7 @@ function useAddTunnel({
     const tunnel = made(result, input)
     if (!tunnel) return false
     setTunnels(result)
+    await assign(tunnel.id)
     showToast({ message: `${tunnel.name} is ready`, type: "success" })
     onClose()
     await navigate({

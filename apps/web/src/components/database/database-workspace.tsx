@@ -226,7 +226,6 @@ const DatabaseWorkspaceHeader = React.memo(function DatabaseWorkspaceHeader({
     <WorkspaceHeader
       identity={
         <WorkspaceIdentity
-          subject={{ id: database.id, kind: "database" }}
           error={error}
           name={database.name}
           statusConfirmed={

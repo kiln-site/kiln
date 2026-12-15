@@ -1,4 +1,4 @@
-import { waitingSchedule } from "@/lib/tags"
+import { waitingSchedule } from "@/lib/schedule-tags"
 import { randomUUID } from "node:crypto"
 
 import { Clock, Effect, Exit, Result } from "effect"

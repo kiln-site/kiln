@@ -386,9 +386,12 @@ function InstancePickerContentView<
 
   const selectableVisibleKeys = React.useMemo(
     () =>
-      // A row that stands for others is chosen through them.
+      // Bulk selection chooses concrete rows. Live tags can also include
+      // future instances and always require an explicit choice.
       visibleItems.flatMap((item) =>
-        item.disabled || item.stands ? [] : [item.key]
+        item.disabled || item.stands || item.identity.kind === "tag"
+          ? []
+          : [item.key]
       ),
     [visibleItems]
   )
@@ -397,6 +400,7 @@ function InstancePickerContentView<
   // Volumes are a type to filter by, with no list of their own to view.
   const filteredKind =
     onlyTypeId === undefined ||
+    onlyTypeId === "tag" ||
     onlyTypeId === "volume" ||
     onlyTypeId === "variable" ||
     onlyTypeId === "group"
@@ -636,7 +640,7 @@ function isInstance(identity: PickerIdentity) {
 
 function instancePickerFavoriteKey(item: AnyPickerItem): string {
   const { identity } = item
-  if (!isInstance(identity) || identity.kind === "tunnel") return ""
+  if (!isInstance(identity)) return ""
   return isKilnIdentity(identity)
     ? kilnFavoriteKey
     : instanceFavoriteKey(identity)

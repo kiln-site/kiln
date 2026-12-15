@@ -1,3 +1,5 @@
+import { resourceDirectorySql } from "@/lib/instance-directory"
+import { invalidTag, marks, taggedIdsSql } from "@/server/tag-membership.server"
 import { Clock, Effect } from "effect"
 import type { RowDataPacket } from "mysql2/promise"
 
@@ -7,11 +9,10 @@ import {
   type ScheduleDefinition,
 } from "@workspace/contracts/schedules"
 import type { DatabaseTransaction } from "@/effect/database"
-import { InvalidRequestError } from "@/effect/errors"
 import { databaseTable as t } from "@/lib/database-config"
 import { developmentBypassUserId } from "@/lib/development-bypass"
 import { developmentBypassEnabled } from "@/lib/environment"
-import { supportsTagTargets } from "@/lib/tags"
+import { supportsTagTargets } from "@/lib/schedule-tags"
 import { oweSchedule } from "@/server/schedule-deployment.server"
 
 export interface TagTarget extends RowDataPacket {
@@ -20,17 +21,6 @@ export interface TagTarget extends RowDataPacket {
   kind: ResourceType
   relayId: string
 }
-
-export const tagTargetsSql =
-  () => `SELECT instance_id id,COALESCE(display_name,instance_id) name,'instance' kind,relay_id relayId FROM ${t("instance")}
- UNION ALL SELECT app_id,name,'app',relay_id FROM ${t("app")}
- UNION ALL SELECT database_id,name,'database',relay_id FROM ${t("database")}`
-
-export const invalidTag = (message: string) =>
-  new InvalidRequestError({ message })
-export const tagKey = (id: string) => "tag:" + id
-export const marks = (values: readonly unknown[]) =>
-  values.map(() => "?").join(",")
 
 export const requireTagOwner = Effect.fnUntraced(function* (
   tx: DatabaseTransaction,
@@ -71,7 +61,7 @@ export const saveTagSelection = Effect.fnUntraced(function* (
   if (found.length !== tagIds.length)
     return yield* invalidTag("Refresh the list of tags and try again.")
   const matches = yield* tx.queryRows<TagTarget>(
-    `SELECT DISTINCT r.* FROM (${tagTargetsSql()}) r JOIN ${t("tag_member")} m ON m.subject_id=r.id WHERE m.tag_id IN (${marks(tagIds)})`,
+    `SELECT r.* FROM (${resourceDirectorySql()}) r WHERE r.id IN (${taggedIdsSql(tagIds)})`,
     [...tagIds]
   )
   const expected = new Set([...directKeys, ...matches.map(scheduleTargetKey)])

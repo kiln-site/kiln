@@ -92,3 +92,14 @@ export const listInstanceDirectoryEffect = Effect.fn(
     ]
   })
 })
+
+// Current records for selecting instances in a transaction. Reservations
+// outlive deleted instances. A tunnel has no single host.
+export const resourceDirectorySql = () => `
+  SELECT instance_id id, COALESCE(display_name,source_name,instance_id) name, 'instance' kind, relay_id relayId, owner_id ownerId FROM ${databaseTable("instance")}
+  UNION ALL SELECT app_id,name,'app',relay_id,owner_id FROM ${databaseTable("app")}
+  UNION ALL SELECT database_id,name,'database',relay_id,owner_id FROM ${databaseTable("database")}`
+
+export const instanceDirectorySql = () => `${resourceDirectorySql()}
+  UNION ALL SELECT id,name,'relay',id,created_by FROM ${databaseTable("relay")}
+  UNION ALL SELECT id,name,'tunnel',NULL,owner_id FROM ${databaseTable("tunnel")}`
