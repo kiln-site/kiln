@@ -1,3 +1,4 @@
+import { tagIds } from "@/lib/tags"
 import { createServerFn } from "@tanstack/react-start"
 import {
   appIdSchema,
@@ -63,6 +64,7 @@ export const createKilnFileAppInputSchema = z.strictObject({
   deploy: z.boolean().optional(),
   /** The App and the databases made with it are a group unless false. */
   group: z.boolean().optional(),
+  tagIds: tagIds.optional(),
   idempotencyKey: z.uuid(),
   mode: z.enum(["follow", "init"]),
   name: appNameSchema,

@@ -240,6 +240,8 @@ request is answered once.
 | `github-sync:<id>`                  | A GitHub sync: changing it, or writing a file for it   |
 | `github-connection:<id>`            | A GitHub connection; what reads through it, shared     |
 | `schedule:<id>`                     | A schedule: deleting it; `#settings` saving or running |
+| `tag:<id>`                          | Editing a tag, changing membership or targeting it     |
+| `<resource>#tags`                   | Changing an instance's tags                            |
 | `tunnel:<id>`                       | A tunnel; `#settings` its members and DNS              |
 | `gateway:<id>`                      | A tunnel's gateway: its power, or deploying it again   |
 | `instance-group:<id>`               | A group of instances: who is in it, and its name       |
@@ -260,6 +262,11 @@ stops it. Either holds the copy whole and both Relays shared. Asking for
 the old server's deletion, or removing a copy that didn't finish, queues a
 deletion that runs once the copy ends. See
 [Moving and duplicating](resource-migrations.md#how-it-runs).
+
+A move takes the tag lanes and affected schedules' `#settings` only at
+handover. The `resource.migration.tags` continuation waits for active runs,
+then commits the new membership, schedule targets and pending Relay updates
+with the finish checkpoint. If that fails, the original keeps its tags.
 
 A backup or restore holds what its data belongs to: the game server or
 database, or the volume. A run of several

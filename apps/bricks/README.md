@@ -5,11 +5,13 @@ something. This Kiln monorepo app contains the official catalog, reusable
 Ember container runtimes, and the public specification.
 
 ```text
-bricks.yml           the official catalog
-bricks/              the official Bricks, in kiln.brick/v2
+current.yml           the official catalog
+current/             the official Bricks, in kiln.brick/v2
 embers/              reusable OCI runtimes
 schema/              machine-readable format schemas
 docs/                format and authoring documentation
+bricks.yml           the frozen v2 catalog for releases before metadata.keywords
+bricks/              its frozen recipes and Compose files
 catalog.yml          the kiln.brick/v1 catalog, kept for Relays not yet updated
 recipes/             its kiln.brick/v1 recipes
 ```
@@ -19,9 +21,9 @@ declares an install form, maps the answers into the environment, and
 describes ports and readiness. A Relay that understands the Brick's `format`
 can run a new one without being updated.
 
-`catalog.yml` and `recipes/` are frozen. Relays that haven't updated yet read
+`catalog.yml`, `recipes/`, `bricks.yml` and `bricks/` are frozen. Relays that haven't updated yet read
 them from this repository's `main` branch, so they stay until those Relays
-are gone. Change a Brick in `bricks/` only.
+are gone. Change a Brick in `current/` only.
 
 ## Validate locally
 
@@ -30,7 +32,7 @@ pnpm --filter @kiln-site/bricks test
 ```
 
 The official catalog is published directly from
-`apps/bricks/bricks.yml` on this repository's `main` branch.
+`apps/bricks/current.yml` on this repository's `main` branch.
 
 ## Official Ember images
 

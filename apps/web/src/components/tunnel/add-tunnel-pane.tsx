@@ -1,3 +1,4 @@
+import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import { BrickSetup } from "@/components/brick-setup"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -98,7 +99,8 @@ function NewTunnelForm({
       : "kiln"
   )
   const [login, setLogin] = React.useState(() => initialLogin())
-  const add = useAddTunnel({ onClose, onPendingChange })
+  const tags = useNewInstanceTags()
+  const add = useAddTunnel({ onClose, onPendingChange, tagIds: tags.ids })
   const ready =
     brick !== null &&
     name.trim().length > 0 &&
@@ -131,6 +133,7 @@ function NewTunnelForm({
           A tunnel puts what you connect to it on your Tailscale tailnet, by
           name. Kiln adds a gateway on each Relay something connected runs on.
         </p>
+        {tags.field}
         <label className="block space-y-1.5 text-xs font-medium text-muted-foreground">
           <span>Name</span>
           <Input
@@ -194,9 +197,11 @@ function NewTunnelForm({
  * checked against what Hearth now has before it reads as a failure.
  */
 function useAddTunnel({
+  tagIds,
   onClose,
   onPendingChange,
 }: {
+  tagIds: string[]
   onClose: () => void
   onPendingChange: (pending: boolean) => void
 }) {
@@ -233,10 +238,12 @@ function useAddTunnel({
           domains: [normalizeTld(input.tld)],
           name: input.name,
           tag: input.login.tag.trim(),
+          tagIds,
         },
       }),
     onMutate: () => onPendingChange(true),
     onSuccess: async (next, input) => {
+      showTagWarning(next)
       await finish(next, input)
     },
     onError: async (cause, input) => {

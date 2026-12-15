@@ -1,4 +1,11 @@
-import { BrickWall, GitBranch, Rocket, Variable, UserRound } from "lucide-react"
+import {
+  BrickWall,
+  GitBranch,
+  Rocket,
+  Variable,
+  Tag,
+  UserRound,
+} from "lucide-react"
 import { showToast } from "@workspace/ui/components/sonner"
 import { IdentityName } from "@/components/identity-name"
 import { InstanceCard } from "@/components/instance-card"
@@ -158,28 +165,32 @@ export function sourceItem(source: ValueSource) {
 export const none = new Set<string>()
 export function ScopeCard({ scope }: { scope: Scope }) {
   const Icon =
-    scope.kind === "app"
-      ? AppKindIcon
-      : scope.kind === "group"
-        ? GroupKindIcon
-        : scope.kind === "relay"
-          ? RelayKindIcon
-          : UserRound
+    scope.kind === "tag"
+      ? Tag
+      : scope.kind === "app"
+        ? AppKindIcon
+        : scope.kind === "group"
+          ? GroupKindIcon
+          : scope.kind === "relay"
+            ? RelayKindIcon
+            : UserRound
   return (
     <PickerCard
       icon={<Icon className="size-4" />}
       name={scope.label}
       metaClassName="font-sans"
       meta={
-        scope.kind === "personal"
-          ? "Only you and Apps you choose"
-          : (scope.kind === "relay"
-              ? "Relay"
-              : scope.kind === "app"
-                ? "App"
-                : "Group") +
-            " · " +
-            scope.id
+        scope.kind === "tag"
+          ? "Tagged Apps"
+          : scope.kind === "personal"
+            ? "Only you and Apps you choose"
+            : (scope.kind === "relay"
+                ? "Relay"
+                : scope.kind === "app"
+                  ? "App"
+                  : "Group") +
+              " · " +
+              scope.id
       }
     />
   )

@@ -396,9 +396,11 @@ export async function updateAppConfigHandler(
           const source = yield* requireSource(
             catalog,
             grant.source,
-            data.relayId
+            data.relayId,
+            data.appId
           )
           if (
+            source.scope?.kind === "app" ||
             source.id === data.appId ||
             !!grant.alias !== !!source.alias ||
             (!grant.alias && !source.scope)

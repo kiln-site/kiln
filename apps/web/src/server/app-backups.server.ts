@@ -363,5 +363,6 @@ function publicBackup(record: BackupCatalogRecord): BackupRun {
     ),
     orderKey: { id: rest.id, value: null },
     relayPresent: true,
+    tagIds: [],
   }
 }

@@ -43,7 +43,6 @@ import { useAppRunsCompose } from "@/components/app/app-settings"
 import { GitHubMark } from "@/components/github-mark"
 import { EditableIcon } from "@/components/icon-editor-dialog"
 import { InfoCopyValue, InfoFact, InfoFactPair } from "@/components/info-page"
-import { InstanceFavoriteToggle } from "@/components/instance-favorite"
 import {
   InstanceProfile,
   InstanceProfileBrick,
@@ -103,15 +102,8 @@ export function AppProfile({
           </div>
         )
       }
-      favorite={
-        <InstanceFavoriteToggle
-          id={app.id}
-          kind="app"
-          name={app.name}
-          relayId={app.relayId}
-          variant="outline"
-        />
-      }
+      kind="app"
+      relayId={app.relayId}
       icon={<EditableIcon canEdit={canRename} editor={editor} />}
       id={app.id}
       idLabel="app ID"

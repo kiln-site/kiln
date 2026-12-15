@@ -1,6 +1,7 @@
 import * as React from "react"
-import { Check, CircleAlert, Search, X } from "lucide-react"
+import { Check, CircleAlert, Search, Tag, X } from "lucide-react"
 import {
+  brickKeywords,
   brickInputs,
   type Brick,
   type BrickInput,
@@ -54,20 +55,20 @@ const ArchitectureTag = React.memo(function ArchitectureTag({
   )
 })
 
-function Tag({ tag }: { tag: string }) {
+function Keyword({ keyword }: { keyword: string }) {
   return (
     <Badge
       variant="outline"
       className="type-meta h-5 min-w-0 shrink px-1.5 font-mono text-muted-foreground"
     >
-      <span className="truncate">{tag}</span>
+      <span className="truncate">{keyword}</span>
     </Badge>
   )
 }
 
-function BrickTags({ tags }: { tags: readonly string[] }) {
+function BrickKeywords({ keywords }: { keywords: readonly string[] }) {
   const row = React.useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = React.useState(tags.length)
+  const [visible, setVisible] = React.useState(keywords.length)
 
   React.useLayoutEffect(() => {
     const list = row.current
@@ -90,9 +91,9 @@ function BrickTags({ tags }: { tags: readonly string[] }) {
     observer.observe(list)
     fit()
     return () => observer.disconnect()
-  }, [tags])
+  }, [keywords])
 
-  const overflow = visible < tags.length
+  const overflow = visible < keywords.length
   const count = Math.max(1, visible)
   return (
     <div className="type-meta relative min-w-0 overflow-hidden font-mono text-muted-foreground">
@@ -101,15 +102,15 @@ function BrickTags({ tags }: { tags: readonly string[] }) {
         aria-hidden={overflow}
         className={cn("flex w-max gap-1.5", overflow && "invisible")}
       >
-        {tags.map((tag, index) => (
-          <span key={tag} className="relative flex">
-            <Tag tag={tag} />
-            {index < tags.length - 1 && (
+        {keywords.map((keyword, index) => (
+          <span key={keyword} className="relative flex">
+            <Keyword keyword={keyword} />
+            {index < keywords.length - 1 && (
               <span
                 aria-hidden
                 className="invisible absolute left-full pl-1.5 whitespace-nowrap"
               >
-                … +{tags.length - index - 1}
+                … +{keywords.length - index - 1}
               </span>
             )}
           </span>
@@ -120,33 +121,33 @@ function BrickTags({ tags }: { tags: readonly string[] }) {
           <PopoverTrigger
             type="button"
             aria-label={
-              tags.length === 1
-                ? "Show full Brick tag"
-                : `Show all ${tags.length} Brick tags`
+              keywords.length === 1
+                ? "Show full Brick keyword"
+                : `Show all ${keywords.length} Brick keywords`
             }
             className="absolute inset-0 flex cursor-pointer items-center gap-1.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
-            {tags.slice(0, count).map((tag) => (
-              <Tag key={tag} tag={tag} />
+            {keywords.slice(0, count).map((keyword) => (
+              <Keyword key={keyword} keyword={keyword} />
             ))}
-            {count < tags.length && (
+            {count < keywords.length && (
               <span className="shrink-0 whitespace-nowrap">
-                {visible > 0 && "… "}+{tags.length - count}
+                {visible > 0 && "… "}+{keywords.length - count}
               </span>
             )}
           </PopoverTrigger>
           <PopoverContent
-            aria-label="Brick tags"
+            aria-label="Brick keywords"
             collisionPadding={12}
             className="type-meta flex max-h-[50dvh] max-w-[calc(100vw-2rem)] flex-wrap gap-1.5 overflow-y-auto font-mono"
           >
-            {tags.map((tag) => (
+            {keywords.map((keyword) => (
               <Badge
-                key={tag}
+                key={keyword}
                 variant="outline"
                 className="h-auto max-w-full break-all whitespace-normal"
               >
-                {tag}
+                {keyword}
               </Badge>
             ))}
           </PopoverContent>
@@ -161,7 +162,7 @@ export const BrickMetadata = React.memo(function BrickMetadata({
 }: {
   brick: Brick
 }) {
-  const tags = [...new Set(brick.metadata.tags)]
+  const keywords = [...new Set(brickKeywords(brick))]
   const supported = new Set(
     (brick.metadata.platforms ?? PLATFORM_ARCHITECTURES).map(
       normalizeArchitecture
@@ -176,7 +177,7 @@ export const BrickMetadata = React.memo(function BrickMetadata({
           supported={supported.has(architecture)}
         />
       ))}
-      {tags.length > 0 && <BrickTags tags={tags} />}
+      {keywords.length > 0 && <BrickKeywords keywords={keywords} />}
     </div>
   )
 })
@@ -260,9 +261,29 @@ export function BrickOptions({
   )
 }
 
+function DefaultTags({ brick }: { brick: Brick }) {
+  const defaults = [
+    { label: brick.group ? "All members" : "Default tags", tags: brick.tags },
+    ...Object.entries(brick.group?.members ?? {}).map(([label, member]) => ({
+      label,
+      tags: member.tags,
+    })),
+  ]
+  return defaults.map(({ label, tags }) =>
+    tags?.length ? (
+      <p key={label} className="mb-3 flex min-w-0 items-start gap-1.5 text-xs">
+        <Tag className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="shrink-0 text-muted-foreground">{label}</span>
+        <span className="break-words">{tags.join(", ")}</span>
+      </p>
+    ) : null
+  )
+}
+
 /** Only the fields scroll when a recipe needs more space than the dialog. */
 export function BrickSetup({
   brick,
+  showDefaults = true,
   options,
   children,
   error,
@@ -271,6 +292,7 @@ export function BrickSetup({
   onSubmit,
 }: {
   brick: Brick | null
+  showDefaults?: boolean
   options?: ReadonlyArray<BrickInput>
   children: React.ReactNode
   error: string | null | undefined
@@ -295,6 +317,7 @@ export function BrickSetup({
             </div>
           </div>
         )}
+        {brick && showDefaults && <DefaultTags brick={brick} />}
         <div className="grid items-start gap-3 md:grid-cols-2 md:gap-x-6 md:gap-y-4">
           {children}
         </div>

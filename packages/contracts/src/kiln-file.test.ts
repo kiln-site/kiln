@@ -20,6 +20,25 @@ const problem = (parts: Record<string, unknown>) => {
 }
 
 describe("readKilnFile", () => {
+  it("keeps instance tags separate and rejects invalid names in either list", () => {
+    const file = read({
+      tags: [" Production "],
+      databases: { main: { brick: "mysql", tags: ["nightly"] } },
+    })
+    assert.deepEqual(file.tags, ["Production"])
+    assert.deepEqual(file.databases.main?.tags, ["nightly"])
+    for (const tags of [
+      "production",
+      [""],
+      ["{{ main.password }}"],
+      ["a".repeat(49)],
+    ]) {
+      assert.isNotNull(problem({ tags }))
+      assert.isNotNull(
+        problem({ databases: { main: { brick: "mysql", tags } } })
+      )
+    }
+  })
   it("keeps local database names stable across instance alias overrides", () => {
     const file = read({
       alias: "stats",

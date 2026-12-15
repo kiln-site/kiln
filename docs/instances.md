@@ -168,6 +168,24 @@ instances check, and how one takes an update) is one adapter per kind in
 `apps/web/src/lib/instance-update-kinds.server.ts`. See
 [Instance updates](instance-updates.md).
 
+## Tags
+
+A tag has a stable UUID. Its name is for display and search. Membership
+uses the globally reserved instance ID or a backup UUID. The shared directory
+resolves game servers, Apps, databases, Relays and tunnels. Each operation
+intersects membership with the kinds and permissions it supports. A tunnel
+never expands to its gateways. Access resolves current matches into ordinary
+grants for review. Changes to membership do not rewrite grants. Only platform
+administrators can change membership or bind a tag to a schedule or saved
+variable. Other users see tags on instances they can read. Membership
+confers no permissions. Relay memberships require `relay.read` to view and
+never expand into hosted members for schedules, backups or variable scopes.
+A copy has a new ID and starts untagged.
+
+Shared variables scoped to a tag require a matching App at link and deploy
+time. Among eligible reference sources a shared tag ranks after the same
+group and before the same Relay. A saved reference stays pinned to its source.
+
 ## Instance groups
 
 A group keeps instances together: an ID, a name, an icon, and members of any

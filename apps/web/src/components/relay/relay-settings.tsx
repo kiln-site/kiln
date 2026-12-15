@@ -12,7 +12,7 @@ import {
   InfoFact,
   InfoSection,
 } from "@/components/info-page"
-import { InstanceFavoriteButton } from "@/components/instance-favorite"
+import { InstanceProfileActions } from "@/components/instance-profile"
 import { RelayKindIcon } from "@/components/instance-kind-icon"
 import { useRelayLiveStatus } from "@/components/relay/relay-presentation"
 import { RelayVersion } from "@/components/relay/relay-version"
@@ -82,7 +82,8 @@ export function RelayGeneralSettings({
       action={
         <>
           <RelayDatabaseButton relay={relay} />
-          <InstanceFavoriteButton
+          <InstanceProfileActions
+            name={relay.name}
             id={relay.id}
             kind="relay"
             relayId={relay.id}

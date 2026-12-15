@@ -4,6 +4,7 @@ import {
   isContext,
   referenceField,
 } from "./instance-alias.js"
+import { instanceTagsSchema } from "./instance-tags.js"
 import { z } from "zod"
 
 // What an App's settings are, and their rules, are the App's own. Used only
@@ -95,6 +96,7 @@ const databaseKeySchema = instanceAliasSchema
 // Brick's answers, and the names inside it, each used when it is made.
 const databaseSchema = z.strictObject({
   alias: instanceAliasSchema.optional(),
+  tags: instanceTagsSchema.optional(),
   brick: brickIdSchema,
   databaseName: z.string().min(1).max(64).optional(),
   inputs: brickInputValuesSchema.optional(),
@@ -147,6 +149,7 @@ const mountSchema = z
 // Read whole and strict: a key Kiln doesn't know is a slip, said back.
 const fileSchema = z.strictObject({
   alias: instanceAliasSchema.optional(),
+  tags: instanceTagsSchema.optional(),
   $schema: z.string().optional(),
   format: z.literal(KILN_FILE_FORMAT, {
     error: `Say which format it is written in: ${KILN_FILE_FORMAT}`,
@@ -228,6 +231,7 @@ const routeBesideSchema = z.object({
  */
 export interface KilnDatabase {
   alias?: string
+  tags?: string[]
   /** The database Brick it is made from, by its ID in Kiln's catalog. */
   brick: string
   databaseName?: string
@@ -238,6 +242,7 @@ export interface KilnDatabase {
 /** A Kiln file, read: the settings it sets, each as its App keeps them. */
 export interface KilnFile {
   alias?: string
+  tags?: string[]
   /** What it builds, and from where in its repository. */
   build: { path: string; type: "compose" | "dockerfile" }
   /** Its start command, when it sets one. */
@@ -427,6 +432,7 @@ export function readKilnFile(
   for (const [key, database] of declared) {
     databases[key] = {
       brick: database.brick,
+      ...(database.tags && { tags: database.tags }),
       ...(database.alias && { alias: database.alias }),
       ...(database.databaseName === undefined
         ? {}
@@ -658,6 +664,7 @@ export function readKilnFile(
   }
   return {
     file: {
+      ...(read.data.tags && { tags: read.data.tags }),
       ...(read.data.alias && { alias: read.data.alias }),
       build,
       ...(read.data.command === undefined ? {} : { command: command.data }),

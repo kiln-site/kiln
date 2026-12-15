@@ -1,3 +1,4 @@
+import { applyInstallTags } from "@/server/tags.server"
 import { appVariableReference } from "@workspace/contracts"
 import {
   requestedFields,
@@ -82,6 +83,7 @@ import {
 } from "@/server/managed-database-access"
 
 export interface CreateAppInput {
+  tagIds?: string[] | undefined
   references?: SourceSelections | undefined
   sharedVariables?: Array<{ name: string; sourceId: string }> | undefined
   alias?: string | undefined
@@ -264,11 +266,13 @@ export const createAppOperation = operation<CreateAppInput & CreateAppIds>()({
 export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
   // Settled before anything is made: one that can't be leaves no App.
   const source = await settledSource(caller.user, data)
-  const { builds, deployable, web, ...created } = await runOperationPromise(
-    createAppOperation,
-    await withNewAppIds({ ...data, source }, caller.user),
-    caller
-  )
+  const { builds, deployable, web, tagged, ...created } =
+    await runOperationPromise(
+      createAppOperation,
+      await withNewAppIds({ ...data, source }, caller.user),
+      caller
+    )
+  const notice = await applyInstallTags(caller, tagged)
   await addressNewApp(caller, { ...created, web })
   const sourceFailure =
     source && builds
@@ -292,7 +296,7 @@ export async function createAppFor(caller: PersonCaller, data: CreateAppInput) {
         )
       )
     : null
-  return { ...created, deployFailure, sourceFailure }
+  return { ...created, ...notice, deployFailure, sourceFailure }
 }
 
 // The connection a repository is read through, and that it can deploy the
@@ -384,7 +388,7 @@ async function createAppHandler(
   const relay = await requiredRelay(data.relayId)
   // Before anything is made: a Brick or an answer Kiln can't install from
   // leaves nothing behind.
-  const { alias, deploys, follows } = await installedAppBrick(
+  const { alias, deploys, follows, tags } = await installedAppBrick(
     data.brick,
     data.variables ?? {},
     user
@@ -516,8 +520,9 @@ async function createAppHandler(
     : undefined
   // The database comes first: one that can't be made leaves no App, and
   // the App's first deployment already has the variables it's connected by.
+  const tagged = [{ id, tags, tagIds: data.tagIds }]
   if (data.database?.kind === "new" && databaseId !== null) {
-    await runOperationPromise(
+    const database = await runOperationPromise(
       createDatabase,
       {
         alias: data.database.alias,
@@ -531,6 +536,7 @@ async function createAppHandler(
       },
       caller
     )
+    tagged.push({ id: databaseId, tags: database.tags, tagIds: undefined })
   }
   const connected =
     databaseId === null
@@ -562,6 +568,7 @@ async function createAppHandler(
   })
   return {
     builds,
+    tagged,
     databaseId,
     // An image, or a file its Brick carries, is all it needs to deploy; a
     // file's source is still to come.

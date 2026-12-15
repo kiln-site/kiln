@@ -17,7 +17,7 @@ export const navigation = [
     title: "Getting started",
     icon: BookOpen,
     summary: "Install Kiln and connect a machine",
-    pages: ["/", "/install", "/relays", "/instances"],
+    pages: ["/", "/install", "/relays", "/instances", "/tags"],
   },
   {
     id: "apps",

@@ -357,10 +357,21 @@ export const removeTunnelDefinitionEffect = Effect.fn("tunnels.remove")(
   function* (id: string) {
     const database = yield* Database
     // Its gateways' rows, TLDs and names go with it.
-    yield* database.execute(
-      "tunnels.remove",
-      `DELETE FROM ${databaseTable("tunnel")} WHERE id = ?`,
-      [id]
+    yield* database.transaction("tunnels.remove", (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(
+          `DELETE FROM ${databaseTable("tunnel")} WHERE id = ?`,
+          [id]
+        )
+        yield* tx.execute(
+          `DELETE FROM ${databaseTable("tag_member")} WHERE subject_id=?`,
+          [id]
+        )
+        yield* tx.execute(
+          `DELETE FROM ${databaseTable("instance_favorite")} WHERE resource_kind='tunnel' AND resource_id=?`,
+          [id]
+        )
+      })
     )
   }
 )

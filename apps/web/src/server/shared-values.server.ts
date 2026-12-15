@@ -160,7 +160,11 @@ export const changeLink = resourceOperation({
           )
           return
         }
-        const candidate = yield* requireSource(catalog, source, relayId)
+        const candidate = yield* requireSource(catalog, source, relayId, appId)
+        if (candidate.scope?.kind === "app")
+          return yield* new StateConflictError({
+            message: "App variables already belong to their App.",
+          })
         yield* requireOwnerAccess(catalog, relayId, appId, [source])
         const alias = candidate.alias ? (input.alias ?? candidate.alias) : null
         if (

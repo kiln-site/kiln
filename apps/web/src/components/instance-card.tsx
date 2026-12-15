@@ -109,13 +109,9 @@ const InstanceCardView = React.memo(function InstanceCardView({
           }),
     [instance.id, instance.kind, instance.relayId, kiln]
   )
-  // Kiln shows through its host's Relay but is starred on its own. A
-  // tunnel can't be starred yet.
   const favorite = kiln
     ? kilnFavorite
-    : instance.kind === "tunnel"
-      ? null
-      : { id: instance.id, kind: instance.kind, relayId: instance.relayId }
+    : { id: instance.id, kind: instance.kind, relayId: instance.relayId }
   return (
     <IdentityName
       {...props}

@@ -1,3 +1,4 @@
+import { tagsQuery } from "@/components/tags"
 import { createFileRoute } from "@tanstack/react-router"
 import { z } from "zod"
 
@@ -24,6 +25,7 @@ export const Route = createFileRoute("/_app/infra/instances/")({
   validateSearch: z.object({
     favorites: z.boolean().optional(),
     // A group's ID, or `none` for those in no group.
+    tag: z.uuid().optional(),
     group: z.string().max(64).optional(),
     invitation: z.uuid().optional(),
     kind: z.enum(["app", "database", "server"]).optional(),
@@ -45,6 +47,7 @@ export const Route = createFileRoute("/_app/infra/instances/")({
       context.dbClient.collection(infraAppsCollectionOptions).preload(),
       context.dbClient.collection(infraDatabasesCollectionOptions).preload(),
       context.queryClient.ensureQueryData(instanceGroupsQueryOptions()),
+      context.queryClient.ensureQueryData(tagsQuery),
       context.queryClient.ensureQueryData(infraRelayOptionsQueryOptions("app")),
       context.queryClient.ensureQueryData(
         infraRelayOptionsQueryOptions("database")
@@ -58,6 +61,7 @@ export const Route = createFileRoute("/_app/infra/instances/")({
 function InstancesRoute() {
   const {
     favorites,
+    tag,
     group,
     kind,
     relay,
@@ -66,7 +70,14 @@ function InstancesRoute() {
   } = Route.useSearch()
   const navigate = Route.useNavigate()
   const searchStore = useDataTableSearchStore(search)
-  const filters: InstanceFilters = { favorites, group, kind, relay, status }
+  const filters: InstanceFilters = {
+    favorites,
+    tag,
+    group,
+    kind,
+    relay,
+    status,
+  }
   return (
     <InstancesPage
       filters={filters}
@@ -77,6 +88,7 @@ function InstancesRoute() {
           search: (previous) => ({
             ...previous,
             favorites: next.favorites || undefined,
+            tag: next.tag,
             group: next.group,
             kind: next.kind,
             relay: next.relay,

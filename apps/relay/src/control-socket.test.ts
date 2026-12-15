@@ -569,10 +569,10 @@ describe("Relay control socket", () => {
     // The official Paper Brick, from the catalog Kiln ships, by the local
     // source a Relay with a file catalog reads it from.
     const paper = pathToFileURL(
-      join(import.meta.dirname, "../../bricks/bricks/paper.yml")
+      join(import.meta.dirname, "../../bricks/current/paper.yml")
     ).href
     const recipe = await new BrickCatalog(
-      pathToFileURL(join(import.meta.dirname, "../../bricks/bricks.yml")).href,
+      pathToFileURL(join(import.meta.dirname, "../../bricks/current.yml")).href,
       directory
     ).recipe(paper)
     const failures: Record<string, () => Promise<unknown>> = {

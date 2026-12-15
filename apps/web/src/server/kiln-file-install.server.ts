@@ -1,3 +1,4 @@
+import { applyInstallTags, installTags } from "@/server/tags.server"
 import {
   grantReferences,
   requireSource,
@@ -99,6 +100,7 @@ export interface KilnFilePreview {
   /** What it sets, when it can. */
   reads: {
     alias?: string
+    tags: string[]
     build: AppGitHubBuild
     buildPath: string
     command: boolean
@@ -107,6 +109,8 @@ export interface KilnFilePreview {
       /** The variables its App gets for reaching it. */
       connect: Array<string>
       engine: DatabaseEngine
+      brickTags: string[]
+      tags: string[]
       key: string
     }>
     environment: Array<string>
@@ -139,12 +143,15 @@ function previewOf(
 ): NonNullable<KilnFilePreview["reads"]> {
   return {
     ...(file.alias && { alias: file.alias }),
+    tags: file.tags ?? [],
     build: file.build.type,
     buildPath: file.build.path,
     command: file.command !== undefined,
     databases: Object.keys(file.databases).map((key) => ({
       connect: Object.keys(file.connect[key] ?? {}),
       engine: bricks[key]!.engine,
+      brickTags: bricks[key]!.tags,
+      tags: file.databases[key]!.tags ?? [],
       key,
     })),
     environment: Object.keys(file.environment),
@@ -241,6 +248,7 @@ export async function previewKilnFile(
 }
 
 export interface CreateKilnAppInput {
+  tagIds?: string[] | undefined
   references?: ReadonlyArray<RequestedField & { sourceId: string }> | undefined
   alias?: string | undefined
   /** Deploys every push to its branch unless false. */
@@ -761,6 +769,14 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   if (unsavable !== null) {
     throw new KilnFileError({ message: `${path}: ${unsavable}` })
   }
+  const newDatabases = databases.filter(({ existing }) => !existing)
+  const tagged = [
+    { id, tags: installTags(user, file.tags), tagIds: data.tagIds },
+    ...newDatabases.map(({ id, database, brick }) => ({
+      id,
+      tags: installTags(user, database.tags, brick.tags),
+    })),
+  ]
   const created = await runOperationPromise(
     createKilnApp,
     {
@@ -779,9 +795,9 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
     },
     caller
   )
+  const notice = await applyInstallTags(caller, tagged)
   // It and the databases made for it, kept together. A group that couldn't
   // be made is said; everything in it is made either way.
-  const newDatabases = databases.filter(({ existing }) => !existing)
   const group: { failure: unknown; id: string | null } =
     data.group !== false && newDatabases.length > 0
       ? await recoverPromise(
@@ -834,6 +850,7 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
       key,
       made: !existing,
     })),
+    ...notice,
     groupFailure: group.failure,
     groupId: group.id,
     routes:

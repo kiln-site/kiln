@@ -26,6 +26,8 @@ environment:
 
 Select the saved input during setup or add `--shared-variable API_KEY=<variable-id>` on create. For another instance, use its alias, such as `"{{ survival.host }}"`, and approve the exact source and field.
 
+Platform administrators can scope a value to [tagged Apps](/tags). Add the tag before linking the variable. For instance references, a matching group takes priority, then a shared tag, then the same Relay. Kiln still requires approval of the exact source. A change in tags never redirects a saved reference.
+
 ## Rotate a secret
 
 Under **Environment → Variables**, choose **Every deploy** for a live reference. Turning off **Update on every deploy** pins an encrypted copy. **Paste once** writes plain text. Rotate both kinds of copies separately.

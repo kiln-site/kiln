@@ -27,7 +27,8 @@ a fresh npm bootstrap can download the executable.
 
 Give new Apps, databases and game servers meaningful aliases. Use
 `--alias` on create or set `alias` for Apps and databases in a Kiln file.
-Keep using full IDs for CLI targets.
+Review default `tags` in Kiln files and Bricks before installation. Only
+platform administrators can assign tags. Keep using full IDs for CLI targets.
 Prefer whole-value references in an App's `environment` for changing values
 and secrets. Use `{{ main.password }}` for a database declared as `main`,
 `{{ velocity.host }}` for an approved instance and `{{ var.API_KEY }}` for
@@ -44,7 +45,7 @@ when this copy differs.
 - [bricks](references/bricks.md) — recipe inputs and GitHub source access
 - [servers](references/servers.md) — game servers, versions and startup
 - [databases](references/databases.md) — connections, imports and SQL
-- [instances](references/instances.md) — IDs, power, limits, readiness, deletion and groups
+- [instances](references/instances.md) — IDs, power, limits, readiness, deletion, groups and tags
 - [relays](references/relays.md) — pairing, host access and activity
 - [networking](references/networking.md) — domains, DNS, ports and tunnels
 - [storage](references/storage.md) — volumes and App mounts

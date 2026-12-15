@@ -49,7 +49,6 @@ import {
   InfoSectionLink,
 } from "@/components/info-page"
 import { InstanceContainerSection } from "@/components/instance-container-section"
-import { InstanceFavoriteToggle } from "@/components/instance-favorite"
 import {
   InstanceProfile,
   InstanceProfileBrick,
@@ -114,15 +113,8 @@ export function DatabaseProfile({
           {engineProductLabel(database)}
         </InstanceProfileBrick>
       }
-      favorite={
-        <InstanceFavoriteToggle
-          id={database.id}
-          kind="database"
-          name={database.name}
-          relayId={database.relayId}
-          variant="outline"
-        />
-      }
+      kind="database"
+      relayId={database.relayId}
       icon={<EditableIcon canEdit={canRename} editor={editor} />}
       id={database.id}
       idLabel="database ID"

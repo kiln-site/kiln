@@ -1,0 +1,554 @@
+import { publishRealtimeChange } from "@/lib/realtime-source.server"
+import { recoverPromise } from "@/effect/promise"
+import { randomUUID } from "node:crypto"
+import { Effect } from "effect"
+import type { RowDataPacket } from "mysql2/promise"
+import { instanceKind, type ResourceKind } from "@workspace/contracts"
+import { refuseResourcesBeingDeleted } from "@/effect/resource-deletions"
+import { Database, type DatabaseTransaction } from "@/effect/database"
+import { databaseTable as t } from "@/lib/database-config"
+import { backupKey } from "@/lib/backup-lanes"
+import {
+  grantsAllowPermission,
+  isPlatformAdmin,
+  listUserGrantsEffect,
+} from "@/lib/access-control"
+import type { AuthenticatedUser } from "@/lib/auth-session"
+import type { TagChange } from "@/lib/tags"
+import { exclusive, partKey, relayKey, resourceKey } from "@/operations/lanes"
+import { PermissionDeniedError, StateConflictError } from "@/effect/errors"
+import {
+  operation,
+  platformAdministrator,
+  runOperationPromise,
+  type PersonCaller,
+} from "@/operations/operation"
+import { memberAccessEffect } from "@/server/instance-group-access.server"
+import { scheduleSettingsKey } from "@/lib/schedule-lanes"
+import {
+  deliverPendingSchedules,
+  publishScheduleCollectionChange,
+} from "@/server/schedule-deployment.server"
+import {
+  requireTagOwner,
+  syncTaggedSchedules,
+  type TagTarget,
+} from "./schedule-tags.server"
+import { invalidTag, marks, tagKey } from "./tag-membership.server"
+import {
+  resourceDirectorySql,
+  instanceDirectorySql,
+} from "@/lib/instance-directory"
+import { tunnelKey } from "@/lib/tunnel-lanes"
+import { listGatewayRecordsEffect } from "@/server/tunnel-access.server"
+
+type InstanceRow =
+  | TagTarget
+  | (RowDataPacket & {
+      id: string
+      name: string
+      kind: "tunnel"
+      relayId: null
+      ownerId: string | null
+    })
+  | (RowDataPacket & {
+      id: string
+      name: string
+      kind: "relay"
+      relayId: string
+    })
+
+export const listTags = Effect.fn("Tags.list")(function* (
+  user: AuthenticatedUser
+) {
+  const db = yield* Database
+  const admin = isPlatformAdmin(user)
+  const tags = yield* db.queryRows<
+    RowDataPacket & { id: string; name: string }
+  >("tags", `SELECT id,name FROM ${t("tag")} ORDER BY name`)
+  type Member = { instanceId: string; name: string } & (
+    | { kind: ResourceKind; relayId: string }
+    | { kind: "relay"; relayId: string }
+    | { kind: "tunnel"; relayId: null }
+  )
+  const byId = new Map(
+    tags.map(({ id, name }) => [
+      id,
+      {
+        id,
+        name,
+        hidden: 0,
+        members: [] as Member[],
+      },
+    ])
+  )
+  if (tags.length) {
+    const members = yield* db.queryRows<InstanceRow & { tag_id: string }>(
+      "tag_members",
+      `SELECT m.tag_id,r.* FROM ${t("tag_member")} m JOIN (${instanceDirectorySql()}) r ON m.subject_id=r.id`
+    )
+    const grants = admin ? [] : yield* listUserGrantsEffect(user.id)
+    const can = yield* memberAccessEffect(user, grants)
+    const visibleTunnels = new Set<string>()
+    if (!admin && members.some((m) => m.kind === "tunnel")) {
+      for (const gateway of yield* listGatewayRecordsEffect()) {
+        if (
+          grantsAllowPermission(grants, "instance.read", {
+            relayId: gateway.relayId,
+          })
+        )
+          visibleTunnels.add(gateway.tunnelId)
+      }
+    }
+    for (const m of members) {
+      const tag = byId.get(m.tag_id)
+      if (!tag) continue
+      const base = { instanceId: m.id, name: m.name }
+      if (m.kind === "tunnel") {
+        if (admin || m.ownerId === user.id || visibleTunnels.has(m.id))
+          tag.members.push({ ...base, kind: "tunnel", relayId: null })
+      } else if (m.kind === "relay") {
+        if (
+          admin ||
+          grantsAllowPermission(grants, "relay.read", { relayId: m.id })
+        )
+          tag.members.push({ ...base, kind: "relay", relayId: m.id })
+      } else {
+        const member = {
+          ...base,
+          kind: instanceKind(m.kind),
+          relayId: m.relayId,
+        }
+        if (can(member, "read")) tag.members.push(member)
+        else tag.hidden++
+      }
+    }
+  }
+  return {
+    admin,
+    tags: [...byId.values()].filter((tag) => admin || tag.members.length > 0),
+  }
+})
+
+// Only installs supply names. Manual edits still target a stable tag ID.
+type Change =
+  | TagChange
+  | { action: "apply"; names: string[]; subjects: string[] }
+
+const affected = Effect.fnUntraced(function* (input: Change) {
+  const db = yield* Database
+  if (input.action !== "assign" && input.action !== "apply")
+    return {
+      ids: [input.action === "create" ? randomUUID() : input.id],
+      targets: [],
+      relayIds: [],
+      tunnelIds: [],
+      schedules: [],
+    }
+  const ids =
+    input.action === "apply"
+      ? (yield* db.queryRows<RowDataPacket & { id: string }>(
+          "tags.byName",
+          `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
+          input.names
+        )).map(({ id }) => id)
+      : [...new Set([...input.add, ...input.remove])]
+  if (
+    input.action === "assign" &&
+    (!ids.length || input.remove.some((id) => input.add.includes(id)))
+  )
+    return yield* invalidTag("Choose the tags to add or remove.")
+  const subjects = [...new Set(input.subjects)]
+  const instances = yield* db.queryRows<InstanceRow>(
+    "tags_targets",
+    `SELECT * FROM (${instanceDirectorySql()}) r WHERE r.id IN (${marks(subjects)})`,
+    subjects
+  )
+  const targets = instances.filter(
+    (r): r is TagTarget => r.kind !== "relay" && r.kind !== "tunnel"
+  )
+  const relayIds = instances.filter((r) => r.kind === "relay").map((r) => r.id)
+  const tunnelIds = instances
+    .filter((r) => r.kind === "tunnel")
+    .map((r) => r.id)
+  const backups = subjects.filter((id) => id.length === 36)
+  if (instances.length + backups.length !== subjects.length)
+    return yield* invalidTag("One of these instances is no longer available.")
+  const schedules =
+    targets.length && ids.length
+      ? yield* db.queryRows<RowDataPacket & { schedule_id: string }>(
+          "tags_schedules",
+          `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")} WHERE tag_id IN (${marks(ids)}) ORDER BY schedule_id`,
+          ids
+        )
+      : []
+  return {
+    ids,
+    targets,
+    relayIds,
+    tunnelIds,
+    schedules: schedules.map((s) => s.schedule_id),
+  }
+})
+
+// Resolve under the name lane and the unique key's collation. A new name
+// and its first membership commit together. An existing tag must be one
+// whose lane we took before entering the transaction.
+const lockTags = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  ids: string[],
+  input: Change
+) {
+  if (input.action !== "apply") {
+    const rows = yield* tx.queryRows(
+      `SELECT id FROM ${t("tag")} WHERE id IN (${marks(ids)}) FOR UPDATE`,
+      ids
+    )
+    if (rows.length !== ids.length)
+      return yield* invalidTag("A tag has been removed. Refresh and try again.")
+    return ids
+  }
+  const proposed: string[] = input.names.map(() => randomUUID())
+  yield* tx.execute(
+    `INSERT INTO ${t("tag")} (id,name) VALUES ${input.names.map(() => "(?,?)").join(",")} ON DUPLICATE KEY UPDATE id=id`,
+    input.names.flatMap((name, i) => [proposed[i]!, name])
+  )
+  const rows = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)}) FOR UPDATE`,
+    input.names
+  )
+  const resolved = rows.map((row) => row.id)
+  if (
+    resolved.some((key) => !ids.includes(key) && !proposed.includes(key)) ||
+    ids.some((key) => !resolved.includes(key))
+  )
+    return yield* new StateConflictError({
+      message: "Tag names changed. Try again.",
+    })
+  return resolved
+})
+
+export const changeTags = operation<Change>()({
+  name: "tag.change",
+  doing: "Updating tags",
+  authorize: ({ user, input }) =>
+    platformAdministrator(user).pipe(Effect.flatMap(() => affected(input))),
+  locks: ({
+    context: { ids, targets, relayIds, tunnelIds, schedules },
+    input,
+  }) => [
+    ...(input.action === "create"
+      ? []
+      : ids.map((id) => exclusive(tagKey(id)))),
+    ...tunnelIds.map((id) => exclusive(partKey(tunnelKey(id), "tags"))),
+    ...relayIds.map((id) => exclusive(partKey(relayKey(id), "tags"))),
+    ...targets.map((r) =>
+      exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
+    ),
+    ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
+    ...(input.action === "assign"
+      ? input.subjects
+          .filter((id) => id.length === 36)
+          .map((id) => exclusive(backupKey(id)))
+      : [exclusive("tag-names")]),
+  ],
+  run: ({ input, context: { ids, targets, relayIds, tunnelIds, schedules } }) =>
+    Effect.gen(function* () {
+      const db = yield* Database
+      let id = ids[0]!
+      const relays = yield* db.transaction("tags.change", (tx) =>
+        Effect.gen(function* () {
+          if (input.action === "create" || input.action === "edit") {
+            const taken = yield* tx.queryRows(
+              `SELECT 1 FROM ${t("tag")} WHERE name=? AND id<>?`,
+              [input.name, id]
+            )
+            if (taken.length)
+              return yield* invalidTag("That tag already exists.")
+            if (input.action === "create") {
+              yield* tx.execute(
+                `INSERT INTO ${t("tag")} (id,name) VALUES (?,?)`,
+                [id, input.name]
+              )
+              return []
+            }
+          }
+          const locked = yield* lockTags(tx, ids, input)
+          if (input.action === "apply") id = locked[0]!
+          if (input.action === "edit") {
+            yield* tx.execute(`UPDATE ${t("tag")} SET name=? WHERE id=?`, [
+              input.name,
+              id,
+            ])
+            return []
+          }
+          if (input.action === "delete") {
+            yield* tx.execute(
+              `DELETE st FROM ${t("schedule_tag")} st JOIN ${t("schedule")} s ON s.id=st.schedule_id WHERE st.tag_id=? AND s.deleted_at IS NOT NULL`,
+              [id]
+            )
+            const refs = yield* tx.queryRows(
+              `SELECT 1 FROM ${t("schedule_tag")} WHERE tag_id=? UNION ALL SELECT 1 FROM ${t("shared_variable")} WHERE scope_kind='tag' AND scope_id=? UNION ALL SELECT 1 FROM ${t("backup_tag_retention")} WHERE tag_id=? LIMIT 1`,
+              [id, id, id]
+            )
+            if (refs.length)
+              return yield* invalidTag(
+                "This tag is still a target. Remove it from schedules, variables or backup retention first."
+              )
+            yield* tx.execute(`DELETE FROM ${t("tag")} WHERE id=?`, [id])
+            return []
+          }
+          const backups = input.subjects.filter((id) => id.length === 36)
+          for (const [table, keys] of [
+            ["relay", relayIds],
+            ["tunnel", tunnelIds],
+            ["backup", backups],
+          ] as const) {
+            if (!keys.length) continue
+            const available = yield* tx.queryRows(
+              `SELECT id FROM ${t(table)} WHERE id IN (${marks(keys)}) ${table === "backup" ? "AND status='available'" : ""} LOCK IN SHARE MODE`,
+              keys
+            )
+            if (available.length !== new Set(keys).size)
+              return yield* invalidTag(
+                "One of these instances or backups is no longer available."
+              )
+          }
+          if (targets.length) {
+            yield* refuseResourcesBeingDeleted(tx, targets)
+            const bound = yield* tx.queryRows<
+              RowDataPacket & { schedule_id: string }
+            >(
+              `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")} WHERE tag_id IN (${marks(locked)})`,
+              locked
+            )
+            if (bound.some((row) => !schedules.includes(row.schedule_id)))
+              return yield* invalidTag(
+                "The schedules using these tags changed. Try again."
+              )
+          }
+          for (const tag of input.action === "assign" ? input.remove : [])
+            yield* tx.execute(
+              `DELETE FROM ${t("tag_member")} WHERE tag_id=? AND subject_id IN (${marks(input.subjects)})`,
+              [tag, ...input.subjects]
+            )
+          for (const tag of input.action === "assign" ? input.add : locked)
+            yield* tx.execute(
+              `INSERT INTO ${t("tag_member")} (tag_id,subject_id) VALUES ${input.subjects.map(() => "(?,?)").join(",")} ON DUPLICATE KEY UPDATE tag_id=VALUES(tag_id)`,
+              input.subjects.flatMap((s) => [tag, s])
+            )
+          return targets.length
+            ? yield* syncTaggedSchedules(tx, schedules, targets)
+            : []
+        })
+      )
+      yield* publishTagChanges(relays)
+      return { id }
+    }),
+  audit: ({ context, input }) =>
+    input.action === "apply"
+      ? {
+          id: input.subjects[0]!,
+          kind:
+            context.targets[0]?.kind ??
+            (context.tunnelIds.length ? "tunnel" : "relay"),
+        }
+      : { id: context.ids[0]!, kind: "tag" },
+})
+
+const publishTagChanges = (relays: string[]) =>
+  Effect.try(() => {
+    if (relays.length) {
+      publishScheduleCollectionChange(relays)
+      deliverPendingSchedules()
+    }
+    publishRealtimeChange({
+      audience: { kind: "authenticated" },
+      topics: ["instance-tags"],
+      type: "hearth.invalidate",
+    })
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Publishing tag changes failed", error)
+    )
+  )
+
+// Fail early when a move would enroll the copy in a schedule whose owner
+// may no longer add targets. Membership and owners can change during a copy.
+export const checkMoveTags = Effect.fnUntraced(function* (
+  id: string,
+  user: AuthenticatedUser
+) {
+  const db = yield* Database
+  yield* db.transaction("tags.checkMove", (tx) =>
+    Effect.gen(function* () {
+      const rows = yield* tx.queryRows<
+        RowDataPacket & { name: string | null; created_by: string | null }
+      >(
+        `SELECT DISTINCT s.name, s.created_by FROM ${t("tag_member")} m
+         LEFT JOIN ${t("schedule_tag")} st ON st.tag_id=m.tag_id
+         LEFT JOIN ${t("schedule")} s ON s.id=st.schedule_id AND s.deleted_at IS NULL
+        WHERE m.subject_id=?`,
+        [id]
+      )
+      if (rows.length && !isPlatformAdmin(user))
+        return yield* invalidTag(
+          "Only a platform administrator can move a tagged instance."
+        )
+      const checked = new Set<string | null>()
+      for (const { name, created_by } of rows) {
+        if (name === null || checked.has(created_by)) continue
+        yield* requireTagOwner(tx, created_by, name)
+        checked.add(created_by)
+      }
+    })
+  )
+})
+
+// The parent already holds both resources. Only the handover needs the
+// additional lanes. Admission repeats this lookup if it has to wait.
+export const prepareTagTransfer = Effect.fnUntraced(function* (
+  source: string,
+  destination: string,
+  actor: AuthenticatedUser
+) {
+  const db = yield* Database
+  const rows = yield* db.queryRows<
+    RowDataPacket & { tag_id: string; schedule_id: string | null }
+  >(
+    "tags.transfer",
+    `SELECT m.tag_id, st.schedule_id FROM ${t("tag_member")} m
+       LEFT JOIN ${t("schedule_tag")} st ON st.tag_id=m.tag_id WHERE m.subject_id=?`,
+    [source]
+  )
+  const ids = new Set(rows.map((row) => row.tag_id))
+  const schedules = new Set(
+    rows.flatMap((row) => (row.schedule_id ? [row.schedule_id] : []))
+  )
+  return {
+    locks: [
+      ...Array.from(ids, (id) => exclusive(tagKey(id))),
+      ...Array.from(schedules, (id) => exclusive(scheduleSettingsKey(id))),
+    ],
+    transfer: (tx: DatabaseTransaction) =>
+      transferTags(tx, source, destination, actor, ids, schedules),
+    publish: publishTagChanges,
+  }
+})
+
+// Replaying a committed transfer finds nothing on the original.
+const transferTags = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  source: string,
+  destination: string,
+  actor: AuthenticatedUser,
+  heldTags: ReadonlySet<string>,
+  heldSchedules: ReadonlySet<string>
+) {
+  const tags = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT tag.id FROM ${t("tag")} tag JOIN ${t("tag_member")} m ON m.tag_id=tag.id
+      WHERE m.subject_id=? ORDER BY tag.id FOR UPDATE`,
+    [source]
+  )
+  if (!tags.length) return null
+  if (!isPlatformAdmin(actor))
+    return yield* invalidTag(
+      "Only a platform administrator can move a tagged instance."
+    )
+  const schedules = yield* tx.queryRows<
+    RowDataPacket & { schedule_id: string }
+  >(
+    `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")}
+      WHERE tag_id IN (${marks(tags)}) ORDER BY schedule_id LOCK IN SHARE MODE`,
+    tags.map((tag) => tag.id)
+  )
+  if (
+    tags.some((tag) => !heldTags.has(tag.id)) ||
+    schedules.some((row) => !heldSchedules.has(row.schedule_id))
+  )
+    return yield* new StateConflictError({
+      message: "The tags or schedules changed during the move. Try again.",
+    })
+  yield* tx.execute(
+    `UPDATE ${t("tag_member")} SET subject_id=? WHERE subject_id=?`,
+    [destination, source]
+  )
+  if (!schedules.length) return []
+  const targets = yield* tx.queryRows<TagTarget>(
+    `SELECT * FROM (${resourceDirectorySql()}) r WHERE r.id IN (?,?)`,
+    [source, destination]
+  )
+  if (targets.length !== 2)
+    return yield* invalidTag("The moved instance is unavailable.")
+  return yield* syncTaggedSchedules(
+    tx,
+    schedules.map((row) => row.schedule_id),
+    targets
+  )
+})
+
+// Explicit instructions in a Kiln file require authority before provisioning.
+// A Brick's optional defaults can be skipped without blocking the install.
+export function installTags(
+  user: AuthenticatedUser,
+  names: readonly string[] | undefined,
+  defaults?: readonly string[]
+) {
+  if (names?.length && !isPlatformAdmin(user)) {
+    throw new PermissionDeniedError({
+      message: "Only platform administrators can install instances with tags.",
+    })
+  }
+  return [...new Set([...(names ?? []), ...(defaults ?? [])])]
+}
+
+// The resources already exist. Finish their setup even if membership fails,
+// and report which ones need attention without exposing database errors.
+export async function applyInstallTags(
+  caller: PersonCaller,
+  instances: readonly {
+    id: string
+    tags: string[]
+    tagIds?: string[] | undefined
+  }[]
+): Promise<{ tagWarning?: string }> {
+  const failed: string[] = []
+  for (const { id, tags, tagIds = [] } of instances) {
+    if (!tags.length && !tagIds.length) continue
+    if (!isPlatformAdmin(caller.user))
+      return {
+        tagWarning:
+          "Only platform administrators can apply tags. These were skipped.",
+      }
+    if (tagIds.length) {
+      const selected = await recoverPromise(
+        () =>
+          runOperationPromise(
+            changeTags,
+            { action: "assign", add: tagIds, remove: [], subjects: [id] },
+            caller
+          ),
+        () => null
+      )
+      if (!selected) failed.push(id)
+    }
+    if (!tags.length) continue
+    const apply = () =>
+      runOperationPromise(
+        changeTags,
+        { action: "apply", names: tags, subjects: [id] },
+        caller
+      )
+    const result = await recoverPromise(apply, (cause) =>
+      cause instanceof StateConflictError
+        ? recoverPromise(apply, () => null)
+        : null
+    )
+    if (!result && !failed.includes(id)) failed.push(id)
+  }
+  return failed.length
+    ? {
+        tagWarning: `Check Tags on Info for ${failed.join(", ")}. Some tags couldn't be applied.`,
+      }
+    : {}
+}

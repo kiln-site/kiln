@@ -1,3 +1,4 @@
+import { tagIds } from "@/lib/tags"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { createServerFn } from "@tanstack/react-start"
 import {
@@ -64,6 +65,7 @@ export const hearthCreateInstanceInputSchema = relayCreateInstanceSchema
   .omit({ recipeDefinition: true })
   .extend({
     ...relayInputSchema.shape,
+    tagIds: tagIds.optional(),
     idempotencyKey: z.uuid(),
     name: relayInstanceNameSchema,
     alias: instanceAliasSchema.optional(),

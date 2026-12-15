@@ -1,3 +1,4 @@
+import { applyInstallTags } from "@/server/tags.server"
 import { connectionLinks } from "@/lib/shared-values"
 import type { GatewayGrant } from "@/effect/storage-paths"
 import {
@@ -482,6 +483,10 @@ export async function createInstanceGroupFor(
     { ...data, plan },
     caller
   )
+  const notice = await applyInstallTags(caller, [
+    ...plan.databases,
+    ...plan.apps,
+  ])
   // Each App gets its address, routed to its website when the Brick says
   // where that answers, before its first deployment.
   await Promise.all(
@@ -507,5 +512,5 @@ export async function createInstanceGroupFor(
     )
     deployError ??= error
   }
-  return { ...created, deployError }
+  return { ...created, ...notice, deployError }
 }

@@ -14,7 +14,10 @@ afterAll(() => disposeAppRuntime())
 const mysqlAt = (commit: string) =>
   `https://raw.githubusercontent.com/kiln-site/kiln/${commit}/apps/bricks/bricks/mysql.yml`
 const created = mysqlAt("a".repeat(40))
-const current = mysqlAt("b".repeat(40))
+const current = mysqlAt("b".repeat(40)).replace(
+  "/bricks/bricks/",
+  "/bricks/current/"
+)
 
 // Kiln's own catalog is fetched over the network. Here it was read again
 // since the database was created, at a later commit.
@@ -25,7 +28,7 @@ vi.mock("@/server/brick-catalogs.server", () => ({
         ...(Result.getOrThrow(
           parseYaml(
             readFileSync(
-              new URL("../../../bricks/bricks/mysql.yml", import.meta.url),
+              new URL("../../../bricks/current/mysql.yml", import.meta.url),
               "utf8"
             )
           )

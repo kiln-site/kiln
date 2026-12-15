@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  brickKeywords,
   RECOMMENDED_MAXIMUM_BRICK_ID_LENGTH,
   brickNamespace,
   brickReference,
@@ -126,7 +127,7 @@ function brickSearchText(
     brickReference(brick, own),
     brick.metadata.author,
     brick.metadata.summary,
-    ...(brick.metadata.tags ?? []),
+    ...brickKeywords(brick),
   ]
     .join(" ")
     .toLowerCase()
@@ -1010,7 +1011,7 @@ const BrickCatalogManager = React.memo(function BrickCatalogManager({
             <p className="type-support mt-2 text-muted-foreground">
               Example catalog can be found{" "}
               <a
-                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/bricks.yml"
+                href="https://github.com/kiln-site/kiln/blob/main/apps/bricks/current.yml"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="View the example catalog on GitHub"

@@ -1,6 +1,8 @@
 import { assert, layer } from "@effect/vitest"
 import { Effect } from "effect"
 
+import { TestClock } from "effect/testing"
+import { reserveBackupDeleteEffect } from "@/effect/backups"
 import { expiredBackupsEffect } from "@/effect/backup-retention"
 import { TestDatabase, describeMysql, resetDatabase } from "@/test/database"
 import { insertBackup, insertRows } from "@/test/seed"
@@ -60,6 +62,64 @@ describeMysql("backup retention", () => {
         })
     )
 
+    it.effect(
+      "keeps the longer tag protection but respects platform ceilings",
+      () =>
+        Effect.gen(function* () {
+          yield* resetDatabase
+          yield* insertPolicy({ quantity_limit: 1, admin_retention_days: 20 })
+          for (const [id, age] of [
+            ["new", 1],
+            ["recent", 4],
+            ["expired", 8],
+            ["special", 12],
+            ["limit", 21],
+          ] as const)
+            yield* insertAged(id, age, 100)
+          const before = yield* expiredBackupsEffect(now)
+          yield* insertRows("tag", {
+            id: "weekly",
+            name: "weekly",
+          })
+          yield* insertRows("backup_tag_retention", {
+            tag_id: "weekly",
+            retention_days: 7,
+          })
+          yield* insertRows("tag", {
+            id: "monthly",
+            name: "monthly",
+          })
+          yield* insertRows("backup_tag_retention", {
+            tag_id: "monthly",
+            retention_days: 30,
+          })
+          yield* insertRows("tag_member", {
+            tag_id: "weekly",
+            subject_id: "instance-one",
+          })
+          for (const id of ["special", "limit"])
+            yield* insertRows("tag_member", {
+              tag_id: "monthly",
+              subject_id: id,
+            })
+          assert.deepStrictEqual(yield* expired, ["limit", "expired"])
+          yield* TestClock.setTime(now)
+          for (const id of ["special", "recent"]) {
+            const candidate = before.find((b) => b.backupId === id)!
+            const refusal = yield* Effect.flip(
+              reserveBackupDeleteEffect({
+                backupId: id,
+                adminLimit: candidate.adminLimit,
+                requestedBy: null,
+                taskId: "retention",
+              })
+            )
+            assert.isTrue(
+              "code" in refusal && refusal.code === "backup_unavailable"
+            )
+          }
+        })
+    )
     it.effect("keeps every backup of a target without retention", () =>
       Effect.gen(function* () {
         yield* resetDatabase

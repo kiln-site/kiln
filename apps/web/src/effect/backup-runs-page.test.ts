@@ -93,6 +93,23 @@ describeMysql("backup runs page", () => {
             },
           ]
 
+          // Reading a backup doesn't grant visibility into its private tags.
+          yield* insertRows("tag", { id: "private", name: "Internal" })
+          yield* insertRows("tag_member", {
+            subject_id: "shared",
+            tag_id: "private",
+          })
+          const sharedTags = (isAdmin: boolean) =>
+            listBackupCatalogPageEffect(
+              pageInput({ isAdmin, allowedScopes: relayBackups })
+            ).pipe(
+              Effect.map(
+                (page) =>
+                  page.items.find((item) => item.record.id === "shared")?.tagIds
+              )
+            )
+          assert.deepStrictEqual(yield* sharedTags(true), ["private"])
+          assert.deepStrictEqual(yield* sharedTags(false), [])
           // The Relay's backup readers see a Kiln volume's, never an App's.
           assert.sameMembers(
             yield* pageIds({ allowedScopes: relayBackups, isAdmin: false }),

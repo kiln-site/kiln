@@ -14,8 +14,8 @@ things:
 The format is defined once, in
 [`packages/contracts/src/brick-recipe.ts`](../../../packages/contracts/src/brick-recipe.ts).
 [`schema/brick-v2.schema.json`](../schema/brick-v2.schema.json) is generated
-from it for editors. The official Bricks are in [`bricks/`](../bricks), listed
-by [`bricks.yml`](../bricks.yml).
+from it for editors. The official Bricks are in [`current/`](../current), listed
+by [`current.yml`](../current.yml).
 
 ## What Kiln runs today
 
@@ -101,6 +101,7 @@ game-server:
 | `kind`        | required      | `game-server`, `database`, `app`, `tunnel` or `group`  |
 | `type`        |               | Within a kind; see [Kinds and types](#kinds-and-types) |
 | `metadata`    | required      | Who it is                                              |
+| `tags`        |               | Instance tags to add at installation                   |
 | `inputs`      |               | The install form, in order                             |
 | `deploy`      | all but group | How it runs                                            |
 | `game-server` | game servers  | What only a game server has                            |
@@ -108,6 +109,28 @@ game-server:
 | `tunnel`      | tunnels       | What only a tunnel has                                 |
 | `minecraft`   | by type       | Which of the type's extras it uses                     |
 | `group`       | groups        | Its members                                            |
+
+## Instance tags
+
+Kiln applies default tags for platform administrators. Other installers
+get a warning and the instances are created without tags. Put `tags` at
+the top level. A group adds those tags to every instance it creates. Each
+member can also specify its own tags, including when it references another
+Brick. Kiln combines those names with the referenced Brick’s defaults.
+
+```yaml
+tags: [production]
+group:
+  members:
+    main:
+      brick: mysql
+      tags: [nightly]
+```
+
+Kiln reuses names regardless of case and creates missing tags. Each list
+can have up to 64 names of 1–48 characters. Start with a letter or digit.
+Spaces, dots, dashes, underscores and colons are also allowed after it.
+Updating a Brick leaves installed instances’ tags alone.
 
 ## Metadata
 
@@ -120,9 +143,12 @@ game-server:
 | `author`    | required |                                                                     |
 | `icon`      |          | A path beside the recipe, or an `https://` link.                    |
 | `color`     |          | `#rrggbb`. Kiln derives one from the ID without it.                 |
-| `tags`      |          | For search.                                                         |
+| `keywords`  |          | For catalog search and categories.                                                         |
 | `links`     |          | `homepage`, `source`, `docs`, `support`.                            |
 | `platforms` |          | `amd64`, `arm64`. Any, without it.                                  |
+
+Use `metadata.keywords` for catalog search. Older recipes’ `metadata.tags`
+stay searchable and never assign instance tags.
 
 `revision` says which version of the recipe this is. Its author raises it
 when a change is one that instances already installed from the Brick should
@@ -706,7 +732,7 @@ format: kiln.catalog/v1
 name: Kiln
 author: QarthO
 recipes:
-  - bricks/paper.yml
+  - current/paper.yml
 ```
 
 Entries are paths relative to the catalog, or `https://` links.
@@ -778,6 +804,7 @@ reinstalled.
 | ------------------------------------------------ | -------------------------------------------------------------- |
 | No kind                                          | `kind: game-server`                                            |
 | `metadata.description`                           | `metadata.summary`                                             |
+| `metadata.tags`                                  | `metadata.keywords`                                            |
 | `metadata.game`                                  | `game-server.game`                                             |
 | `metadata.documentation`                         | `metadata.links.docs`                                          |
 | `constraints.architectures`                      | `metadata.platforms`                                           |

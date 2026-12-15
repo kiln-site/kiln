@@ -82,10 +82,14 @@ export const requireMemberPermission = (
  * as `requireMemberPermission` does.
  */
 export const memberAccessEffect = Effect.fn("instanceGroups.memberAccess")(
-  function* (user: AuthenticatedUser) {
+  function* (
+    user: AuthenticatedUser,
+    loaded?: Effect.Success<ReturnType<typeof listUserGrantsEffect>>
+  ) {
     const able = isAccountEnabled(user) && isAccountVerified(user)
     const admin = able && isPlatformAdmin(user)
-    const grants = able && !admin ? yield* listUserGrantsEffect(user.id) : []
+    const grants =
+      able && !admin ? (loaded ?? (yield* listUserGrantsEffect(user.id))) : []
     return (member: InstanceGroupMember, action: MemberAction) =>
       able &&
       (admin ||

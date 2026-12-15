@@ -121,6 +121,7 @@ function KilnFileReadsList({ reads }: { reads: KilnFileReads }) {
         ...(reads.limits ? ["its limits"] : []),
       ],
     },
+    { label: "App tags", values: reads.tags },
     { label: "Variables", values: reads.environment },
     {
       label: "Mounts",

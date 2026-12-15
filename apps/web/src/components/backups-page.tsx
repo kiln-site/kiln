@@ -1,3 +1,5 @@
+import { resourceMembers } from "@/lib/tags"
+import { useTags } from "@/components/tags"
 import * as React from "react"
 import {
   useInfiniteQuery,
@@ -968,18 +970,28 @@ const BackupScopeControls = React.memo(function BackupScopeControls({
   )
   // Apps, and groups of instances, as rows that stand for what they keep.
   const { data: instanceGroups } = useQuery(instanceGroupsQueryOptions())
+  const { tags } = useTags()
   const createGroups = React.useMemo(
     () =>
       targetPickerGroups({
         // A backup keeps what an App keeps: each volume it uses.
         app: "volumes",
         apps,
-        groups: instanceGroups ?? noInstanceGroups,
+        groups: [
+          ...tags.map((t) => ({
+            id: t.id,
+            hidden: t.hidden,
+            members: resourceMembers(t),
+            name: t.name,
+            kind: "tag" as const,
+          })),
+          ...(instanceGroups ?? noInstanceGroups),
+        ],
         keyOf: targetKey,
         targets: createTargets,
         volumes,
       }),
-    [apps, createTargets, instanceGroups, volumes]
+    [apps, createTargets, instanceGroups, volumes, tags]
   )
   // What a new backup starts on: what the page is looking at. An App isn't
   // backed up, its volumes are: the one the page is filtered to, or each of

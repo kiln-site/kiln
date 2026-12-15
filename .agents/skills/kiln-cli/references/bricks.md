@@ -4,6 +4,12 @@
 or `--kind server` for the other supported kinds. Use Hearth for group
 Bricks (Umami, WordPress and Observability) and Tailscale tunnels.
 
+Check top-level `tags` and group member tags before installing as an
+administrator. These create or reuse instance tags and can enroll instances
+in schedules. Other installers get a warning and skip the defaults.
+`metadata.keywords` and legacy `metadata.tags` are catalog
+search terms only.
+
 Read the ID, required
 inputs, options and defaults. Pass only declared keys as repeated
 `--variable key=value` flags. Generated credentials and sensitive defaults

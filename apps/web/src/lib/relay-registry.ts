@@ -1275,6 +1275,10 @@ export const deletePersistedRelayEffect = Effect.fn("relay.deletePersisted")(
         )
         // Its instances leave their groups with it.
         yield* removeRelayFromInstanceGroups(transaction, id)
+        yield* transaction.execute(
+          `DELETE FROM ${databaseTable("tag_member")} WHERE subject_id=?`,
+          [id]
+        )
         const result = yield* transaction.execute(
           `DELETE FROM ${databaseTable("relay")} WHERE id = ?`,
           [id]

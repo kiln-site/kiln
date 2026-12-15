@@ -1,0 +1,91 @@
+format: kiln.brick/v2
+kind: game-server
+alias: factorio
+metadata:
+  id: factorio
+  name: Factorio
+  summary: Headless Factorio with direct connections and automatic map creation.
+  author: Kiln
+  icon: ../icons/factorio.svg
+  color: "#e39827"
+  keywords: [automation, factory, direct]
+  platforms: [amd64, arm64]
+  links:
+    source: https://github.com/pterodactyl/yolks/tree/master/oses/debian_bookworm
+    docs: https://wiki.factorio.com/Multiplayer
+inputs:
+  - key: version
+    label: Factorio version
+    help: Match the players' game version. Native ARM builds require Factorio 2.1 or newer.
+    type: text
+    default: "2.1.25"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    max: 24
+  - key: server_name
+    label: Game name
+    type: text
+    default: Factorio
+    max: 64
+  - key: save
+    label: Save name
+    help: Loads a file from saves or creates a new map. Omit the .zip extension.
+    type: text
+    default: gamesave
+    pattern: '^[A-Za-z0-9][A-Za-z0-9 _-]*$'
+    max: 64
+  - key: max_players
+    label: Maximum players
+    type: number
+    default: 20
+    min: 0
+    max: 65535
+  - key: password
+    label: Join password
+    type: secret
+    optional: true
+    default: ""
+    max: 128
+deploy:
+  type: image
+  image: ghcr.io/pterodactyl/yolks:debian_bookworm
+  runtime: Factorio
+  user: "1000:1000"
+  env:
+    VERSION: "{{ version }}"
+    SERVER_NAME: "{{ server_name }}"
+    SAVE_NAME: "{{ save }}"
+    MAX_PLAYERS: "{{ max_players }}"
+    PASSWORD: "{{ password }}"
+  command:
+    - bash
+    - -euc
+    - |
+      case "$(uname -m)" in aarch64) platform=linux-arm64; arch=arm64;; *) platform=linux64; arch=x64;; esac
+      server="./bin/$arch/factorio"
+      if [ ! -x "$server" ] || [ "$(cat .version 2>/dev/null)" != "$VERSION" ]; then
+        curl -fsSL --retry 3 "https://www.factorio.com/get-download/$VERSION/headless/$platform" -o factorio.tar.xz
+        tar -xJf factorio.tar.xz --strip-components=1
+        rm factorio.tar.xz
+        echo "$VERSION" > .version
+      fi
+      python3 - <<'PY' > /tmp/server-settings.json
+      import json, os
+      settings = json.load(open("data/server-settings.example.json"))
+      settings["visibility"]["public"] = False
+      settings.update(name=os.environ["SERVER_NAME"], max_players=int(os.environ["MAX_PLAYERS"]),
+                      game_password=os.environ["PASSWORD"])
+      print(json.dumps(settings))
+      PY
+      mkdir -p saves
+      save="saves/$SAVE_NAME.zip"
+      if [ ! -f "$save" ]; then "$server" --create "$save"; fi
+      exec "$server" --port 34197 --server-settings /tmp/server-settings.json --start-server "$save"
+  memory: 4G
+  volumes: [/home/container]
+  ports:
+    - { name: game, port: 34197, protocol: udp }
+  ready:
+    log: ["Hosting game at"]
+game-server:
+  game: Factorio
+  stop: [/quit]

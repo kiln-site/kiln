@@ -28,7 +28,7 @@ export const sourceSelections = z
   .max(1024)
 export type SourceSelections = z.infer<typeof sourceSelections>
 export const scopeSchema = z.strictObject({
-  kind: z.enum(["personal", "group", "relay", "app"]),
+  kind: z.enum(["personal", "group", "relay", "app", "tag"]),
   id: z.string().min(1).max(64),
 })
 export const variableNotesLimit = 1000
@@ -115,6 +115,8 @@ export const linkChange = z.union([
   link.extend({ source: referenceSchema, updateOnDeploy: z.boolean() }),
 ])
 export interface ValueSource {
+  tagMembers?: string[]
+  tagIds?: string[]
   alias?: string
   groupId?: string
   id: string
@@ -178,7 +180,8 @@ export function connectionLinks(
 export function sourcePriority(
   s: ValueSource,
   target: { id?: string; relayId: string },
-  group: string | undefined
+  group: string | undefined,
+  tags?: readonly string[]
 ) {
   if (
     s.scope ||
@@ -187,7 +190,8 @@ export function sourcePriority(
   )
     return
   if (group && s.groupId === group) return 1
-  return s.relayId === target.relayId ? 2 : 3
+  if (tags?.some((id) => s.tagIds?.includes(id))) return 2
+  return s.relayId === target.relayId ? 3 : 4
 }
 
 // Return all equally close choices. Ranking never grants access and never
@@ -199,14 +203,12 @@ export function aliasCandidates(
   field: string,
   sourceId?: string
 ) {
-  const ownGroup = target.id
-    ? sources.find((s) => s.id === target.id)?.groupId
-    : undefined
+  const own = target.id ? sources.find((s) => s.id === target.id) : undefined
   const matches: ValueSource[] = []
   let best = Infinity
   for (const s of sources) {
     if (sourceId ? s.id !== sourceId : s.alias !== key) continue
-    const rank = sourcePriority(s, target, ownGroup)
+    const rank = sourcePriority(s, target, own?.groupId, own?.tagIds)
     if (rank === undefined || rank > best || !sourceField(s, field)) continue
     if (rank < best) matches.length = 0
     best = rank

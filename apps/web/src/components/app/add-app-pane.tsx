@@ -1,3 +1,4 @@
+import { showTagWarning, useNewInstanceTags } from "@/components/tags"
 import {
   BrickSetup,
   editableBrickOptions,
@@ -120,6 +121,7 @@ export const AddAppPane = React.memo(function AddAppPane({
   onClose: () => void
   onKindChange: (kind: AddableKind) => void
 }) {
+  const tags = useNewInstanceTags()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const bricksQuery = useQuery(appBricksQueryOptions())
@@ -144,6 +146,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       // source as the one below is saved.
       if (kilnFile && repository) {
         const made = {
+          tagIds: tags.ids,
           autoDeploy: repository.autoDeploy,
           branch: repository.branch,
           connectionId: repository.connectionId,
@@ -169,6 +172,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
       const input = {
         ...values,
+        tagIds: tags.ids,
         references,
         sharedVariables: kilnVariables,
         database: appDatabaseInput(database, values.name),
@@ -195,6 +199,7 @@ export const AddAppPane = React.memo(function AddAppPane({
       }
     },
     onSuccess: async ({ created, groupError, routeError, sourceError }) => {
+      showTagWarning(created)
       if (sourceError) {
         showToast({
           message: `App created, but its repository wasn't saved: ${sourceError}`,
@@ -234,6 +239,7 @@ export const AddAppPane = React.memo(function AddAppPane({
         data: { ...values, idempotencyKey: idempotencyKeyFor(values) },
       }),
     onSuccess: async (created) => {
+      showTagWarning(created)
       if (created.deployError) {
         showToast({
           message: `Installed, but not deployed: ${created.deployError}`,
@@ -289,6 +295,7 @@ export const AddAppPane = React.memo(function AddAppPane({
           />
         ) : (
           <NewAppForm
+            tagField={tags.field}
             // Another Brick asks other things, of another source.
             key={brick?.source ?? ""}
             brick={brick}
@@ -462,6 +469,7 @@ const fileNames: Record<Exclude<AppBrickDeployType, "image">, string> = {
 }
 
 function NewAppForm({
+  tagField,
   brick,
   error,
   onClose,
@@ -469,6 +477,7 @@ function NewAppForm({
   pending,
   relays,
 }: {
+  tagField: React.ReactNode
   brick: Brick | null
   error: string | undefined
   onClose: () => void
@@ -588,6 +597,7 @@ function NewAppForm({
   return (
     <BrickSetup
       brick={brick}
+      showDefaults={!kiln}
       options={options}
       error={error}
       onClose={onClose}
@@ -656,6 +666,7 @@ function NewAppForm({
         />
       </div>
       <div className="min-w-0 space-y-3">
+        {tagField}
         <AliasInput
           value={alias}
           onChange={setAlias}

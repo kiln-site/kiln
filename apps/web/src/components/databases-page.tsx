@@ -1,3 +1,4 @@
+import { TagButton, useTagSearch } from "@/components/tags"
 import { DatabaseKindIcon } from "@/components/instance-kind-icon"
 import type { getManagedDatabaseDirectory } from "@/server/databases"
 import {
@@ -51,7 +52,7 @@ import {
   DataTableTextCell,
   useRowMenuDialogs,
   dataTableRowLinkClassName,
-  dataTableRowMenuTriggerClassName,
+  dataTableSharedMenuTriggerClassName,
   dataTablePhoneDetailCellClassName,
   dataTablePhoneDetailWidth,
 } from "@/components/data-table"
@@ -319,11 +320,12 @@ const DatabaseTable = React.memo(function DatabaseTable({
       ),
     [visibleSource.rows]
   )
+  const tagNames = useTagSearch()
   const [initialTableState] = React.useState(() => ({
     sorting: [{ desc: false, id: "database" }],
   }))
-  const definition = React.useMemo(() => {
-    const columns = databaseTableColumnHelper.columns([
+  const columns = React.useMemo(() => {
+    return databaseTableColumnHelper.columns([
       databaseTableColumnHelper.accessor(
         (database) => database.instanceStatus,
         {
@@ -444,7 +446,7 @@ const DatabaseTable = React.memo(function DatabaseTable({
           />
         ),
         meta: dataTableColumnMeta(
-          { width: { base: "3rem", md: "9.5rem" } },
+          { width: { base: "5.5rem", md: "11.75rem" } },
           {
             cellClassName: "relative z-10 px-0 md:px-3",
             headerClassName: "px-1 md:px-3",
@@ -452,6 +454,8 @@ const DatabaseTable = React.memo(function DatabaseTable({
         ),
       }),
     ])
+  }, [onDialog])
+  const definition = React.useMemo(() => {
     return defineDataTable({
       ariaLabel: "Databases",
       columns,
@@ -459,10 +463,15 @@ const DatabaseTable = React.memo(function DatabaseTable({
       model: {
         initialState: initialTableState,
       },
-      search: { fields: databaseTableSearchFields },
+      search: {
+        fields: [
+          ...databaseTableSearchFields,
+          (row: DatabaseDirectory) => tagNames(row.id),
+        ],
+      },
       virtualization: true,
     })
-  }, [initialTableState, onDialog])
+  }, [initialTableState, tagNames, columns])
 
   return (
     <DataTable
@@ -589,6 +598,7 @@ const DatabaseActions = React.memo(function DatabaseActions({
 
   return (
     <DataTableActionGroup>
+      <TagButton compact subjects={[{ id: database.id, kind: "database" }]} />
       <DataTableInlineActions>
         {canReadCredentials ? (
           <ActionIconButton
@@ -631,7 +641,7 @@ const DatabaseActions = React.memo(function DatabaseActions({
             <DropdownMenuTrigger asChild>
               <Button
                 ref={menuTriggerRef}
-                className={dataTableRowMenuTriggerClassName}
+                className={dataTableSharedMenuTriggerClassName}
                 aria-label={`More actions for ${database.name}`}
                 disabled={busy}
                 size="icon-sm"

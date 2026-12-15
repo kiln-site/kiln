@@ -1,3 +1,6 @@
+import { changeTags, listTags } from "@/server/tags.server"
+import { invalidTag } from "@/server/tag-membership.server"
+import { tagChange } from "@/lib/tags"
 import { aliasNotice, valueCatalog } from "@/server/value-catalog.server"
 import { createHash, randomUUID } from "node:crypto"
 
@@ -714,17 +717,67 @@ const limitsOf = (answer: InstanceLimitsAnswer) => {
 
 const instances = HttpApiBuilder.group(CliApi, "instances", (handlers) =>
   handlers
-    .handle("list", ({ query }) =>
-      person.pipe(
-        Effect.flatMap((user) =>
-          readInstanceList(user, {
-            ...(query.kind ? { kind: query.kind } : {}),
-            ...(query.relay ? { relayId: query.relay } : {}),
+    .handle("tags", () =>
+      Effect.gen(function* () {
+        const { tags } = yield* listTags(yield* person)
+        return {
+          tags: tags.map((t) => ({
+            id: t.id,
+            name: t.name,
+            members: t.members.map((m) => m.instanceId),
+          })),
+        }
+      }).pipe(refusals)
+    )
+    .handle("tag", ({ payload }) =>
+      Effect.gen(function* () {
+        const user = yield* person
+        if (!isPlatformAdmin(user))
+          return yield* new CliForbidden({
+            message: "Only platform administrators can change tags.",
+            retryable: false,
           })
-        ),
-        Effect.map((rows) => ({ instances: rows })),
-        refusals
-      )
+        const { action, name, instances } = payload
+        const tag =
+          action === "create"
+            ? undefined
+            : (yield* listTags(user)).tags.find(
+                (t) => t.name.toLowerCase() === name.trim().toLowerCase()
+              )
+        if (action !== "create" && !tag)
+          return yield* invalidTag("Tag not found.")
+        const input = tagChange.safeParse(
+          tag
+            ? {
+                action: "assign",
+                subjects: instances,
+                add: action === "add" ? [tag.id] : [],
+                remove: action === "remove" ? [tag.id] : [],
+              }
+            : { action, name }
+        )
+        if (!input.success)
+          return yield* invalidTag(
+            input.error.issues[0]?.message ?? "Invalid tag."
+          )
+        return yield* operationFor(changeTags, input.data)
+      }).pipe(refusals)
+    )
+    .handle("list", ({ query }) =>
+      Effect.gen(function* () {
+        const user = yield* person
+        const rows = yield* readInstanceList(user, {
+          ...(query.kind ? { kind: query.kind } : {}),
+          ...(query.relay ? { relayId: query.relay } : {}),
+        })
+        if (query.tag === undefined) return { instances: rows }
+        const name = query.tag.trim().toLowerCase()
+        const tag = (yield* listTags(user)).tags.find(
+          (t) => t.name.toLowerCase() === name
+        )
+        const ids = new Set(tag ? tag.members.map((m) => m.instanceId) : [])
+        return { instances: rows.filter((r) => ids.has(r.id)) }
+      }).pipe(refusals)
     )
     .handle("info", ({ params, query }) =>
       asker.pipe(
@@ -1005,6 +1058,7 @@ const servers = HttpApiBuilder.group(CliApi, "servers", (handlers) =>
         )
         return {
           ...(yield* aliasNotice(who.user, server.id)),
+          ...(server.tagWarning && { tagWarning: server.tagWarning }),
           id: server.id,
           name: server.name,
           relayId: payload.relayId,
@@ -1334,6 +1388,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         const created = yield* promiseEffect(() => createAppFor(who, input))
         return {
           ...(yield* aliasNotice(who.user, created.id)),
+          ...(created.tagWarning && { tagWarning: created.tagWarning }),
           id: created.id,
           name: input.name,
           relayId: created.relayId,
@@ -1397,6 +1452,7 @@ const apps = HttpApiBuilder.group(CliApi, "apps", (handlers) =>
         )
         return {
           ...(yield* aliasNotice(who.user, created.id)),
+          ...(created.tagWarning && { tagWarning: created.tagWarning }),
           id: created.id,
           name: input.name,
           relayId: created.relayId,
@@ -1895,6 +1951,7 @@ const databases = HttpApiBuilder.group(CliApi, "databases", (handlers) =>
         )
         return {
           ...(yield* aliasNotice(who.user, created.id)),
+          ...(created.tagWarning && { tagWarning: created.tagWarning }),
           id: created.id,
           name: created.name,
           relayId: created.relayId,

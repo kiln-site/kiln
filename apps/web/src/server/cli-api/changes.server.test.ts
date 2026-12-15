@@ -157,7 +157,7 @@ vi.mock("@/server/brick-catalogs.server", async (importOriginal) => {
         brickSchema.parse({
           ...parse(
             readFileSync(
-              new URL(`../../../../bricks/bricks/${id}.yml`, import.meta.url),
+              new URL(`../../../../bricks/current/${id}.yml`, import.meta.url),
               "utf8"
             )
           ),

@@ -131,7 +131,7 @@ describe("a kiln.brick/v1 recipe read as v2", () => {
         author: "Kiln",
         icon: "https://example.test/paper.svg",
         color: "#e67e7e",
-        tags: ["minecraft", "java"],
+        keywords: ["minecraft", "java"],
         links: { docs: "https://example.test/docs" },
         platforms: ["amd64", "arm64"],
       },

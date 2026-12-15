@@ -1,5 +1,6 @@
+import { builtinPermissionPresets } from "@workspace/contracts"
 import { memo, useState, type ReactNode } from "react"
-import { ArrowLeftRight, Users } from "lucide-react"
+import { ArrowLeftRight, Tag, Users } from "lucide-react"
 import { Button } from "@workspace/ui/components/button"
 import {
   Command,
@@ -58,6 +59,8 @@ export const ResourcePicker = memo(function ResourcePicker({
   resources,
   selected,
   onSelect,
+  tags,
+  onTag,
   onSearch,
   platform,
   onPlatform,
@@ -73,6 +76,8 @@ export const ResourcePicker = memo(function ResourcePicker({
   resources: Array<Resource>
   selected: AccessScope | null
   onSelect: (resource: Resource) => void
+  tags?: ReadonlyArray<{ id: string; name: string }> | undefined
+  onTag?: (tagId: string, role: string) => void
   onSearch: (search: string) => void
   platform?: boolean
   onPlatform?: () => void
@@ -86,9 +91,16 @@ export const ResourcePicker = memo(function ResourcePicker({
   align?: "start" | "end"
 }) {
   const [open, setOpen] = useState(false)
+  const [tag, setTag] = useState<{ id: string; name: string }>()
   const [searchValue, setSearchValue] = useState("")
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        setTag(undefined)
+      }}
+    >
       <PopoverTrigger asChild>
         {trigger ?? (
           <Button type="button" variant="outline" size="sm">
@@ -101,92 +113,146 @@ export const ResourcePicker = memo(function ResourcePicker({
         align={align}
         className="w-[min(32rem,calc(100vw-2rem))] p-1.5"
       >
-        <Command shouldFilter={false}>
-          <CommandInput
-            aria-label="Find instances"
-            placeholder="Search by name or ID…"
-            value={searchValue}
-            onValueChange={(value) => {
-              setSearchValue(value)
-              onSearch(value)
-            }}
-          />
-          <CommandList aria-label="Instances">
-            {platform ? (
-              <CommandItem
-                value="platform"
-                onSelect={() => {
-                  onPlatform?.()
-                  setOpen(false)
-                }}
-              >
-                <Users />
-                Platform users
-              </CommandItem>
-            ) : null}
-            {resources.map((resource) => (
-              <CommandItem
-                key={scopeKey(resource)}
-                value={scopeKey(resource)}
-                onSelect={() => {
-                  onSelect(resource)
-                  setOpen(false)
-                }}
-              >
-                {resource.resourceType === "relay" ? (
-                  <RelayKindIcon />
-                ) : resource.resourceType === "database" ? (
-                  <DatabaseKindIcon />
-                ) : (
-                  <ServerKindIcon />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{resource.name}</span>
-                  <span className="block truncate font-mono text-xs text-muted-foreground">
-                    {resource.resourceType === "relay"
-                      ? resource.resourceId
-                      : `${resource.resourceId} · ${resource.relayName}`}
+        {tag ? (
+          <Command key="roles">
+            <Button
+              type="button"
+              variant="ghost"
+              className="justify-start"
+              onClick={() => setTag(undefined)}
+            >
+              ← {tag.name}
+            </Button>
+            <CommandList aria-label="Role for current matches">
+              <p className="type-meta px-2 py-1 text-muted-foreground">
+                Choose a role for current matches without a direct grant
+              </p>
+              {builtinPermissionPresets.map((p) => (
+                <CommandItem
+                  key={p.key}
+                  value={p.key}
+                  onSelect={() => {
+                    onTag?.(tag.id, p.key)
+                    setOpen(false)
+                    setTag(undefined)
+                  }}
+                >
+                  {p.label}
+                </CommandItem>
+              ))}
+            </CommandList>
+          </Command>
+        ) : (
+          <Command key="instances" shouldFilter={false}>
+            <CommandInput
+              aria-label="Find instances"
+              placeholder={
+                tags?.length
+                  ? "Search by name, ID or tag…"
+                  : "Search by name or ID…"
+              }
+              value={searchValue}
+              onValueChange={(value) => {
+                setSearchValue(value)
+                onSearch(value)
+              }}
+            />
+            <CommandList aria-label="Instances">
+              {platform ? (
+                <CommandItem
+                  value="platform"
+                  onSelect={() => {
+                    onPlatform?.()
+                    setOpen(false)
+                  }}
+                >
+                  <Users />
+                  Platform users
+                </CommandItem>
+              ) : null}
+              {tags
+                ?.filter((t) =>
+                  t.name
+                    .toLowerCase()
+                    .includes(searchValue.trim().toLowerCase())
+                )
+                .map((t) => (
+                  <CommandItem
+                    key={t.id}
+                    value={t.id}
+                    onSelect={() => setTag(t)}
+                  >
+                    <Tag />
+                    {t.name}
+                    <span className="ml-auto text-xs text-muted-foreground">
+                      Current matches
+                    </span>
+                  </CommandItem>
+                ))}
+              {resources.map((resource) => (
+                <CommandItem
+                  key={scopeKey(resource)}
+                  value={scopeKey(resource)}
+                  onSelect={() => {
+                    onSelect(resource)
+                    setOpen(false)
+                  }}
+                >
+                  {resource.resourceType === "relay" ? (
+                    <RelayKindIcon />
+                  ) : resource.resourceType === "database" ? (
+                    <DatabaseKindIcon />
+                  ) : (
+                    <ServerKindIcon />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{resource.name}</span>
+                    <span className="block truncate font-mono text-xs text-muted-foreground">
+                      {resource.resourceType === "relay"
+                        ? resource.resourceId
+                        : `${resource.resourceId} · ${resource.relayName}`}
+                    </span>
                   </span>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {resource.resourceType === "instance"
-                    ? "Game Server"
-                    : resource.resourceType}
-                </span>
-              </CommandItem>
-            ))}
-            <CommandEmpty>
-              {loading
-                ? "Loading instances…"
-                : (error ?? "No instances found.")}
-            </CommandEmpty>
-          </CommandList>
-          {hasPrevious ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={loading}
-              onClick={onPrevious}
-            >
-              Previous instances
-            </Button>
-          ) : null}
-          {hasMore ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={loading}
-              onClick={onMore}
-            >
-              Load more instances
-            </Button>
-          ) : null}
-          {error && resources.length ? (
-            <p role="alert" className="px-3 py-2 text-xs text-destructive">
-              {error}
-            </p>
-          ) : null}
-        </Command>
+                  <span className="text-xs text-muted-foreground">
+                    {resource.resourceType === "instance"
+                      ? "Game Server"
+                      : resource.resourceType}
+                  </span>
+                </CommandItem>
+              ))}
+              <CommandEmpty>
+                {loading
+                  ? "Loading instances…"
+                  : (error ?? "No instances found.")}
+              </CommandEmpty>
+            </CommandList>
+            {hasPrevious ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={loading}
+                onClick={onPrevious}
+              >
+                Previous instances
+              </Button>
+            ) : null}
+            {hasMore ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={loading}
+                onClick={onMore}
+              >
+                Load more instances
+              </Button>
+            ) : null}
+            {error && resources.length ? (
+              <p role="alert" className="px-3 py-2 text-xs text-destructive">
+                {error}
+              </p>
+            ) : null}
+          </Command>
+        )}
       </PopoverContent>
     </Popover>
   )

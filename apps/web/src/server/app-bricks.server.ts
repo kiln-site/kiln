@@ -123,6 +123,7 @@ export async function installedAppBrick(
   user: AuthenticatedUser
 ): Promise<{
   alias: string | undefined
+  tags: string[]
   deploys: AppBrickDeploy
   follows: AppBrickRecord | undefined
 }> {
@@ -135,6 +136,7 @@ export async function installedAppBrick(
   }
   return {
     alias: recipe.alias,
+    tags: recipe.tags ?? [],
     deploys: installed.deploy,
     // By its ID in Kiln's own catalog: another catalog's Brick by that ID
     // is someone's Brick, followed like any other.

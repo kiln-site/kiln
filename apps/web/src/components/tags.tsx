@@ -1,0 +1,529 @@
+import { refreshHearthRealtimeTopics } from "@/lib/hearth-realtime"
+import type { InstanceKind } from "@workspace/contracts"
+import * as React from "react"
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  queryOptions,
+} from "@tanstack/react-query"
+import { Tag } from "lucide-react"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@workspace/ui/components/tooltip"
+import {
+  InstancePickerContent,
+  type InstancePickerItem,
+} from "@/components/instance-picker"
+import {
+  PickerCard,
+  pickerCreateItem,
+} from "@/components/instance-picker-field"
+import { Button } from "@workspace/ui/components/button"
+import { Input } from "@workspace/ui/components/input"
+import { showToast } from "@workspace/ui/components/sonner"
+import {
+  DrawerPopover,
+  DrawerPopoverContent,
+  DrawerPopoverTrigger,
+} from "@/components/drawer-popover"
+import { tagName, type TagChange } from "@/lib/tags"
+import { queryKeys } from "@/lib/query-options"
+import { getTags, updateTags } from "@/server/tags"
+
+export const tagsQuery = queryOptions({
+  queryKey: queryKeys.instanceTags,
+  queryFn: ({ signal }) => getTags({ signal }),
+  staleTime: 5000,
+})
+type Entry = Awaited<ReturnType<typeof getTags>>["tags"][number]
+const empty: Entry[] = []
+const tagDrawerClassName =
+  "min-h-[min(45dvh,24rem,var(--drawer-available-height,75dvh))]"
+// The same query result feeds the whole table. Build the reverse index once.
+const memberships = new WeakMap<Entry, Set<string>>()
+function contains(tag: Entry, subject: Subject) {
+  if (subject.kind === "backup") return subject.tagIds.includes(tag.id)
+  let set = memberships.get(tag)
+  if (!set) {
+    set = new Set(tag.members.map((m) => m.instanceId))
+    memberships.set(tag, set)
+  }
+  return set.has(subject.id)
+}
+export function useTags() {
+  const { data } = useQuery(tagsQuery)
+  return { admin: data?.admin ?? false, tags: data?.tags ?? empty }
+}
+
+export function useTagSearch() {
+  const { tags } = useTags()
+  return React.useMemo(() => {
+    const names = new Map<string, string>()
+    for (const tag of tags) {
+      for (const { instanceId: id } of tag.members) {
+        const previous = names.get(id)
+        names.set(id, previous ? previous + " " + tag.name : tag.name)
+      }
+    }
+    return (id: string) => names.get(id) ?? ""
+  }, [tags])
+}
+
+function useTagChange() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (data: TagChange) => updateTags({ data }),
+    onSuccess: () => refreshHearthRealtimeTopics(client, ["instance-tags"]),
+    onError: (e) => showToast({ type: "error", message: e.message }),
+  })
+}
+
+type Subject =
+  | { id: string; kind: InstanceKind }
+  | { id: string; kind: "backup"; tagIds: string[] }
+function TagSettings({ tag, back }: { tag: Entry; back: () => void }) {
+  const [name, setName] = React.useState(tag.name)
+  const [deleting, setDeleting] = React.useState(false)
+  const change = useTagChange()
+  const valid = tagName.safeParse(name).success
+  return (
+    <div className="grid gap-3 overflow-y-auto p-4">
+      <label className="grid gap-1 text-sm">
+        Tag name
+        <Input
+          maxLength={48}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </label>
+      {deleting ? (
+        <p className="text-sm text-destructive">Remove this tag everywhere?</p>
+      ) : null}
+      <div className="flex justify-between gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={change.isPending}
+          onClick={() =>
+            deleting
+              ? change.mutate(
+                  { action: "delete", id: tag.id },
+                  { onSuccess: back }
+                )
+              : setDeleting(true)
+          }
+        >
+          {deleting ? "Delete everywhere" : "Delete"}
+        </Button>
+        <Button
+          type="button"
+          className="ml-auto"
+          variant="outline"
+          size="sm"
+          onClick={back}
+        >
+          Cancel
+        </Button>
+        {!deleting ? (
+          <Button
+            type="button"
+            size="sm"
+            disabled={change.isPending || !valid}
+            onClick={() =>
+              change.mutate(
+                { action: "edit", id: tag.id, name },
+                { onSuccess: back }
+              )
+            }
+          >
+            Save
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+type TagItem = InstancePickerItem<{ kind: "tag"; id: string }>
+const newTagPrompt: TagItem = pickerCreateItem({
+  identity: { kind: "tag", id: "new" },
+  name: "a tag",
+  meta: "New tag",
+})
+
+export function tagPickerItem(
+  { id, name }: Pick<Entry, "id" | "name">,
+  meta: string,
+  checked = false
+): TagItem {
+  return {
+    identity: { kind: "tag", id },
+    key: id,
+    name,
+    meta: "",
+    card: (
+      <PickerCard
+        name={name}
+        icon={
+          <Tag
+            className={
+              checked
+                ? "size-4 text-primary-ink"
+                : "size-4 text-muted-foreground"
+            }
+          />
+        }
+        meta={meta}
+        metaClassName={undefined}
+      />
+    ),
+  }
+}
+
+export function useTagCreation(tags: Entry[], select?: (id: string) => void) {
+  const create = useTagChange()
+  return {
+    prompt: newTagPrompt,
+    pending: create.isPending,
+    search: (name: string): TagItem | null =>
+      !tagName.safeParse(name).success ||
+      tags.some((t) => t.name.toLowerCase() === name.toLowerCase())
+        ? null
+        : pickerCreateItem({
+            identity: { kind: "tag", id: "new" },
+            name,
+            meta: "New tag",
+          }),
+    create: (name: string) =>
+      create.mutate(
+        { action: "create", name },
+        { onSuccess: ({ id }) => select?.(id) }
+      ),
+  }
+}
+
+export function TagChoices({
+  tags,
+  checked,
+  toggle,
+  editor,
+  describe,
+  footer,
+}: {
+  tags: Entry[]
+  checked?: (t: Entry) => boolean | "mixed"
+  toggle?: (id: string) => void
+  editor?: (tag: Entry, back: () => void) => React.ReactNode
+  describe?: (tag: Entry) => string
+  footer?: React.ReactNode
+}) {
+  const [edit, setEdit] = React.useState<Entry>()
+  const create = useTagCreation(tags, toggle)
+  if (edit && editor) return editor(edit, () => setEdit(undefined))
+  const selected = new Set<string>()
+  const items: TagItem[] = tags.map((t) => {
+    const state = checked?.(t)
+    if (state) selected.add(t.id)
+    const count = t.members.length
+    const meta =
+      describe?.(t) ?? count + (count === 1 ? " instance" : " instances")
+    return {
+      ...tagPickerItem(t, meta, !!state),
+      ...(state === "mixed" ? { stands: [t.id, "partial"] } : {}),
+    }
+  })
+  return (
+    <div className="flex min-h-0 grow flex-col overflow-hidden">
+      <InstancePickerContent<TagItem>
+        items={items}
+        filters="none"
+        filterBar={false}
+        selectedKeys={selected}
+        multiple={!editor}
+        ariaLabel="Tags"
+        searchPlaceholder="Find or create a tag"
+        searchPrompt={create.prompt}
+        {...(create.pending ? { pendingKey: "new" } : {})}
+        searchItem={create.search}
+        onSelect={(item) => {
+          if (item.key === "new") {
+            create.create(item.name)
+          } else if (editor) setEdit(tags.find((t) => t.id === item.key))
+          else toggle?.(item.key)
+        }}
+        footer={<div className="mt-auto shrink-0">{footer}</div>}
+      />
+    </div>
+  )
+}
+
+export function TagManager() {
+  return (
+    <TagMenu label="Manage tags" button="Tags">
+      <TagChoicesEditor />
+    </TagMenu>
+  )
+}
+function TagChoicesEditor() {
+  const { tags } = useTags()
+  return (
+    <TagChoices
+      tags={tags}
+      editor={(tag, back) => <TagSettings tag={tag} back={back} />}
+    />
+  )
+}
+export function TagMenu({
+  label,
+  button,
+  children,
+}: {
+  label: string
+  button: string
+  children: React.ReactNode
+}) {
+  const { admin } = useTags()
+  const [open, setOpen] = React.useState(false)
+  if (!admin) return null
+  return (
+    <DrawerPopover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DrawerPopoverTrigger asChild>
+            <Button
+              type="button"
+              aria-label={label}
+              variant="outline"
+              className="shrink-0"
+            >
+              <Tag />
+              <span className="hidden lg:inline">{button}</span>
+            </Button>
+          </DrawerPopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+      <DrawerPopoverContent
+        drawerClassName={tagDrawerClassName}
+        title={label}
+        align="end"
+        className="w-80 overflow-hidden p-0"
+      >
+        {children}
+      </DrawerPopoverContent>
+    </DrawerPopover>
+  )
+}
+
+export function TagButton({
+  subjects,
+  compact = false,
+  profile = false,
+  done,
+}: {
+  subjects: Subject[]
+  compact?: boolean
+  profile?: boolean
+  done?: () => void
+}) {
+  const { tags, admin } = useTags()
+  const [open, setOpen] = React.useState(false)
+  const selected = tags.filter((t) => subjects.some((s) => contains(t, s)))
+  const label = selected.map((t) => t.name).join(", ")
+  if (!admin && (!compact || !selected.length)) return null
+  return (
+    <DrawerPopover open={open} onOpenChange={setOpen}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DrawerPopoverTrigger asChild>
+            <Button
+              type="button"
+              variant={compact && !profile ? "ghost" : "outline"}
+              size={compact ? "icon-sm" : "sm"}
+              className={
+                compact
+                  ? profile
+                    ? "relative shrink-0"
+                    : "relative shrink-0 max-md:size-10"
+                  : "relative shrink-0"
+              }
+              aria-label={label ? "Tags · " + label : "Tags"}
+            >
+              <Tag
+                className={label ? "text-primary-ink" : "text-muted-foreground"}
+              />
+              {compact ? (
+                label ? (
+                  <span className="absolute top-1 right-1 size-1.5 rounded-full bg-primary-ink" />
+                ) : null
+              ) : (
+                "Tags"
+              )}
+            </Button>
+          </DrawerPopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{label || "Tags"}</TooltipContent>
+      </Tooltip>
+      <DrawerPopoverContent
+        drawerClassName={tagDrawerClassName}
+        title="Tags"
+        align="end"
+        className="w-80 overflow-hidden p-0"
+      >
+        {!admin ? (
+          <ul className="overflow-auto p-3">
+            {selected.map((t) => (
+              <li key={t.id}>{t.name}</li>
+            ))}
+          </ul>
+        ) : (
+          <TagEditor
+            key={subjects.map((s) => s.id).join()}
+            subjects={subjects}
+            tags={tags}
+            close={() => {
+              setOpen(false)
+              done?.()
+            }}
+          />
+        )}
+      </DrawerPopoverContent>
+    </DrawerPopover>
+  )
+}
+function TagEditor({
+  subjects: selection,
+  tags,
+  close,
+}: {
+  subjects: Subject[]
+  tags: Entry[]
+  close: () => void
+}) {
+  const subjects = selection.map((s) => s.id)
+  const [add, setAdd] = React.useState<string[]>([])
+  const [remove, setRemove] = React.useState<string[]>([])
+  const change = useTagChange()
+  if (subjects.length > 256)
+    return <p className="p-3 text-sm">Select up to 256 instances at a time.</p>
+  const before = (t: Entry) =>
+    selection.every((subject) => contains(t, subject))
+      ? true
+      : selection.some((subject) => contains(t, subject))
+        ? ("mixed" as const)
+        : false
+  const checked = (t: Entry) =>
+    add.includes(t.id) ? true : remove.includes(t.id) ? false : before(t)
+  function toggle(id: string) {
+    const tag = tags.find((t) => t.id === id)
+    if (add.includes(id)) {
+      setAdd(add.filter((x) => x !== id))
+      if (tag && before(tag) === "mixed") setRemove([...remove, id])
+    } else if (remove.includes(id)) setRemove(remove.filter((x) => x !== id))
+    else if (tag && before(tag) === true) setRemove([...remove, id])
+    else setAdd([...add, id])
+  }
+  const changes = tags.filter(
+    (t) => add.includes(t.id) || remove.includes(t.id)
+  )
+  return (
+    <TagChoices
+      tags={tags}
+      checked={checked}
+      toggle={toggle}
+      footer={
+        add.length + remove.length > 0 ? (
+          <div className="grid max-h-48 shrink-0 gap-2 overflow-auto border-t p-3">
+            <Button
+              size="sm"
+              type="button"
+              disabled={change.isPending}
+              onClick={() =>
+                change.mutate(
+                  { action: "assign", subjects, add, remove },
+                  {
+                    onSuccess: () => {
+                      showToast({ type: "success", message: "Tags updated" })
+                      close()
+                    },
+                  }
+                )
+              }
+            >
+              {changes.length === 1
+                ? (add.length ? "Apply " : "Remove ") + changes[0]!.name
+                : "Save tags"}
+            </Button>
+          </div>
+        ) : null
+      }
+    />
+  )
+}
+
+export function TagField({
+  value,
+  onChange,
+}: {
+  value: string[]
+  onChange: (ids: string[]) => void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const { admin, tags } = useTags()
+  if (!admin) return null
+  const selected = tags.filter((t) => value.includes(t.id))
+  return (
+    <div className="grid min-w-0 gap-1">
+      <DrawerPopover open={open} onOpenChange={setOpen}>
+        <DrawerPopoverTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="max-w-full justify-start"
+          >
+            <Tag />
+            <span className="truncate">
+              {selected.length
+                ? selected.map((t) => t.name).join(", ")
+                : "Add tags"}
+            </span>
+          </Button>
+        </DrawerPopoverTrigger>
+        <DrawerPopoverContent
+          drawerClassName={tagDrawerClassName}
+          title="Tags"
+          align="start"
+          className="w-80 max-w-[95vw] p-0"
+        >
+          <TagChoices
+            tags={tags}
+            checked={(t) => value.includes(t.id)}
+            toggle={(id) =>
+              onChange(
+                value.includes(id)
+                  ? value.filter((x) => x !== id)
+                  : [...value, id]
+              )
+            }
+          />
+        </DrawerPopoverContent>
+      </DrawerPopover>
+    </div>
+  )
+}
+
+export function showTagWarning({ tagWarning }: { tagWarning?: string }) {
+  if (tagWarning) showToast({ type: "warning", message: tagWarning })
+}
+
+export function useNewInstanceTags() {
+  const [ids, setIds] = React.useState<string[]>([])
+  return {
+    field: <TagField value={ids} onChange={setIds} />,
+    ids,
+  }
+}

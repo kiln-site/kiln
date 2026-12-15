@@ -9,7 +9,7 @@ import { loadBrickCatalogSource } from "./brick-catalog-source.server"
 
 it("keeps each credential in its intended service when installing the official observability group", async () => {
   const { snapshot } = await loadBrickCatalogSource(
-    new URL("../../../bricks/bricks.yml", import.meta.url).href,
+    new URL("../../../bricks/current.yml", import.meta.url).href,
     { allowFile: true }
   )
   const collector = snapshot.bricks.find(
@@ -102,7 +102,7 @@ it("keeps each credential in its intended service when installing the official o
 
 it("delivers the intended database credentials for the official WordPress and Umami recipes", async () => {
   const { snapshot } = await loadBrickCatalogSource(
-    new URL("../../../bricks/bricks.yml", import.meta.url).href,
+    new URL("../../../bricks/current.yml", import.meta.url).href,
     { allowFile: true }
   )
   const database = {

@@ -56,7 +56,8 @@ export function TunnelInfoPage() {
             {tunnel.brickSource ?? "Tailscale"}
           </InstanceProfileBrick>
         }
-        favorite={null}
+        kind="tunnel"
+        relayId={tunnel.id}
         icon={
           <span className="relative grid size-16 shrink-0 place-items-center rounded-xl border border-border/70 bg-background/60 text-muted-foreground [&_svg]:size-7">
             <TunnelKindIcon />

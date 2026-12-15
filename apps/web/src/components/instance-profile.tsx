@@ -1,3 +1,6 @@
+import type { InstanceKind } from "@workspace/contracts"
+import { TagButton } from "@/components/tags"
+import { InstanceFavoriteToggle } from "@/components/instance-favorite"
 import { ProfileAlias } from "@/components/instance-alias"
 import * as React from "react"
 
@@ -12,7 +15,8 @@ export function InstanceProfile({
   brick,
   brickAction,
   children,
-  favorite,
+  kind,
+  relayId,
   icon,
   id,
   idLabel,
@@ -26,7 +30,8 @@ export function InstanceProfile({
   brickAction?: React.ReactNode
   /** Its Brick's facts, as `InfoFact`s. */
   children?: React.ReactNode
-  favorite: React.ReactNode
+  kind: InstanceKind
+  relayId: string
   icon: React.ReactNode
   id: string
   // Lowercase noun, for example "server ID".
@@ -59,7 +64,12 @@ export function InstanceProfile({
                 />
               </div>
             </div>
-            {favorite}
+            <InstanceProfileActions
+              id={id}
+              name={name}
+              kind={kind}
+              relayId={relayId}
+            />
           </div>
           {/* The divider sits in the gap, so each half lines up with the
               facts under it. */}
@@ -94,5 +104,30 @@ export function InstanceProfileBrick({
       {icon}
       <span className="truncate">{children}</span>
     </p>
+  )
+}
+
+export function InstanceProfileActions({
+  id,
+  name,
+  kind,
+  relayId,
+}: {
+  id: string
+  name: string
+  kind: InstanceKind
+  relayId: string
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <TagButton compact profile subjects={[{ id, kind }]} />
+      <InstanceFavoriteToggle
+        id={id}
+        name={name}
+        kind={kind}
+        relayId={relayId}
+        variant="outline"
+      />
+    </div>
   )
 }

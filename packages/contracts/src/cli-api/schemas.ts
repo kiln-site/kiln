@@ -1218,6 +1218,7 @@ export const CliCreateServerRequest = Schema.Struct({
 export const CliCreatedServer = Schema.Struct({
   alias: Schema.optionalKey(Schema.String),
   aliasWarning: Schema.optionalKey(Schema.String),
+  tagWarning: Schema.optionalKey(Schema.String),
   id: InstanceId,
   name: Name,
   relayId: InstanceId,
@@ -1288,7 +1289,7 @@ export const CliSavedVariables = Schema.Struct({
       id: CliSourceId,
       name: Schema.String,
       scope: Schema.Struct({
-        kind: Schema.Literals(["personal", "group", "relay", "app"]),
+        kind: Schema.Literals(["personal", "group", "relay", "app", "tag"]),
         id: Schema.String,
         label: Schema.String,
       }),
@@ -1602,6 +1603,7 @@ export const CliCreateKilnFileAppRequest = Schema.Struct({
 export const CliCreatedApp = Schema.Struct({
   alias: Schema.optionalKey(Schema.String),
   aliasWarning: Schema.optionalKey(Schema.String),
+  tagWarning: Schema.optionalKey(Schema.String),
   id: InstanceId,
   name: Name,
   relayId: InstanceId,
@@ -1658,6 +1660,7 @@ export const CliCreateDatabaseRequest = Schema.Struct({
 export const CliCreatedDatabase = Schema.Struct({
   alias: Schema.optionalKey(Schema.String),
   aliasWarning: Schema.optionalKey(Schema.String),
+  tagWarning: Schema.optionalKey(Schema.String),
   id: InstanceId,
   name: Name,
   relayId: InstanceId,

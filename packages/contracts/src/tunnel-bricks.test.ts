@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test"
 import { brickRecipeSchema } from "./brick-recipe.js"
 import { tunnelBrickProblem } from "./tunnel-bricks.js"
 
-// As Kiln's catalog has it (`apps/bricks/bricks/tailscale.yml`).
+// As Kiln's catalog has it (`apps/bricks/current/tailscale.yml`).
 const tailscale = {
   format: "kiln.brick/v2",
   kind: "tunnel",

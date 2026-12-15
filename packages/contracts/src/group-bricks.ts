@@ -77,7 +77,9 @@ export function resolveGroupApps<T extends BrickRecipe>(
           input.type !== "text" || input.destination || !supplied.has(input.key)
       )
     )
+    const tags = [...new Set([...(child.tags ?? []), ...(member.tags ?? [])])]
     members[key] = {
+      ...(tags.length && { tags }),
       ...(member.alias && { alias: member.alias }),
       kind: "app",
       deploy,

@@ -34,6 +34,7 @@ export type PickerIdentity =
   | InstancePickerIdentity
   | EndpointPickerIdentity
   | { kind: "variable"; id: string }
+  | { kind: "tag"; id: string }
 
 export interface InstancePickerItem<
   Identity extends PickerIdentity = InstanceNameInstance,
@@ -130,6 +131,12 @@ export const instancePickerFilters: ReadonlyArray<InstancePickerFilter> = [
     id: "variable",
     label: "Variables",
     matches: (item) => item.identity.kind === "variable",
+  },
+  {
+    group: "type",
+    id: "tag",
+    label: "Tags",
+    matches: (item) => item.identity.kind === "tag",
   },
   favoriteInstancePickerFilter,
 ]

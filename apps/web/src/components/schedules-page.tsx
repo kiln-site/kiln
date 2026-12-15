@@ -1,3 +1,6 @@
+import { tagsQuery, useTags } from "@/components/tags"
+import { resourceMembers } from "@/lib/tags"
+import { supportsTagTargets } from "@/lib/schedule-tags"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -134,7 +137,11 @@ import {
   DrawerPopoverTrigger,
 } from "@/components/drawer-popover"
 import { InstancePickerContent } from "@/components/instance-picker"
-import { TargetPicker, targetPickerItem } from "@/components/target-picker"
+import {
+  TargetPicker,
+  targetPickerItem,
+  type LiveTags,
+} from "@/components/target-picker"
 import { ScheduleBackupStep } from "@/components/schedule-backup-step"
 import {
   schedulePickerTarget,
@@ -265,7 +272,8 @@ export const SchedulesPage = React.memo(function SchedulesPage() {
       ),
     [instances, kiln, scheduleOptions, schedules]
   )
-  const canCreate = options.some((option) => option.canCreate)
+  const canCreate =
+    isPlatformAdmin || options.some((option) => option.canCreate)
   const optionMap = React.useMemo(
     () => new Map(options.map((option) => [scheduleTargetKey(option), option])),
     [options]
@@ -440,10 +448,6 @@ interface ScheduleTableItem {
 }
 
 const scheduleColumnHelper = createDataTableColumnHelper<ScheduleTableItem>()
-const scheduleSearchFields = [
-  (item: ScheduleTableItem) => scheduleSearchText(item.schedule),
-] as const
-
 const ScheduleTable = React.memo(function ScheduleTable({
   canCreate,
   optionMap,
@@ -473,6 +477,15 @@ const ScheduleTable = React.memo(function ScheduleTable({
     () => new WeakMap<Schedule, ScheduleTableItem>(),
     [optionMap, scope]
   )
+  const { tags } = useTags()
+  const scheduleSearchFields = React.useMemo(() => {
+    const names = new Map(tags.map((tag) => [tag.id, tag.name]))
+    return [
+      (item: ScheduleTableItem) => scheduleSearchText(item.schedule),
+      (item: ScheduleTableItem) =>
+        item.schedule.tagIds.map((id) => names.get(id)).join(" "),
+    ]
+  }, [tags])
   const source = React.useMemo((): DataTableSource<ScheduleTableItem> => {
     const rows = schedules.map((schedule) => {
       let item = itemCache.get(schedule)
@@ -599,7 +612,7 @@ const ScheduleTable = React.memo(function ScheduleTable({
         search: { fields: scheduleSearchFields },
         virtualization: true,
       }),
-    [onDelete, onEdit, onViewHistory, onViewRun]
+    [onDelete, onEdit, onViewHistory, onViewRun, scheduleSearchFields]
   )
   const emptyState = React.useCallback(
     ({ searchActive }: { searchActive: boolean }) => (
@@ -662,7 +675,9 @@ function scheduleTableItem(
     ),
     canDuplicate: canOperateSchedule(schedule, optionMap, "canCreate"),
     canEdit: canOperateSchedule(schedule, optionMap, "canUpdate"),
-    canRun: canOperateSchedule(schedule, optionMap, "canExecute"),
+    canRun:
+      schedule.targets.length > 0 &&
+      canOperateSchedule(schedule, optionMap, "canExecute"),
     lastRun: scheduleLastRun(schedule, scope),
     schedule,
     targetCounts: historyTargetCounts(targets),
@@ -682,10 +697,18 @@ const ScheduleName = React.memo(function ScheduleName({
   schedule: Schedule
   onEdit: (schedule: Schedule) => void
 }) {
+  const { tags } = useTags()
+  const labels = tags
+    .filter((t) => schedule.tagIds.includes(t.id))
+    .map((t) => t.name)
   const card = (
     <IdentityName
       icon={<ListTodo className="size-4" aria-hidden="true" />}
-      meta={scheduleActionSummary(schedule)}
+      meta={[
+        scheduleActionSummary(schedule),
+        ...labels,
+        ...(!schedule.targets.length ? ["Waiting for matches"] : []),
+      ].join(" · ")}
       name={schedule.name}
       nameClassName={
         canEdit
@@ -792,6 +815,7 @@ const ScheduleActions = React.memo(function ScheduleActions({
         },
       }),
     onSuccess: (created) => {
+      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
       upsertScheduleCache(queryClient, created)
       showToast({ message: "Schedule duplicated", type: "success" })
     },
@@ -2344,10 +2368,23 @@ function ScheduleEditorDialog({
   const [continueOnFailure, setContinueOnFailure] = React.useState(
     existing?.continueOnFailure ?? false
   )
+  const { tags } = useTags()
+  const [tagIds, setTagIds] = React.useState<string[]>(existing?.tagIds ?? [])
+  const taggedIds = React.useMemo(
+    () =>
+      new Set(
+        tags
+          .filter((t) => tagIds.includes(t.id))
+          .flatMap((t) => resourceMembers(t).map((m) => m.instanceId))
+      ),
+    [tags, tagIds]
+  )
+  const editedTargets = React.useRef(!!existing)
   const [selectedTargets, setSelectedTargets] = React.useState(() => {
-    if (existing) return new Set(existing.targets.map(scheduleTargetKey))
+    if (existing) return new Set(existing.directKeys)
     const selectable = editorOptions.filter((option) => option[permissionKey])
-    const onlyTarget = selectable.length === 1 ? selectable[0] : undefined
+    const onlyTarget =
+      selectable.length === 1 && !tags.length ? selectable[0] : undefined
     return new Set(onlyTarget ? [scheduleTargetKey(onlyTarget)] : [])
   })
   const [actions, setActions] = React.useState<Array<ScheduleActionDraft>>(
@@ -2359,10 +2396,12 @@ function ScheduleEditorDialog({
   )
   const selectedOptions = React.useMemo(
     () =>
-      editorOptions.filter((option) =>
-        selectedTargets.has(scheduleTargetKey(option))
+      editorOptions.filter(
+        (option) =>
+          selectedTargets.has(scheduleTargetKey(option)) ||
+          taggedIds.has(option.id)
       ),
-    [editorOptions, selectedTargets]
+    [editorOptions, selectedTargets, taggedIds]
   )
   const completeActions = React.useMemo(() => {
     const selectedTargetKeys = new Set(
@@ -2397,7 +2436,8 @@ function ScheduleEditorDialog({
   const canSave =
     name.trim().length > 0 &&
     cronSummary !== null &&
-    selectedOptions.length > 0 &&
+    (selectedOptions.length > 0 || tagIds.length > 0) &&
+    (!tagIds.length || supportsTagTargets(completeActions)) &&
     selectedOptions.every((option) => option.available) &&
     selectedOptions.every((option) => option[permissionKey]) &&
     actions.length > 0 &&
@@ -2411,6 +2451,8 @@ function ScheduleEditorDialog({
   const mutation = useMutation({
     mutationFn: async () => {
       const data = {
+        tagIds,
+        directKeys: [...selectedTargets],
         actions: completeActions,
         continueOnFailure,
         cron,
@@ -2431,6 +2473,7 @@ function ScheduleEditorDialog({
         : createSchedule({ data })
     },
     onSuccess: (schedule) => {
+      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
       upsertScheduleCache(queryClient, schedule)
       // A volume is among the schedule options only once a schedule names
       // it, and the options say what may be run or edited.
@@ -2483,6 +2526,7 @@ function ScheduleEditorDialog({
   }, [])
   const toggleTargets = React.useCallback(
     (keys: ReadonlyArray<string>, checked: boolean) => {
+      editedTargets.current = true
       setSelectedTargets((current) => {
         const next = new Set(current)
         for (const key of keys) {
@@ -2515,6 +2559,30 @@ function ScheduleEditorDialog({
           className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-5"
         >
           <ScheduleEditorFields
+            liveTags={{
+              ids: tagIds,
+              onChange: (next) => {
+                if (next.length && !editedTargets.current)
+                  setSelectedTargets(new Set())
+                setTagIds(next)
+              },
+            }}
+            tags={
+              tagIds.length ? (
+                <p className="type-support max-h-14 overflow-auto text-muted-foreground">
+                  {!completeActions.length ||
+                  supportsTagTargets(completeActions)
+                    ? taggedIds.size
+                      ? "Matched by tag · " +
+                        selectedOptions
+                          .filter((o) => taggedIds.has(o.id))
+                          .map((o) => o.name)
+                          .join(", ")
+                      : "Waiting for tagged instances"
+                    : "Choose a live local backup, start, stop or restart step for all targets."}
+                </p>
+              ) : null
+            }
             actionSelectionValid={actionSelectionValid}
             actions={actions}
             appVolumes={appVolumes}
@@ -2586,6 +2654,8 @@ function ScheduleEditorDialog({
 }
 
 const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
+  tags,
+  liveTags,
   actionSelectionValid,
   actions,
   appVolumes,
@@ -2609,6 +2679,8 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
   onNameChange,
   onTargetToggle,
 }: {
+  tags: React.ReactNode
+  liveTags: LiveTags
   actionSelectionValid: boolean
   actions: ReadonlyArray<ScheduleActionDraft>
   appVolumes: AppVolumes
@@ -2650,11 +2722,13 @@ const ScheduleEditorFields = React.memo(function ScheduleEditorFields({
         title="Targets"
       >
         <ScheduleTargetSelector
+          liveTags={liveTags}
           options={options}
           permissionKey={permissionKey}
           selectedTargets={selectedTargets}
           onToggle={onTargetToggle}
         />
+        {tags}
         {selectedOptions.some((option) => !option.available) ? (
           <p className="type-meta mt-2 text-destructive" role="alert">
             Remove unavailable targets before saving this schedule.
@@ -2963,11 +3037,13 @@ const ScheduleDetailsFields = React.memo(function ScheduleDetailsFields({
 // up as whatever volumes it uses when it runs, so a group's App is one of
 // its members here rather than standing for its volumes.
 const ScheduleTargetSelector = React.memo(function ScheduleTargetSelector({
+  liveTags,
   options,
   permissionKey,
   selectedTargets,
   onToggle,
 }: {
+  liveTags: LiveTags
   options: ReadonlyArray<ScheduleOption>
   permissionKey: "canCreate" | "canUpdate"
   selectedTargets: ReadonlySet<string>
@@ -2997,10 +3073,11 @@ const ScheduleTargetSelector = React.memo(function ScheduleTargetSelector({
   )
   return (
     <TargetPicker
+      liveTags={liveTags}
       ariaLabel="Targets"
       emptyMessage="No accessible schedule targets found."
       groups={groups}
-      placeholder="Choose game servers, Apps, databases, volumes, or Kiln"
+      placeholder="Choose instances, tags, volumes, or Kiln"
       selectedKeys={selectedTargets}
       targets={targets}
       onToggle={onToggle}
@@ -3875,6 +3952,7 @@ function DeleteScheduleDialog({
         ? deleteSchedule({ data: { id: schedule.id } })
         : Promise.resolve(null),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: tagsQuery.queryKey })
       if (schedule) removeScheduleFromCache(queryClient, schedule.id)
       showToast({ message: "Schedule deleted", type: "success" })
       onClose()
@@ -4374,6 +4452,8 @@ function cronDescription(cron: string, timeZone: string) {
 
 function scheduleInput(schedule: Schedule) {
   return {
+    tagIds: schedule.tagIds,
+    directKeys: schedule.directKeys,
     actions: schedule.actions,
     continueOnFailure: schedule.continueOnFailure,
     cron: schedule.cron,

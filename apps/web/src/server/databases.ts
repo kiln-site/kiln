@@ -1,3 +1,4 @@
+import { tagIds } from "@/lib/tags"
 import { instanceAliasSchema } from "@workspace/contracts"
 import { randomBytes } from "node:crypto"
 
@@ -67,6 +68,7 @@ export const createDatabaseInputSchema = z.strictObject({
   brick: brickSourceSchema,
   variables: brickVariableValuesSchema.optional(),
   // The same for every try of one create, so a retry gets the same ID.
+  tagIds: tagIds.optional(),
   idempotencyKey: z.uuid(),
   name: relayDatabaseNameSchema,
   relayId: relayIdSchema,

@@ -1,13 +1,13 @@
 # Contributing a Brick
 
-1. Copy the closest Brick in `bricks/`.
+1. Copy the closest Brick in `current/`.
 2. Give it a globally recognizable lowercase `metadata.id`.
 3. Pin or deliberately channel the container image tag. An App or group
    Brick names the version it runs, such as `:3.4.1`, never `latest`: a
    newer version is a new `revision`, which installs are then offered.
 4. Expose every per-deployment customization through `inputs`; never bake
    credentials or server-specific values into a Brick.
-5. Add its path to `bricks.yml` and run
+5. Add its path to `current.yml` and run
    `pnpm --filter @kiln-site/bricks test` from the monorepo root.
 
 Optional Brick icons belong in `icons/` and are linked from the Brick through
@@ -25,5 +25,5 @@ defined in `packages/contracts/src/brick-recipe.ts`; after changing it, run
 `pnpm vp test run src/brick-recipe.test.ts -u` in `packages/contracts` to
 regenerate `schema/brick-v2.schema.json`.
 
-Don't edit `catalog.yml` or `recipes/`: they are the retired `kiln.brick/v1`
-copies that Relays not yet updated still read.
+Keep `bricks.yml` and `bricks/` frozen for releases that read `metadata.tags`
+for search. Earlier releases still read `catalog.yml` and `recipes/`.

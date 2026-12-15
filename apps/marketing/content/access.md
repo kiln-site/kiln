@@ -11,6 +11,10 @@ Invite someone to a specific resource and grant only the actions they need.
 
 Apps and tunnels have no direct invitations. Check ownership and Relay permissions. An App owner can read the App and its logs and delete it. Managing, deploying or powering it requires Relay permissions.
 
+## Select by tag
+
+As a platform administrator, choose **Add**, pick a [tag](/tags), then choose a role. Review the matching Relays, game servers and databases before saving. A Relay grant can cover resources it hosts. Existing direct grants stay as they are. Changes to tag membership later leave saved permissions unchanged.
+
 ## Reuse permissions
 
 Use **Observer**, **Operator** or **Administrator**, or save a custom preset. For example, give a moderator console access without host files or terminal access. Editing a custom preset changes access for everyone assigned to it on that resource.

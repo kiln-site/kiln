@@ -165,11 +165,13 @@ function EditorValues({
     () =>
       query.data?.sources
         .filter((s) =>
-          s.scope?.kind === "app"
-            ? mode === "paste" && s.scope?.id === owner
-            : mode === "paste" ||
-              !s.scope ||
-              availableVariable(s, owner, query.data?.personalAppIds)
+          s.scope?.kind === "tag"
+            ? availableVariable(s, owner)
+            : s.scope?.kind === "app"
+              ? mode === "paste" && s.scope?.id === owner
+              : mode === "paste" ||
+                !s.scope ||
+                availableVariable(s, owner, query.data?.personalAppIds)
         )
         .map(sourceItem) ?? [],
     [query.data, mode, owner]

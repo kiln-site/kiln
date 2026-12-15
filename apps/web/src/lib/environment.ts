@@ -83,7 +83,7 @@ export function configuredBrickCatalogUrl(): string | null {
 export function kilnBrickCatalogUrl(): string {
   return (
     configuredBrickCatalogUrl() ??
-    kilnGitRepositoryRawUrl(kilnGitRepository(), "apps/bricks/bricks.yml")
+    kilnGitRepositoryRawUrl(kilnGitRepository(), "apps/bricks/current.yml")
   )
 }
 

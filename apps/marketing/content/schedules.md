@@ -9,6 +9,8 @@ Run commands, power actions and backups on a timer.
 3. Add a **Command** step with `save-all flush`, a **Wait** step of 10 seconds, then a **Backup** step to your remote destination.
 4. Leave **Continue on failure** off. Save the schedule and check **Next** on its row. Use **Run now** once and verify **History** and **Backups → Runs**.
 
+Choose a tag under **Targets** for a [nightly backup that follows a tag](/tags). New matches join automatically. You can save it before the first instance joins.
+
 ## Check the time
 
 Custom cron uses UTC. Presets convert local time to UTC when saved. Hover over **Next** for the time in your browser’s time zone. Check it after daylight saving changes.

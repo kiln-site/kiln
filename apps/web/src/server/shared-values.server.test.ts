@@ -1,3 +1,13 @@
+import {
+  listTagRetention,
+  setTagRetention,
+} from "./backup-tag-retention.server"
+import { scheduleTargetKey } from "@workspace/contracts/schedules"
+import { Database } from "@/effect/database"
+import { waitingSchedule } from "@/lib/schedule-tags"
+import { insertSchedule } from "@/server/schedule-deployment.server"
+import { saveTagSelection } from "@/server/schedule-tags.server"
+import { changeTags, listTags } from "@/server/tags.server"
 import { transferResourceOwnershipEffect } from "@/lib/platform-access"
 import { changeAppConfig } from "@/server/app-access"
 import {
@@ -95,6 +105,321 @@ const giveBobAppManagement = Effect.gen(function* () {
 
 describeMysql("Shared values", () => {
   layer(TestDatabase)((it) => {
+    it.effect(
+      "enforces CLI tag write access and filters lists by visible membership",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { token } = yield* insertCliCredential(alice.id)
+          const read = yield* insertCliCredential(alice.id, {
+            mode: "read_only",
+          })
+          const other = yield* insertCliCredential(bob.id)
+          const create = { action: "create", name: "Production", instances: [] }
+          const add = { ...create, action: "add", instances: [appId] }
+          const post = (token: string, body: unknown) =>
+            askCliApi("/tags", { token, method: "POST", body })
+          assert.equal((yield* post(token, create)).status, 200)
+          assert.equal((yield* post(read.token, add)).status, 403)
+          assert.equal((yield* post(other.token, add)).status, 403)
+          assert.deepStrictEqual(
+            (yield* askCliApi("/instances?tag=production", { token })).body
+              ?.instances,
+            []
+          )
+          assert.equal((yield* post(token, add)).status, 200)
+          assert.include(
+            (yield* askCliApi("/instances?tag=production", {
+              token: read.token,
+            })).text,
+            appId
+          )
+          assert.deepStrictEqual(
+            (yield* askCliApi("/tags", { token: other.token })).body?.tags,
+            []
+          )
+        })
+    )
+    it.effect(
+      "keeps backup protection across tag renames and refuses deletion until cleared",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeTags,
+            { action: "create", name: "Weekly" },
+            { user: alice }
+          )
+          yield* runOperation(
+            setTagRetention,
+            { id, days: 14 },
+            { user: alice }
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "edit", id, name: "Protected" },
+            { user: alice }
+          )
+          const remove = runOperation(
+            changeTags,
+            { action: "delete", id },
+            { user: alice }
+          )
+          assert.isTrue(yield* Effect.isFailure(remove))
+          const [tag] = (yield* listTags(alice)).tags
+          assert.equal((yield* listTagRetention())[id], 14)
+          assert.equal(tag?.name, "Protected")
+          yield* runOperation(
+            setTagRetention,
+            { id, days: null },
+            { user: alice }
+          )
+          yield* remove
+          assert.deepStrictEqual((yield* listTags(alice)).tags, [])
+        })
+    )
+    it.effect(
+      "requires membership even for an already linked tag variable",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const { id } = yield* runOperation(
+            changeTags,
+            { action: "create", name: "production" },
+            { user: alice }
+          )
+          const { id: variable } = yield* runOperation(
+            changeVariable,
+            {
+              action: "create",
+              name: "TOKEN",
+              scope: { kind: "tag", id },
+              value: "tag-secret",
+            },
+            { user: alice }
+          )
+          const link = runOperation(
+            changeLink,
+            {
+              appId,
+              relayId,
+              name: "TOKEN",
+              source: { id: variable, field: "value" },
+            },
+            { user: alice }
+          )
+          const add = {
+            action: "assign" as const,
+            subjects: [appId],
+            add: [id],
+            remove: [],
+          }
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(changeTags, add, { user: bob })
+            )
+          )
+          assert.isTrue(yield* Effect.isFailure(link))
+          yield* runOperation(changeTags, add, { user: alice })
+          yield* link
+          const deploy = deploymentValues(relayId, appId, defaultAppConfig)
+          assert.equal(
+            appEnvironmentVariables((yield* deploy).environment).get("TOKEN"),
+            "tag-secret"
+          )
+          assert.isTrue(
+            yield* Effect.isFailure(
+              runOperation(
+                changeTags,
+                { action: "delete", id },
+                { user: alice }
+              )
+            )
+          )
+          yield* runOperation(
+            changeTags,
+            { ...add, add: [], remove: [id] },
+            { user: alice }
+          )
+          assert.isTrue(yield* Effect.isFailure(deploy))
+        })
+    )
+
+    it.effect(
+      "only exposes tagged tunnels to people who can see the tunnel",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const tunnelId = "tunnel123456"
+          const at = Date.now()
+          yield* insertRows("tunnel", {
+            created_at: at,
+            id: tunnelId,
+            name: "Home",
+            owner_id: alice.id,
+            updated_at: at,
+          })
+          const { id } = yield* runOperation(
+            changeTags,
+            { action: "create", name: "Home" },
+            { user: alice }
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "assign", subjects: [tunnelId], add: [id], remove: [] },
+            { user: alice }
+          )
+          assert.deepStrictEqual((yield* listTags(bob)).tags, [])
+          assert.deepStrictEqual(
+            (yield* listTags(alice)).tags[0]?.members.map((m) => m.instanceId),
+            [tunnelId]
+          )
+          yield* insertRows("tunnel_gateway", {
+            cleanup_next_attempt_at: at,
+            id: "abc123456789",
+            observed_at: at,
+            owner_id: alice.id,
+            relay_id: relayId,
+            state: "{}",
+            tunnel_id: tunnelId,
+            updated_at: at,
+          })
+          const accessId = crypto.randomUUID()
+          yield* insertGrant({
+            id: accessId,
+            relayId,
+            userId: bob.id,
+            resourceType: "relay",
+            resourceId: relayId,
+          })
+          yield* insertRows("access_selection", {
+            access_id: accessId,
+            selection_kind: "permission",
+            selection_key: "instance.read",
+          })
+          assert.deepStrictEqual(
+            (yield* listTags(bob)).tags[0]?.members.map((m) => m.instanceId),
+            [tunnelId]
+          )
+          yield* runOperation(
+            changeTags,
+            { action: "assign", subjects: [tunnelId], add: [], remove: [id] },
+            { user: alice }
+          )
+          assert.deepStrictEqual((yield* listTags(bob)).tags, [])
+        })
+    )
+
+    it.effect(
+      "keeps direct targets and overlapping selectors as schedules gain and lose matches",
+      () =>
+        Effect.gen(function* () {
+          yield* seed
+          const tag = (name: string) =>
+            runOperation(
+              changeTags,
+              { action: "create", name },
+              { user: alice }
+            ).pipe(Effect.map((row) => row.id))
+          const one = yield* tag("one")
+          const two = yield* tag("two")
+          const change = (add: string[], remove: string[]) =>
+            runOperation(
+              changeTags,
+              { action: "assign", subjects: [appId], add, remove },
+              { user: alice }
+            )
+          const db = yield* Database
+          const target = {
+            id: appId,
+            relayId,
+            kind: "app" as const,
+            name: "Stats",
+          }
+          const create = (direct: boolean) =>
+            db.transaction("tags.seed", (tx) =>
+              Effect.gen(function* () {
+                const schedule = waitingSchedule.parse({
+                  id: crypto.randomUUID(),
+                  name: "Daily",
+                  enabled: true,
+                  cron: "daily",
+                  revision: 1,
+                  targets: direct ? [target] : [],
+                  actions: [
+                    {
+                      id: crypto.randomUUID(),
+                      type: "backup",
+                      name: "Nightly",
+                      mode: "full",
+                      destination: { kind: "local" },
+                    },
+                  ],
+                })
+                yield* insertSchedule(tx, schedule, alice.id, Date.now())
+                yield* saveTagSelection(
+                  tx,
+                  schedule,
+                  [one, two],
+                  direct ? [scheduleTargetKey(target)] : [],
+                  alice.id
+                )
+                return schedule.id
+              })
+            )
+          const live = yield* create(false)
+          const explicit = yield* create(true)
+          yield* runOperation(
+            changeTags,
+            { action: "assign", subjects: [relayId], add: [one], remove: [] },
+            { user: alice }
+          )
+          const [tagged] = (yield* listTags(alice)).tags
+          assert.deepStrictEqual(
+            tagged?.members.map((m) => m.instanceId),
+            [relayId]
+          )
+          assert.deepStrictEqual((yield* listTags(bob)).tags, [])
+          // A grant scoped to the Relay includes relay.read.
+          yield* giveBobAppManagement
+          assert.deepStrictEqual(
+            (yield* listTags(bob)).tags.map((t) =>
+              t.members.map((m) => m.instanceId)
+            ),
+            [[relayId]]
+          )
+          assert.deepStrictEqual(
+            (yield* selectRows<{ schedule_id: string }>("schedule_target")).map(
+              (r) => r.schedule_id
+            ),
+            [explicit]
+          )
+          yield* change([one, two], [])
+          const ids = selectRows<{ schedule_id: string }>(
+            "schedule_target"
+          ).pipe(
+            Effect.map((rows) =>
+              rows
+                .map((row) => row.schedule_id)
+                .sort((a, b) => a.localeCompare(b))
+            )
+          )
+          assert.deepStrictEqual(yield* ids, [live, explicit].sort())
+          yield* change([], [one])
+          assert.deepStrictEqual(yield* ids, [live, explicit].sort())
+          yield* change([], [two])
+          assert.deepStrictEqual(yield* ids, [explicit])
+          assert.deepStrictEqual(
+            (yield* listTags(alice)).tags.map(
+              (t) => t.members.filter((m) => m.kind === "app").length
+            ),
+            [0, 0]
+          )
+          yield* change([two], [])
+          assert.deepStrictEqual(yield* ids, [live, explicit].sort())
+        })
+    )
+
     it.effect(
       "keeps scoped variables accessible when the last member leaves and blocks Relay retirement before it begins",
       () =>

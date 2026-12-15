@@ -26,6 +26,7 @@ export function availableVariable(
   personalAppIds: readonly string[] = []
 ) {
   if (!s.scope) return false
+  if (s.scope.kind === "tag") return !!appId && !!s.tagMembers?.includes(appId)
   if (s.scope.kind === "app") return s.scope.id === appId
   // During installation the person choosing a source will own the new App.
   return (
@@ -71,7 +72,12 @@ export function environmentSuggestions(
       )
   }
   function instance(alias: string, s: ValueSource, approved = false) {
-    const priority = sourcePriority(s, target, group)
+    const priority = sourcePriority(
+      s,
+      target,
+      group,
+      byId.get(target.id)?.tagIds
+    )
     if (priority === undefined) return
     for (const field of s.fields)
       add(alias + "." + referenceField(field), s.label, approved ? 0 : priority)

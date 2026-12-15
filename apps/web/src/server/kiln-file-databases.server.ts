@@ -45,6 +45,7 @@ export function databaseFields(
 
 /** A database the file names, resolved to Kiln's own Brick for it. */
 export interface KilnDatabaseBrick {
+  tags: string[]
   engine: DatabaseEngine
   /** Its source, as a database made from it keeps it. */
   source: string
@@ -58,7 +59,7 @@ export const kilnDatabaseBricksEffect = Effect.fn("KilnFile.databases.bricks")(
   function* (file: Pick<KilnFile, "databases">, path: string) {
     const bricks: Record<string, KilnDatabaseBrick> = {}
     for (const [key, database] of Object.entries(file.databases)) {
-      const { engine, source } = yield* promiseEffect(() =>
+      const { engine, source, definition } = yield* promiseEffect(() =>
         requiredDatabaseBrick(database.brick)
       ).pipe(
         // A catalog that couldn't be read is said as it is.
@@ -72,7 +73,7 @@ export const kilnDatabaseBricksEffect = Effect.fn("KilnFile.databases.bricks")(
             )
         )
       )
-      bricks[key] = { engine, source }
+      bricks[key] = { engine, source, tags: definition.tags ?? [] }
     }
     return bricks
   }

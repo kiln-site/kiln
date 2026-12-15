@@ -66,6 +66,7 @@ export interface BackupRunArtifact {
 }
 
 export interface BackupRun {
+  tagIds: string[]
   artifacts: Array<BackupRunArtifact>
   artifactKind:
     | "archive"

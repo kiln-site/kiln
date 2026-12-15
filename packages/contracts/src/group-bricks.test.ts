@@ -71,6 +71,7 @@ it("binds inherited inputs and connects private members in dependency order with
   const logs = brickRecipeSchema.parse({
     ...base,
     kind: "app",
+    tags: ["logs", "shared"],
     inputs: [{ key: "store", type: "text", label: "Store", destination: "s3" }],
     deploy: {
       type: "compose",
@@ -100,7 +101,12 @@ it("binds inherited inputs and connects private members in dependency order with
           brick: "reader",
           connect: { storage: { URL: "{{ connection }}" } },
         },
-        storage: { kind: "app", brick: "logs", alias: "log-store" },
+        storage: {
+          kind: "app",
+          brick: "logs",
+          alias: "log-store",
+          tags: ["shared", "archive"],
+        },
       },
     },
   })
@@ -122,6 +128,11 @@ it("binds inherited inputs and connects private members in dependency order with
     allocationId: null,
     readOnly: false,
   })
+  expect(expanded.group?.members.storage?.tags).toEqual([
+    "logs",
+    "shared",
+    "archive",
+  ])
   expect(expanded.group?.members.storage?.alias).toBe("log-store")
   expect(storage?.ports).toBeUndefined()
   expect(storage?.web).toBeUndefined()

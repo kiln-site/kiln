@@ -69,6 +69,7 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 
 | Part          | The setting in Hearth                |                                           |
 | ------------- | ------------------------------------ | ----------------------------------------- |
+| `tags`        | Tags for the App at creation        | A list of names, as on each database     |
 | `alias`       | Suggested alias for the new App      | Override with `--alias` at creation       |
 | `build`       | The source's build file              | `type`: `dockerfile` or `compose`; `path` |
 | `command`     | Start command                        | For a Dockerfile                          |
@@ -80,6 +81,14 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 | `routes`      | Web routes                           | See below                                 |
 | `databases`   | Databases it is connected to         | See below                                 |
 | `connect`     | Database templates in existing files | Prefer references in `environment`        |
+
+Platform administrators can add `tags: [production, nightly]` to the App
+or a `databases.<key>` entry. Each list accepts up to 64 names, each 1–48
+characters long. Kiln creates missing tags and reuses names regardless of
+case. A database selected for reuse keeps its tags unchanged. A new one also
+gets its Brick’s default tags. Like `alias`, these are setup values. Later
+commits leave tags alone, so a repository push cannot enroll an instance
+in a schedule or grant a variable scope.
 
 A Compose file says how each of its services starts, is checked and is
 published, as Hearth's pages leave those to it, so a file that builds one

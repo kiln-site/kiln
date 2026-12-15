@@ -29,6 +29,7 @@ import {
   resticS3RegionSchema,
 } from "@workspace/contracts"
 import { decryptWithKeyring, encryptWithKeyring } from "../../keyring.mjs"
+import { protectedByTag } from "@/effect/backup-retention"
 import { Database } from "@/effect/database"
 import { isDeadlock } from "@/effect/database-deadlocks"
 import type { DatabaseTransaction } from "@/effect/database"
@@ -234,6 +235,7 @@ export interface BackupCatalogPageInput {
 }
 
 export interface BackupCatalogPageRecord {
+  tagIds: string[]
   orderValue: number | string | null
   record: BackupCatalogRecord
   relayPresent: boolean
@@ -1725,6 +1727,8 @@ export const reconcileBackupTaskEffect = Effect.fn("backups.reconcile")(
                 WHERE id = ?`,
               [status, status, task.finishedAt ?? now, now, task.backupId]
             )
+            if (status === "deleted")
+              yield* removeBackupTags(transaction, task.backupId)
           } else if (task.status === "failed" || task.status === "cancelled") {
             yield* restoreStatusAfterFailedDelete(transaction, {
               backupId: task.backupId,
@@ -2402,8 +2406,14 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
         OR LOWER(COALESCE(relay.name, '')) LIKE ? ESCAPE '\\\\'
         OR LOWER(COALESCE(instance.source_name, '')) LIKE ? ESCAPE '\\\\'
         OR LOWER(COALESCE(managed_database.name, '')) LIKE ? ESCAPE '\\\\'
+        ${input.isAdmin ? `OR EXISTS (
+          SELECT 1 FROM ${databaseTable("tag_member")} tm
+          JOIN ${databaseTable("tag")} t ON tm.tag_id = t.id
+          WHERE tm.subject_id = backup.id AND LOWER(t.name) LIKE ? ESCAPE '\\\\'
+        )` : ""}
       )`)
     values.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern)
+    if (input.isAdmin) values.push(pattern)
   }
   if (input.status === "active") clauses.push(backupActiveSql)
   if (input.status === "failed") {
@@ -2458,9 +2468,24 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
   )
   const pageRows = rows.slice(0, input.limit)
   const backupIds = pageRows.map((row) => row.id)
+  const tagsByBackup = new Map<string, string[]>()
   const artifactsByBackup = new Map<string, Array<BackupArtifactRecord>>()
   if (backupIds.length > 0) {
     const placeholders = backupIds.map(() => "?").join(", ")
+    if (input.isAdmin) {
+      const tags = yield* database.queryRows<
+        RowDataPacket & { tag_id: string; subject_id: string }
+      >(
+        "backup_page_tags",
+        `SELECT tag_id,subject_id FROM ${databaseTable("tag_member")} WHERE subject_id IN (${placeholders})`,
+        backupIds
+      )
+      for (const { subject_id, tag_id } of tags) {
+        const ids = tagsByBackup.get(subject_id) ?? []
+        ids.push(tag_id)
+        tagsByBackup.set(subject_id, ids)
+      }
+    }
     const artifactRows = yield* database.queryRows<BackupCatalogArtifactRow>(
       "backup_artifact_catalog_page",
       `SELECT id, backup_id, storage_id, status, filename, object_key,
@@ -2480,6 +2505,7 @@ export const listBackupCatalogPageEffect = Effect.fn("backups.page")(function* (
   return {
     hasMore: rows.length > input.limit,
     items: pageRows.map((row) => ({
+      tagIds: tagsByBackup.get(row.id) ?? [],
       orderValue: backupOrderValue(row.order_value, input.sort),
       record: backupCatalogRecordFromRow(
         row,
@@ -3044,6 +3070,9 @@ export type BackupDeleteReservation =
   | { kind: "removed" }
   | { kind: "waiting"; createTaskId: string }
 
+const removeBackupTags = (tx: DatabaseTransaction, id: string) =>
+  tx.execute(`DELETE FROM ${databaseTable("tag_member")} WHERE subject_id=?`, [id])
+
 interface DeletableBackupRow extends BackupRow {
   repository_present: number | boolean
 }
@@ -3068,16 +3097,14 @@ interface BackupTaskStateRow extends RowDataPacket {
  *   game server's left by older releases, can't be read or forgotten by
  *   anyone, so only its record goes.
  *
- * It's refused only while the backup is restored or copied from, or its
- * resource is being deleted.
+ * Refuse while the backup is restored or copied from, or its resource is
+ * being deleted. Retention checks tag protection again after waiting.
  */
 export const reserveBackupDeleteEffect = Effect.fn("backups.reserveDelete")(
   function* (input: {
     backupId: string
-    // Null when Hearth deletes it itself, as retention does.
-    requestedBy: string | null
     taskId: string
-  }) {
+  } & ({ requestedBy: string } | { requestedBy: null; adminLimit: boolean })) {
     const database = yield* Database
     const now = yield* Clock.currentTimeMillis
     return yield* database.transaction("backup_reserve_delete", (transaction) =>
@@ -3114,7 +3141,7 @@ export const reserveBackupDeleteEffect = Effect.fn("backups.reserveDelete")(
           }
         }
         const [backup] = yield* transaction.queryRows<DeletableBackupRow>(
-          `SELECT backup.id, backup.relay_id, backup.target_kind,
+          `SELECT backup.id, backup.relay_id, backup.target_kind, backup.created_at AS created_at_ms,
                   backup.target_id, backup.storage_id, backup.object_key,
                   backup.restic_snapshot_id, backup.backup_mode, backup.status,
                   backup.repository_id, backup.linked_from_backup_id,
@@ -3140,6 +3167,17 @@ export const reserveBackupDeleteEffect = Effect.fn("backups.reserveDelete")(
             code: "backup_unavailable",
             operation: "backup.delete",
             reason: "This backup is already deleted",
+          })
+        }
+        if (
+          input.requestedBy === null &&
+          !input.adminLimit &&
+          (yield* protectedByTag(transaction, backup, now))
+        ) {
+          return yield* BackupStorageError.make({
+            code: "backup_unavailable",
+            operation: "backup.delete",
+            reason: "A tag now protects this backup",
           })
         }
         const tasks = yield* transaction.queryRows<BackupTaskStateRow>(
@@ -3331,6 +3369,7 @@ const removeBackupRecord = Effect.fnUntraced(function* (
     taskId: string
   }
 ) {
+  yield* removeBackupTags(transaction, input.backupId)
   yield* transaction.execute(
     `UPDATE ${databaseTable("backup")}
         SET status = 'deleted', deleted_at = ?, updated_at = ?
@@ -3869,6 +3908,7 @@ export const forgetBackupEffect = Effect.fn("backups.forget")(function* (
           WHERE backup_id = ?`,
         [backupId]
       )
+      yield* removeBackupTags(transaction, backupId)
       const result = yield* transaction.execute(
         `DELETE FROM ${databaseTable("backup")} WHERE id = ?`,
         [backupId]
@@ -3909,6 +3949,10 @@ export const forgetRelayBackupsEffect = Effect.fn("backups.forgetRelay")(
         yield* transaction.execute(
           `DELETE FROM ${databaseTable("resource_deletion")}
             WHERE relay_id = ?`,
+          [relayId]
+        )
+        yield* transaction.execute(
+          `DELETE m FROM ${databaseTable("tag_member")} m JOIN ${databaseTable("backup")} b ON b.id=m.subject_id WHERE b.relay_id=?`,
           [relayId]
         )
         const result = yield* transaction.execute(

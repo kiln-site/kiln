@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test"
 import { z } from "zod"
 
 import {
+  brickKeywords,
+  brickSourceLineage,
   brickNamespace,
   brickReference,
   brickShownReference,
@@ -100,6 +102,23 @@ describe("kiln.brick/v2", () => {
 })
 
 describe("showing a recipe", () => {
+  it("keeps stored catalog terms out of instance membership", () => {
+    const before = {
+      ...gameServer,
+      metadata: { ...gameServer.metadata, tags: ["steam"] },
+    }
+    const stored = brickRecipeSchema.parse(before)
+    expect(stored).toEqual(before)
+    expect(brickKeywords(stored)).toEqual(["steam"])
+    expect(stored.tags).toBeUndefined()
+    const current = brickRecipeSchema.parse({
+      ...gameServer,
+      metadata: { ...gameServer.metadata, keywords: ["java"] },
+      tags: ["Nightly"],
+    })
+    expect(brickKeywords(current)).toEqual(["java"])
+    expect(current.tags).toEqual(["Nightly"])
+  })
   it("leaves out what a sensitive input holds, whatever its type", () => {
     const shown = redactedBrickInputs([
       {
@@ -204,4 +223,18 @@ it("never lets a Brick choose an App credential on behalf of the installer", () 
       }).success
     ).toBe(false)
   }
+})
+
+it("keeps installed catalog Bricks on their update path across the keyword rename", () => {
+  const repo = "https://raw.githubusercontent.com/kiln-site/kiln"
+  const old = brickSourceLineage(repo + "/old/apps/bricks/bricks/mysql.yml")
+  expect(brickSourceLineage(repo + "/new/apps/bricks/current/mysql.yml")).toBe(
+    old
+  )
+  expect(
+    brickSourceLineage(repo + "-fork/new/apps/bricks/current/mysql.yml")
+  ).not.toBe(old)
+  expect(
+    brickSourceLineage(repo + "/new/apps/bricks/current/redis.yml")
+  ).not.toBe(old)
 })

@@ -1,3 +1,4 @@
+import { TagButton } from "@/components/tags"
 import * as React from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
@@ -323,6 +324,14 @@ const BackupDesktopTable = React.memo(function BackupDesktopTable({
                   nameStore={nameStore}
                   name={backup.name}
                 />
+                {backup.status === "available" ? (
+                  <TagButton
+                    compact
+                    subjects={[
+                      { id: backup.id, kind: "backup", tagIds: backup.tagIds },
+                    ]}
+                  />
+                ) : null}
                 <BackupAvailabilityTags
                   backup={backup}
                   canCopy={canDownload(backup)}
@@ -761,6 +770,14 @@ const BackupMobileRow = React.memo(function BackupMobileRow({
             nameStore={nameStore}
             name={backup.name}
           />
+          {backup.status === "available" ? (
+            <TagButton
+              compact
+              subjects={[
+                { id: backup.id, kind: "backup", tagIds: backup.tagIds },
+              ]}
+            />
+          ) : null}
         </div>
       </div>
       <div className="mt-2.5 overflow-hidden rounded-lg border bg-background/45 px-3 py-2.5">

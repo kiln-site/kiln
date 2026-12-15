@@ -33,12 +33,21 @@ const relayFilter = Flag.String("relay").pipe(
   Flag.optional
 )
 
-const listing = (kind: CliListKind | undefined, relay: Option.Option<string>) =>
+const tagFilter = Flag.String("tag").pipe(
+  Flag.withDescription("Only instances with this tag"),
+  Flag.optional
+)
+const listing = (
+  kind: CliListKind | undefined,
+  relay: Option.Option<string>,
+  tag: Option.Option<string>
+) =>
   Effect.gen(function* () {
     const { api } = yield* Hearth
     const listed = yield* api.instances.list({
       query: {
         ...(kind ? { kind } : {}),
+        ...(Option.isSome(tag) ? { tag: tag.value } : {}),
         ...Option.match(relay, {
           onNone: () => ({}),
           onSome: (id) => ({ relay: id }),
@@ -89,13 +98,16 @@ export const list = (kind?: CliListKind) =>
             Flag.optional
           ),
           relay: relayFilter,
+          tag: tagFilter,
         },
-        asking(({ kind, relay }) => listing(Option.getOrUndefined(kind), relay))
+        asking(({ kind, relay, tag }) =>
+          listing(Option.getOrUndefined(kind), relay, tag)
+        )
       ).pipe(Command.withDescription("List the instances you can see"))
     : Command.make(
         "list",
-        { relay: relayFilter },
-        asking(({ relay }) => listing(kind, relay))
+        { relay: relayFilter, tag: tagFilter },
+        asking(({ relay, tag }) => listing(kind, relay, tag))
       ).pipe(Command.withDescription(`List your ${nounPlural(kind)}`))
 
 /** `kiln info <id>`, or with a kind, `kiln <kind> info <id>`. */

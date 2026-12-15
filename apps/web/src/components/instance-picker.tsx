@@ -17,6 +17,7 @@ import {
   Minus,
   Search,
   Star,
+  Tag,
   Variable,
   X,
 } from "lucide-react"
@@ -123,6 +124,8 @@ interface InstancePickerContentProps<Item extends AnyPickerItem> {
    * after the matches so Enter reaches it once none are left.
    */
   searchItem?: (search: string) => Item | null
+  /** Shown before any typing. Choosing it focuses search without committing a value. */
+  searchPrompt?: Item
   /** In place of "Search <ariaLabel>". */
   searchPlaceholder?: string
   selectedGroups?: ReadonlySet<InstancePickerGroup>
@@ -151,6 +154,7 @@ const kindPresentation: Record<
   tunnel: { Icon: TunnelKindIcon, label: "Tunnel", plural: "tunnels" },
   group: { Icon: GroupKindIcon, label: "Group", plural: "groups" },
   endpoint: { Icon: Cloud, label: "Endpoint", plural: "endpoints" },
+  tag: { Icon: Tag, label: "Tag", plural: "tags" },
   variable: { Icon: Variable, label: "Variable", plural: "variables" },
   volume: { Icon: VolumeKindIcon, label: "Volume", plural: "volumes" },
 }
@@ -183,11 +187,12 @@ function InstancePickerContentView<
   multiple = false,
   onNavigate,
   onSearchPaste,
-  onSelect,
+  onSelect: selectItem,
   onSelectGroup,
   onSelectMany,
   pendingKey,
   searchItem,
+  searchPrompt,
   searchPlaceholder,
   selectedGroups = emptyGroups,
   selectedKeys,
@@ -195,6 +200,16 @@ function InstancePickerContentView<
 }: InstancePickerContentProps<Item>) {
   const listId = React.useId()
   const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const onSelect = React.useCallback(
+    (item: Item) => {
+      if (item === searchPrompt) {
+        searchInputRef.current?.focus()
+        return
+      }
+      selectItem(item)
+    },
+    [searchPrompt, selectItem]
+  )
   const [search, setSearch] = React.useState("")
   const [activeIndex, setActiveIndex] = React.useState(-1)
   const sharedFilters = useInstancePickerFilterIds()
@@ -242,14 +257,24 @@ function InstancePickerContentView<
     appliedFilters.includes(favoriteInstancePickerFilter) &&
     !items.some((item) => item.favorite === true)
   const typedSearch = search.trim()
-  const visibleItems = React.useMemo(() => {
-    if (!query) return filterInstancePickerItems(items, activeFilters)
+  // Creation prompts are actions, so only count matching records.
+  const { visibleItems, shown } = React.useMemo(() => {
+    if (!query) {
+      const filtered = filterInstancePickerItems(items, activeFilters)
+      return {
+        visibleItems: searchPrompt ? [searchPrompt, ...filtered] : filtered,
+        shown: filtered.length,
+      }
+    }
     const matches = items.filter((item) =>
       matchesInstancePickerSearch(item, query)
     )
     const typed = searchItem?.(typedSearch)
-    return typed ? [...matches, typed] : matches
-  }, [activeFilters, items, query, searchItem, typedSearch])
+    return {
+      visibleItems: typed ? [...matches, typed] : matches,
+      shown: matches.length,
+    }
+  }, [activeFilters, items, query, searchItem, searchPrompt, typedSearch])
   const selectableIndexes = React.useMemo(
     () => visibleItems.flatMap((item, index) => (item.disabled ? [] : [index])),
     [visibleItems]
@@ -368,9 +393,12 @@ function InstancePickerContentView<
 
   const selectableVisibleKeys = React.useMemo(
     () =>
-      // A row that stands for others is chosen through them.
+      // Bulk selection chooses concrete rows. Live tags can also include
+      // future instances and always require an explicit choice.
       visibleItems.flatMap((item) =>
-        item.disabled || item.stands ? [] : [item.key]
+        item.disabled || item.stands || item.identity.kind === "tag"
+          ? []
+          : [item.key]
       ),
     [visibleItems]
   )
@@ -379,6 +407,7 @@ function InstancePickerContentView<
   // Volumes are a type to filter by, with no list of their own to view.
   const filteredKind =
     onlyTypeId === undefined ||
+    onlyTypeId === "tag" ||
     onlyTypeId === "volume" ||
     onlyTypeId === "variable" ||
     onlyTypeId === "group"
@@ -472,7 +501,7 @@ function InstancePickerContentView<
         activeFilters={activeFilters}
         atBottom={searchAtBottom}
         searching={query.length > 0}
-        shown={visibleItems.length}
+        shown={shown}
         total={items.length}
         onClear={clearFiltersFromBar}
         onRemove={removeFilter}
@@ -610,6 +639,7 @@ function isInstance(identity: PickerIdentity) {
   return (
     identity.kind !== "volume" &&
     identity.kind !== "group" &&
+    identity.kind !== "tag" &&
     identity.kind !== "variable" &&
     identity.kind !== "endpoint"
   )
@@ -617,7 +647,7 @@ function isInstance(identity: PickerIdentity) {
 
 function instancePickerFavoriteKey(item: AnyPickerItem): string {
   const { identity } = item
-  if (!isInstance(identity) || identity.kind === "tunnel") return ""
+  if (!isInstance(identity)) return ""
   return isKilnIdentity(identity)
     ? kilnFavoriteKey
     : instanceFavoriteKey(identity)

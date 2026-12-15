@@ -1,3 +1,5 @@
+import { instanceDirectorySql } from "@/lib/instance-directory"
+import { taggedIdsSql } from "@/server/tag-membership.server"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { createServerFn } from "@tanstack/react-start"
 import type { AccessPermission } from "@workspace/contracts"
@@ -1344,6 +1346,7 @@ export const getResourceAccess = createServerFn({ method: "GET" })
 export const getAccessResources = createServerFn({ method: "GET" })
   .validator(
     z.object({
+      tagId: z.uuid().optional(),
       search: z.string().max(256).default(""),
       offset: z.number().int().min(0).default(0),
       limit: z.number().int().min(1).max(100).default(50),
@@ -1352,6 +1355,10 @@ export const getAccessResources = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const user = await requireEligibleResourceUser(),
       admin = user.role === "admin" || user.isDevelopmentBypass
+    if (data.tagId && !admin)
+      throw new Error(
+        "Only platform administrators can select a tag for access."
+      )
     interface ResourceRow extends RowDataPacket {
       relay_id: string
       resource_type: AccessGrantScope["resourceType"]
@@ -1426,15 +1433,16 @@ export const getAccessResources = createServerFn({ method: "GET" })
       : ` AND (${clauses.join(" OR ") || "FALSE"})`
     const [resources] = await databasePool.query<Array<ResourceRow>>(
       `SELECT relay_id, resource_type, resource_id, name, relay_name FROM (
-    SELECT id AS relay_id, 'relay' AS resource_type, id AS resource_id, name, created_by AS owner_id, name AS relay_name FROM ${databaseTable("relay")} WHERE enabled = TRUE
-    UNION ALL SELECT i.relay_id, 'instance', i.instance_id, COALESCE(i.display_name, i.source_name, i.instance_id), i.owner_id, r.name FROM ${databaseTable("instance")} i JOIN ${databaseTable("relay")} r ON r.id = i.relay_id AND r.enabled = TRUE
-    UNION ALL SELECT d.relay_id, 'database', d.database_id, d.name, d.owner_id, r.name FROM ${databaseTable("database")} d JOIN ${databaseTable("relay")} r ON r.id = d.relay_id AND r.enabled = TRUE
-    ) resources WHERE (name LIKE ? OR resource_id LIKE ? OR relay_id LIKE ?)${accessFilter} ORDER BY name, resource_id LIMIT ? OFFSET ?`,
+    SELECT i.relayId AS relay_id,i.kind AS resource_type,i.id AS resource_id,i.name,r.name AS relay_name
+    FROM (${instanceDirectorySql()}) i JOIN ${databaseTable("relay")} r ON r.id=i.relayId AND r.enabled=TRUE
+    WHERE i.kind IN ('relay','instance','database')
+    ) resources WHERE (name LIKE ? OR resource_id LIKE ? OR relay_id LIKE ?)${accessFilter}${data.tagId ? ` AND resource_id IN (${taggedIdsSql([data.tagId])})` : ""} ORDER BY name, resource_id LIMIT ? OFFSET ?`,
       [
         ...Array<string>(3).fill(
           `%${data.search.replace(/[\\%_]/gu, "\\$&")}%`
         ),
         ...allowedValues,
+        ...(data.tagId ? [data.tagId] : []),
         data.limit + 1,
         data.offset,
       ]

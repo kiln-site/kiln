@@ -1,3 +1,4 @@
+import { TagButton, TagManager, tagsQuery, useTags } from "@/components/tags"
 import * as React from "react"
 import { useLiveSuspenseQuery } from "@tanstack/react-db"
 import {
@@ -64,7 +65,7 @@ import {
   DataTableSelectAllCheckbox,
   DataTableTextCell,
   dataTablePhoneDetailCellClassName,
-  dataTableRowMenuTriggerClassName,
+  dataTableSharedMenuTriggerClassName,
 } from "@/components/data-table"
 import { DataTable } from "@/components/data-table-view"
 import {
@@ -148,6 +149,7 @@ export const NO_GROUP = "none"
 
 export interface InstanceFilters {
   favorites?: boolean
+  tag?: string
   group?: string
   kind?: ResourceKind
   relay?: string
@@ -161,6 +163,7 @@ interface InstanceEntry {
    * database's engine; null for an App made from no Brick. */
   brick: string | null
   brickId?: string | null
+  tags: Array<{ id: string; name: string }>
   group: EntryGroup | null
   id: string
   implementation?: string | null
@@ -261,8 +264,18 @@ function useInstanceEntries(): Array<InstanceEntry> {
   const { data: databases } = useLiveSuspenseQuery({
     query: (query) => query.from({ row: infraDatabasesCollectionOptions }),
   })
+  const {
+    data: { tags },
+  } = useSuspenseQuery(tagsQuery)
   const { data: groups } = useSuspenseQuery(instanceGroupsQueryOptions())
   return React.useMemo(() => {
+    const tagsOf = new Map<string, InstanceEntry["tags"]>()
+    for (const t of tags)
+      for (const m of t.members) {
+        const current = tagsOf.get(m.instanceId) ?? []
+        current.push({ id: t.id, name: t.name })
+        tagsOf.set(m.instanceId, current)
+      }
     const groupOf = new Map<string, EntryGroup>()
     for (const group of groups) {
       for (const member of group.members) {
@@ -281,6 +294,7 @@ function useInstanceEntries(): Array<InstanceEntry> {
     ) => ({
       address: null,
       brick: null,
+      tags: tagsOf.get(row.id) ?? [],
       group: groupOf.get(row.id) ?? null,
       id: row.id,
       kind,
@@ -312,7 +326,7 @@ function useInstanceEntries(): Array<InstanceEntry> {
       (a, b) =>
         kindOrder[a.kind] - kindOrder[b.kind] || a.name.localeCompare(b.name)
     )
-  }, [apps, databases, groups, servers])
+  }, [apps, databases, groups, servers, tags])
 }
 
 const entryReference = (entry: InstanceEntry) => ({
@@ -334,9 +348,13 @@ function statusMatches(row: InstanceRow, status: InstanceStatusFilter) {
 }
 
 const filterCount = (filters: InstanceFilters) =>
-  [filters.favorites, filters.group, filters.relay, filters.status].filter(
-    Boolean
-  ).length
+  [
+    filters.tag,
+    filters.favorites,
+    filters.group,
+    filters.relay,
+    filters.status,
+  ].filter(Boolean).length
 
 export function InstancesPage({
   filters,
@@ -406,6 +424,7 @@ export function InstancesPage({
                   value={filters.kind}
                   onChange={(kind) => changeFilters({ ...filters, kind })}
                 />
+                <TagManager />
                 <InstanceFilterMenu
                   filters={filters}
                   groups={groups}
@@ -529,6 +548,7 @@ function InstanceFilterMenu({
   onChange: (filters: InstanceFilters) => void
   relays: ReadonlyArray<{ id: string; name: string }>
 }) {
+  const { tags } = useTags()
   const active = filterCount(filters)
   return (
     <DropdownMenu>
@@ -573,6 +593,26 @@ function InstanceFilterMenu({
           ))}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
+        {tags.length ? (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>Tag</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-h-80 w-56 overflow-auto">
+              <DropdownMenuRadioGroup
+                value={filters.tag ?? ""}
+                onValueChange={(tag) =>
+                  onChange({ ...filters, tag: tag || undefined })
+                }
+              >
+                <DropdownMenuRadioItem value="">Any tag</DropdownMenuRadioItem>
+                {tags.map((t) => (
+                  <DropdownMenuRadioItem key={t.id} value={t.id}>
+                    {t.name}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        ) : null}
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <GroupKindIcon />
@@ -687,6 +727,13 @@ function ActiveFilters({
     label: string
     off: InstanceFilters
   }> = []
+  const { tags } = useTags()
+  if (filters.tag)
+    chips.push({
+      key: "tag",
+      label: tags.find((t) => t.id === filters.tag)?.name ?? "Unknown tag",
+      off: { tag: undefined },
+    })
   if (filters.status) {
     chips.push({
       key: "status",
@@ -760,6 +807,7 @@ const instanceSearchFields = [
   (row: InstanceRow) => row.owner?.name,
   (row: InstanceRow) => row.tunnelName,
   (row: InstanceRow) => row.group?.name,
+  (row: InstanceRow) => row.tags.map((t) => t.name).join(" "),
   (row: InstanceRow) => row.instanceStatus,
 ] as const
 
@@ -832,11 +880,12 @@ function InstanceTable({
 }) {
   const live = useInfraTableSource({ rows: entries, reference: entryReference })
   const favorites = useInstanceFavoriteKeys()
-  const { favorites: favoritesOnly, group, kind, relay, status } = filters
+  const { favorites: favoritesOnly, tag, group, kind, relay, status } = filters
   const rows = React.useMemo(
     () =>
       live.rows.filter(
         (row) =>
+          (!tag || row.tags.some((t) => t.id === tag)) &&
           (!kind || row.kind === kind) &&
           (!relay || row.relayId === relay) &&
           (!group ||
@@ -844,9 +893,9 @@ function InstanceTable({
           (!status || statusMatches(row, status)) &&
           (!favoritesOnly || favorites.has(instanceFavoriteKey(row)))
       ),
-    [favorites, favoritesOnly, group, kind, live.rows, relay, status]
+    [favorites, favoritesOnly, tag, group, kind, live.rows, relay, status]
   )
-  const filterKey = [kind, relay, group, status, favoritesOnly].join(":")
+  const filterKey = [kind, relay, tag, group, status, favoritesOnly].join(":")
   const source = React.useMemo(
     () => ({ ...replaceDataTableRows(live, rows), resetKey: filterKey }),
     [filterKey, live, rows]
@@ -945,7 +994,7 @@ function InstanceTable({
           meta: dataTableColumnMeta(
             {
               hideBelow: "sm",
-              width: { sm: "minmax(0,1fr)", xl: "minmax(9rem,1fr)" },
+              width: { sm: "minmax(0,1fr)", xl: "minmax(0,1fr)" },
             },
             {
               cellClassName: cn(
@@ -969,7 +1018,7 @@ function InstanceTable({
           ),
         meta: dataTableColumnMeta({
           hideBelow: "lg",
-          width: "minmax(8.5rem,0.8fr)",
+          width: "minmax(5rem,0.8fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.owner?.name ?? "", {
@@ -979,7 +1028,7 @@ function InstanceTable({
         cell: ({ row }) => <InstanceOwnerCell owner={row.original.owner} />,
         meta: dataTableColumnMeta({
           hideBelow: "lg",
-          width: "minmax(8rem,0.8fr)",
+          width: "minmax(5rem,0.8fr)",
         }),
       }),
       instanceColumnHelper.accessor((row) => row.relayName, {
@@ -996,7 +1045,7 @@ function InstanceTable({
           </span>
         ),
         meta: dataTableColumnMeta(
-          { hideBelow: "xl", width: "minmax(8.5rem,0.7fr)" },
+          { hideBelow: "xl", width: "minmax(6rem,0.7fr)" },
           { cellClassName: "relative z-10" }
         ),
       }),
@@ -1005,10 +1054,13 @@ function InstanceTable({
         header: () => <span className="sr-only">Actions</span>,
         enableSorting: false,
         cell: ({ row }) => (
-          <InstanceActions inGroup={variant === "group"} row={row.original} />
+          <div className="flex items-center gap-1 max-md:self-stretch">
+            <TagButton compact subjects={[row.original]} />
+            <InstanceActions inGroup={variant === "group"} row={row.original} />
+          </div>
         ),
         meta: dataTableColumnMeta(
-          { width: "3.25rem" },
+          { width: "5.5rem" },
           {
             cellClassName: "relative z-10 justify-end px-0 md:px-2",
             headerClassName: "px-1 md:px-2",
@@ -1170,6 +1222,7 @@ function InstanceSelection({
         }))}
         size="sm"
       />
+      <TagButton subjects={chosen} done={onClear} />
       <GroupPickerPopover align="center" instances={chosen} onDone={onClear}>
         <Button size="sm" type="button" variant="outline">
           <FolderInput />
@@ -1301,7 +1354,7 @@ const InstanceActions = React.memo(function InstanceActions({
       <DropdownMenuTrigger asChild>
         <Button
           aria-label={`Actions for ${row.name}`}
-          className={cn("size-8", dataTableRowMenuTriggerClassName)}
+          className={cn("size-8", dataTableSharedMenuTriggerClassName)}
           size="icon"
           type="button"
           variant="ghost"

@@ -1,0 +1,40 @@
+# The official catalog of kiln.brick/v2 Bricks.
+format: kiln.catalog/v1
+name: Kiln
+author: QarthO
+docs: "https://kiln.site/docs"
+support: "https://discord.gg/gu76VAtSK5"
+recipes:
+  - current/paper.yml
+  - current/folia.yml
+  - current/forge.yml
+  - current/fabric.yml
+  - current/velocity.yml
+  - current/palworld.yml
+  - current/rust.yml
+  - current/valheim.yml
+  - current/ark.yml
+  - current/terraria.yml
+  - current/hytale.yml
+  - current/factorio.yml
+  - current/satisfactory.yml
+  - current/core-keeper.yml
+  - current/postgres.yml
+  - current/mysql.yml
+  - current/mariadb.yml
+  - current/redis.yml
+  - current/valkey.yml
+  - current/tailscale.yml
+  - current/docker-image.yml
+  - current/dockerfile.yml
+  - current/compose.yml
+  - current/umami.yml
+  - current/wordpress.yml
+  - current/beszel.yml
+  - current/beszel-agent.yml
+  - current/loki.yml
+  - current/tempo.yml
+  - current/prometheus.yml
+  - current/otel-collector.yml
+  - current/grafana.yml
+  - current/observability.yml

@@ -12,6 +12,8 @@ kiln info '<id>'
 kiln watch '<id>' --json
 ```
 
+Use [tags](/tags) to filter across groups or include future instances in a backup schedule. Tap the tag icon on a row or to the left of the favorite star on **Info**. Select rows and choose **Tags** to apply one tag to several instances.
+
 ## Group a project
 
 Under **Infrastructure → Groups**, group related instances, such as a scores App and its database.

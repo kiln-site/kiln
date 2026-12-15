@@ -1,16 +1,19 @@
-import { instanceIdSchema, relayIdSchema } from "@workspace/contracts"
+import {
+  instanceKinds,
+  instanceIdSchema,
+  relayIdSchema,
+} from "@workspace/contracts"
 import { z } from "zod"
 
 // Kiln's own favorite names "kiln" for its ID and Relay.
 export const instanceFavoriteSchema = z.strictObject({
   id: z.union([instanceIdSchema, z.literal("kiln")]),
-  kind: z.enum(["server", "database", "relay", "app", "kiln"]),
+  kind: z.enum([...instanceKinds, "kiln"]),
   relayId: z.union([relayIdSchema, z.literal("kiln")]),
 })
 
 /**
- * A server, database, app, or Relay the user starred, or Kiln itself.
- * Relays use their own ID.
+ * An instance the user starred, or Kiln itself. Relays and tunnels use their own ID.
  */
 export type InstanceFavorite = z.infer<typeof instanceFavoriteSchema>
 
@@ -25,5 +28,5 @@ export const kilnFavorite: InstanceFavorite = {
 }
 
 export function instanceFavoriteKey(favorite: InstanceFavorite): string {
-  return `${favorite.kind}:${favorite.relayId}:${favorite.id}`
+  return `${favorite.kind}:${favorite.kind === "tunnel" ? favorite.id : favorite.relayId}:${favorite.id}`
 }
