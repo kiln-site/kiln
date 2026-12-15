@@ -257,16 +257,23 @@ function InstancePickerContentView<
     appliedFilters.includes(favoriteInstancePickerFilter) &&
     !items.some((item) => item.favorite === true)
   const typedSearch = search.trim()
-  const visibleItems = React.useMemo(() => {
+  // Creation prompts are actions, so only count matching records.
+  const { visibleItems, shown } = React.useMemo(() => {
     if (!query) {
       const filtered = filterInstancePickerItems(items, activeFilters)
-      return searchPrompt ? [searchPrompt, ...filtered] : filtered
+      return {
+        visibleItems: searchPrompt ? [searchPrompt, ...filtered] : filtered,
+        shown: filtered.length,
+      }
     }
     const matches = items.filter((item) =>
       matchesInstancePickerSearch(item, query)
     )
     const typed = searchItem?.(typedSearch)
-    return typed ? [...matches, typed] : matches
+    return {
+      visibleItems: typed ? [...matches, typed] : matches,
+      shown: matches.length,
+    }
   }, [activeFilters, items, query, searchItem, searchPrompt, typedSearch])
   const selectableIndexes = React.useMemo(
     () => visibleItems.flatMap((item, index) => (item.disabled ? [] : [index])),
@@ -494,7 +501,7 @@ function InstancePickerContentView<
         activeFilters={activeFilters}
         atBottom={searchAtBottom}
         searching={query.length > 0}
-        shown={visibleItems.length}
+        shown={shown}
         total={items.length}
         onClear={clearFiltersFromBar}
         onRemove={removeFilter}
