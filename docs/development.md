@@ -285,9 +285,10 @@ use `https://kiln.site`.
 ### Writing guides
 
 When a user-facing feature changes, update its guide and any walkthrough
-in the same PR. Check paths and labels against the rendered Hearth components. Watch for
-redirects and placeholder pages in navigation. Verify example flags with
-`kiln … --help`, and Kiln files against the current contract.
+in the same PR. Check paths and labels against the rendered Hearth
+components. Watch for redirects and placeholder pages in navigation.
+Verify example flags with `kiln … --help` and Kiln files against the
+current contract.
 
 Add a flat `apps/marketing/content/<slug>.md` file and list it in
 `apps/marketing/src/content/navigation.ts`. Begin with an H1, a blank line,

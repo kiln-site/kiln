@@ -1,7 +1,10 @@
 # Bricks and GitHub sources
 
-`kiln bricks list --kind app` lists available recipes. Filter with `--kind database`
-or `--kind server` for the other kinds. Read the ID, required
+`kiln bricks list --kind app` lists single-App recipes. Use `--kind database`
+or `--kind server` for the other supported kinds. Use Hearth for group
+Bricks (Umami, WordPress and Observability) and Tailscale tunnels.
+
+Read the ID, required
 inputs, options and defaults. Pass only declared keys as repeated
 `--variable key=value` flags. Generated credentials and sensitive defaults
 are hidden. A repository with a Kiln file can create an App without a Brick.

@@ -13,7 +13,7 @@ Open a shell in a running service or on its host.
 | Run SQL | Database → [Viewer](/queries) |
 | Inspect the host | Relay → Terminal |
 | Check a Tailscale gateway | Tunnel → Terminal → gateway |
-| Inspect a Kiln service | Kiln → Terminal → container |
+| Inspect a Kiln service as a platform admin | Kiln → Terminal → container |
 
 ## Check a mount
 

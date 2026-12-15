@@ -15,7 +15,9 @@ A Brick is an installation recipe with inputs, defaults and versions.
 
 ## Pick a recipe
 
-Check available recipes and their inputs on your installation.
+In Hearth, choose **Instances → + → App** for Umami, WordPress or Observability. Each creates a group of instances. Add Tailscale under **Infrastructure → Tunnels**.
+
+The CLI lists recipes for individual game servers, Apps and databases only.
 
 ```sh
 kiln bricks list --kind server
