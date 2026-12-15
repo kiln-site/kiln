@@ -38,7 +38,7 @@ const ArchitectureTag = React.memo(function ArchitectureTag({
   return (
     <span
       className={cn(
-        "type-meta inline-flex h-5 items-center gap-0.5 rounded-md border px-1 font-mono font-semibold",
+        "type-meta inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md border px-1 font-mono font-semibold",
         supported
           ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 light:bg-emerald-500/20"
           : "border-destructive/30 bg-destructive/10 text-destructive light:bg-destructive/20"
@@ -54,18 +54,121 @@ const ArchitectureTag = React.memo(function ArchitectureTag({
   )
 })
 
+function Tag({ tag }: { tag: string }) {
+  return (
+    <Badge
+      variant="outline"
+      className="type-meta h-5 min-w-0 shrink px-1.5 font-mono text-muted-foreground"
+    >
+      <span className="truncate">{tag}</span>
+    </Badge>
+  )
+}
+
+function BrickTags({ tags }: { tags: readonly string[] }) {
+  const row = React.useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = React.useState(tags.length)
+
+  React.useLayoutEffect(() => {
+    const list = row.current
+    const container = list?.parentElement
+    if (!list || !container) return
+
+    // Each badge carries a hidden count for the case where it's the last
+    // visible one. Measure the complete row even while showing a shorter one.
+    const fit = () => {
+      const edge = container.getBoundingClientRect().right
+      let fitting = 0
+      for (const [index, item] of Array.from(list.children).entries()) {
+        const end = item.lastElementChild ?? item
+        if (end.getBoundingClientRect().right <= edge) fitting = index + 1
+      }
+      setVisible(fitting)
+    }
+    const observer = new ResizeObserver(fit)
+    observer.observe(container)
+    observer.observe(list)
+    fit()
+    return () => observer.disconnect()
+  }, [tags])
+
+  const overflow = visible < tags.length
+  const count = Math.max(1, visible)
+  return (
+    <div className="type-meta relative min-w-0 overflow-hidden font-mono text-muted-foreground">
+      <div
+        ref={row}
+        aria-hidden={overflow}
+        className={cn("flex w-max gap-1.5", overflow && "invisible")}
+      >
+        {tags.map((tag, index) => (
+          <span key={tag} className="relative flex">
+            <Tag tag={tag} />
+            {index < tags.length - 1 && (
+              <span
+                aria-hidden
+                className="invisible absolute left-full pl-1.5 whitespace-nowrap"
+              >
+                … +{tags.length - index - 1}
+              </span>
+            )}
+          </span>
+        ))}
+      </div>
+      {overflow && (
+        <Popover>
+          <PopoverTrigger
+            type="button"
+            aria-label={
+              tags.length === 1
+                ? "Show full Brick tag"
+                : `Show all ${tags.length} Brick tags`
+            }
+            className="absolute inset-0 flex cursor-pointer items-center gap-1.5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          >
+            {tags.slice(0, count).map((tag) => (
+              <Tag key={tag} tag={tag} />
+            ))}
+            {count < tags.length && (
+              <span className="shrink-0 whitespace-nowrap">
+                {visible > 0 && "… "}+{tags.length - count}
+              </span>
+            )}
+          </PopoverTrigger>
+          <PopoverContent
+            aria-label="Brick tags"
+            collisionPadding={12}
+            className="type-meta flex max-h-[50dvh] max-w-[calc(100vw-2rem)] flex-wrap gap-1.5 overflow-y-auto font-mono"
+          >
+            {tags.map((tag) => (
+              <Badge
+                key={tag}
+                variant="outline"
+                className="h-auto max-w-full break-all whitespace-normal"
+              >
+                {tag}
+              </Badge>
+            ))}
+          </PopoverContent>
+        </Popover>
+      )}
+    </div>
+  )
+}
+
 export const BrickMetadata = React.memo(function BrickMetadata({
   brick,
 }: {
   brick: Brick
 }) {
+  const tags = [...new Set(brick.metadata.tags)]
   const supported = new Set(
     (brick.metadata.platforms ?? PLATFORM_ARCHITECTURES).map(
       normalizeArchitecture
     )
   )
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-1.5">
       {PLATFORM_ARCHITECTURES.map((architecture) => (
         <ArchitectureTag
           key={architecture}
@@ -73,15 +176,7 @@ export const BrickMetadata = React.memo(function BrickMetadata({
           supported={supported.has(architecture)}
         />
       ))}
-      {brick.metadata.tags?.map((tag) => (
-        <Badge
-          key={tag}
-          variant="outline"
-          className="type-meta h-5 max-w-full px-1.5 font-mono text-muted-foreground"
-        >
-          <span className="truncate">{tag}</span>
-        </Badge>
-      ))}
+      {tags.length > 0 && <BrickTags tags={tags} />}
     </div>
   )
 })
@@ -191,11 +286,13 @@ export function BrickSetup({
         className="relative min-h-0 flex-1 scroll-py-4 overflow-y-auto overscroll-contain px-4 pb-4 md:px-5 md:pb-5"
       >
         {brick && (
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border/60 py-2 md:mb-4 md:py-3">
-            <p className="hidden min-w-0 flex-1 basis-64 text-xs leading-relaxed text-muted-foreground md:block">
+          <div className="mb-3 flex items-center justify-between gap-4 border-b border-border/60 py-2 md:mb-4 md:py-3">
+            <p className="hidden min-w-0 flex-1 text-xs leading-relaxed [overflow-wrap:anywhere] text-muted-foreground md:block">
               {brick.metadata.summary}
             </p>
-            <BrickMetadata brick={brick} />
+            <div className="min-w-0 md:max-w-[55%]">
+              <BrickMetadata brick={brick} />
+            </div>
           </div>
         )}
         <div className="grid items-start gap-3 md:grid-cols-2 md:gap-x-6 md:gap-y-4">
