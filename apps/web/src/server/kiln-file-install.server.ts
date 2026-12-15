@@ -769,11 +769,12 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   if (unsavable !== null) {
     throw new KilnFileError({ message: `${path}: ${unsavable}` })
   }
+  const newDatabases = databases.filter(({ existing }) => !existing)
   const tagged = [
     { id, tags: installTags(user, file.tags), tagIds: data.tagIds },
-    ...databases.map(({ id, database, existing, brick }) => ({
+    ...newDatabases.map(({ id, database, brick }) => ({
       id,
-      tags: installTags(user, database.tags, existing ? undefined : brick.tags),
+      tags: installTags(user, database.tags, brick.tags),
     })),
   ]
   const created = await runOperationPromise(
@@ -797,7 +798,6 @@ async function createApp(caller: PersonCaller, data: CreateKilnAppInput) {
   const notice = await applyInstallTags(caller, tagged)
   // It and the databases made for it, kept together. A group that couldn't
   // be made is said; everything in it is made either way.
-  const newDatabases = databases.filter(({ existing }) => !existing)
   const group: { failure: unknown; id: string | null } =
     data.group !== false && newDatabases.length > 0
       ? await recoverPromise(

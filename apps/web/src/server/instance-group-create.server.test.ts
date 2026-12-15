@@ -137,7 +137,7 @@ vi.mock("@/server/brick-catalogs.server", async () => {
   const postgres = brickSchema.parse({
     ...parse(
       readFileSync(
-        new URL("../../../bricks/bricks/postgres.yml", import.meta.url),
+        new URL("../../../bricks/current/postgres.yml", import.meta.url),
         "utf8"
       )
     ),

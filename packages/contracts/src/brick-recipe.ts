@@ -295,6 +295,14 @@ export type BrickMetadata = z.infer<typeof brickMetadataSchema>
 export const brickKeywords = ({ metadata }: Pick<Brick, "metadata">) =>
   metadata.keywords ?? metadata.tags ?? []
 
+// The original catalog is frozen for releases with a strict metadata
+// schema. Its installed Bricks still follow the same repository and file.
+export const brickCatalogPath = (path: string) =>
+  path.replace(
+    /^apps\/bricks\/current\/([^/]+\.yml)$/u,
+    "apps/bricks/bricks/$1"
+  )
+
 /**
  * What stays the same about where a Brick comes from, from one revision of
  * it to the next: which is how an instance installed from an older revision
@@ -307,19 +315,12 @@ export function brickSourceLineage(source: string): string {
     /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/[^/]+\/(.+)$/iu.exec(
       source
     )
-  // The original catalog is frozen for releases with a strict metadata
-  // schema. Its installed Bricks still follow the same repository and file.
-  const catalogPath = (path: string) =>
-    path.replace(
-      /^apps\/bricks\/current\/([^/]+\.yml)$/u,
-      "apps/bricks/bricks/$1"
-    )
   if (!match)
     return source.replace(
       /^(file:\/\/.*\/apps\/bricks\/)current\/([^/]+\.yml)$/u,
       "$1bricks/$2"
     )
-  return `github:${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}:${catalogPath(match[3]!)}`
+  return `github:${match[1]!.toLowerCase()}/${match[2]!.toLowerCase()}:${brickCatalogPath(match[3]!)}`
 }
 
 /**

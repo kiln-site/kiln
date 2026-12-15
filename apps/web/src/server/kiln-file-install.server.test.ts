@@ -885,7 +885,13 @@ environment: |
             "database.credentials.read",
           ])
           yield* seedDatabase(bobs, "mysql")
+          kilnFile = mainOnly.replace(
+            "brick: mysql",
+            "brick: tagged-mysql, tags: [Nightly]"
+          )
           const { created } = yield* create({ main: bobs })
+          assert.isUndefined(created?.tagWarning)
+          assert.isEmpty(yield* selectRows("tag"))
           const appId = created?.id ?? ""
           assert.deepStrictEqual(relay.connected.get(appId), [bobs])
           const app = yield* loadAppConfigEffect(relayId, appId)

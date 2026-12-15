@@ -51,7 +51,7 @@ the project needs.
 
 Platform administrators can set `tags: [production]` at the top level for
 the App and under each database for that database. Kiln creates or reuses
-tags at setup. Review membership before applying to an existing database.
+tags at setup. Existing databases keep their tags unchanged.
 Later commits leave tags alone. Check with `kiln list --tag production`.
 
 This example uses PostgreSQL, a saved API key and a web route. Replace

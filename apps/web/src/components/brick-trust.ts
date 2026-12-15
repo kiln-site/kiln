@@ -1,4 +1,4 @@
-import type { Brick } from "@workspace/contracts"
+import { brickCatalogPath, type Brick } from "@workspace/contracts"
 import { Result } from "effect"
 
 // Only the recipe's source URL decides trust; catalog metadata such as the
@@ -11,9 +11,8 @@ export function isVerifiedBrick(
 }
 
 /**
- * Where a verified recipe is in Kiln's repository, as
- * `apps/bricks/current/paper.yml`, whichever commit its source names: the
- * same Brick at every revision. Null for any other source.
+ * The stable repository path for a verified recipe, across catalog moves
+ * and revisions. Null for any other source.
  */
 export function verifiedBrickPath(
   source: string,
@@ -31,7 +30,7 @@ export function verifiedBrickPath(
           gitRepositorySlug.toLowerCase() &&
         (reference === "main" || /^[a-f0-9]{40}$/u.test(reference ?? "")) &&
         file.startsWith("apps/bricks/")
-        ? file
+        ? brickCatalogPath(file)
         : null
     }),
     () => null

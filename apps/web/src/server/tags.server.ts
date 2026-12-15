@@ -29,9 +29,16 @@ import {
   deliverPendingSchedules,
   publishScheduleCollectionChange,
 } from "@/server/schedule-deployment.server"
-import { syncTaggedSchedules, type TagTarget } from "./schedule-tags.server"
+import {
+  requireTagOwner,
+  syncTaggedSchedules,
+  type TagTarget,
+} from "./schedule-tags.server"
 import { invalidTag, marks, tagKey } from "./tag-membership.server"
-import { instanceDirectorySql } from "@/lib/instance-directory"
+import {
+  resourceDirectorySql,
+  instanceDirectorySql,
+} from "@/lib/instance-directory"
 import { tunnelKey } from "@/lib/tunnel-lanes"
 import { listGatewayRecordsEffect } from "@/server/tunnel-access.server"
 
@@ -126,16 +133,11 @@ export const listTags = Effect.fn("Tags.list")(function* (
 // Only installs supply names. Manual edits still target a stable tag ID.
 type Change =
   | TagChange
-  | { action: "move"; ids: readonly string[]; subjects: [string, string] }
   | { action: "apply"; names: string[]; subjects: string[] }
 
 const affected = Effect.fnUntraced(function* (input: Change) {
   const db = yield* Database
-  if (
-    input.action !== "assign" &&
-    input.action !== "apply" &&
-    input.action !== "move"
-  )
+  if (input.action !== "assign" && input.action !== "apply")
     return {
       ids: [input.action === "create" ? randomUUID() : input.id],
       targets: [],
@@ -150,9 +152,7 @@ const affected = Effect.fnUntraced(function* (input: Change) {
           `SELECT id FROM ${t("tag")} WHERE name IN (${marks(input.names)})`,
           input.names
         )).map(({ id }) => id)
-      : input.action === "move"
-        ? [...input.ids]
-        : [...new Set([...input.add, ...input.remove])]
+      : [...new Set([...input.add, ...input.remove])]
   if (
     input.action === "assign" &&
     (!ids.length || input.remove.some((id) => input.add.includes(id)))
@@ -246,7 +246,7 @@ export const changeTags = operation<Change>()({
       exclusive(partKey(resourceKey(r.kind, r.relayId, r.id), "tags"))
     ),
     ...schedules.map((id) => exclusive(scheduleSettingsKey(id))),
-    ...(input.action === "assign" || input.action === "move"
+    ...(input.action === "assign"
       ? input.subjects
           .filter((id) => id.length === 36)
           .map((id) => exclusive(backupKey(id)))
@@ -327,14 +327,6 @@ export const changeTags = operation<Change>()({
                 "The schedules using these tags changed. Try again."
               )
           }
-          if (input.action === "move") {
-            const [source, destination] = input.subjects
-            yield* tx.execute(
-              `UPDATE ${t("tag_member")} SET subject_id=? WHERE subject_id=? AND tag_id IN (${marks(locked)})`,
-              [destination, source, ...locked]
-            )
-            return yield* syncTaggedSchedules(tx, schedules, targets)
-          }
           for (const tag of input.action === "assign" ? input.remove : [])
             yield* tx.execute(
               `DELETE FROM ${t("tag_member")} WHERE tag_id=? AND subject_id IN (${marks(input.subjects)})`,
@@ -350,20 +342,11 @@ export const changeTags = operation<Change>()({
             : []
         })
       )
-      if (relays.length) {
-        publishScheduleCollectionChange(relays)
-        deliverPendingSchedules()
-      }
+      yield* publishTagChanges(relays)
       return { id }
     }),
-  publish: () =>
-    publishRealtimeChange({
-      audience: { kind: "authenticated" },
-      topics: ["instance-tags"],
-      type: "hearth.invalidate",
-    }),
   audit: ({ context, input }) =>
-    input.action === "apply" || input.action === "move"
+    input.action === "apply"
       ? {
           id: input.subjects[0]!,
           kind:
@@ -371,6 +354,97 @@ export const changeTags = operation<Change>()({
             (context.tunnelIds.length ? "tunnel" : "relay"),
         }
       : { id: context.ids[0]!, kind: "tag" },
+})
+
+export const publishTagChanges = (relays: string[]) =>
+  Effect.try(() => {
+    if (relays.length) {
+      publishScheduleCollectionChange(relays)
+      deliverPendingSchedules()
+    }
+    publishRealtimeChange({
+      audience: { kind: "authenticated" },
+      topics: ["instance-tags"],
+      type: "hearth.invalidate",
+    })
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Publishing tag changes failed", error)
+    )
+  )
+
+// Fail early when a move would enroll the copy in a schedule whose owner
+// may no longer add targets. Membership and owners can change during a copy.
+export const checkMoveTags = Effect.fnUntraced(function* (
+  id: string,
+  user: AuthenticatedUser
+) {
+  const db = yield* Database
+  yield* db.transaction("tags.checkMove", (tx) =>
+    Effect.gen(function* () {
+      const rows = yield* tx.queryRows<
+        RowDataPacket & { id: string | null; created_by: string | null }
+      >(
+        `SELECT DISTINCT s.id, s.created_by FROM ${t("tag_member")} m
+         LEFT JOIN ${t("schedule_tag")} st ON st.tag_id=m.tag_id
+         LEFT JOIN ${t("schedule")} s ON s.id=st.schedule_id AND s.deleted_at IS NULL
+        WHERE m.subject_id=?`,
+        [id]
+      )
+      if (rows.length && !isPlatformAdmin(user))
+        return yield* invalidTag(
+          "Only a platform administrator can move a tagged instance."
+        )
+      for (const owner of new Set(
+        rows.flatMap((row) => (row.id ? [row.created_by] : []))
+      ))
+        yield* requireTagOwner(tx, owner)
+    })
+  )
+})
+
+// Called only in a move's finish transaction, under both whole-resource
+// lanes. Lock the tag rows before reading their current schedule bindings.
+// Replaying a committed transfer finds nothing on the original.
+export const transferTags = Effect.fnUntraced(function* (
+  tx: DatabaseTransaction,
+  source: string,
+  destination: string,
+  actor: AuthenticatedUser
+) {
+  const tags = yield* tx.queryRows<RowDataPacket & { id: string }>(
+    `SELECT tag.id FROM ${t("tag")} tag JOIN ${t("tag_member")} m ON m.tag_id=tag.id
+      WHERE m.subject_id=? ORDER BY tag.id FOR UPDATE`,
+    [source]
+  )
+  if (!tags.length) return null
+  if (!isPlatformAdmin(actor))
+    return yield* invalidTag(
+      "Only a platform administrator can move a tagged instance."
+    )
+  const schedules = yield* tx.queryRows<
+    RowDataPacket & { schedule_id: string }
+  >(
+    `SELECT DISTINCT schedule_id FROM ${t("schedule_tag")}
+      WHERE tag_id IN (${marks(tags)}) ORDER BY schedule_id LOCK IN SHARE MODE`,
+    tags.map((tag) => tag.id)
+  )
+  yield* tx.execute(
+    `UPDATE ${t("tag_member")} SET subject_id=? WHERE subject_id=?`,
+    [destination, source]
+  )
+  if (!schedules.length) return []
+  const targets = yield* tx.queryRows<TagTarget>(
+    `SELECT * FROM (${resourceDirectorySql()}) r WHERE r.id IN (?,?)`,
+    [source, destination]
+  )
+  if (targets.length !== 2)
+    return yield* invalidTag("The moved instance is unavailable.")
+  return yield* syncTaggedSchedules(
+    tx,
+    schedules.map((row) => row.schedule_id),
+    targets
+  )
 })
 
 // Explicit instructions in a Kiln file require authority before provisioning.

@@ -85,7 +85,7 @@ nothing else: a part it leaves out is its owner's, to set in Hearth.
 Platform administrators can add `tags: [production, nightly]` to the App
 or a `databases.<key>` entry. Each list accepts up to 64 names, each 1–48
 characters long. Kiln creates missing tags and reuses names regardless of
-case. A database selected for reuse keeps its other tags. A new one also
+case. A database selected for reuse keeps its tags unchanged. A new one also
 gets its Brick’s default tags. Like `alias`, these are setup values. Later
 commits leave tags alone, so a repository push cannot enroll an instance
 in a schedule or grant a variable scope.
